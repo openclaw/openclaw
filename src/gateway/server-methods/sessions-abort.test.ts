@@ -39,7 +39,6 @@ async function configureStore(storePath?: string) {
   testState.sessionStorePath = storePath;
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   return config;
 }
 
@@ -138,7 +137,10 @@ test.each(["default", "fixed", "template", "absent"] as const)(
     const result = await directSessionReq(
       "sessions.abort",
       { key: sessionKey },
-      { context: detachedAbortContext(new Map([[runId, activeRun]])) },
+      {
+        context: detachedAbortContext(new Map([[runId, activeRun]])),
+        client: { connect: { scopes: ["operator.admin"] } } as never,
+      },
     );
 
     expect(result).toMatchObject({

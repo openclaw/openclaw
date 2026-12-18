@@ -11,7 +11,7 @@ import {
   validateCronRunsParams as runs,
   validateCronUpdateParams as isUpdate,
 } from "./index.js";
-import { CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
+import { CronAddParamsSchema, CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
 
 const minimalAddParams = {
   name: "daily-summary",
@@ -69,6 +69,15 @@ describe("cron protocol validators", () => {
     },
   );
 
+  it.each([{ declarationKey: "brief" }, { owner: { agentId: "ops" } }])(
+    "keeps add-only %j out of update patches",
+    (fields) => {
+      expect(isAdd(add(fields))).toBe(true);
+      checkUpdate(fields).toBe(false);
+      expect(formatValidationErrors(isUpdate.errors)).toContain("unexpected property");
+    },
+  );
+
   it.each([
     ["schedule", {}, ["stream", "every"]],
     ["schedule", { kind: "not-a-schedule" }, ["stream", "every"]],
@@ -96,6 +105,9 @@ describe("cron protocol validators", () => {
       job,
       { ...job, deliveryPreview },
       { created: true, job, deliveryPreview },
+      { ...job, warning: "Operator grant cannot be retained" },
+      { created: true, job, warning: "Operator grant cannot be retained" },
+      { created: false, job, warning: "Operator grant cannot be retained" },
     ]) {
       expect(Value.Check(CronAddResultSchema, result)).toBe(true);
     }
@@ -203,6 +215,11 @@ describe("cron protocol validators", () => {
       true,
     ],
     [{ delivery: { threadId: 42 } }, true],
+    [{ failureAlert: { threadId: 42 } }, true],
+    [{ failureAlert: { threadId: null } }, true],
+    [{ delivery: { failureDestination: { threadId: "42" } } }, true],
+    [{ delivery: { failureDestination: { threadId: null } } }, true],
+    [{ failureAlert: { threadId: {} } }, false],
     [{ delivery: { completionDestination } }, true],
     [{ delivery: { completionDestination: null } }, true],
     [{ delivery: { completionDestination: {} } }, false],
@@ -214,6 +231,16 @@ describe("cron protocol validators", () => {
     [{ failureAlert: { channel: "last", to: "\n\t" } }, false],
   ] as const)("patch %j accepted=%s", (patch, accepted) => {
     checkUpdate(patch).toBe(accepted);
+  });
+
+  it("marks the stored wake mode as deprecated and still accepts both values", () => {
+    expect(CronJobSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    expect(CronAddParamsSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    for (const wakeMode of ["now", "next-heartbeat"]) {
+      checkAdd({ wakeMode }).toBe(true);
+      checkUpdate({ wakeMode }).toBe(true);
+    }
+    checkAdd({ wakeMode: "later" }).toBe(false);
   });
 
   it("requires scheduling fields on add", () => {

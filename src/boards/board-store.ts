@@ -49,17 +49,14 @@ export type BoardSnapshotWithHtmlViewMetadata = {
 export type BoardSessionTarget = { sessionKey: string; agentId?: string };
 
 export type BoardWriteOptions = {
-  /** Check owner-held source authority at admission; admitted writes may finish after revocation. */
   assertCurrent?: () => void;
 };
 
 export type BoardWidgetWriteOptions = BoardWriteOptions & {
-  /** Refresh source permission under writer admission before persisting an interactive MCP pin. */
   resolveMcpAppInteraction?: () => Promise<boolean>;
 };
 
 export interface BoardStore {
-  /** Start consumption in the authoritative read turn; release the database before awaiting its result. */
   useSnapshot<T>(
     target: BoardSessionTarget,
     consume: (snapshot: BoardSnapshot) => T,
@@ -120,6 +117,12 @@ export function createBoardDeclaredSummary(
         ? `GitHub Actions metadata: ${tool.slice(GITHUB_ACTIONS_GRANT_PREFIX.length)} (including private repository data accessible to the agent; shared with this widget/session audience)`
         : `Tool access: ${tool}`,
     ),
+    ...(declared?.queries ?? []).map((query) => {
+      const selectors = Object.entries(query.params)
+        .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+        .join("; ");
+      return `GitHub Actions query ${query.name}: ${selectors}; fields=${query.fields.join(", ")} (uses the agent's credentials; shares selected private and future results with session readers)`;
+    }),
   ];
   return lines.length > 0 ? lines : undefined;
 }
@@ -268,8 +271,6 @@ export function createBoardWidgetPutSnapshot(
     params.content.kind === "html"
       ? createHash("sha256").update(params.content.html).digest("hex")
       : undefined;
-  // HTML grants are frozen to approved bytes. MCP App grants stay within the
-  // source server. Either kind may narrow, but never widen, its declaration.
   const preservesGrant =
     declared !== undefined &&
     context.grantScopeMatches &&
@@ -319,7 +320,6 @@ export function createBoardWidgetPutSnapshot(
                 ? "pending"
                 : "none",
       revision: widgetRevision,
-      // Native widget resources follow the insertion; document grants follow each put.
       instanceId:
         params.content.kind === "plugin"
           ? (existing?.instanceId ?? context.instanceId)
@@ -330,7 +330,7 @@ export function createBoardWidgetPutSnapshot(
     {
       tabId,
       ...(params.placement?.after ? { after: params.placement.after } : {}),
-      move: params.placement?.tabId !== undefined || params.placement?.after !== undefined,
+      move: tabId !== existing?.tabId || params.placement?.after !== undefined,
     },
   );
   return {

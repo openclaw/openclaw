@@ -2,7 +2,6 @@ import type { GhosttyTerminalController } from "@openclaw/libterminal/browser";
 import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { takePreparedCatalogTerminal } from "../../lib/sessions/catalog-terminal-start.ts";
 import {
@@ -14,12 +13,10 @@ import type {
   TerminalGatewayClient,
   TerminalOpenResult,
 } from "./terminal-connection.ts";
-import {
-  disposeTerminalController,
-  replaceTerminalController,
-} from "./terminal-controller-lifecycle.ts";
+import { disposeTerminalController } from "./terminal-controller-lifecycle.ts";
 import { updateTerminalFont } from "./terminal-fonts.ts";
 import { terminalOpenErrorText } from "./terminal-panel-chrome.ts";
+import { replaceTerminalController } from "./terminal-panel-session-rendering.ts";
 import {
   TERMINAL_OUTPUT_ENCODER,
   resolveTerminalPanelOwnerSessionKey,
@@ -49,7 +46,6 @@ export function captureTerminalDeliveryError(
   tab: TerminalPanelSessionTab,
   setError: (text: string) => void,
 ): () => void {
-  // Delivery uncertainty belongs to the retained tab and identity, not the transport epoch.
   const recoveryScope = client?.recoveryScope;
   return () => {
     if (
@@ -81,8 +77,6 @@ export function adoptTerminalPanelSession(params: {
   tab.cwd = result.cwd;
   tab.agentOwned =
     result.owner !== undefined ? result.owner.startsWith("agent:") : params.agentOwned;
-  // Libterminal observes layout before the Gateway session exists. Resync the
-  // current grid now so a resize during the open/attach RPC is not lost.
   const pendingInput = tab.pendingInput.drain();
   if (tab.status !== "exited") {
     const { cols, rows } = tab.controller.terminal;
@@ -102,24 +96,6 @@ export function adoptTerminalPanelSession(params: {
   }
 }
 
-/** Restore is passive once the user gives the document newer pointer or keyboard intent. */
-export function observeTerminalRestoreInput(document: Document, signal: AbortSignal) {
-  const input = { interacted: false, stop };
-  const onInteraction = () => {
-    input.interacted = true;
-  };
-  function stop() {
-    stopPointer();
-    stopKeyboard();
-    stopAbort();
-  }
-  const stopPointer = listen(document, "pointerdown", onInteraction, true);
-  const stopKeyboard = listen(document, "keydown", onInteraction, true);
-  const stopAbort = listen(signal, "abort", stop, { once: true });
-  return input;
-}
-
-/** Creates the emulator and stream sink; the session controller owns tab adoption. */
 export async function bootTerminalPanelSession(params: {
   panel: Pick<
     TerminalPanelSessionHost,
@@ -137,7 +113,6 @@ export async function bootTerminalPanelSession(params: {
   const { panel, connection } = params;
   const host = document.createElement("div");
   host.className = "tp-host";
-  // The emulator needs the panel viewport to be laid out before it can measure its grid.
   await panel.updateComplete;
   if (!params.isCurrent()) {
     throw new Error("terminal operation cancelled");
@@ -178,10 +153,6 @@ export async function bootTerminalPanelSession(params: {
           theme: terminalTheme(panel.inputs.themeMode),
           scrollback: 5000,
         },
-        // The session owner explicitly disposes adopted views. A completed view
-        // can move to another panel, so it must not retain the old owner's signal.
-        // The post-create current check below disposes cancelled in-flight boots.
-        // The browser controller owns these subscriptions and their teardown.
         onData: startupInput.onData,
         onResize: startupInput.onResize,
       },
@@ -218,7 +189,6 @@ export async function bootTerminalPanelSession(params: {
   };
   tabReference.current = tab;
   const sink: TerminalSink = {
-    // Buffered events may replay after the owning session has disposed its tab.
     onData: (data: string) => {
       if (!tab.cancelled) {
         tab.defaultColorQueries.observe(data);
@@ -232,7 +202,6 @@ export async function bootTerminalPanelSession(params: {
       if (tab.cancelled || signal.aborted) {
         return undefined;
       }
-      // Suppress historical queries, then answer only the recovered suffix, including split queries.
       tab.defaultColorQueries.primeFromReplay(data.slice(0, newlyObservedFrom));
       tab.defaultColorQueries.observe(data.slice(newlyObservedFrom));
       if (mode === "resume") {
@@ -246,8 +215,6 @@ export async function bootTerminalPanelSession(params: {
       if (mode === "recovery") {
         return replaceTerminalController(tab, createController, data, signal).then((replaced) => {
           if (replaced && !tab.cancelled && !signal.aborted) {
-            // Preferences may change during creation or deferred publication.
-            // An already-live tab does not schedule another panel render.
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
@@ -301,7 +268,6 @@ type TerminalSessionBootContext = {
   markExited: (tab: TerminalPanelSessionTab, sessionId: string) => void;
 };
 
-/** Complete open/attach operations use the session controller's live identity and state. */
 export function createTerminalSessionBootOperations(context: TerminalSessionBootContext) {
   const {
     host,
@@ -330,9 +296,7 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
     const action: TerminalPanelOpenAction = catalog
       ? { kind: "catalog", agentId, catalog }
       : { kind: "open", agentId };
-    // Freeze the selection for this tab; later agent changes affect only new tabs.
     const ownerSessionKey = resolveTerminalPanelOwnerSessionKey(host.inputs.sessionKey, catalog);
-    // Tracked outside the try so the catch can dispose a tab whose open failed.
     let createdTab: TerminalPanelSessionTab | undefined;
     try {
       const boot = await bootTab(operation, { awaitFirstOutput: Boolean(catalog) });
@@ -350,20 +314,16 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
       );
       if (!isTerminalOperationCurrent(operation) || boot.tab.cancelled) {
         const cancelledByUser = boot.tab.cancelled === "close";
-        // The tab's close button was clicked while the open RPC was in flight.
-        // The server session is live and its sink registered; close it now or
-        // it survives invisibly (eating the session cap) until disconnect.
         void boot.connection.close(result.sessionId);
         discardCancelledTab(boot.tab);
         return cancelledByUser;
       }
       adoptSession(boot.tab, result, ownerSessionKey !== undefined);
-      boot.tab.controller.terminal.focus();
+      if (!host.findTerminalPanelViewport()?.hasAttribute("inert")) {
+        boot.tab.controller.terminal.focus();
+      }
       return true;
     } catch (error) {
-      // A failed open (e.g. terminal disabled or a sandboxed agent is refused)
-      // must not leave a phantom "live" tab with no server session. Drop it but
-      // keep the panel open so the error stays visible.
       if (createdTab && !createdTab.gatewaySessionId && state.tabs.includes(createdTab)) {
         removeTab(createdTab);
       }
@@ -408,8 +368,6 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
         restore: restore && { batch: restore, sessionId },
       });
       createdTab = boot.tab;
-      // Handoff replaces the emulator, not the unsent composer data. This is
-      // deliberately separate from pendingInput, which adoption sends to the PTY.
       boot.tab.stagedInput = stagedInput;
       createdConnection = boot.connection;
       if (prepared) {
@@ -417,8 +375,6 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
       }
       const result = prepared?.result ?? (await boot.connection.attach(sessionId, boot.sink));
       if (!isTerminalOperationCurrent(operation, restore) || boot.tab.cancelled) {
-        // A user close is deliberate; lifecycle cancellation leaves the existing
-        // server session available for the next reconnect to reattach.
         if (boot.tab.cancelled === "close") {
           void boot.connection.close(result.sessionId);
         }
@@ -428,15 +384,12 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
       adoptSession(boot.tab, result, agentOwned);
       return true;
     } catch (error) {
-      // Claiming cancels the handoff expiry; failed boot or binding must close
-      // this newly started PTY even if the page lifecycle was also cancelled.
       if (prepared) {
         void prepared.connection.close(prepared.result.sessionId);
       }
       if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
         return false;
       }
-      // Failed reads cannot turn transport or authorization errors into authoritative exits.
       const sessions =
         restore && createdConnection ? await createdConnection.list().catch(() => null) : null;
       if (!isTerminalOperationCurrent(operation, restore, createdTab)) {

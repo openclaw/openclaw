@@ -1,4 +1,3 @@
-// Command registration policy tests cover CLI registration boundaries and duplicate guards.
 import { describe, expect, it } from "vitest";
 import {
   shouldEagerRegisterSubcommands,
@@ -60,7 +59,7 @@ describe("command-registration-policy", () => {
       shouldSkipPluginCommandRegistration({
         argv: ["node", "openclaw", "tools", "effective"],
         primary: "tools",
-        hasBuiltinPrimary: false,
+        hasBuiltinPrimary: true,
       }),
     ).toBe(true);
     expect(

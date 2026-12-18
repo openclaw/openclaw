@@ -1,4 +1,12 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
 import {

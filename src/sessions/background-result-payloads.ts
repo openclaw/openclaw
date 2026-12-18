@@ -1,4 +1,3 @@
-// Turns delivered reply payloads into one background result row in a conversation.
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { isAudioFileName, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -15,6 +14,10 @@ import {
   hasManagedOutgoingAssistantContent,
 } from "../gateway/server-methods/chat-assistant-content.js";
 import {
+  captureWebchatReplyMediaScope,
+  prepareWebchatReplyMediaForDisplay,
+} from "../gateway/server-methods/chat-reply-media.js";
+import {
   createStructuredOutboundPayloadPlan,
   projectOutboundPayloadPlanForMirror,
   resolveOutboundPayloadMirrorText,
@@ -22,36 +25,29 @@ import {
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
 import { hasReplyChannelData } from "../interactive/payload.js";
 import { logWarn } from "../logger.js";
-import { getAgentScopedMediaLocalRootsForSources } from "../media/local-roots.js";
+import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import {
   commitBackgroundResultToSession,
   type BackgroundSessionResultProvenance,
 } from "./background-session-result.js";
 
-/** Outcome of a payload commit; `skipped` results were intentionally not written. */
 export type BackgroundPayloadsCommit =
   | { ok: true; skipped?: boolean; diagnostics?: string }
   | { ok: false; reason: string };
 
-/** Inputs for committing delivered payloads into one conversation generation. */
 export type BackgroundPayloadsCommitParams = {
   agentId: string;
   sessionKey: string;
-  expectedGeneration: { sessionId: string; lifecycleRevision: string | undefined };
-  /** The payloads that were shown; the stored row is their transcript projection. */
   payloads: readonly ReplyPayload[];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
+  displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 };
 
-/**
- * Commits shown payloads as one model-visible row with display media.
- * Native-only payloads have no honest text and are skipped with a diagnostic.
- */
 export async function commitBackgroundPayloadsToSession(
   params: BackgroundPayloadsCommitParams,
 ): Promise<BackgroundPayloadsCommit> {
@@ -63,14 +59,12 @@ export async function commitBackgroundPayloadsToSession(
       ? { ok: true, skipped: true, diagnostics: "native-only payload not added to conversation" }
       : { ok: false, reason: "background result has no visible payload" };
   }
-  // Prepared managed media is released unless the committed row takes ownership of it.
   let preparedContent: Record<string, unknown>[] | undefined;
   let appended = false;
   try {
     return await commitBackgroundResultToSession({
       agentId: params.agentId,
       sessionKey: params.sessionKey,
-      expectedGeneration: params.expectedGeneration,
       text,
       prepareDisplayContent: async () => {
         preparedContent = await buildResultDisplayContent({
@@ -78,17 +72,18 @@ export async function commitBackgroundPayloadsToSession(
           sessionKey: params.sessionKey,
           config: params.config,
           payloads,
-          mediaSources: mirror.mediaUrls,
+          signal: params.signal,
+          assertCurrent: params.assertCurrent,
         });
         return hasAssistantDisplayMediaContent(preparedContent) ? preparedContent : undefined;
       },
       idempotencyKey: params.idempotencyKey,
       provenance: params.provenance,
+      displayOnly: params.displayOnly,
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
       onMessageCommitted: (result, acceptCompletion) => {
-        // Promote before publication; retries own the original committed blocks.
         appended = result.appended;
         const blocks = readAssistantDisplayContent(result.message);
         if (hasManagedOutgoingAssistantContent(blocks)) {
@@ -109,7 +104,6 @@ export async function commitBackgroundPayloadsToSession(
   }
 }
 
-// Spoken payloads are stored as their text; the audio file itself is not history.
 function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   const spokenText = normalizeOptionalString(payload.spokenText);
   if (!spokenText) {
@@ -127,23 +121,25 @@ function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   });
 }
 
-// Builds display blocks for delivered media. Images become managed media;
-// documents are recorded as named references because delivery confirms the
-// reference, not permission to ingest the local file.
 async function buildResultDisplayContent(params: {
   agentId: string;
   sessionKey: string;
   config: OpenClawConfig;
   payloads: readonly ReplyPayload[];
-  mediaSources: readonly string[];
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
 }): Promise<Record<string, unknown>[]> {
   const documentReferences = new Map<string, Record<string, unknown>>();
   const displayPayloads = params.payloads.map((payload) => {
     const documentNames: string[] = [];
-    // Split each payload's media into embeddable entries and document references.
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);
-      if (payload.sensitiveMedia === true || mediaKindFromMime(mimeType) !== "document") {
+      const kind = mediaKindFromMime(mimeType);
+      const trusted = attachment?.trustedLocalMedia ?? payload.trustedLocalMedia === true;
+      const local = resolveLocalMediaPath(url) !== undefined;
+      const reference =
+        kind === "document" || ((kind === "audio" || kind === "video") && !trusted && local);
+      if (payload.sensitiveMedia === true || !reference) {
         return true;
       }
       if (!documentReferences.has(url)) {
@@ -151,7 +147,7 @@ async function buildResultDisplayContent(params: {
         documentReferences.set(url, {
           type: "attachment",
           attachment: {
-            kind: "document",
+            kind,
             label: resolveMirroredTranscriptText({ mediaUrls: [attachment?.name || url] }),
             mimeType,
           },
@@ -171,17 +167,31 @@ async function buildResultDisplayContent(params: {
       attachments: media.map(({ attachment }) => attachment ?? {}),
     });
   });
-  const { assistantContent } = await buildAssistantReplyContent({
-    sessionKey: params.sessionKey,
-    agentId: params.agentId,
-    payloads: displayPayloads,
-    managedMediaLocalRoots: getAgentScopedMediaLocalRootsForSources({
-      cfg: params.config,
+  if (!displayPayloads.some((payload) => collectReplyMediaEntries(payload).length > 0)) {
+    const { assistantContent } = await buildAssistantReplyContent({
+      sessionKey: params.sessionKey,
       agentId: params.agentId,
-      mediaSources: [...params.mediaSources],
-    }),
-    includeSensitiveMedia: false,
-    onManagedMediaPrepareError: (message) => logWarn(`Result media embedding skipped: ${message}`),
+      payloads: displayPayloads,
+      includeSensitiveMedia: false,
+    });
+    return [...(assistantContent ?? []), ...documentReferences.values()];
+  }
+  const scope = await captureWebchatReplyMediaScope({
+    cfg: params.config,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    assertCurrent: params.assertCurrent,
   });
-  return [...(assistantContent ?? []), ...documentReferences.values()];
+  try {
+    const { assistantContent } = await prepareWebchatReplyMediaForDisplay({
+      scope,
+      inputs: displayPayloads.map((payload) => ({ kind: "raw", payload })),
+      abortSignal: params.signal,
+      includeSensitiveMedia: false,
+      logGateway: { warn: (message) => logWarn(message) },
+    });
+    return [...(assistantContent ?? []), ...documentReferences.values()];
+  } finally {
+    scope.release();
+  }
 }

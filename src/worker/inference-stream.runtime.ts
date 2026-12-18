@@ -16,7 +16,7 @@ import type {
 import {
   invalidateComputerFrameIfMissing,
   type ComputerContextEpoch,
-} from "../agents/tools/computer-tool.js";
+} from "../agents/tools/computer-tool-shared.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import type {
   AssistantMessage,
@@ -208,7 +208,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
     Buffer.byteLength(
       JSON.stringify({
         type: "req",
-        // The dispatcher creates UUID request IDs: this has the exact same encoded size.
         id: "00000000-0000-4000-8000-000000000000",
         method: "worker.inference.start",
         params: { ...request, context: { ...request.context, messages } },
@@ -218,7 +217,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
   let envelopeBytes = 0;
   let messageBytes: WeakMap<WorkerInferenceContext["messages"][number], number> | undefined;
   return (messages: WorkerInferenceContext["messages"]) => {
-    // Fitting requests keep the single full encoding; allocate only after pruning starts.
     if (messages === request.context.messages) {
       return measureFull(messages);
     }
@@ -228,8 +226,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
     }
     let bytes = envelopeBytes + Math.max(0, messages.length - 1);
     for (const message of messages) {
-      // The fitter replaces each changed message but reuses its candidate array.
-      // Cache message sizes only, scoped to this request's synchronous fitting.
       let size = messageBytes.get(message);
       if (size === undefined) {
         size = Buffer.byteLength(JSON.stringify(message), "utf8");
@@ -369,10 +365,10 @@ export function createWorkerInferenceStreamAdapter(
           return;
         }
         if (outcome.reason === "cancelled") {
-          // Remote cancellation can precede local delivery. Stop the turn before
-          // the agent persists its terminal message, without sending a cancel back.
           inferenceRequest.signal?.removeEventListener("abort", abort);
-          adapter.onCancelled?.(new Error(outcome.message));
+          if (!inferenceRequest.signal?.aborted) {
+            adapter.onCancelled?.(new Error(outcome.message));
+          }
         }
         finishError(
           outcome.message,

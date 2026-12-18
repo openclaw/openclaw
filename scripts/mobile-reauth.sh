@@ -1,6 +1,6 @@
 #!/bin/bash
-# Mobile-friendly Claude Code re-authentication
-# Designed for use via SSH from Termux
+
+
 
 set -euo pipefail
 

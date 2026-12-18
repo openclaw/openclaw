@@ -39,8 +39,6 @@ function nativeCommand(scenario: Scenario, receiptEndpoint: string): string {
       ? `await awaitRelease(${JSON.stringify(MARKERS.cancel)}, "never-released");`
       : `console.log(${JSON.stringify(`${MARKERS[scenario]}_NATIVE_OK`)});`,
   ].join("\n");
-  // Base64 avoids shell interpolation of fixture source; this is the model's
-  // native exec_command, not an RPC command/exec substitute.
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
   return `node --input-type=module -e 'await import(${JSON.stringify(moduleUrl)})'`;
 }
@@ -106,8 +104,6 @@ export async function startWorkerResponses(receiptEndpoint: string) {
       const workerAuth = request.headers.authorization === `Bearer ${WORKER_BEARER}`;
       requests.push({ scenario, workerAuth, model: body.model, tools, completed });
       if (!scenario || !workerAuth) {
-        // A local fallback, prepared Gateway profile, or lost user turn must not
-        // receive a success-shaped response from this fixture.
         response.writeHead(403).end("Expected worker command-auth and a P8 user turn");
         return;
       }
@@ -155,7 +151,6 @@ export async function startWorkerResponses(receiptEndpoint: string) {
   };
 }
 
-/** Synthetic operator provisioning, not the cloud enrollment/bootstrap proof. */
 export async function stageWorkerCodex(params: {
   root: string;
   nodeState: string;
@@ -190,7 +185,8 @@ export async function stageWorkerCodex(params: {
     'const parentArgs = fs.readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\\0");',
     'const status = fs.readFileSync(`/proc/${process.ppid}/status`, "utf8");',
     "const nodePid = Number(status.match(/^PPid:\\s+(\\d+)/m)?.[1]);",
-    'const nativePids = fs.readFileSync(`/proc/${nodePid}/task/${nodePid}/children`, "utf8").trim().split(/\\s+/).map(Number).filter(pid => { try { const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\\0"); return args.includes("app-server") || args.includes("exec-server"); } catch { return false; } });',
+    "const nodeTasks = fs.readdirSync(`/proc/${nodePid}/task`);",
+    'const nativePids = [...new Set(nodeTasks.flatMap(tid => { try { return fs.readFileSync(`/proc/${nodePid}/task/${tid}/children`, "utf8").trim().split(/\\s+/).map(Number); } catch { return []; } }))].filter(pid => { try { const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\\0"); return args.includes("app-server") || args.includes("exec-server"); } catch { return false; } });',
     'const evidence = { nativePids, startedAt: Date.now(), helperPid: process.pid, gate, appServerPid: process.ppid, nodePid, parentAppServer: parentArgs.includes("app-server"), executable: fs.readlinkSync(`/proc/${process.ppid}/exe`), home: process.env.HOME, codexHome: process.env.CODEX_HOME };',
     `fs.writeFileSync(path.join(${JSON.stringify(observations)}, process.pid + ".json"), JSON.stringify(evidence), { mode: 0o600 });`,
     ...(params.receiptEndpoint
@@ -236,7 +232,6 @@ export async function stageWorkerCodex(params: {
     config.replace(sourceHelper, workerHelper),
     { mode: 0o600 },
   );
-  // Publish the version only after both private inputs exist, as enrollment does.
   await fs.writeFile(path.join(workerHome, "version"), version, { mode: 0o600 });
   return {
     sourceHome,

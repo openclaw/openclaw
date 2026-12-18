@@ -7,7 +7,6 @@ import {
   parseGitHubReadParams,
 } from "./src/targets.js";
 
-// Tool factories run per invocation; shared schemas keep host schema caches warm.
 const GITHUB_READ_PARAMETERS = {
   type: "object",
   properties: {
@@ -56,7 +55,7 @@ async function wrappedGitHubResult(
   context.assertInvocationCurrent();
   signal?.throwIfAborted();
   return textResult(
-    wrapExternalContent(JSON.stringify(result, null, 2), { source: "api", includeWarning: false }),
+    wrapExternalContent(JSON.stringify(result), { source: "api", includeWarning: false }),
     result,
   );
 }
@@ -87,7 +86,6 @@ export default definePluginEntry({
             const document = await api.runtime.gateway.request(
               "tools.github.read",
               { ...parsed.target, refresh: parsed.refresh },
-              // The bounded reader may make several sequential upstream requests.
               { scopes: ["operator.sessions.read"], timeoutMs: 120_000, signal },
             );
             return wrappedGitHubResult(document, context, signal);
@@ -173,10 +171,6 @@ export default definePluginEntry({
         );
       }
     }
-    // Metadata registration stays cheap. Disabling the plugin removes both the
-    // descriptors and methods; HTTP readers load only on their first request.
-    // The shipped controlUi.githubPreview host adapter retains managed identity
-    // selection and calls this plugin's public data API; it is not re-registered.
     for (const method of ["github.preview", "github.detail", "github.image"] as const) {
       api.registerGatewayMethod(
         method,
@@ -184,8 +178,6 @@ export default definePluginEntry({
           const { githubHandlers } = await import("./src/handlers.js");
           await githubHandlers[method](options);
         },
-        // Public GitHub data does not depend on the caller's user profile.
-        // Gateway connect/role/operator.read checks still own admission.
         { scope: "operator.read", profileAccess: "independent" },
       );
     }

@@ -114,6 +114,14 @@ export const validateUsersLinkEmailResult = createProtocolValidator(
   S.UsersLinkEmailResultSchema,
   Checks.isUsersLinkEmailResult,
 );
+export const validateUsersCreateParams = createProtocolValidator(
+  S.UsersCreateParamsSchema,
+  Checks.isUsersCreateParams,
+);
+export const validateUsersCreateResult = createProtocolValidator(
+  S.UsersCreateResultSchema,
+  Checks.isUsersCreateResult,
+);
 export const validateUsersMergeParams = createProtocolValidator(
   S.UsersMergeParamsSchema,
   Checks.isUsersMergeParams,
@@ -230,9 +238,17 @@ export const validateChatToolTitlesParams = createProtocolValidator(
   S.ChatToolTitlesParamsSchema,
   Checks.isChatToolTitlesParams,
 );
+export const validateChatPendingInputsOwnParams = createProtocolValidator(
+  S.ChatPendingInputsOwnParamsSchema,
+  Checks.isChatPendingInputsOwnParams,
+);
 export const validateChatPendingInputsDismissParams = createProtocolValidator(
   S.ChatPendingInputsDismissParamsSchema,
   Checks.isChatPendingInputsDismissParams,
+);
+export const validateChatSteerNowParams = createProtocolValidator(
+  S.ChatSteerNowParamsSchema,
+  Checks.isChatSteerNowParams,
 );
 export const validateChatPredictParams = createProtocolValidator(
   S.ChatPredictParamsSchema,

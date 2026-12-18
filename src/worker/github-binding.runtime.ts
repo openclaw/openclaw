@@ -20,6 +20,7 @@ import {
   parseWorkerGitHubLaunchBinding,
   type WorkerGitHubLaunchBinding,
 } from "./launch-descriptor.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const log = createSubsystemLogger("worker/github");
 
@@ -33,8 +34,10 @@ async function bindWorkerGitHubCheckout(
   cwd: string,
   binding: WorkerGitHubLaunchBinding,
   baseEnv: NodeJS.ProcessEnv,
+  onStarted: () => void,
   signal?: AbortSignal,
 ) {
+  logWorkerStartupPhase("github-checkout-start");
   const git = (args: string[], timeoutMs = 5_000) =>
     executeGitCommand(cwd, args, {
       baseEnv,
@@ -49,6 +52,7 @@ async function bindWorkerGitHubCheckout(
     }
     return result.stdout;
   };
+  let fetching: ReturnType<typeof git> | undefined;
   try {
     if ((await git(["rev-parse", "--git-dir"])).code !== 0) {
       return;
@@ -61,26 +65,32 @@ async function bindWorkerGitHubCheckout(
         await requireGit(["remote", "set-url", "origin", binding.remoteUrl]);
       }
     }
+    if (binding.remoteUrl && !signal?.aborted) {
+      logWorkerStartupPhase("github-fetch-start");
+      fetching = git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+      void fetching.catch(() => {});
+    }
     const head = await git(["symbolic-ref", "--quiet", "HEAD"]);
     const branch = `refs/heads/${binding.branch}`;
     if (head.code !== 0 || head.stdout.trim() !== branch) {
       await requireGit(["update-ref", branch, "HEAD"]);
       await requireGit(["symbolic-ref", "HEAD", branch]);
     }
-    // Reconciliation returns files, not commits. Fetch only the admitted origin;
-    // fast-forward session commits without overwriting reconciled working bytes.
-    if (!binding.remoteUrl || signal?.aborted) {
+    logWorkerStartupPhase("github-local-checkout-ready");
+    onStarted();
+    if (!fetching) {
       return;
     }
-    const fetched = await git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+    const fetched = await fetching;
+    logWorkerStartupPhase("github-fetch-end");
     if (fetched.code !== 0) {
       if (fetched.stderr.includes("couldn't find remote ref")) {
         return;
       }
       throw new Error(`git fetch failed (exit ${fetched.code})`);
     }
+    logWorkerStartupPhase("github-reconcile-start");
     await requireGit(["update-ref", `refs/remotes/origin/${binding.branch}`, "FETCH_HEAD"]);
-    // A tracked upstream lets a bare `git push` and `git status -sb` work on a fresh checkout.
     await requireGit(["branch", `--set-upstream-to=origin/${binding.branch}`, binding.branch]);
     const local = (await requireGit(["rev-parse", "HEAD"])).trim();
     const remote = (await requireGit(["rev-parse", "FETCH_HEAD"])).trim();
@@ -111,8 +121,6 @@ async function bindWorkerGitHubCheckout(
       .split("\0")
       .filter(Boolean);
     let hasPathPrefixCollision = false;
-    // Native path lookup also recognizes the filesystem's case and Unicode aliases.
-    // Inspect only incoming components, not unrelated or ignored workspace files.
     for (const addedPath of added) {
       const segments = addedPath.split("/");
       let localPath = cwd;
@@ -140,8 +148,6 @@ async function bindWorkerGitHubCheckout(
       log.warn(`GitHub checkout fast-forward skipped: local path conflicts with ${binding.branch}`);
       return;
     }
-    // Paths already missing before the move are the session's own deletions and stay
-    // deleted; only files the incoming commits introduce are materialized.
     const listDeleted = async () =>
       (await requireGit(["ls-files", "--deleted", "-z"])).split("\0").filter(Boolean);
     const deletedBefore = new Set(await listDeleted());
@@ -151,8 +157,11 @@ async function bindWorkerGitHubCheckout(
       await requireGit(["--literal-pathspecs", "checkout", "--", ...missing]);
     }
   } catch (error) {
-    // Checkout metadata helps direct publication; a failure must not discard the coding turn.
     log.warn(`GitHub checkout binding failed: ${String(error).slice(0, 2_048)}`);
+  } finally {
+    onStarted();
+    await fetching?.catch(() => {});
+    logWorkerStartupPhase("github-checkout-end");
   }
 }
 
@@ -164,6 +173,7 @@ export async function prepareWorkerGitHubEnvironment(params: {
   signal?: AbortSignal;
 }): Promise<
   | (PreparedGitHubToolEnvironment & {
+      checkoutReady: Promise<void>;
       refresh: (
         snapshot: NonNullable<WorkerHeartbeatResult["github"]>,
         assertCurrent: () => void,
@@ -175,8 +185,8 @@ export async function prepareWorkerGitHubEnvironment(params: {
   signal?.throwIfAborted();
   registerSecretValueForRedaction(binding.token);
   const profileDir = path.join(stateDir, "github-profiles", sha256HexPrefixCore(turnId, 16));
+  logWorkerStartupPhase("github-profile-start");
   try {
-    // Each turn owns its path; retained commands keep their existing credentials.
     await removeManagedGitHubProfile(profileDir);
     await writeManagedGitHubProfileFiles(profileDir, binding, {
       assertCurrent: () => signal?.throwIfAborted(),
@@ -190,12 +200,12 @@ export async function prepareWorkerGitHubEnvironment(params: {
   const localIdentityEnv = managedGitHubIdentityEnvironment({
     profileDir,
     gitAuthor: binding.gitAuthor,
-    // Reset inherited helpers so paired-device credentials cannot override the turn identity.
     gitConfig: [
-      ["credential.helper", ""],
-      ["credential.helper", "!gh auth git-credential"],
+      ["credential.https://github.com.helper", ""],
+      ["credential.https://github.com.helper", "!gh auth git-credential"],
     ],
   });
+  logWorkerStartupPhase("github-profile-ready");
   if (os.platform() === "win32") {
     const permissions = await inspectPathPermissions(profileDir);
     if (
@@ -207,11 +217,13 @@ export async function prepareWorkerGitHubEnvironment(params: {
       permissions.groupWritable ||
       permissions.worldWritable
     ) {
+      await removeManagedGitHubProfile(profileDir);
       log.warn(`GitHub binding skipped: profile is not owner-only: ${profileDir}`);
       return undefined;
     }
   }
-  await bindWorkerGitHubCheckout(
+  const started = Promise.withResolvers<void>();
+  const checkoutReady = bindWorkerGitHubCheckout(
     cwd,
     binding,
     {
@@ -219,9 +231,12 @@ export async function prepareWorkerGitHubEnvironment(params: {
       ...localIdentityEnv,
       ...CLEARED_GITHUB_CREDENTIALS,
     },
+    started.resolve,
     signal,
   );
+  await started.promise;
   return {
+    checkoutReady,
     refresh: async (snapshot, assertCurrent) => {
       const assertActive = () => {
         assertCurrent();

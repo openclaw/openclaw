@@ -1,4 +1,3 @@
-// Shared plugin model authorization; selection, credentials and execution stay with callers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -8,11 +7,10 @@ import { compileModelAllowlist, type CompiledModelAllowlist } from "../model-all
 import { normalizePluginPolicyId } from "../plugin-policy-id.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import { createLlmCompleteError as completionError } from "./runtime-llm-error.js";
-import type { LlmCompleteCaller } from "./types-core.js";
+import type { LlmCompleteCaller } from "./runtime-llm.types.js";
 
 export type RuntimeLlmAuthority = {
   caller?: LlmCompleteCaller;
-  /** Trusted host-derived plugin id used only for config policy lookup. */
   pluginIdForPolicy?: string;
   sessionKey?: string;
   agentId?: string;
@@ -60,11 +58,42 @@ export function resolveTrustedCaller(authority?: RuntimeLlmAuthority): LlmComple
   return normalizeCaller(authority?.caller);
 }
 
-/** Authorize explicit selection without choosing a caller-specific default agent. */
+export function resolveInvocationAuthority(
+  authority: RuntimeLlmAuthority | undefined,
+  binding: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string } | undefined,
+): RuntimeLlmAuthority | undefined {
+  if (!binding) {
+    return authority;
+  }
+  const agentId = normalizeOptionalString(authority?.agentId);
+  const sessionKey = normalizeOptionalString(authority?.sessionKey);
+  if (
+    (authority?.requiresBoundAgent && !agentId) ||
+    (agentId && normalizeAgentId(agentId) !== normalizeAgentId(binding.agentId)) ||
+    (sessionKey && sessionKey !== binding.sessionKey)
+  ) {
+    throw completionError(
+      "LLM_COMPLETION_NOT_AUTHORIZED",
+      "Plugin LLM completion binding conflicts with the current invocation.",
+    );
+  }
+  if (binding.kind === "foreground") {
+    return { ...authority, sessionKey: binding.sessionKey };
+  }
+  return {
+    ...authority,
+    agentId: binding.agentId,
+    sessionKey: binding.sessionKey,
+    requiresBoundAgent: true,
+    allowAgentIdOverride: false,
+  };
+}
+
 export function resolveRequestedRuntimeAgentId(params: {
   agentId?: string;
   authority?: RuntimeLlmAuthority;
   allowAgentIdOverride: boolean;
+  defaultAgentId?: string;
 }): string | undefined {
   const authorityAgentIdRaw = normalizeOptionalString(params.authority?.agentId);
   const requestedAgentIdRaw = normalizeOptionalString(params.agentId);
@@ -85,8 +114,11 @@ export function resolveRequestedRuntimeAgentId(params: {
     }
     return authorityAgentId;
   }
+  const defaultAgentId = params.defaultAgentId
+    ? normalizeAgentId(params.defaultAgentId)
+    : undefined;
   if (requestedAgentId) {
-    if (!params.allowAgentIdOverride) {
+    if (requestedAgentId !== defaultAgentId && !params.allowAgentIdOverride) {
       throw completionError(
         "LLM_COMPLETION_NOT_AUTHORIZED",
         "Plugin LLM completion cannot override the target agent.",
@@ -94,7 +126,7 @@ export function resolveRequestedRuntimeAgentId(params: {
     }
     return requestedAgentId;
   }
-  return undefined;
+  return defaultAgentId;
 }
 
 function buildPolicyFromEntry(entry: {
@@ -241,8 +273,6 @@ export function assertAllowedModelOverride(params: {
       "Plugin LLM completion cannot override the target model.",
     );
   }
-  // Host and operator policy are independent trust boundaries. When both
-  // configure a restriction, an override must satisfy their intersection.
   assertModelAllowed({
     kind: "override",
     resolvedModelRef: params.resolvedModelRef,
@@ -267,7 +297,6 @@ export function resolveAllowAgentIdOverride(params: {
         params.pluginPolicy?.allowAgentIdOverride === true;
 }
 
-/** Host and plugin restrictions independently constrain every selected completion. */
 export function assertAllowedCompletionModel(params: {
   resolvedModelRef: string | null;
   pluginPolicyId?: string;

@@ -4,7 +4,7 @@ import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import type { AttachmentAdmission } from "./chat-message-attachment-admission-model.ts";
 import type { AttachmentItem, ImageRenderOptions } from "./chat-message-media.ts";
 
-export type AttachmentAdmissionProps = {
+type AttachmentAdmissionProps = {
   attachments: readonly AttachmentItem["attachment"][];
   options: ImageRenderOptions;
   render: (admission: AttachmentAdmission) => JSX.Element;
@@ -33,7 +33,6 @@ function AdmissionContent(props: Pick<AttachmentAdmissionProps, "render">): JSX.
   return <>{props.render(admission)}</>;
 }
 
-/** Keep a reader mounted while its source receives a fresh viewport admission. */
 export function createChatAttachmentAdmission(scope: () => string, immediate: () => boolean) {
   let element: Element | undefined;
   let admission: ReturnType<typeof createAdmission> | undefined;
@@ -60,7 +59,7 @@ export function createChatAttachmentAdmission(scope: () => string, immediate: ()
 }
 
 function createAdmission(immediate = false, retainedElement?: () => Element | undefined) {
-  let didAdmit = immediate || typeof IntersectionObserver !== "function";
+  let didAdmit = immediate;
   const [admitted, setAdmitted] = createSignal(didAdmit);
   let active = false;
   let currentElement: Element | undefined;

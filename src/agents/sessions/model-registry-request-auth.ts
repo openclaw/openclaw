@@ -1,5 +1,6 @@
 import type { Model } from "../../llm/types.js";
 import { applyLocalNoAuthHeaders, resolveExplicitProviderNoAuth } from "../model-auth-markers.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import type { AuthStorage } from "./auth-storage.js";
 import type { ProviderRequestConfig, ResolvedRequestAuth } from "./model-registry-sources.js";
 import {
@@ -8,7 +9,21 @@ import {
   resolveHeadersOrThrow,
 } from "./resolve-config-value.js";
 
-/** Resolves registry request auth after the registry has scoped the provider to this route. */
+export function scopeModelProviderRequestConfig(
+  config: ProviderRequestConfig | undefined,
+  model: Model,
+): ProviderRequestConfig | undefined {
+  if (
+    config?.baseUrls &&
+    !config.baseUrls.some((baseUrl) =>
+      modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: model.baseUrl }),
+    )
+  ) {
+    return undefined;
+  }
+  return config;
+}
+
 export async function resolveModelRegistryRequestAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;
@@ -37,13 +52,12 @@ export async function resolveModelRegistryRequestAuth(params: {
     const apiKey =
       apiKeyFromAuthStorage ??
       (!usesAwsSdkAuth && providerConfig?.apiKey
-        ? resolveConfigValueOrThrow(
+        ? await resolveConfigValueOrThrow(
             providerConfig.apiKey,
             `API key for provider "${model.provider}"`,
           )
         : undefined);
 
-    // Unused Authorization values must not trigger environment or command credential resolution.
     const resolveHeaders = (headers: Record<string, string> | undefined, description: string) =>
       resolveHeadersOrThrow(
         noAuth && headers
@@ -53,8 +67,11 @@ export async function resolveModelRegistryRequestAuth(params: {
           : headers,
         description,
       );
-    const providerHeaders = resolveHeaders(providerConfig?.headers, `provider "${model.provider}"`);
-    const modelHeaders = resolveHeaders(
+    const providerHeaders = await resolveHeaders(
+      providerConfig?.headers,
+      `provider "${model.provider}"`,
+    );
+    const modelHeaders = await resolveHeaders(
       params.modelHeaders,
       `model "${model.provider}/${model.id}"`,
     );
@@ -85,7 +102,6 @@ export async function resolveModelRegistryRequestAuth(params: {
   }
 }
 
-/** Provider-only callers share the same native-only credential boundary as model requests. */
 export async function resolveModelRegistryProviderApiKey(params: {
   provider: string;
   readProviderConfig: () => ProviderRequestConfig | undefined;
@@ -102,7 +118,6 @@ export async function resolveModelRegistryProviderApiKey(params: {
   return providerApiKey ? resolveConfigValueUncached(providerApiKey) : undefined;
 }
 
-/** Registry availability describes host credentials, never a native runtime's command. */
 export function hasModelRegistryConfiguredAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;

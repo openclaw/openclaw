@@ -810,6 +810,11 @@ describe("execution decision facts", () => {
     expect(retained()).toEqual(["c", "d", "e", "new"].map((receipt_id) => ({ receipt_id })));
     add("newer", RETENTION_MS + 2, limits);
     expect(retained()).toEqual([{ receipt_id: "new" }, { receipt_id: "newer" }]);
+    add("peer", RETENTION_MS + 2, limits);
+    const tied = [{ receipt_id: "newer" }, { receipt_id: "peer" }];
+    expect(retained()).toEqual(tied);
+    add("early", RETENTION_MS + 2, limits);
+    expect(retained()).toEqual(tied);
     add("last", RETENTION_MS + 3, { maxRows: 0, pruneBatchRows: 3 });
     expect(retained()).toEqual([]);
   });

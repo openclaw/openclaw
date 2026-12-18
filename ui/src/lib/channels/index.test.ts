@@ -1,16 +1,14 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
 import type { ChannelsPairingListResult, ChannelsStatusSnapshot } from "../../api/types.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
-import {
-  channelSnapshotEntryIsActive,
-  channelSnapshotHasActiveChannel,
-  createChannelCapability,
-} from "./index.ts";
+import { createChannelCapability } from "./index.ts";
 
 type GatewaySnapshot = Parameters<typeof createChannelCapability>[0]["snapshot"];
 type LoginResult = { message: string; connected: boolean; qrDataUrl: string };
@@ -84,39 +82,6 @@ function createStaticChannelCapability(request: GatewayRequestHandler) {
   return createHarness(request).channels;
 }
 
-describe("channel readiness", () => {
-  it("treats aggregate or account configuration as active", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = ["configured", "connected", "empty"];
-    snapshot.channels = {
-      configured: { configured: true },
-      connected: { configured: false, connected: false },
-      empty: { configured: false, running: false, connected: false },
-    };
-    snapshot.channelAccounts = {
-      connected: [{ accountId: "work", connected: true }],
-      empty: [],
-    };
-
-    expect(channelSnapshotEntryIsActive(snapshot, "configured")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "connected")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "empty")).toBe(false);
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-  });
-
-  it("recognizes active channels omitted from channelOrder", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = [];
-    snapshot.channels = {};
-    snapshot.channelAccounts = {
-      telegram: [{ accountId: "default", running: true }],
-    };
-
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-    expect(channelSnapshotHasActiveChannel(null)).toBe(false);
-  });
-});
-
 describe("channels controller WhatsApp wait", () => {
   it("rejects a stale login result after reconnecting with the same client", async () => {
     const staleWait = createDeferred<LoginResult>();
@@ -144,8 +109,9 @@ describe("channels controller WhatsApp wait", () => {
     staleWait.resolve(loginResult("stale", true));
     await stale;
 
-    expect(channels.state.whatsappLoginMessage).toBe("fresh login");
+    expect(channels.state.whatsappLoginMessage).toBeNull();
     expect(channels.state.whatsappLoginQrDataUrl).toBe("data:image/png;base64,fresh-qr");
+    expect(channels.state.whatsappLoginConnected).toBe(false);
     expect(request.mock.calls.filter(([method]) => method === "channels.status")).toHaveLength(1);
   });
 
@@ -170,8 +136,8 @@ describe("channels controller WhatsApp wait", () => {
     });
     await wait;
 
-    expect(channels.state.whatsappLoginMessage).toBe("login survived scope change");
     expect(channels.state.whatsappLoginQrDataUrl).toBe("data:image/png;base64,scope-change");
+    expect(channels.state.whatsappBusy).toBe(false);
   });
 
   it("rejects an active login result when admin access is revoked", async () => {
@@ -215,6 +181,148 @@ describe("channels controller WhatsApp wait", () => {
   });
 });
 
+describe("channels controller WhatsApp linking", () => {
+  const waitParams = (request: ReturnType<typeof vi.fn>) =>
+    request.mock.calls
+      .filter(([method]) => method === "web.login.wait")
+      .map(([, params]) => params);
+
+  it.each([false, true])(
+    "retries a QR refused before setup only while still open (closed=%s)",
+    async (closed) => {
+      const busy = Object.assign(new Error("Setup is busy"), {
+        gatewayCode: "UNAVAILABLE",
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      });
+      const start = vi.fn().mockRejectedValueOnce(busy).mockResolvedValue({ connected: true });
+      const channels = createStaticChannelCapability(async (method) =>
+        method === "web.login.start" ? start() : createChannelsSnapshot("ready"),
+      );
+      const pending = channels.startWhatsApp(false, "work");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      if (closed) {
+        channels.stopWhatsAppLogin();
+      }
+      await pending;
+      expect(start).toHaveBeenCalledTimes(closed ? 1 : 2);
+      expect(channels.state.whatsappLoginConnected).toBe(closed ? null : true);
+    },
+  );
+
+  it("watches the shown code, follows a new code and stops once linked", async () => {
+    const waits = [
+      { connected: false, message: "QR refreshed.", qrDataUrl: "data:image/png;base64,second" },
+      { connected: true, message: "Linked!" },
+    ];
+    const request = vi.fn(async (method: string) => {
+      if (method === "web.login.start") {
+        return { message: "Scan", qrDataUrl: "data:image/png;base64,first" };
+      }
+      if (method === "web.login.wait") {
+        return waits.shift();
+      }
+      return createChannelsSnapshot("linked");
+    });
+    const channels = createStaticChannelCapability(request);
+    const shown: Array<string | null> = [];
+    channels.subscribe((state) => shown.push(state.whatsappLoginQrDataUrl));
+
+    await channels.startWhatsApp(false);
+    await vi.waitFor(() => expect(channels.state.whatsappLoginConnected).toBe(true));
+
+    expect(waitParams(request)).toEqual([
+      { channel: "whatsapp", timeoutMs: 180_000, currentQrDataUrl: "data:image/png;base64,first" },
+      { channel: "whatsapp", timeoutMs: 180_000, currentQrDataUrl: "data:image/png;base64,second" },
+    ]);
+    expect(shown).toContain("data:image/png;base64,second");
+    expect(channels.state).toMatchObject({ whatsappLoginQrDataUrl: null, whatsappBusy: false });
+    await vi.waitFor(() =>
+      expect(request.mock.calls.filter(([method]) => method === "channels.status")).toHaveLength(2),
+    );
+  });
+
+  it("keeps Relink and Logout available while it waits for a scan", async () => {
+    const pending = createDeferred<LoginResult>();
+    const request = vi.fn((method: string) =>
+      method === "web.login.start"
+        ? Promise.resolve({ message: "Scan", qrDataUrl: "data:image/png;base64,first" })
+        : method === "web.login.wait"
+          ? pending.promise
+          : Promise.resolve(createChannelsSnapshot("status")),
+    );
+    const channels = createStaticChannelCapability(request);
+
+    await channels.startWhatsApp(false);
+    await vi.waitFor(() => expect(waitParams(request)).toHaveLength(1));
+
+    expect(channels.state).toMatchObject({
+      whatsappBusy: false,
+      whatsappLoginQrDataUrl: "data:image/png;base64,first",
+    });
+    pending.resolve(loginResult("ignored", false));
+  });
+
+  it.each([
+    {
+      code: "qr-expired",
+      message: "The WhatsApp QR code expired. Start a new login to get another code.",
+    },
+    {
+      code: "wait-timeout",
+      message:
+        "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
+    },
+  ])("offers a new QR when the wait ends: $code", async ({ code, message }) => {
+    registerSettingsEnglish();
+    const request = vi.fn(async (method: string) =>
+      method === "web.login.start"
+        ? { message: "Scan", qrDataUrl: "data:image/png;base64,first" }
+        : method === "web.login.wait"
+          ? {
+              connected: false,
+              code,
+              message,
+            }
+          : createChannelsSnapshot("status"),
+    );
+    const channels = createStaticChannelCapability(request);
+
+    await channels.startWhatsApp(false);
+    await vi.waitFor(() => expect(channels.state.whatsappLoginQrDataUrl).toBeNull());
+
+    expect(waitParams(request)).toHaveLength(1);
+    expect(channels.state).toMatchObject({
+      whatsappLoginConnected: false,
+      whatsappLoginExpired: true,
+      whatsappLoginMessage: "This QR code expired. Show a new one to keep linking.",
+      whatsappBusy: false,
+    });
+  });
+
+  it("forgets a watched code when setup closes", async () => {
+    const pending = createDeferred<LoginResult>();
+    const request = vi.fn((method: string) =>
+      method === "web.login.start"
+        ? Promise.resolve({ message: "Scan", qrDataUrl: "data:image/png;base64,first" })
+        : method === "web.login.wait"
+          ? pending.promise
+          : Promise.resolve(createChannelsSnapshot("status")),
+    );
+    const channels = createStaticChannelCapability(request);
+
+    await channels.startWhatsApp(false);
+    await vi.waitFor(() => expect(waitParams(request)).toHaveLength(1));
+    channels.stopWhatsAppLogin();
+    expect(channels.state).toMatchObject({ whatsappLoginQrDataUrl: null, whatsappBusy: false });
+
+    pending.resolve(loginResult("late", true));
+    await Promise.resolve();
+
+    expect(channels.state.whatsappLoginConnected).toBeNull();
+    expect(waitParams(request)).toHaveLength(1);
+  });
+});
+
 describe("channels controller WhatsApp provider selection", () => {
   it("carries the provider session key from login start into wait", async () => {
     const request = vi.fn(async (method: string) => {
@@ -234,10 +342,12 @@ describe("channels controller WhatsApp provider selection", () => {
     expect(request).toHaveBeenCalledWith(
       "web.login.start",
       expect.objectContaining({ channel: "whatsapp" }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(request).toHaveBeenCalledWith(
       "web.login.wait",
       expect.objectContaining({ channel: "whatsapp", sessionKey: "opaque-session" }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(channels.state.whatsappLoginSessionKey).toBeNull();
   });
@@ -267,8 +377,8 @@ describe("channels controller WhatsApp logout", () => {
       expect(request.mock.calls.filter(([method]) => method === "channels.status")).toHaveLength(1);
       expect(channels.state).toMatchObject({
         whatsappLoginMessage: cleared
-          ? "Logged out."
-          : "No stored WhatsApp session was cleared. It may already be absent, or its auth directory may require manual cleanup.",
+          ? "Signed out."
+          : "No saved WhatsApp session was cleared. It may already be gone or need manual cleanup.",
         whatsappLoginQrDataUrl: cleared ? null : "data:image/png;base64,current-qr",
         whatsappLoginConnected: cleared ? null : true,
         whatsappBusy: false,
@@ -302,10 +412,9 @@ describe("channels controller WhatsApp mutation failures", () => {
       expect(
         request.mock.calls.filter(([requestedMethod]) => requestedMethod === "channels.status"),
       ).toHaveLength(0);
+      expect(request.mock.calls.filter(([name]) => name === method)).toHaveLength(1);
       expect(updates.at(-1)).toEqual({ busy: false, message: "WhatsApp request rejected" });
-      expect(channels.state.whatsappLoginQrDataUrl).toBe(
-        method === "web.login.wait" ? "data:image/png;base64,current-qr" : null,
-      );
+      expect(channels.state.whatsappLoginQrDataUrl).toBeNull();
       expect(channels.state.whatsappLoginConnected).toBeNull();
     },
   );
@@ -319,6 +428,7 @@ describe("channels controller DM pairing", () => {
     senderId: "+1555",
     notification: "not-requested" as const,
     commandOwnerBootstrap: "not-requested" as const,
+    identityLink: "not-requested" as const,
   };
   const emptyPairing: ChannelsPairingListResult = {
     accounts: [],
@@ -367,7 +477,7 @@ describe("channels controller DM pairing", () => {
     await expect(channels.dismissPairing(pairingTarget)).resolves.toBe(true);
     expect(request).toHaveBeenCalledWith("channels.pairing.dismiss", pairingTarget);
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
-    expect(channels.state.pairingBusyRequestId).toBeNull();
+    expect(channels.state.pairingBusy).toBeNull();
   });
 
   it("keeps the row resolved when refresh fails and blocks polling during mutation", async () => {
@@ -387,16 +497,15 @@ describe("channels controller DM pairing", () => {
     await channels.refreshPairing();
 
     const approval = channels.approvePairing(approvalParams);
-    await vi.waitFor(() => expect(channels.state.pairingBusyRequestId).toBe("request-1"));
+    await vi.waitFor(() => expect(channels.state.pairingBusy?.requestId).toBe("request-1"));
     await channels.refreshPairing();
     expect(listCount).toBe(1);
 
     approvalResult.resolve(approved);
-    await approval;
+    await expect(approval).resolves.toEqual(approved);
 
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
-    await expect(channels.state.pairingRead?.completion).resolves.toBe("refresh unavailable");
-    expect(channels.state.pairingError).toBeNull();
+    expect(channels.state.pairingLoading).toBe(false);
   });
 
   it("does not let a pre-approval list restore the resolved request", async () => {
@@ -413,14 +522,10 @@ describe("channels controller DM pairing", () => {
     const channels = createStaticChannelCapability(request);
 
     const staleRefresh = channels.refreshPairing();
-    const staleReceipt = channels.state.pairingRead!;
     await channels.refreshPairing();
-    expect(channels.state.pairingRead).toBe(staleReceipt);
     expect(listCount).toBe(1);
     const approval = channels.approvePairing(approvalParams);
-    await expect(staleReceipt.completion).resolves.toBeNull();
     await vi.waitFor(() => expect(listCount).toBe(2));
-    expect(channels.state.pairingRead).not.toBe(staleReceipt);
     freshList.resolve(emptyPairing);
     await approval;
 
@@ -431,19 +536,13 @@ describe("channels controller DM pairing", () => {
   });
 
   it.each(["disconnect", "authorization", "dispose"] as const)(
-    "settles a retired pairing read before its transport responds after %s",
+    "retires pairing loading and drops late data after %s",
     async (change) => {
       const pending = createDeferred<ChannelsPairingListResult>();
       const request = vi.fn().mockReturnValue(pending.promise);
       const { channels, update, setScopes } = createHarness(request, ["operator.pairing"]);
       const refresh = channels.refreshPairing();
-      const receipt = channels.state.pairingRead!;
-      let settled = false;
-      void receipt.completion.then(() => {
-        settled = true;
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
+      expect(channels.state.pairingLoading).toBe(true);
 
       if (change === "disconnect") {
         update({ phase: "reconnecting" });
@@ -452,7 +551,6 @@ describe("channels controller DM pairing", () => {
       } else {
         channels.dispose();
       }
-      await expect(receipt.completion).resolves.toBeNull();
       expect(channels.state.pairingLoading).toBe(false);
       pending.resolve(pendingPairing);
       await refresh;
@@ -488,7 +586,7 @@ describe("channels controller DM pairing", () => {
     channels.state.pairingSnapshot = pendingPairing;
 
     const pendingApproval = channels.approvePairing(approvalParams);
-    await vi.waitFor(() => expect(channels.state.pairingBusyRequestId).toBe("request-1"));
+    await vi.waitFor(() => expect(channels.state.pairingBusy?.requestId).toBe("request-1"));
     setScopes(["operator.pairing", "operator.read"]);
     channels.state.pairingSnapshot = pendingPairing;
 
@@ -513,13 +611,12 @@ describe("channel refresh sequencing", () => {
           params.probe ? slowProbe.promise : Promise.resolve(configured),
         )
         .mockReturnValueOnce(pending.promise);
-      // Keep the raw transport promise: the settling case depends on its microtask order.
       const { channels, emitEvent } = createHarness(request, undefined, { request });
       const refresh = channels.refresh();
       const initialRead = channels.state.channelsRead!;
 
       emitEvent("config.changed");
-      emitEvent("config.changed");
+      channels.invalidateStatus();
       emitEvent("config.changed");
       expect(request).toHaveBeenCalledOnce();
       const probe =
@@ -529,6 +626,8 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsRead).toBe(initialRead);
       try {
         pending.resolve(createChannelsSnapshot("before save"));
+        await pending.promise;
+        expect(channels.state.channelsSnapshot).toBeNull();
         await refresh;
 
         expect(channels.state.channelsSnapshot).toBe(configured);
@@ -580,6 +679,66 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsSnapshot).toBeNull();
     },
   );
+
+  it.each(["offline", "missing scope: operator.read"])(
+    "only publishes permission errors from an invalidated status read: %s",
+    async (message) => {
+      const cached = createChannelsSnapshot("cached");
+      const pending = createDeferred<ChannelsStatusSnapshot>();
+      const latest = createDeferred<ChannelsStatusSnapshot>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(cached)
+        .mockReturnValueOnce(pending.promise)
+        .mockReturnValueOnce(latest.promise);
+      const { channels, emitEvent } = createHarness(request);
+      await channels.refresh();
+      const refresh = channels.refresh();
+      const receipt = channels.state.channelsRead!;
+      channels.invalidateStatus();
+      emitEvent("config.changed");
+      pending.reject(
+        message === "offline"
+          ? new Error(message)
+          : new GatewayProtocolRequestError({
+              code: "FORBIDDEN",
+              message,
+              details: {
+                code: "MISSING_SCOPE",
+                missingScope: "operator.read",
+                requiredScopes: ["operator.read"],
+              },
+            }),
+      );
+      const error = await receipt.completion;
+      expect(channels.state.channelsRead).not.toBe(receipt);
+      expect(channels.state.channelsError).toBe(error);
+      if (message === "offline") {
+        expect(error).toBeNull();
+        expect(channels.state.channelsSnapshot).toBe(cached);
+      } else {
+        expect(error).toContain("read access to channel status");
+        expect(channels.state.channelsSnapshot).toBeNull();
+      }
+      latest.reject(new Error("latest failure"));
+      await refresh;
+      expect(channels.state.channelsError).toBe("latest failure");
+      await expect(channels.state.channelsRead!.completion).resolves.toBe("latest failure");
+    },
+  );
+
+  it("shows the read-access denial without asking the Gateway for channel status", async () => {
+    const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
+    const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
+
+    await channels.refresh();
+
+    expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
+    expect(channels.state.channelsSnapshot).toBeNull();
+    expect(channels.state.channelsError).toBe(
+      "This connection doesn’t have read access to channel status. Ask the person who manages your access to grant it.",
+    );
+  });
 
   it("clears a failed request generation on reconnect so status can recover", async () => {
     const request = vi

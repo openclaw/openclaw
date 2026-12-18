@@ -4,15 +4,8 @@ import type { ThinkingCatalogEntry } from "./thinking.shared.js";
 
 export type { CommandArgValues, CommandArgs } from "./commands-args.types.js";
 
-/**
- * Controls progressive disclosure of commands in the UI.
- * - "essential": Always visible (~10 core commands)
- * - "standard": Shown on expand / "Show more" (~15 commands)
- * - "power": Only surfaced via search or explicit filter (~15 commands)
- */
 export type CommandTier = "essential" | "standard" | "power";
 
-// v2026.8.1 SDK definitions may still use "docks"; it remains presentation-only.
 export type CommandCategory =
   | "session"
   | "options"
@@ -24,6 +17,7 @@ export type CommandCategory =
 
 export type CommandArgChoiceContext = {
   cfg?: OpenClawConfig;
+  fastAutoOnSeconds?: number;
   provider?: string;
   model?: string;
   agentRuntime?: string;
@@ -44,7 +38,6 @@ export type CommandArgDefinition = {
   captureRemaining?: boolean;
 };
 
-/** Menu metadata for commands that should prompt for a missing argument. */
 type CommandArgMenuSpec = {
   arg: string;
   title?: string;
@@ -52,14 +45,12 @@ type CommandArgMenuSpec = {
 
 export type CommandArgsParsing = "none" | "positional";
 
-/** Canonical registry entry for one chat command across text and native surfaces. */
 export type ChatCommandDefinition = {
   key: string;
   nativeName?: string;
   nativeAliases?: string[];
   nativeProviders?: string[];
   description: string;
-  /** Localized descriptions for native command surfaces that support them. */
   descriptionLocalizations?: Record<string, string>;
   textAliases: string[];
   acceptsArgs?: boolean;
@@ -69,15 +60,11 @@ export type ChatCommandDefinition = {
   argsMenu?: CommandArgMenuSpec | "auto";
   scope: "text" | "native" | "both";
   category?: CommandCategory;
-  /** Progressive disclosure tier. Defaults to "standard" when omitted. */
   tier?: CommandTier;
-  /** Handler is safe to resolve while another run owns the session execution slot. */
-  activeRunSafe?: true;
-  /** Browser command forms that do not need the selected chat model; authorization still applies. */
+  activeRunSafe?: true | ((args: string) => boolean);
   modelIndependent?: "always" | "no-args" | "directive" | ((args: string) => boolean);
 };
 
-/** Provider-facing native command registration shape. */
 export type NativeCommandSpec = {
   name: string;
   description: string;
@@ -89,9 +76,7 @@ export type NativeCommandSpec = {
 
 export type CommandNormalizeOptions = {
   botUsername?: string;
-  /** Keeps complete directive/task arguments, including whitespace and later lines. */
   preserveArguments?: boolean;
-  /** Strip an explicit command target only while channel bot identity is unavailable. */
   targetedCommandMode?: "pre-identity";
 };
 

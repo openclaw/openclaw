@@ -88,7 +88,6 @@ export function mascotBell(value: number): number {
   return mascotEaseInOut(t < 0.5 ? t * 2 : (1 - t) * 2);
 }
 
-/** Keep every channel inside the drawable 120x120 art-space bounds. */
 export function clampMascotPose(pose: MascotPose): MascotPose {
   pose.floatOffset = clampMascotValue(pose.floatOffset, -12, 2);
   pose.antennaDegrees = clampMascotValue(pose.antennaDegrees, -14, 14);
@@ -111,7 +110,6 @@ export function clampMascotPose(pose: MascotPose): MascotPose {
   return pose;
 }
 
-/** Motionless mood expression used when reduced motion is requested. */
 export function staticMascotPose(mood: MascotMood): MascotPose {
   const pose = createMascotPose();
   switch (mood) {

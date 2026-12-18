@@ -11,7 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -79,12 +79,11 @@ const directPlan = {
 const proxyTarget = { provider: proxyModel.provider, model: proxyModel.id };
 
 function operatorSource(
-  overrides: Partial<Parameters<typeof createAdmittedRunOperatorAuthority>[0]> = {},
+  overrides: Partial<Parameters<typeof createTestOperatorAuthority>[0]> = {},
 ) {
-  return createAdmittedRunOperatorAuthority({
+  return createTestOperatorAuthority({
     profileId: "compaction-source",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
     modelPolicy: prepareOperatorModelPolicy({
       cfg: restrictedConfig,
       policy: {},
@@ -124,7 +123,12 @@ function registerCompactor(
   registerAgentHarness(
     {
       id,
-      ...(mode ? { nativeModelPolicySupport: "exact" as const } : {}),
+      ...(mode
+        ? {
+            nativeModelPolicySupport: "exact" as const,
+            conversationToolPolicySupport: "exact" as const,
+          }
+        : {}),
       label: "Compaction fixture",
       supports: () => ({ supported: true, priority: 100 }),
       runAttempt: async () => {
@@ -163,6 +167,15 @@ function compactSession(
 }
 
 describe("harness compaction cancellation", () => {
+  it("keeps exact grants internal when calling an array-only compactor", async () => {
+    const compact = registerCompactor(undefined, "exact");
+    await compactSession({
+      agentHarnessId: "codex",
+      toolsAllow: { mode: "exact", allow: ["read"] },
+    });
+    expect(compact.mock.calls[0]?.[0].toolsAllow).toEqual([]);
+  });
+
   it.each([
     { supplied: false, revoke: false },
     { supplied: false, revoke: true },
@@ -227,7 +240,7 @@ describe("harness compaction cancellation", () => {
       const source = new AbortController();
       const sourceReleased = createDeferredCore();
       const operatorAuthority = operatorSource({
-        assertCurrent: () => source.signal.throwIfAborted(),
+        signal: source.signal,
         retain: () => {
           sourceHolds += 1;
           return () => {
@@ -351,7 +364,6 @@ describe("harness compaction cancellation", () => {
       assert(host);
       hosts.push(host);
       const tail = hosts.length === 1 ? firstTail : secondTail;
-      // A logical non-outcome leaves accepted native work draining; neither caller is revoked.
       void trackAsyncWork(() => tail.promise);
       return { ok: false, compacted: false, reason: "native tail pending" };
     }, "exact");

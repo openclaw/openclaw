@@ -1,8 +1,11 @@
 import { COMMAND_PALETTE_SHORTCUTS } from "../../../src/shared/keyboard-shortcuts.ts";
+import type { ChatAttachment } from "../lib/chat/chat-types.ts";
 import { matchesShortcutCombo } from "../lib/keyboard-shortcut-contract.ts";
 
 export const COMMAND_PALETTE_DIALOG_STYLE =
   "--openclaw-modal-width: min(740px, calc(100vw - 32px));";
+
+export type CommandPaletteMode = "search" | "compose";
 
 export type CommandPaletteInputSnapshot = Pick<
   HTMLTextAreaElement,
@@ -10,19 +13,38 @@ export type CommandPaletteInputSnapshot = Pick<
 >;
 
 export type CommandPaletteOpenInput = CommandPaletteInputSnapshot & {
+  mode?: CommandPaletteMode;
   returnFocus?: HTMLElement | null;
   submitRequested?: true;
-  /** Position of an explicitly typed @ retained only during the cold-input handoff. */
   mentionTrigger?: number;
-  /** Dropped/clipboard Files remain in memory until the canonical draft admits and reads them. */
   attachmentFiles?: readonly File[];
+  attachments?: readonly ChatAttachment[];
 };
 
-/** Read the live cold input when replacement focus is accepted; undefined means retired. */
 export type CommandPaletteInputHandoff = () => CommandPaletteOpenInput | undefined;
 
 export const COMMAND_PALETTE_TARGET_EVENT = "openclaw-command-palette-target";
 export const COMMAND_PALETTE_OPEN_EVENT = "openclaw:command-palette-open";
+
+type CommandPaletteOpenDetail = { attachments: readonly ChatAttachment[] };
+
+export function openCommandPaletteWithAttachments(attachments: readonly ChatAttachment[]): void {
+  window.dispatchEvent(
+    new CustomEvent<CommandPaletteOpenDetail>(COMMAND_PALETTE_OPEN_EVENT, {
+      detail: { attachments },
+    }),
+  );
+}
+
+export function commandPaletteOpenAttachments(event: Event | undefined): readonly ChatAttachment[] {
+  const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+  return detail &&
+    typeof detail === "object" &&
+    "attachments" in detail &&
+    Array.isArray(detail.attachments)
+    ? detail.attachments
+    : [];
+}
 export const SHELL_NAV_DRAWER_TOGGLE_EVENT = "openclaw:shell-nav-drawer-toggle";
 
 export type ShellNavDrawerToggleDetail = {
@@ -78,7 +100,6 @@ export function applyCommandPaletteTargetEvent(
 export type CommandPaletteElement = HTMLElement & {
   custodianAvailable: boolean;
   desktopAvailable: boolean;
-  /** The native getter is installed by the first committed palette setup. */
   isOpen?: boolean;
   openPalette: (input?: CommandPaletteOpenInput | CommandPaletteInputHandoff) => void;
   togglePalette: () => void;

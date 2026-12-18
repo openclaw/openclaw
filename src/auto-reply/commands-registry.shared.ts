@@ -1,4 +1,3 @@
-/** Shared command registry builders used by browser-safe and runtime command lists. */
 import { formatFastModeAutoLabel, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type {
@@ -7,11 +6,8 @@ import type {
   CommandCategory,
   CommandTier,
 } from "./commands-registry.types.js";
-import { parseActivationCommand } from "./group-activation.js";
-import {
-  parseSendPolicyCommandBody,
-  parseSlashCommandOrNull,
-} from "./reply/commands-slash-parse.js";
+import { matchActivationCommand } from "./group-activation.js";
+import { SEND_POLICY_COMMAND_PATTERN, splitCommandAction } from "./reply/commands-slash-parse.js";
 import { BASE_THINKING_LEVELS, type ThinkLevel } from "./thinking.shared.js";
 
 type ListThinkingLevels = (
@@ -28,15 +24,16 @@ const BROWSER_SAFE_THINKING_LEVELS: ThinkLevel[] = [
   "max",
 ];
 
-/**
- * Keep simple model selections on fast client-side patch paths. Semantic reset
- * and multi-token forms require the server directive parser to own the full
- * atomic transaction.
- */
 export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
   return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
+}
+
+export function canRunWithoutModel(policy: ChatCommandDefinition["modelIndependent"], args = "") {
+  return typeof policy === "function"
+    ? policy(args)
+    : policy === "always" || (policy === "no-args" && !args);
 }
 
 type BuiltinCommandArgument = NonNullable<ChatCommandDefinition["args"]>[number];
@@ -75,7 +72,6 @@ function freeformArgs(
   };
 }
 
-/** Defines a built-in command with its aliases and argument parsing defaults. */
 function defineBuiltinCommand(
   key: string,
   description: string,
@@ -122,7 +118,6 @@ function definePathCommand(
   });
 }
 
-/** Builds the built-in command list with context-aware thinking choices. */
 export function buildBuiltinChatCommands(
   params: { listThinkingLevels?: ListThinkingLevels } = {},
 ): ChatCommandDefinition[] {
@@ -162,14 +157,14 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand(
       "learn",
-      "Learn from recent work or named sources into skills or memory.",
+      "Save lessons from recent work or named sources to skills or memory.",
       "tools",
       "standard",
       freeformArgs("request", "Sources and what to learn from them"),
     ),
     defineBuiltinCommand(
       "loop",
-      "Loop a prompt: /loop [interval] <prompt> | /loop status | /loop stop [name]",
+      "Run and manage recurring prompts in this conversation.",
       "tools",
       "standard",
       {
@@ -183,14 +178,14 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
     }),
     defineBuiltinCommand("goal", "Show or control the current goal.", "status", "standard", {
+      activeRunSafe: (args) => splitCommandAction(args.trim(), "status").action === "status",
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/goal ${args}`, "/goal", "status");
+        const { action, args: rest } = splitCommandAction(args.trim(), "status");
         return (
-          parsed !== null &&
-          (["status", "edit", "pause", "complete", "done", "block", "blocked", "clear"].includes(
-            parsed.action,
+          ["status", "edit", "pause", "complete", "done", "block", "blocked", "clear"].includes(
+            action,
           ) ||
-            (["start", "set", "create"].includes(parsed.action) && !parsed.args))
+          (["start", "set", "create"].includes(action) && !rest)
         );
       },
       args: [
@@ -206,7 +201,7 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand(
       "diagnostics",
-      "Explain Gateway diagnostics and Codex feedback upload options.",
+      "Request Gateway diagnostics and optional Codex feedback uploads.",
       "status",
       "standard",
       {
@@ -216,6 +211,7 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
+      activeRunSafe: (args) => /^cancel$/iu.test(args),
       nativeProviders: ["discord", "slack", "telegram"],
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
@@ -230,12 +226,18 @@ export function buildBuiltinChatCommands(
         acceptsArgs: true,
       },
     ),
-    defineBuiltinCommand("allowlist", "List/add/remove allowlist entries.", "management", "power", {
-      modelIndependent: "always",
-      nativeName: false,
-      acceptsArgs: true,
-    }),
-    defineBuiltinCommand("approve", "Approve or deny exec requests.", "management", "power", {
+    defineBuiltinCommand(
+      "allowlist",
+      "List, add, or remove allowlist entries.",
+      "management",
+      "power",
+      {
+        modelIndependent: "always",
+        nativeName: false,
+        acceptsArgs: true,
+      },
+    ),
+    defineBuiltinCommand("approve", "Approve or deny pending requests.", "management", "power", {
       acceptsArgs: true,
       activeRunSafe: true,
       modelIndependent: "always",
@@ -258,6 +260,22 @@ export function buildBuiltinChatCommands(
         nativeAliases: ["side"],
         textAliases: ["/btw", "/side"],
         acceptsArgs: true,
+      },
+    ),
+    defineBuiltinCommand(
+      "fork",
+      "Fork this conversation into a separate thread.",
+      "session",
+      "standard",
+      {
+        nativeProviders: ["discord", "telegram"],
+        modelIndependent: "always",
+        activeRunSafe: true,
+        args: [
+          defineCommandArgument("title", "Optional title for the new conversation", {
+            captureRemaining: true,
+          }),
+        ],
       },
     ),
     defineBuiltinCommand(
@@ -364,8 +382,12 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("acp", "Manage ACP sessions and runtime options.", "management", "power", {
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
-        return parsed !== null && (parsed.action !== "steer" || !parsed.args);
+        const { action, args: rest } = splitCommandAction(args.trim(), "help");
+        return action !== "steer" || !rest;
+      },
+      activeRunSafe: (args) => {
+        const { action } = splitCommandAction(args.trim(), "help");
+        return action === "cancel" || action === "sessions" || action === "help";
       },
       args: [
         defineCommandArgument("action", "Action to run", {
@@ -391,11 +413,10 @@ export function buildBuiltinChatCommands(
         }),
         defineCommandArgument("value", "Action arguments", { captureRemaining: true }),
       ],
-      argsMenu: "auto",
     }),
     defineBuiltinCommand(
       "agents",
-      "List thread-bound agents for this session.",
+      "List agents and conversation bindings for this session.",
       "management",
       "standard",
       { activeRunSafe: true, modelIndependent: "always" },
@@ -447,10 +468,16 @@ export function buildBuiltinChatCommands(
       "Debug path",
       "Value for set",
     ),
-    defineBuiltinCommand("usage", "Usage footer or cost summary.", "options", "standard", {
-      modelIndependent: "always",
-      ...choiceMenu("mode", "off, tokens, full, or cost", ["off", "tokens", "full", "cost"]),
-    }),
+    defineBuiltinCommand(
+      "usage",
+      "Set the usage footer or show a cost summary.",
+      "options",
+      "standard",
+      {
+        modelIndependent: "always",
+        ...choiceMenu("mode", "off, tokens, full, or cost", ["off", "tokens", "full", "cost"]),
+      },
+    ),
     defineBuiltinCommand("stop", "Stop the current run.", "session", "essential", {
       activeRunSafe: true,
       modelIndependent: "no-args",
@@ -462,14 +489,19 @@ export function buildBuiltinChatCommands(
       modelIndependent: "no-args",
     }),
     defineBuiltinCommand("activation", "Set group activation mode.", "management", "power", {
-      modelIndependent: (args) => parseActivationCommand(`/activation ${args}`).hasCommand,
+      modelIndependent: (args) => Boolean(matchActivationCommand(`/activation ${args}`)),
       ...choiceMenu("mode", "mention or always", ["mention", "always"]),
     }),
-    defineBuiltinCommand("send", "Set send policy.", "management", "power", {
-      modelIndependent: (args) => parseSendPolicyCommandBody(`/send ${args}`).hasCommand,
-      ...choiceMenu("mode", "on, off, or inherit", ["on", "off", "inherit"]),
-    }),
-    // Reset handlers must reach lifecycle cleanup before waiting on the work they interrupt.
+    defineBuiltinCommand(
+      "send",
+      "Control message delivery for this session.",
+      "management",
+      "power",
+      {
+        modelIndependent: (args) => SEND_POLICY_COMMAND_PATTERN.test(`/send ${args}`),
+        ...choiceMenu("mode", "on, off, or inherit", ["on", "off", "inherit"]),
+      },
+    ),
     defineBuiltinCommand("reset", "Reset the current session.", "session", "essential", {
       activeRunSafe: true,
       acceptsArgs: true,
@@ -512,14 +544,14 @@ export function buildBuiltinChatCommands(
       ...choiceMenu(
         "mode",
         "on, off, ultrafast, auto, default, or status",
-        // Generic command menus have no authenticated account-tier facts for offering Ultrafast.
-        ({ cfg, provider, model }) => [
+        ({ cfg, provider, model, fastAutoOnSeconds }) => [
           "on",
           "off",
           {
             value: "auto",
             label: formatFastModeAutoLabel({
-              fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
+              fastAutoOnSeconds:
+                fastAutoOnSeconds ?? resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
             }),
           },
           "default",
@@ -554,26 +586,26 @@ export function buildBuiltinChatCommands(
       argsParsing: "none",
       formatArgs: COMMAND_ARG_FORMATTERS.exec,
     }),
+    defineBuiltinCommand("model", "Show or set the model.", "options", "essential", {
+      modelIndependent: "directive",
+      args: [
+        defineCommandArgument(
+          "model",
+          "Model id; add -s for session, -a for agent, or -g for global scope",
+        ),
+      ],
+    }),
     defineBuiltinCommand(
-      "model",
-      "Show or set the model; use -s, -a, or -g to choose scope.",
+      "models",
+      "List model providers and their models.",
       "options",
-      "essential",
+      "standard",
       {
-        modelIndependent: "directive",
-        args: [
-          defineCommandArgument(
-            "model",
-            "Model id; add -s for session, -a for agent, or -g for global scope",
-          ),
-        ],
+        acceptsArgs: true,
+        activeRunSafe: true,
+        modelIndependent: "always",
       },
     ),
-    defineBuiltinCommand("models", "List model providers/models.", "options", "standard", {
-      acceptsArgs: true,
-      activeRunSafe: true,
-      modelIndependent: "always",
-    }),
     defineBuiltinCommand("queue", "Adjust queue settings.", "options", "power", {
       modelIndependent: "directive",
       args: [
@@ -587,7 +619,7 @@ export function buildBuiltinChatCommands(
       argsParsing: "none",
       formatArgs: COMMAND_ARG_FORMATTERS.queue,
     }),
-    defineBuiltinCommand("bash", "Run host shell commands (host-only).", "tools", "power", {
+    defineBuiltinCommand("bash", "Run shell commands on the host.", "tools", "power", {
       modelIndependent: "always",
       nativeName: false,
       ...freeformArgs("command", "Shell command"),

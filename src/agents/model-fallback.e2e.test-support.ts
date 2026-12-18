@@ -11,7 +11,6 @@ import {
   installEmbeddedRunnerFastRunE2eMocks,
 } from "./test-helpers/embedded-agent-runner-e2e-mocks.js";
 
-/** Shared transport fixtures; both suites still enter their real production runner. */
 export function createFallbackE2eMocks(
   runEmbeddedAttempt: (params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>,
   replyEntry = false,

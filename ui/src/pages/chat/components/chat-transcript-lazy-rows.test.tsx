@@ -22,34 +22,41 @@ function row(key: string, view: NativeTranscriptView): TestContentRow {
 const group = (role: "user" | "assistant", content: string, timestamp: number) =>
   createMessageGroup({ role, content, timestamp }, role);
 
+function completedFrame(
+  key: string,
+  runId: string,
+  answer: ReturnType<typeof group>,
+): NativeTranscriptView {
+  return {
+    kind: "frame",
+    frame: {
+      kind: "agent-run-frame",
+      key,
+      runId,
+      boundaryId: "boundary",
+      outcome: { kind: "completed", actionOwner: answer.messages[0]! },
+      parts: [answer],
+    },
+    options: {
+      streamOptions: {},
+      partDependencies: (part) => [part],
+      renderGroupOptions: () => ({ showReasoning: false }),
+      isWorkExpanded: () => false,
+      onToggleWork: () => {},
+    },
+  };
+}
+
 it("commits a cached run's message body with its row shell", async () => {
-  const answer = createMessageGroup(
-    { role: "assistant", content: "The cached run answer", timestamp: 3 },
-    "assistant",
-  );
+  const answer = group("assistant", "The cached run answer", 3);
   const mounting = mountTestTranscript("cached-run-first-frame", [
-    row("run:cached", {
-      kind: "frame",
-      frame: {
-        kind: "agent-run-frame",
-        key: "run:cached",
-        runId: "cached",
-        boundaryId: "boundary",
-        outcome: { kind: "completed", actionOwner: answer.messages[0]! },
-        parts: [answer],
-      },
-      options: {
-        streamOptions: {},
-        renderGroupOptions: () => ({ showReasoning: false }),
-        isWorkExpanded: () => false,
-        onToggleWork: () => {},
-      },
-    }),
+    row("run:cached", completedFrame("run:cached", "cached", answer)),
   ]);
-  // The helper renders synchronously before waiting for deferred row cleanup.
   const firstCommit = document.querySelector(".chat-virtual-row")?.textContent;
+  const firstGroup = document.querySelector(".chat-virtual-row .chat-group.assistant");
   const view = await mounting;
   try {
+    expect(firstGroup).not.toBeNull();
     expect(firstCommit).toContain("The cached run answer");
   } finally {
     view.transcript.dispose();
@@ -119,23 +126,7 @@ it("loads stream and run rows without losing the adjacent message or the latest 
     expect(currentToggle).toHaveBeenCalledOnce();
     expect(view.container.querySelector(".chat-group.user")).toBe(messageGroup);
     expect(document.activeElement).toBe(reply);
-    renderTail({
-      kind: "frame",
-      frame: {
-        kind: "agent-run-frame",
-        key: "run:answer",
-        runId: "run",
-        boundaryId: "boundary",
-        outcome: { kind: "completed", actionOwner: answer.messages[0]! },
-        parts: [answer],
-      },
-      options: {
-        streamOptions: {},
-        renderGroupOptions: () => ({ showReasoning: false }),
-        isWorkExpanded: () => false,
-        onToggleWork: () => {},
-      },
-    });
+    renderTail(completedFrame("run:answer", "run", answer));
     await waitForSolid(() => expect(view.container.textContent).toContain("Completed run answer"));
     flush();
     expect(view.container.querySelector(".chat-group.user")).toBe(messageGroup);

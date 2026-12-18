@@ -9,7 +9,6 @@ export type RunInspectorSelector = { kind: "run" | "execution"; id: string };
 
 export type ActivityRouteData =
   | { mode: "sessions"; filters: SessionActivityFilters; selector: null }
-  | { mode: "live"; selector: null }
   | {
       mode: "run";
       selector: RunInspectorSelector | null;
@@ -39,18 +38,11 @@ export function activityRunInspectorSelectorHref(
   return `${pathForRoute("activity", basePath)}${activityRunInspectorSearch(selector, receipt)}`;
 }
 
-export function activityRunInspectorHref(runId: string, basePath: string): string {
-  return activityRunInspectorSelectorHref({ kind: "run", id: runId }, basePath);
-}
-
 export function resolveActivityRouteData(
   search: string,
   pathPersonId?: string | null,
 ): ActivityRouteData {
   const params = new URLSearchParams(search);
-  if (params.get("view") === "live") {
-    return { mode: "live", selector: null };
-  }
   if (params.get("view") !== "run") {
     return {
       mode: "sessions",

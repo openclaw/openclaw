@@ -33,8 +33,6 @@ describe("ReefMessageFlow pending review receipts", () => {
       const entry = inbox(
         await envelope(peerKeys, keys, "01JZ0000000000000000000106", "review me"),
       );
-      // The first retry observes the newly created pending review. Later polls
-      // carry that receipt until the review owner invalidates it.
       for (let attempt = 0; attempt < 3; attempt++) {
         await expect(flow.processEntries([entry])).rejects.toBeInstanceOf(
           ReefInboxEntryParkedError,
@@ -60,7 +58,7 @@ describe("ReefMessageFlow pending review receipts", () => {
       const replay = new MemoryReplayStore();
       const claim = vi.spyOn(replay, "claim");
       const review: Verdict = { ...allow, decision: "review", category: "ambiguous" };
-      const { peerKeys, keys, flow, classifier, onIngress } = await createFlow({
+      const { peerKeys, keys, flow, classifier, onIngress, relay } = await createFlow({
         verdicts: [review],
         replay,
       });
@@ -86,7 +84,11 @@ describe("ReefMessageFlow pending review receipts", () => {
         vi.spyOn(Date, "now").mockReturnValue(
           (entry.envelope!.ts + REEF_ENVELOPE_MAX_AGE_SECONDS + 1) * 1000,
         );
-        await expect(flow.processEntries([entry])).rejects.toThrow("expired");
+        await flow.processEntries([entry]);
+        expect(relay.acknowledge.mock.calls[0]![2]).toMatchObject({
+          status: "rejected",
+          category: "undeliverable",
+        });
       }
       expect(claim).toHaveBeenCalledTimes(3);
       expect(onIngress).not.toHaveBeenCalled();

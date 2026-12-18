@@ -57,7 +57,7 @@ function createPage() {
   return { page, send, detach, newCDPSession, setViewportSize };
 }
 
-const target = { cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
 
 describe("setDeviceViaPlaywright", () => {
   beforeEach(() => {

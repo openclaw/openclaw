@@ -32,8 +32,10 @@ final class ScreenRecordService {
         screenIndex: Int?,
         durationMs: Int?,
         fps: Double?,
-        includeAudio: Bool?) async throws -> (path: String, hasAudio: Bool)
+        includeAudio: Bool?) async throws -> (path: String, durationMs: Int, fps: Double, hasAudio: Bool)
     {
+        let approvals = ApprovalPromptState.shared
+        let generation = try approvals.beginScreenRecording()
         try await ScreenCaptureSupport.requirePermission()
         let durationMs = CaptureRateLimits.clampDurationMs(durationMs)
         let fps = CaptureRateLimits.clampFps(fps, maxFps: 60)
@@ -41,7 +43,12 @@ final class ScreenRecordService {
 
         let outURL = FileManager().temporaryDirectory
             .appendingPathComponent("openclaw-screen-record-\(UUID().uuidString).mp4")
-        try? FileManager().removeItem(at: outURL)
+        var completed = false
+        defer {
+            if !completed {
+                try? FileManager.default.removeItem(at: outURL)
+            }
+        }
 
         let idx = screenIndex ?? 0
         let display = try await ScreenCaptureSupport.display(
@@ -73,6 +80,7 @@ final class ScreenRecordService {
             try stream.addStreamOutput(recorder, type: .audio, sampleHandlerQueue: recorder.queue)
         }
 
+        try approvals.validateScreenRecording(generation)
         var started = false
         do {
             try await stream.startCapture()
@@ -85,7 +93,9 @@ final class ScreenRecordService {
         }
 
         try await recorder.finish()
-        return (path: outURL.path, hasAudio: recorder.hasAudio)
+        try approvals.validateScreenRecording(generation)
+        completed = true
+        return (path: outURL.path, durationMs: durationMs, fps: fps, hasAudio: recorder.hasAudio)
     }
 }
 

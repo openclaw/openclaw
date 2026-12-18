@@ -16,7 +16,7 @@ scenario:
     - The qa-channel receives exactly one outbound reply containing the run marker.
     - No second outbound reply with the same marker appears during the duplicate window.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/channels/qa-channel.md
   codeRefs:
     - src/cron/service.ts

@@ -6,12 +6,9 @@ import { createApplicationGateway } from "../../test-helpers/application-context
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createTestDraft } from "./draft-controller.test-support.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it.each([false, true])(
   "reconciles workspace defaults without replacing the agent or draft (retry: %s)",

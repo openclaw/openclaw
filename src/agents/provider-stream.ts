@@ -1,6 +1,9 @@
 import type { ApiRegistry } from "@openclaw/ai";
-import "./ai-transport-runtime-host.js";
-import { createTransportAwareStreamFnForModel } from "@openclaw/ai/transports";
+import {
+  createTransportAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+  type TransportStream,
+} from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import type { Api, Model } from "../llm/types.js";
@@ -17,6 +20,7 @@ import {
 } from "../plugins/provider-hook-runtime.js";
 import { resolveProviderStreamFn } from "../plugins/provider-runtime.js";
 import type { ProviderPrepareExtraParamsContext } from "../plugins/provider-runtime.types.js";
+import { configureAiTransportRuntimeHost } from "./ai-transport-runtime-host.js";
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
 import {
   unwrapHeaderSentinelsForProviderEgress,
@@ -35,7 +39,8 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   wrapProviderStream?: boolean;
   auth?: ProviderPrepareExtraParamsContext["auth"];
   apiRegistry?: ApiRegistry;
-}): StreamFn | undefined {
+}): TransportStream | undefined {
+  configureAiTransportRuntimeHost();
   const apiRegistry = params.apiRegistry ?? getModelLlmRuntime(params.model)?.registry;
   const runtimeHandle =
     getModelProviderRuntimePluginHandle(params.model) ??
@@ -51,8 +56,6 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   const runtimeModel = runtimeHandle
     ? attachModelProviderRuntimePluginHandle(params.model, runtimeHandle)
     : params.model;
-  // Plugin stream factories may capture model headers, so construction is the
-  // last safe boundary for providers that do not expose the host fetch seam.
   const pluginModel = unwrapModelHeaderSentinelsForProviderEgress(
     runtimeModel,
     "plugin provider stream construction",
@@ -93,9 +96,9 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   if (!streamFn) {
     return undefined;
   }
-  const providerWrappedStreamFn =
+  const wrapped =
     params.wrapProviderStream && runtimeHandle
-      ? (runtimeHandle.plugin?.wrapStreamFn?.({
+      ? runtimeHandle.plugin?.wrapStreamFn?.({
           config: params.cfg,
           agentDir: params.agentDir,
           workspaceDir: params.workspaceDir,
@@ -104,8 +107,9 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           model: runtimeModel,
           auth: params.auth,
           streamFn,
-        }) ?? streamFn)
-      : streamFn;
+        })
+      : undefined;
+  const providerWrappedStreamFn = wrapped ?? streamFn;
   const authAuthority = getProviderAuthAuthority(runtimeModel);
   const preparedStreamFn: StreamFn =
     runtimeHandle || authAuthority
@@ -122,12 +126,20 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
-  // Register custom APIs only after a concrete stream exists, so later callers
-  // can route by model.api without reloading provider runtime hooks.
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }
-  return preparedStreamFn;
+  const base = (providerStreamFn ?? transportFallback)?.resolveOutputTokens;
+  const resolveOutputTokens =
+    providerWrappedStreamFn === streamFn
+      ? base
+      : resolveWrappedOutputReservation(
+          base,
+          wrapped?.resolveRequestOutputTokens ?? runtimeHandle?.plugin?.resolveRequestOutputTokens,
+        );
+  return resolveOutputTokens
+    ? Object.assign(preparedStreamFn, { resolveOutputTokens })
+    : preparedStreamFn;
 }
 
 function wrapPluginProviderStream(streamFn: StreamFn): StreamFn {

@@ -1,13 +1,13 @@
 import type {
   VideoGenerationMode,
   VideoGenerationModeCapabilities,
-  VideoGenerationProvider,
+  VideoGenerationProviderCapabilities,
   VideoGenerationTransformCapabilities,
 } from "./types.js";
 
-export function listSupportedVideoGenerationModes(
-  provider: Pick<VideoGenerationProvider, "capabilities">,
-): VideoGenerationMode[] {
+export function listSupportedVideoGenerationModes(provider: {
+  capabilities: VideoGenerationProviderCapabilities;
+}): VideoGenerationMode[] {
   const modes: VideoGenerationMode[] = ["generate"];
   const imageToVideo = provider.capabilities.imageToVideo;
   if (imageToVideo?.enabled) {
@@ -21,7 +21,7 @@ export function listSupportedVideoGenerationModes(
 }
 
 export function resolveVideoGenerationModeCapabilities(params: {
-  provider?: Pick<VideoGenerationProvider, "capabilities">;
+  provider?: { capabilities: VideoGenerationProviderCapabilities };
   model?: string;
   inputImageCount?: number;
   inputVideoCount?: number;
@@ -45,8 +45,6 @@ export function resolveVideoGenerationModeCapabilities(params: {
   >(
     caps: T,
   ): T => {
-    // Model-specific caps narrow the provider defaults without mutating the
-    // registered provider object shared across requests.
     const model = params.model?.trim();
     if (!caps || !model) {
       return caps;
@@ -78,8 +76,6 @@ export function resolveVideoGenerationModeCapabilities(params: {
     };
   }
   const videoToVideoCapabilities = withModelLimits(capabilities.videoToVideo);
-  // Mixed image+video references have no first-class mode label, but providers
-  // may support them through video-to-video capabilities that also accept images.
   if (
     inputImageCount > 0 &&
     inputVideoCount > 0 &&
@@ -95,4 +91,20 @@ export function resolveVideoGenerationModeCapabilities(params: {
     mode,
     capabilities: undefined,
   };
+}
+
+export function formatUnsupportedVideoReferenceInputError(params: {
+  label: string;
+  inputImageCount: number;
+  inputVideoCount: number;
+}): string | undefined {
+  if (params.inputImageCount > 0 && params.inputVideoCount === 0) {
+    return `${params.label} does not support reference images. Remove the image or choose a video model that supports images.`;
+  }
+  if (params.inputVideoCount === 0) {
+    return undefined;
+  }
+  const visualLabel =
+    params.inputImageCount > 0 ? "images and videos together" : "reference videos";
+  return `${params.label} does not support ${visualLabel}. Remove the reference files or choose a video model that supports them.`;
 }

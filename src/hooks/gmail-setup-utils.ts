@@ -60,8 +60,6 @@ function ensureGcloudOnPath(): boolean {
   return false;
 }
 
-// gcloud requires a Python interpreter in this range to run; picking an
-// interpreter outside it makes `gcloud` fail to load. See `gcloud topic startup`.
 const MIN_GCLOUD_PYTHON: readonly [number, number] = [3, 10];
 const MAX_GCLOUD_PYTHON: readonly [number, number] = [3, 14];
 
@@ -99,8 +97,6 @@ async function resolvePythonExecutablePath(): Promise<string | undefined> {
       continue;
     }
     if (!isSupportedGcloudPythonVersion(Number(version[1]), Number(version[2]))) {
-      // Skip interpreters gcloud cannot use (e.g. macOS' bundled Python 3.9)
-      // so a compatible interpreter later on PATH is selected instead.
       continue;
     }
     if (canAccessSync(resolved, fs.constants.X_OK)) {
@@ -114,8 +110,6 @@ async function resolvePythonExecutablePath(): Promise<string | undefined> {
 
 async function gcloudEnv(): Promise<NodeJS.ProcessEnv> {
   const pythonPath = await resolvePythonExecutablePath();
-  // Always override inherited gcloud Python controls so the launcher cannot
-  // select a workspace-controlled interpreter or word-split injected args.
   return { CLOUDSDK_PYTHON: pythonPath, CLOUDSDK_PYTHON_ARGS: undefined };
 }
 
@@ -264,7 +258,6 @@ export async function ensureTailscaleEndpoint(params: {
   }
 
   const baseUrl = `https://${dnsName}${pathArg}`;
-  // Funnel/serve strips pathArg before proxying; keep it only in the public URL.
   return params.token ? `${baseUrl}?token=${params.token}` : baseUrl;
 }
 
@@ -297,9 +290,7 @@ export async function resolveProjectIdFromGogCredentials(): Promise<string | nul
       if (projectId) {
         return projectId;
       }
-    } catch {
-      // keep scanning
-    }
+    } catch {}
   }
   return null;
 }

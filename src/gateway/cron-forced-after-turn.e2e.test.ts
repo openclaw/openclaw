@@ -9,7 +9,6 @@ import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-// Real agent/tool admission, same-session idle handoff and durable cron outcome.
 it(
   "runs an authorized force request after its tool turn ends",
   { timeout: 120_000 },
@@ -45,6 +44,11 @@ it(
           calls++;
           if (calls === 1) {
             writeToolCall(response, AUTOMATIONS_TOOL_NAME, {
+              action: "plan",
+              names: ["After-turn proof"],
+            });
+          } else if (calls === 2) {
+            writeToolCall(response, AUTOMATIONS_TOOL_NAME, {
               action: "add",
               job: {
                 name: "After-turn proof",
@@ -59,7 +63,7 @@ it(
                 delivery: { mode: "none" },
               },
             });
-          } else if (calls === 2) {
+          } else if (calls === 3) {
             const match = body.match(/\\?"id\\?"\s*:\s*\\?"([a-f0-9-]{36})/);
             expect(match, body).not.toBeNull();
             jobId = match![1]!;
@@ -69,7 +73,7 @@ it(
               runMode: "force",
               timeoutMs: 1000,
             });
-          } else if (calls === 3) {
+          } else if (calls === 4) {
             expect(body).toContain("enqueued");
             expect(body).toContain("starts after this turn");
             if (disabled) {
@@ -104,7 +108,7 @@ it(
             expect(outcome, JSON.stringify({ outcome, history, calls })).toMatchObject({
               status: disabled ? "skipped" : "ok",
             });
-            expect(calls).toBe(disabled ? 3 : 4);
+            expect(calls).toBe(disabled ? 4 : 5);
             if (disabled) {
               expect(outcome.error).toContain("disabled");
               await withinTest(notice.promise, signal);

@@ -38,7 +38,6 @@ export async function patchExecutionIdentity(
   const pid = gateway.pid;
   const bootId = connection.bootId;
   const snapshot = await connection.client.request<{ hash: string }>("config.get", {});
-  // config.patch acknowledges the runtime application, not merely the file write.
   const applied = await connection.client.request<{
     sentinel: { payload: { stats: { requiresRestart: boolean } } };
   }>("config.patch", {
@@ -95,8 +94,6 @@ export async function proveHotExecutionIdentity(gateway: QaGatewayChild) {
     const next = await present(reenabled);
     assert.notEqual(next.executionId, retained.executionId);
     assert.notEqual(next.contextId, retained.contextId);
-    // The later positive write settles the same audit FIFO. Earlier disabled
-    // admissions must remain without identity after both enabling transitions.
     for (const runId of [beforeEnable, whileDisabled]) {
       const result = await inspect(runId);
       assert.equal(result.identity.state, "unsupported", "enabling must not backfill a run");

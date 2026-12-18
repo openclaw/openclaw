@@ -38,8 +38,8 @@ function event(stream: string, data: AgentEventPayload["data"], seq: number): Ag
 
 const count = (history: ChatHistoryResult) =>
   subagentToolCallCount(readSubagentActivitySnapshot(history));
-const live = (events: AgentEventPayload[], messages: unknown[] = []) =>
-  complete(messages, { inFlightRun: { runId: "run-1", events } });
+const live = (events: AgentEventPayload[], messages: unknown[] = [], runId = "run-1") =>
+  complete(messages, { inFlightRun: { runId, events } });
 const preparedCall = (extra: Partial<AgentActivityItem>) => ({
   ...toolCall(),
   content: [],
@@ -78,20 +78,14 @@ it("counts paired transcript calls, results and replayed live items once", () =>
 });
 
 it("keeps reused call IDs in distinct recorded runs separate while deduplicating each result", () => {
-  const history = complete(
-    [
-      { ...toolCall(), activity: [activity()] },
-      toolResult(),
-      { ...toolCall(), runId: "run-2", activity: [activity()] },
-      { ...toolResult(), runId: "run-2" },
-    ],
-    {
-      inFlightRun: {
-        runId: "run-2",
-        events: [{ ...event("item", activity(), 1), runId: "run-2" }],
-      },
-    },
-  );
+  const runId = "run-2";
+  const messages = [
+    { ...toolCall(), activity: [activity()] },
+    toolResult(),
+    { ...toolCall(), runId, activity: [activity()] },
+    { ...toolResult(), runId },
+  ];
+  const history = live([{ ...event("item", activity(), 1), runId }], messages, runId);
   expect(count(history)).toEqual({ count: 2, exact: true });
 });
 

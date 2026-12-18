@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as mediaStore from "../../media/store.js";
 import * as webMedia from "../../media/web-media.js";
@@ -24,10 +31,16 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
+import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
+import {
+  admitMediaHandle,
+  resetGeneratedMediaTaskActivityForTests,
+} from "../media-generation-activity.test-support.js";
 import * as taskRuntime from "../media-generation-task-status.js";
 import { prepareWorkspaceBuildGroup } from "../prepared-model-runtime.facts.js";
 import { discardPreparedPluginGeneration } from "../prepared-model-runtime.plugin-lifetime.js";
+import * as announcements from "../subagents/announce/subagent-announce-delivery.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { createImageGenerateTool } from "./image-generate-tool.js";
 import {
@@ -226,7 +239,7 @@ async function prepareSnapshot(
     ],
     "static",
     { includeCredentialProviders: false },
-    () => registry,
+    async () => registry,
   );
   return {
     snapshot: createPreparedSnapshot(prepared, async () => {
@@ -244,6 +257,128 @@ afterEach(() => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
+it("requires durable review custody before buying an image", async () => {
+  const fixture = createNativeFixture("image");
+  fixture.resumeProvider.resolve();
+  fixture.resumeGeneration.resolve();
+  await fixture.withEnvironment(async () => {
+    const acquired = await acquirePluginRegistryForInspection({ config: fixture.config });
+    try {
+      await withPluginRuntimeRegistryScope(acquired.registry, async () => {
+        const tool = createImageGenerateTool({ config: fixture.config });
+        expect(tool).not.toBeNull();
+        await expect(
+          tool!.execute("review-without-session", {
+            prompt: "A candidate",
+            deliveryMode: "review",
+          }),
+        ).rejects.toThrow("Review-before-delivery requires a durable chat session");
+        expect(fixture.connections[0]!.generated).toBe(0);
+      });
+    } finally {
+      await acquired.release();
+    }
+  });
+});
+
+it.each([false, true])(
+  "keeps image delivery modes distinct with review first=%s",
+  async (reviewFirst) => {
+    const fixture = createNativeFixture("image", true);
+    await fixture.withEnvironment(async () => {
+      setRuntimeConfigSnapshot(fixture.config);
+      const sessionKey = "agent:main:dashboard:delivery-identity";
+      await replaceSessionEntry(
+        {
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        },
+        { sessionId: "delivery-identity", updatedAt: 1 },
+      );
+      const reference = path.join(fixture.dir, "reference.png");
+      fs.writeFileSync(reference, png);
+      vi.spyOn(announcements, "deliverSubagentAnnouncement").mockResolvedValue({
+        delivered: true,
+        path: "direct",
+      });
+      const completeTaskRun = imageGenerationTaskLifecycle.completeTaskRun.bind(
+        imageGenerationTaskLifecycle,
+      );
+      const failTaskRun = imageGenerationTaskLifecycle.failTaskRun.bind(
+        imageGenerationTaskLifecycle,
+      );
+      const completed = vi
+        .spyOn(imageGenerationTaskLifecycle, "completeTaskRun")
+        .mockImplementation(completeTaskRun);
+      const failed = vi
+        .spyOn(imageGenerationTaskLifecycle, "failTaskRun")
+        .mockImplementation(failTaskRun);
+      const settlement = observeMediaGenerationSettlement({
+        completeOperation: completed,
+        failOperation: failed,
+      });
+      const acquired = await acquirePluginRegistryForInspection({ config: fixture.config });
+      let started = 0;
+      try {
+        await withPluginRuntimeRegistryScope(acquired.registry, async () => {
+          const tool = createImageGenerateTool({
+            config: fixture.config,
+            workspaceDir: fixture.dir,
+            agentSessionKey: sessionKey,
+            requesterAgentId: "main",
+            requesterOrigin: { channel: "webchat" },
+          });
+          expect(tool).not.toBeNull();
+          const request = { prompt: "The same referenced candidate", image: reference, count: 1 };
+          const first = await tool!.execute("first-mode", {
+            ...request,
+            ...(reviewFirst ? { deliveryMode: "review" } : {}),
+          });
+          if (asRecord(first.details)?.status === "started") {
+            started++;
+          }
+          const second = await tool!.execute("second-mode", {
+            ...request,
+            ...(!reviewFirst ? { deliveryMode: "review" } : {}),
+          });
+          if (asRecord(second.details)?.status === "started") {
+            started++;
+          }
+          expect(first.details).toMatchObject({ status: "started", taskId: expect.any(String) });
+          expect(second.details).toMatchObject({ status: "started", taskId: expect.any(String) });
+          expect(asRecord(second.details)?.taskId).not.toBe(asRecord(first.details)?.taskId);
+          const review = reviewFirst ? first : second;
+          const retry = await tool!.execute("exact-review-retry", {
+            ...request,
+            deliveryMode: "review",
+          });
+          if (asRecord(retry.details)?.status === "started") {
+            started++;
+          }
+          expect(retry.details).toMatchObject({
+            duplicateGuard: true,
+            active: true,
+            task: { taskId: asRecord(review.details)?.taskId },
+          });
+          fixture.resumeProvider.resolve();
+          fixture.resumeGeneration.resolve();
+          expect(await settlement.wait(2)).toEqual(["succeeded", "succeeded"]);
+          expect(fixture.connections[0]!.generated).toBe(2);
+          expect(failed).not.toHaveBeenCalled();
+        });
+      } finally {
+        fixture.resumeProvider.resolve();
+        fixture.resumeGeneration.resolve();
+        await settlement.wait(started);
+        await acquired.release();
+        await vi.waitFor(() => expect(fixture.connections[0]!.disposals).toBe(1));
+        clearRuntimeConfigSnapshot();
+      }
+    });
+  },
+);
+
 describe.each(["image", "music", "video"] as const)(
   "prepared %s job registration resources",
   (kind) => {
@@ -259,8 +394,7 @@ describe.each(["image", "music", "video"] as const)(
     }[kind];
     it("waits for the captured workspace before reading a generation reference", async () => {
       const fixture = createNativeFixture(kind, true);
-      const waiting = createDeferredCore();
-      const ready = createDeferredCore();
+      const gate = createEnteredGate();
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });
         const prepared = await prepareSnapshot(fixture, first.registry);
@@ -277,8 +411,7 @@ describe.each(["image", "music", "video"] as const)(
           {
             sessionKey,
             waitUntilReady: () => {
-              waiting.resolve();
-              return ready.promise;
+              return gate.hold();
             },
             assertCurrent: () => {},
           },
@@ -296,11 +429,7 @@ describe.each(["image", "music", "video"] as const)(
           image: referencePath,
         });
         try {
-          await awaitGateBeforeSettlement(
-            waiting.promise,
-            outcome,
-            "Media preflight finished before workspace readiness",
-          );
+          await gate.waitForEntry(outcome, "Media preflight finished before workspace readiness");
           expect(readReference).not.toHaveBeenCalled();
           expect(createTask).not.toHaveBeenCalled();
           const inline = await tool!.execute("inline-reference", {
@@ -309,7 +438,7 @@ describe.each(["image", "music", "video"] as const)(
           });
           expect(inline.details).toMatchObject({ status: "started" });
           fs.writeFileSync(referencePath, png);
-          ready.resolve();
+          gate.release();
           expect((await outcome).details).toMatchObject({ status: "started" });
           expect(readReference).toHaveBeenCalledOnce();
           expect(createTask).toHaveBeenCalledTimes(2);
@@ -321,7 +450,7 @@ describe.each(["image", "music", "video"] as const)(
           expect(fixture.connections[0]!.generated).toBe(2);
           expect(failed).not.toHaveBeenCalled();
         } finally {
-          ready.resolve();
+          gate.release();
           await outcome.catch(() => {});
           fixture.resumeProvider.resolve();
           fixture.resumeGeneration.resolve();
@@ -371,32 +500,32 @@ describe.each(["image", "music", "video"] as const)(
         }
       });
     });
-    it.each(["request lookup", "duplicate lookup", "reference loading"] as const)(
+    it.each(["auto-selected duplicate lookup", "duplicate lookup", "reference loading"] as const)(
       "refuses generation when the prepared owner releases during %s",
       async (pause) => {
         const fixture = createNativeFixture(kind, true);
-        const preflightPaused = createDeferredCore();
-        const resumePreflight = createDeferredCore();
+        const preflightGate = createEnteredGate();
         await fixture.withEnvironment(async () => {
           const first = await acquirePluginRegistryForInspection({ config: fixture.config });
           const referencePath = path.join(fixture.dir, "reference.png");
           fs.writeFileSync(referencePath, png);
           const prepared = await prepareSnapshot(fixture, first.registry);
           const { snapshot } = prepared;
-          const createTask = vi.spyOn(lifecycle, "createTaskRun").mockResolvedValue({
-            taskId: "preflight-image-task",
-            detach: true,
-            runId: "preflight-image-run",
-            requesterSessionKey: "agent:main:discord:direct:synthetic-media",
-            taskLabel: "Synthetic media edit",
-          });
+          const createTask = vi.spyOn(lifecycle, "createTaskRun").mockImplementation(async () =>
+            admitMediaHandle({
+              taskId: "preflight-image-task",
+              detach: true,
+              runId: "preflight-image-run",
+              requesterSessionKey: "agent:main:discord:direct:synthetic-media",
+              taskLabel: "Synthetic media edit",
+            }),
+          );
           const loadReference = webMedia.loadWebMedia;
           const reference = vi
             .spyOn(webMedia, "loadWebMedia")
             .mockImplementation(async (...args) => {
               if (pause === "reference loading") {
-                preflightPaused.resolve();
-                await resumePreflight.promise;
+                await preflightGate.hold();
               }
               return loadReference(...args);
             });
@@ -409,19 +538,16 @@ describe.each(["image", "music", "video"] as const)(
           let lookups = 0;
           vi.spyOn(taskRuntime, lookup[kind]).mockImplementation(async (ownerKey, options) => {
             const tasks = await readTasks(ownerKey, options);
-            if (
-              pause !== "reference loading" &&
-              ++lookups === (pause === "request lookup" ? 1 : 2)
-            ) {
-              preflightPaused.resolve();
-              await resumePreflight.promise;
+            if (pause !== "reference loading" && ++lookups === 1) {
+              await preflightGate.hold();
             }
             return tasks;
           });
           const tool = createTool({
             config: {
               ...fixture.config,
-              agents: pause === "request lookup" ? undefined : fixture.config.agents,
+              agents:
+                pause === "auto-selected duplicate lookup" ? undefined : fixture.config.agents,
             },
             agentDir: snapshot.agentDir,
             workspaceDir: fixture.dir,
@@ -438,29 +564,23 @@ describe.each(["image", "music", "video"] as const)(
               (error: unknown) => ({ value: undefined, error }),
             );
           try {
-            await awaitGateBeforeSettlement(
-              preflightPaused.promise,
-              outcome,
-              `Media preflight settled before ${pause}`,
-            );
+            await preflightGate.waitForEntry(outcome, `Media preflight settled before ${pause}`);
             await first.release();
             await prepared.release();
-            resumePreflight.resolve();
+            preflightGate.release();
             const result = await outcome;
             expect(result.error).toBeInstanceOf(Error);
             expect(result.value).toBeUndefined();
+            expect(createTask).not.toHaveBeenCalled();
             if (pause !== "reference loading") {
-              expect(reference).not.toHaveBeenCalled();
-              expect(createTask).not.toHaveBeenCalled();
-            }
-            if (pause === "request lookup") {
+              expect(reference).toHaveBeenCalledOnce();
               expect(lookups).toBe(1);
             }
             expect(fixture.connections[0]!.generated).toBe(0);
             expect(fixture.connections[0]!.database.isOpen).toBe(false);
             expect(fixture.connections[0]!.disposals).toBe(1);
           } finally {
-            resumePreflight.resolve();
+            preflightGate.release();
             await outcome;
             await first.release();
             await prepared.release();
@@ -480,10 +600,8 @@ describe.each(["image", "music", "video"] as const)(
         phase === "rollback" ? 2 : 1,
         phase === "lookup",
       );
-      const saveStarted = createDeferredCore();
-      const resumeSave = createDeferredCore();
-      const rollbackStarted = createDeferredCore();
-      const resumeRollback = createDeferredCore();
+      const saveGate = createEnteredGate();
+      const rollbackGate = createEnteredGate();
       let completion: Promise<void> | undefined;
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });
@@ -505,15 +623,13 @@ describe.each(["image", "music", "video"] as const)(
             if (phase === "rollback" && saveCalls === (kind === "video" ? 2 : 1)) {
               throw new Error("synthetic first media persistence failure");
             }
-            saveStarted.resolve();
-            await resumeSave.promise;
+            await saveGate.hold();
             const saved = await save(...args);
             savedPath = saved.path;
             return saved;
           });
           vi.spyOn(mediaStore, "deleteMediaBuffer").mockImplementation(async (...args) => {
-            rollbackStarted.resolve();
-            await resumeRollback.promise;
+            await rollbackGate.hold();
             return remove(...args);
           });
           const tool = createTool({
@@ -560,8 +676,7 @@ describe.each(["image", "music", "video"] as const)(
             "Media task settled without invoking its prepared provider",
           );
           fixture.resumeGeneration.resolve();
-          await awaitGateBeforeSettlement(
-            saveStarted.promise,
+          await saveGate.waitForEntry(
             completion,
             "Media task settled before persisting its output",
           );
@@ -572,16 +687,16 @@ describe.each(["image", "music", "video"] as const)(
           expect(connection.database.isOpen).toBe(true);
           expect(connection.disposals).toBe(0);
           expect(fixture.connections[1]!.generated).toBe(0);
-          resumeSave.resolve();
+          saveGate.release();
           if (phase === "rollback") {
-            await rollbackStarted.promise;
+            await rollbackGate.entered;
             if (kind === "video") {
               await first.release();
               await prepared.release();
             }
             expect(connection.database.isOpen).toBe(true);
             expect(savedPath && fs.existsSync(savedPath)).toBe(true);
-            resumeRollback.resolve();
+            rollbackGate.release();
           }
           await completion;
           expect(connection.generated).toBe(1);
@@ -608,8 +723,8 @@ describe.each(["image", "music", "video"] as const)(
           fixture.resumeLookup.resolve();
           fixture.resumeProvider.resolve();
           fixture.resumeGeneration.resolve();
-          resumeSave.resolve();
-          resumeRollback.resolve();
+          saveGate.release();
+          rollbackGate.release();
           await completion;
           await first.release();
           await prepared?.release();

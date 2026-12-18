@@ -1,15 +1,9 @@
-/**
- * Test fixtures for bash process registry state.
- * Provides complete session objects so tests can focus on the field under
- * inspection without repeating registry defaults.
- */
 import {
   createProcessSession,
   type ProcessSession,
   resolveProcessCleanupMs,
 } from "./bash-process-registry.js";
 
-/** Build a process-session fixture with safe defaults for registry tests. */
 export function createProcessSessionFixture(params: {
   id: string;
   command?: string;
@@ -40,6 +34,9 @@ export function createProcessSessionFixture(params: {
     truncated: false,
     backgrounded: params.backgrounded ?? false,
     cursorKeyMode: params.cursorKeyMode ?? "normal",
+    notifyOnExit: true,
+    notifyOnExitEmptySuccess: true,
+    notifySessionTarget: { sessionId: "origin", generation: "origin" },
   });
   if (params.pid !== undefined) {
     session.pid = params.pid;

@@ -359,11 +359,9 @@ describe("native pending assignment inventory through registered monitor admissi
         await completeInForeground(firstClient);
         await submitFollowup(firstClient);
       }
-      // Neither the follow-up start nor unobserved spawn gets another turn notification.
       await first.unregister();
       first.closeCaller();
       if (!followup) {
-        // Initial spawn result agent_id is never interpreted as submission_id.
         expect(await f.submissions()).toEqual([]);
       }
       expect(f.deliver).not.toHaveBeenCalled();
@@ -392,10 +390,6 @@ describe("native pending assignment inventory through registered monitor admissi
           ? "codex-thread:child-thread:turn:followup-turn"
           : "codex-thread:child-thread",
         result,
-        expectedRequester: {
-          sessionId: f.identity.sessionId,
-          lifecycleRevision: f.historyOwner().lifecycleRevision,
-        },
       });
       if (followup) {
         recovered.closeCaller();
@@ -575,6 +569,53 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("resolves a follow-up by canonical task name after the parent registers again", async () => {
+    const f = await fixture();
+    const client = createClient();
+    onTestFinished(async () => {
+      await codexNativeSubagentMonitorRuntime.retireParent(client.client, "parent-thread");
+      client.close();
+    });
+    const first = await f.register(client);
+    await first.ready;
+    first.bindTurn("parent-turn");
+    await f.spawn(client);
+    await notifyChildStarted(client, "parent-thread", "child-thread", "/root/worker");
+    await completeInForeground(client);
+    await first.unregister();
+    const history = threadRead({
+      turnId: "child-turn",
+      result: "Native result",
+      agentPath: "/root/worker",
+      threadStatus: "notLoaded",
+    });
+    history.thread.modelProvider = "provider-b";
+    client.setThreadRead("child-thread", history);
+    const source = createNativeModelSourceFixture(["model-b"]);
+    const next = await f.register(client, f.historyOwner(), source, {
+      assertCurrent: source.assertCurrent,
+      hasProvider: (provider) => provider === "provider-b",
+    });
+    await next.ready;
+    next.bindTurn("next-turn");
+    const followup = (target: string) =>
+      codexNativeSubagentMonitorRuntime.prepareModelInput({
+        client: client.client,
+        threadId: "parent-thread",
+        turnId: "next-turn",
+        itemId: `followup-${target}`,
+        target,
+        readQualification: () => undefined,
+        assertCurrent: () => {},
+      });
+    await expect(followup("worker")).resolves.toBeUndefined();
+    await expect(followup("/root/worker")).resolves.toBeUndefined();
+    await expect(followup("Plato")).rejects.toThrow(
+      "Codex native target is not currently identified. Pass the exact agent ID as the target; agent IDs for this thread: child-thread",
+    );
+    await next.unregister();
+  });
+
   it.each(["followup", "empty", "blocked"] as const)(
     "retires terminal give-up without restoring the completion (%s)",
     async (assignment) => {
@@ -598,7 +639,6 @@ describe("native pending assignment inventory through registered monitor admissi
         ...(assignment === "blocked" ? { recoveryBlocked: true as const } : {}),
       });
       await parent.unregister();
-      // Stop at exhaustion so fake time cannot expire the real transcript worker write.
       await vi.advanceTimersByTimeAsync(530_000);
       const attempts = f.deliver.mock.calls.length;
       expect(attempts).toBe({ empty: 0, blocked: 1, followup: 7 }[assignment]);
@@ -614,7 +654,9 @@ describe("native pending assignment inventory through registered monitor admissi
           role: "custom",
           customType: "openclaw.system-note",
           display: true,
-          content: expect.stringContaining("status succeeded"),
+          content: expect.stringContaining(
+            "A Codex subagent finished with status succeeded, but its result couldn't be delivered to this chat",
+          ),
         });
         expect(notes[0]?.message).toMatchObject({
           content: expect.stringContaining("child session key: codex-thread:child-thread"),

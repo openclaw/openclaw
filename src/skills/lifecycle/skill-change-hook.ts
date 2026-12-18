@@ -55,7 +55,6 @@ async function snapshotCommittedSkillArtifact(params: {
     if (entry.kind !== "file") {
       throw new Error(`Skill tree contains unsupported entry ${JSON.stringify(portablePath)}.`);
     }
-    // Listed names are literal; a leading "~" must not expand to the user's home.
     const opened = await skillRoot.open(`./${portablePath}`).catch((error: unknown) => {
       if (error instanceof FsSafeError && error.code === "hardlink") {
         throw new Error(`Skill tree contains hard-linked file ${JSON.stringify(portablePath)}.`, {
@@ -165,6 +164,7 @@ export async function dispatchCommittedSkillChangeBestEffort(
       {
         action: params.action,
         source: params.source,
+        ...(params.pluginId ? { pluginId: params.pluginId } : {}),
         occurredAt: new Date().toISOString(),
         ...(params.before ? { before: params.before } : {}),
         ...(params.after ? { after: params.after } : {}),

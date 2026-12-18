@@ -4,10 +4,12 @@ import {
   createAcceptedChannelDeliveryResult,
   createChannelInboundEnvelopeBuilderAsync,
   createChannelPartialDeliveryError,
+  formatInboundMediaUnavailableText,
   implicitMentionKindWhen,
   isChannelPartialDeliveryError,
   logInboundDrop,
   resolveInboundMentionDecision,
+  type InboundMediaFacts,
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
@@ -18,6 +20,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { type HistoryEntry, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
   deliverTextOrMediaReply,
@@ -31,7 +34,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildZaloNameIndex } from "./directory-index.js";
@@ -40,10 +42,15 @@ import {
   findZalouserGroupEntry,
   isZalouserGroupEntryAllowed,
 } from "./group-policy.js";
-import { createZalouserIngressMonitor } from "./ingress.js";
+import {
+  createZalouserIngressMonitor,
+  normalizeZalouserAllowEntry,
+  zalouserIngressIdentity,
+} from "./ingress.js";
 import { formatZalouserMessageSidFull, resolveZalouserMessageSid } from "./message-sid.js";
 import { getZalouserRuntime } from "./runtime.js";
 import { sendMessageZalouser } from "./send.js";
+import { formatZalouserTarget } from "./session-route.js";
 import { resolveZalouserDmSessionScope } from "./session-scope.js";
 import type { ResolvedZalouserAccount } from "./types.js";
 import {
@@ -69,15 +76,6 @@ type ZalouserMonitorOptions = {
 const ZALOUSER_TEXT_LIMIT = 2000;
 
 type ZalouserCoreRuntime = ReturnType<typeof getZalouserRuntime>;
-
-function normalizeZalouserAllowEntry(entry: string): string {
-  return entry.replace(/^(zalouser|zlu):/i, "").trim();
-}
-
-function normalizeZalouserSender(value: string): string | null {
-  return normalizeOptionalLowercaseString(normalizeZalouserAllowEntry(value)) || null;
-}
-
 function logVerbose(core: ZalouserCoreRuntime, runtime: RuntimeEnv, message: string): void {
   if (core.logging.shouldLogVerbose()) {
     runtime.log(`[zalouser] ${message}`);
@@ -88,7 +86,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   const { config } = options;
   let { account } = options;
   const { abortSignal, statusSink, runtime } = options;
-  // Name resolution below copies the map; retain its authored scope before that projection.
   const groupsConfigPath = resolveChannelGroupsConfigPath({
     cfg: config,
     channel: "zalouser",
@@ -198,7 +195,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (!rawBody) {
         return;
       }
-      const commandBody = message.commandContent?.trim() || rawBody;
+      const commandBody = message.commandContent?.trim() ?? rawBody;
 
       const isGroup = message.isGroup;
       const chatId = message.threadId;
@@ -266,7 +263,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           buildZalouserGroupCandidates({
             groupId: chatId,
             groupName,
-            includeGroupIdAlias: true,
             allowNameMatching,
           }),
         );
@@ -317,11 +313,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         await core.channel.inbound.ingress.resolveStable({
           channelId: "zalouser",
           accountId: account.accountId,
-          identity: {
-            normalize: normalizeZalouserSender,
-            sensitivity: "pii",
-            entryIdPrefix: "zalouser-entry",
-          },
+          identity: zalouserIngressIdentity,
           cfg: config,
           readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
           subject: { stableId: senderId },
@@ -413,7 +405,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         channel: "zalouser",
         accountId: account.accountId,
         dmScope: resolveZalouserDmSessionScope(config),
-        // Doctor migrates retired group-shaped DM keys; runtime consumes only canonical direct keys.
         peer,
       });
       const messageSid = resolveZalouserMessageSid({
@@ -421,12 +412,13 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         cliMsgId: message.cliMsgId,
         fallback: `${message.timestampMs}`,
       });
-      accessDecision = await resolveAccessDecision({
+      const routeContextBinding: ChannelIngressContextBinding = {
         agentId: route.agentId,
         sessionKey: route.sessionKey,
         messageId: messageSid,
         inboundEventKind: "user_request",
-      });
+      };
+      accessDecision = await resolveAccessDecision(routeContextBinding);
       if (!accessDecision.senderAccess.allowed) {
         logVerbose(
           core,
@@ -531,6 +523,10 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         timestamp: message.timestampMs,
         body: rawBody,
       });
+      const capturedHistory =
+        isGroup && historyKey && historyLimit > 0
+          ? channelHistory.capture({ historyKey, limit: historyLimit })
+          : [];
       const combinedBody =
         isGroup && historyKey
           ? channelHistory.buildPendingContext({
@@ -557,11 +553,84 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             })
           : undefined;
 
-      const normalizedTo = isGroup ? `zalouser:group:${chatId}` : `zalouser:${chatId}`;
+      const normalizedTo = formatZalouserTarget(isGroup ? "group" : "direct", chatId);
       const messageSidFull = formatZalouserMessageSidFull({
         msgId: message.msgId,
         cliMsgId: message.cliMsgId,
       });
+
+      let bodyForAgent = rawBody;
+      let media: InboundMediaFacts[] | undefined;
+      const attachment = message.attachment;
+      if (attachment) {
+        const signal = turnAdoptionLifecycle
+          ? AbortSignal.any([abortSignal, turnAdoptionLifecycle.abortSignal])
+          : abortSignal;
+        accessDecision = await resolveAccessDecision(routeContextBinding);
+        signal.throwIfAborted();
+        if (
+          !accessDecision.senderAccess.allowed ||
+          (isGroup && hasControlCommand && !accessDecision.commandAccess.authorized)
+        ) {
+          return;
+        }
+        let saved: Awaited<ReturnType<typeof core.channel.media.saveRemoteMedia>> | undefined;
+        try {
+          saved = await core.channel.media.saveRemoteMedia({
+            url: attachment.url,
+            maxBytes: account.mediaMaxBytes,
+            requireHttps: true,
+            ssrfPolicy: {
+              hostnameAllowlist: ["*.zdn.vn", "*.dlfl.vn", "*.flchat.vn", "*.dlmd.me"],
+            },
+            responseHeaderTimeoutMs: 30_000,
+            readIdleTimeoutMs: 30_000,
+            timeoutMs: 120_000,
+            requestInit: { signal },
+            assertCurrent: () => signal.throwIfAborted(),
+            originalFilename: attachment.fileName,
+            filePathHint: attachment.fileName,
+          });
+        } catch {
+          signal.throwIfAborted();
+          runtime.error?.(`[${account.accountId}] Failed to download Zalo ${attachment.kind}`);
+          bodyForAgent = formatInboundMediaUnavailableText({
+            body: rawBody,
+            notice: `[zalouser ${attachment.kind} attachment unavailable]`,
+          });
+        }
+        try {
+          accessDecision = await resolveAccessDecision(routeContextBinding);
+          signal.throwIfAborted();
+          commandAuthorized = accessDecision.commandAccess.requested
+            ? accessDecision.commandAccess.authorized
+            : undefined;
+          if (
+            !accessDecision.senderAccess.allowed ||
+            (isGroup && hasControlCommand && commandAuthorized !== true)
+          ) {
+            return;
+          }
+          if (saved) {
+            media = [
+              {
+                path: saved.path,
+                url: saved.path,
+                contentType: saved.contentType,
+                fileName: attachment.fileName ?? saved.fileName,
+                sizeBytes: saved.size,
+                kind: attachment.kind,
+              },
+            ];
+          }
+        } finally {
+          if (saved && !media) {
+            await core.channel.media.deleteMediaBuffer(saved.id).catch(() => {
+              runtime.error?.(`[${account.accountId}] Failed to discard rejected Zalo attachment`);
+            });
+          }
+        }
+      }
 
       const ctxPayload = core.channel.inbound.buildContext({
         channelIngress: accessDecision,
@@ -570,7 +639,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         messageId: messageSid,
         messageIdFull: messageSidFull,
         timestamp: message.timestampMs,
-        from: isGroup ? `zalouser:group:${chatId}` : `zalouser:${senderId}`,
+        from: isGroup ? normalizedTo : formatZalouserTarget("direct", senderId),
         sender: {
           id: senderId,
           name: senderName || undefined,
@@ -591,13 +660,20 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           to: normalizedTo,
           originatingTo: normalizedTo,
         },
+        channelContext: {
+          chat: {
+            commandSource: message.commandSource,
+            commandInvocationText: message.commandInvocationText ?? rawBody,
+          },
+        },
         message: {
           body: combinedBody,
-          bodyForAgent: rawBody,
+          bodyForAgent,
           rawBody,
           commandBody,
           inboundHistory,
         },
+        media,
         extra: {
           BodyForCommands: commandBody,
           GroupSubject: isGroup ? groupName || undefined : undefined,
@@ -678,7 +754,9 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
               await sendMessageZalouser(chatId, text, {
                 profile,
                 mediaMaxBytes,
-                ...(mediaUrl ? { mediaUrl } : {}),
+                ...(mediaUrl
+                  ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(config) }
+                  : {}),
                 isGroup,
                 textMode: "markdown",
                 textChunkMode: chunkMode,
@@ -737,6 +815,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       });
       if (isGroup && historyKey) {
         channelHistory.clear({
+          capturedEntries: capturedHistory,
           historyKey,
           limit: historyLimit,
         });
@@ -822,5 +901,3 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
 
   return { stop };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

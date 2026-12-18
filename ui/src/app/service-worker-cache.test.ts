@@ -1,6 +1,5 @@
 // @vitest-environment node
-// Control UI tests cover service worker cache behavior.
-// Explicit package entry: Bun maps the bare "undici" import to Bun.fetch.
+import { createHash } from "node:crypto";
 import { fetch as fetchWithIntegrity } from "undici/index.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -12,7 +11,7 @@ import {
 } from "./service-worker-cache.test-support.ts";
 
 describe("Control UI service worker HTTP recovery", () => {
-  it("never stores or replays private, unversioned, or no-store HTTP reads", async () => {
+  it("never reads cache policy, stores, or replays private, unversioned, or authenticated reads", async () => {
     const reads: Array<{
       scope?: string;
       route: string;
@@ -45,10 +44,25 @@ describe("Control UI service worker HTTP recovery", () => {
         route: "assets/app-AbCd1234.js",
         headers: new Headers({ Authorization: "Bearer synthetic" }),
       },
+      {
+        route: "assets/app-AbCd1234.js",
+        headers: new Headers({ "X-OpenClaw-Gateway-Authorization": "Bearer synthetic" }),
+      },
+      {
+        route: "fonts/custom.woff2?v=public-fixture",
+        headers: new Headers({ Authorization: "Bearer synthetic" }),
+      },
     ];
     for (const { scope, route, cache, headers, liveProbe } of reads) {
       const worker = createFetchServiceWorker(scope);
-      const request = { url: `${worker.scope}${route}`, cache, headers };
+      const cachePolicy = vi.fn(() => cache ?? "default");
+      const request = {
+        url: `${worker.scope}${route}`,
+        get cache() {
+          return cachePolicy();
+        },
+        headers,
+      };
       const payload = { ok: true, status: "live" };
       worker.cache.set(
         request.url,
@@ -73,7 +87,41 @@ describe("Control UI service worker HTTP recovery", () => {
         [],
       );
       expect(worker.windowClients[1].postMessage).not.toHaveBeenCalled();
+      expect(cachePolicy).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    "assets/app-AbCd1234.js",
+    "fonts/custom.woff2?v=public-fixture",
+    "fonts/custom.woff2?v=previous-build",
+  ])("bypasses every cached generation and new writes for no-store %s", async (route) => {
+    const worker = createFetchServiceWorker();
+    const url = worker.scope + route;
+    for (const generation of [worker.cache, worker.priorCache, worker.olderCache]) {
+      generation.set(worker.scope + "__offline_shell__", new Response("complete shell"));
+      generation.set(url, new Response("cached asset"));
+    }
+    const cachePolicy = vi.fn(() => "no-store" as const);
+    const request = {
+      url,
+      get cache() {
+        return cachePolicy();
+      },
+    };
+    worker.fetch.mockResolvedValueOnce(new Response("fresh asset"));
+    expect(await (await worker.dispatch(request))?.text()).toBe("fresh asset");
+    worker.fetch.mockRejectedValueOnce(new TypeError("offline"));
+    expect((await worker.dispatch(request))?.type).toBe("error");
+    expect(cachePolicy).toHaveBeenCalledTimes(2);
+    expect(worker.fetch).toHaveBeenCalledTimes(2);
+    expect(worker.cacheMatch).not.toHaveBeenCalled();
+    expect(worker.cachePut).not.toHaveBeenCalled();
+    expect(worker.windowClients[0].postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "openclaw-http-request-failed" },
+      [],
+    );
+    expect(worker.windowClients[1].postMessage).not.toHaveBeenCalled();
   });
 
   it("does not report expected reachability-probe failures to browser auth recovery", async () => {
@@ -383,7 +431,6 @@ describe("Control UI offline app shell", () => {
         worker.cache.set(worker.scope + asset.path, new Response("build asset"));
       }
       worker.fetch.mockClear();
-      // Exercise fetch's SRI contract on fixed bytes without opening a port.
       worker.fetch.mockImplementation(async (_url, options) => {
         const response = await fetchWithIntegrity("data:text/javascript,corrupt", {
           integrity: options?.integrity,
@@ -473,8 +520,6 @@ describe("Control UI offline app shell", () => {
     const secondProbe = worker.probe();
     expect(worker.probeReply).toHaveBeenCalledTimes(3);
     expect(worker.probeReply).toHaveBeenLastCalledWith({ type: "sw-updated", version: "dev" });
-    // A pre-fix worker never starts the request: fail at its missing event
-    // lifetime instead of leaving the regression waiting on a real timeout.
     expect(worker.waitUntil).toHaveBeenCalledTimes(4);
     expect(worker.waitUntil.mock.calls[2]?.[0]).toBe(worker.waitUntil.mock.calls[3]?.[0]);
     await started.promise;
@@ -600,7 +645,15 @@ describe("Control UI offline app shell", () => {
       const html = await response?.text();
       expect(html).toContain(`src="${new URL(base).pathname}assets/app-AbCd1234.js"`);
       expect(html).toContain("generic shell");
-      expect(response?.headers.get("Content-Security-Policy")).toBe(offlineBootFixture.csp);
+      const map = /<script type="importmap">(.*?)<\/script>/u.exec(html ?? "")?.[1] ?? "";
+      const assets = new URL(base).pathname + "assets/";
+      expect(JSON.parse(map)).toEqual({
+        imports: { [assets + "_app.js"]: assets + "app-AbCd1234.js" },
+      });
+      const hash = createHash("sha256").update(map).digest("base64");
+      expect(response?.headers.get("Content-Security-Policy")).toBe(
+        offlineBootFixture.csp.replace(/'sha256-[^']+'/u, `'sha256-${hash}'`),
+      );
     }
     expect(worker.fetch).toHaveBeenCalledTimes(offlineBootFixture.assets.length + routes.length);
     expect([...worker.cache.keys()]).toEqual([

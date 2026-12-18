@@ -1,9 +1,19 @@
+import type { ExpressionBuilder } from "kysely";
+import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state-row.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
+import { GATEWAY_CRASH_STATE_KEY, type GatewayCrashState } from "./gateway-crash.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { GATEWAY_STARTUP_MAINTENANCE_REQUIRED_REASON } from "./startup-maintenance-required.js";
+import { TAILSCALE_BACKEND_AUTH_REQUIRED_REASON } from "./tailscale-backend-auth-required-error.js";
 import { TAILSCALE_BACKEND_STOPPED_REASON } from "./tailscale-backend-stopped-error.js";
+
+export function readGatewayCrashStateInDatabase(db: EngineConnection): GatewayCrashState {
+  const row = readConfigMachineStateRowInDatabase(db, GATEWAY_CRASH_STATE_KEY);
+  // SAFETY: The boot lifecycle is the sole writer of this machine-state key and shape.
+  return row ? (JSON.parse(row.value_json) as GatewayCrashState) : { recent: [] };
+}
 
 type GatewayBootLifecycleDatabase = Pick<DB, "gateway_boot_lifecycle">;
 const GATEWAY_BOOT_LOOP_UNCLEAN_THRESHOLD = 3;
@@ -27,12 +37,8 @@ export function buildGatewayCrashLoopBreakerDecision(params: {
     typeof params.latestBreakerStartedAtMs === "number" &&
     (typeof params.latestRecoveryStartedAtMs !== "number" ||
       params.latestRecoveryStartedAtMs < params.latestBreakerStartedAtMs);
-  // Recovery waits until the unclean window drains. A clean safe-mode boot
-  // proves the control plane works, not that suppressed channel autostart is safe.
   return {
     tripped,
-    // The persisted trip marker latches safe mode. Counting the current open
-    // boot alone must not trip an otherwise healthy process after startup.
     recoveryPausedUntilMs:
       hasUnrecoveredBreakerMarker && params.latestUncleanAtMs != null
         ? params.latestUncleanAtMs + GATEWAY_BOOT_LOOP_WINDOW_MS + 1
@@ -47,10 +53,6 @@ export function buildGatewayCrashLoopBreakerDecision(params: {
 export function inspectGatewayCrashLoopBreakerInDatabase(db: EngineConnection, nowMs: number) {
   const kysely = getNodeSqliteKysely<GatewayBootLifecycleDatabase>(db);
   const windowStartMs = nowMs - GATEWAY_BOOT_LOOP_WINDOW_MS;
-  // Unclean means startup_failed by completion time, or an open boot row
-  // whose process disappeared. A completed stopped-daemon refusal happens
-  // before channels start; unfinished boots still count. forced_stop is
-  // operator shutdown pressure, not a startup crash-loop signal.
   const row = executeSqliteQueryTakeFirstSync(
     db,
     kysely
@@ -91,6 +93,10 @@ export function inspectGatewayCrashLoopBreakerInDatabase(db: EngineConnection, n
               eb("startup_reason", "!=", TAILSCALE_BACKEND_STOPPED_REASON),
             ]),
             eb("completed_at_ms", ">=", windowStartMs),
+            eb.or([
+              eb("startup_reason", "is", null),
+              eb("startup_reason", "!=", TAILSCALE_BACKEND_AUTH_REQUIRED_REASON),
+            ]),
           ]),
         ]),
       ),
@@ -108,7 +114,7 @@ function readGatewayLastShutdownInDatabase(db: EngineConnection) {
     db,
     getNodeSqliteKysely<GatewayBootLifecycleDatabase>(db)
       .selectFrom("gateway_boot_lifecycle")
-      .select(["reason", "completed_at_ms as completedAtMs"])
+      .select(["pid", "outcome", "reason", "completed_at_ms as completedAtMs"])
       .where("outcome", "in", ["clean_stop", "planned_restart", "forced_stop"])
       .where("completed_at_ms", "is not", null)
       .orderBy("completed_at_ms", "desc")
@@ -117,10 +123,38 @@ function readGatewayLastShutdownInDatabase(db: EngineConnection) {
   return row?.completedAtMs == null ? undefined : { ...row, completedAtMs: row.completedAtMs };
 }
 
+export function isRepairableMaintenanceStartupFailure(
+  eb: ExpressionBuilder<GatewayBootLifecycleDatabase, "gateway_boot_lifecycle">,
+) {
+  return eb.and([
+    eb("outcome", "=", "startup_failed"),
+    eb("startup_reason", "in", maintenanceStartupReasons),
+  ]);
+}
+
+function countRepairableMaintenanceStartupFailuresInDatabase(db: EngineConnection): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    getNodeSqliteKysely<GatewayBootLifecycleDatabase>(db)
+      .selectFrom("gateway_boot_lifecycle")
+      .select((eb) => eb.fn.countAll<number>().as("count"))
+      .where(isRepairableMaintenanceStartupFailure),
+  );
+  return row?.count ?? 0;
+}
+
 export const gatewayBootReadOperations = {
+  "gatewayBoot.crashes": (_input: undefined, db) => ({
+    type: "gatewayBoot.crashes" as const,
+    crashes: readGatewayCrashStateInDatabase(db).recent,
+  }),
   "gatewayBoot.lastShutdown": (_input: undefined, db) => ({
     type: "gatewayBoot.lastShutdown" as const,
     shutdown: readGatewayLastShutdownInDatabase(db),
+  }),
+  "gatewayBoot.repairableMaintenanceFailures": (_input: undefined, db) => ({
+    type: "gatewayBoot.repairableMaintenanceFailures" as const,
+    count: countRepairableMaintenanceStartupFailuresInDatabase(db),
   }),
   "gatewayBoot.breaker": (nowMs: number, db) => ({
     type: "gatewayBoot.breaker" as const,

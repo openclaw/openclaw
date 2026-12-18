@@ -1,6 +1,7 @@
 import { Portal, render } from "@solidjs/web";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../i18n/index.ts";
+import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
@@ -11,18 +12,18 @@ import {
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveChatCommentAnchor } from "./chat-comment-anchor.ts";
 import {
-  isChatSelectionPopupElement,
   mountChatSelectionPopup,
   positionChatSelectionPopup,
-  removeChatSelectionPopup,
-} from "./chat-selection-popup.tsx";
+} from "./chat-selection-popup-view.tsx";
+import { isChatSelectionPopupElement, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
 export function showChatAnnotationEditor(options: {
   paneId: string;
   anchorRect: DOMRect;
   anchorElement?: HTMLElement;
-  sourceRange?: Range;
+  selectionAnchor?: { selection: ChatSelectionSource; bubbles?: Iterable<HTMLElement> };
   comment: string;
   expanded?: boolean;
   readSignal?: AbortSignal;
@@ -53,15 +54,17 @@ export function showChatAnnotationEditor(options: {
       removeChatSelectionPopup();
     }
   };
+  const position = () =>
+    positionChatSelectionPopup(
+      popup,
+      options.anchorElement?.getClientRects()[0] ?? options.anchorRect,
+    );
   const resizeInput = () => {
     const scrollTop = input.scrollTop;
     input.style.height = "auto";
     input.style.height = `${input.scrollHeight}px`;
     input.scrollTop = scrollTop;
-    positionChatSelectionPopup(
-      popup,
-      options.anchorElement?.getBoundingClientRect() ?? options.anchorRect,
-    );
+    position();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (
@@ -133,7 +136,7 @@ export function showChatAnnotationEditor(options: {
                 remove = element;
               }}
               type="button"
-              class="btn btn--icon btn--ghost chat-annotation-editor__delete"
+              class="oc-icon-button chat-annotation-editor__delete"
               aria-label={t("chat.messages.deleteAnnotation")}
               title={t("chat.messages.deleteAnnotation")}
               onClick={() => {
@@ -173,10 +176,6 @@ export function showChatAnnotationEditor(options: {
     ),
     document.createElement("div"),
   );
-  // A width or height change repositions the editor and makes the transcript
-  // follow its end by scrolling. That layout compensation must not discard a
-  // comment the user is still writing, so an edited comment survives the
-  // scroll; an untouched editor still closes, keeping its existing behavior.
   const originalComment = options.comment;
   const signal = mountChatSelectionPopup(
     popup,
@@ -186,9 +185,17 @@ export function showChatAnnotationEditor(options: {
     options.onCancel,
     () => input.value === originalComment,
   );
-  if (options.sourceRange && typeof Highlight !== "undefined") {
-    // Keep the passage visible as a selection after focus moves into the textarea.
-    CSS.highlights.set("openclaw-comment", new Highlight(options.sourceRange));
+  if (options.anchorElement) {
+    const observer = new MutationObserver(position);
+    observer.observe(options.anchorElement, { attributes: true });
+    listen(signal, "abort", () => observer.disconnect(), { once: true });
+  }
+  const anchor = options.selectionAnchor;
+  const sourceRange = anchor?.bubbles
+    ? resolveChatCommentAnchor(anchor.bubbles, anchor.selection)?.range
+    : undefined;
+  if (sourceRange && typeof Highlight !== "undefined") {
+    CSS.highlights.set("openclaw-comment", new Highlight(sourceRange));
     listen(signal, "abort", () => CSS.highlights.delete("openclaw-comment"), {
       once: true,
     });
@@ -200,12 +207,5 @@ export function showChatAnnotationEditor(options: {
   }
   input.focus({ preventScroll: true });
   input.setSelectionRange(input.value.length, input.value.length);
-  return () => {
-    if (isChatSelectionPopupElement(popup)) {
-      positionChatSelectionPopup(
-        popup,
-        options.anchorElement?.getBoundingClientRect() ?? options.anchorRect,
-      );
-    }
-  };
+  return isChatSelectionPopupElement(popup);
 }

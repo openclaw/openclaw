@@ -62,7 +62,7 @@ Markdown-first helpers:
 ```bash
 ntn pages get <page-id>
 ntn pages get <page-id> --json
-ntn pages create --parent page:<page-id> --content '# Title\n\nBody'
+ntn pages create --parent page:<page-id> --content $'# Title\n\nBody'
 ntn pages create --parent data-source:<data-source-id> < page.md
 ntn pages update <page-id> --content '# Updated'
 ntn pages update <page-id> < page.md

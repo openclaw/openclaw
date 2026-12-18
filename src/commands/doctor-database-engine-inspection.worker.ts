@@ -16,10 +16,12 @@ import type { DatabaseEngineSelection } from "../infra/database-engine/types.js"
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import { loadBundledPluginManifestRegistry } from "../plugins/manifest-registry-build.js";
+import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { withPluginSourceCaptureStorage } from "../plugins/plugin-source-capture-context.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type {
   DoctorDatabaseEngineInspection,
   DoctorDatabaseEngineInspectionInput,
@@ -27,7 +29,7 @@ import type {
 import { inspectDoctorDatabaseLegacyMigrations } from "./doctor-database-legacy-inspection.js";
 
 serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionInput>(
-  async (input) => {
+  async (input, _channel, control) => {
     const env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
     const stores: DatabaseStoreDiagnostic[] = [];
     const result: DoctorDatabaseEngineInspection = {
@@ -47,7 +49,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
       try {
         plugins = resolvePluginMetadataSnapshot({ ...input, env });
       } catch {
-        // Bundled resource descriptors still locate retained Matrix/plugin roots when PG is down.
         result.discoveryFailed = true;
         try {
           plugins = loadBundledPluginManifestRegistry({ env });
@@ -117,7 +118,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
           }
         }
         let descriptor;
-        // Absent optional stores need no port API or plugin runtime to inspect.
         if (hasPhysicalStore) {
           try {
             descriptor = await provider.loadDescriptor(
@@ -160,7 +160,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
               engines.push(diagnostic.observed);
             }
           }
-          // Retain the old shape for callers that consume precise state mismatch findings.
           if (family.id === "state" && file && diagnostic.observed !== "unknown") {
             const physical: BackupEngine =
               diagnostic.observed === "sqlite"
@@ -196,20 +195,43 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
         );
       }
     };
-    const inspectState = () =>
-      selection?.effectiveEngines.state === "sqlite"
-        ? withOpenClawStateDatabaseReadSnapshot(inspect, { env, lazy: true })
-        : inspect();
-    // The caller's inspection context does not cross this worker boundary.
-    await withPluginSourceCaptureStorage({ stateDir: input.stateDir, placement: "temporary" }, () =>
-      withArtifactPreservingStateReads(
-        () =>
-          withSqliteReadOnlyWorkerScope(() =>
-            selection ? withDatabaseEngineSelection(selection, inspectState) : inspectState(),
+    const inspectState = () => {
+      if (selection?.effectiveEngines.state !== "sqlite") {
+        return inspect();
+      }
+      try {
+        const pathname = resolveOpenClawStateSqlitePath(env);
+        if (!fs.statSync(pathname, { throwIfNoEntry: false })?.isFile()) {
+          return inspect();
+        }
+        fs.accessSync(pathname, fs.constants.R_OK);
+      } catch {
+        return inspect();
+      }
+      return withOpenClawStateDatabaseReadSnapshot(inspect, { env, preferLiveOwner: true });
+    };
+    const pluginCache = createPluginCache();
+    await control.runNativeSection(async () => {
+      try {
+        await withPluginCache(pluginCache, () =>
+          withPluginSourceCaptureStorage({ stateDir: input.stateDir, placement: "temporary" }, () =>
+            withArtifactPreservingStateReads(
+              () =>
+                withSqliteReadOnlyWorkerScope(
+                  () =>
+                    selection
+                      ? withDatabaseEngineSelection(selection, inspectState)
+                      : inspectState(),
+                  { signal: control.signal, deadlineOwnedByCaller: true },
+                ),
+              { agentDatabases: true },
+            ),
           ),
-        { agentDatabases: true },
-      ),
-    );
+        );
+      } finally {
+        await retirePluginCache(pluginCache, undefined, { waitForSettlement: true });
+      }
+    });
     return result;
   },
 );

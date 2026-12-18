@@ -1,4 +1,3 @@
-// Owns queued delivery execution, custody transitions, and terminal cleanup.
 import type { AuditMessageFailureStage } from "../../audit/audit-event-types.js";
 import {
   assertSessionWriterDeliveryAuthorized,
@@ -30,6 +29,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   isOutboundDeliveryAdmissionClosedError,
@@ -37,7 +37,7 @@ import {
   type OutboundPayloadDeliveryOutcome,
 } from "./deliver-types.js";
 import { runOutboundDeliveryCommitHooks } from "./delivery-commit-hooks.js";
-import { settleDurableDelivery } from "./delivery-completion.js";
+import { resolveConfirmedDeliveryEvidence, settleDurableDelivery } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
 import type { DeliveryProducerLease } from "./delivery-queue-lease.js";
 import {
@@ -64,12 +64,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   producerClaimId?: string,
   producerLease?: DeliveryProducerLease,
 ): Promise<OutboundDeliveryResult[]> {
-  // Lease loss revokes queue mutation authority. Caller cancellation still
-  // follows the normal abort cleanup path through the combined signal.
   const throwIfProducerLeaseLost = (): void => producerLease?.signal.throwIfAborted();
   const payloadCount = params.preparedBatch?.sourcePayloadCount ?? params.payloads.length;
   const ownsAuditTerminal = params.deliveryQueueId === undefined;
-  // Terminal evidence belongs to delivery custody, independently of audit subscribers.
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const reusableProducerClaimId = params.reusePendingDeliveryIntent ? producerClaimId : undefined;
   const queuePolicy = params.queuePolicy ?? "best_effort";
@@ -104,8 +101,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       params.conversationDeliveryTarget,
     );
   };
-  // Deliberately process-local: message_sent is best-effort after queue
-  // settlement, not a durable plugin outbox or a reason to retry delivery.
   const messageSentEvents: MessageSentEvent[] = [];
   const { emitMessageSent, hasMessageSentHooks, sessionKeyForInternalHooks } =
     createOutboundMessageSentEmitter(params, OUTBOUND_DELIVERY_LOG_SCOPE);
@@ -131,6 +126,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         owner,
         queuePolicy,
         preserveBatch: Boolean(reusableProducerClaimId),
+        onPostSendMarkerError: (error) => params.onDeliveryBatch?.(false, error),
       },
       params.deliveryQueueStateContext,
     );
@@ -164,6 +160,22 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await runOutboundDeliveryCommitHooks(deliveredResults);
   };
   const auditBatch = () => ({ payloadCount, results: deliveredResults, payloadOutcomes });
+  const batchDecision: {
+    decided: boolean;
+    proof: ReturnType<typeof resolveConfirmedDeliveryEvidence>;
+  } = { decided: false, proof: undefined };
+  const decideDeliveryBatch = (settled = false): void => {
+    if (
+      batchDecision.decided ||
+      (params.onDeliveryBatch === undefined && !(queueOwner && params.cronRunReceipt)) ||
+      (!settled && payloadOutcomes.length < payloadCount)
+    ) {
+      return;
+    }
+    batchDecision.decided = true;
+    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    params.onDeliveryBatch?.(Boolean(batchDecision.proof));
+  };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
     failedOutboundAuditTerminals({ ...auditBatch(), failureStage });
   const emitFailedTerminals = (failureStage: AuditMessageFailureStage) =>
@@ -193,8 +205,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     ...params,
     transcriptDeliveryId: platformQueueId,
     transcriptStateDir: params.deliveryQueueStateDir,
-    // A provider marker can represent the whole durable intent only when one payload owns it.
-    // Adapters must narrow further when one payload can fan out into multiple platform sends.
     ...(exactReconciliationRequired && params.payloads.length === 1
       ? { deliveryQueueId: platformQueueId }
       : { deliveryQueueId: undefined }),
@@ -211,10 +221,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         queuedPreSendState = await persistQueuedPreSendState(
           {
             owner: params.deliveryQueueOwner,
-            queuePolicy: platformQueuePolicy,
+            queuePolicy: params.completionRetention ? "required" : platformQueuePolicy,
             route,
-            // Recovery sends read queue-owned media. Removing the row prevents a
-            // duplicate replay, but the active adapter still needs the files.
             retainSpoolArtifacts: queueId === null && params.deliveryQueueId !== undefined,
           },
           params.deliveryQueueStateContext,
@@ -255,8 +263,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     },
     onPlatformSendDispatch: async () => {
       throwIfAborted(params.abortSignal);
-      // Once any payload returns an identity, unknown-after-send protects the whole batch.
-      // A later payload dispatch must not regress that durable evidence to attempt-started.
       if (platformQueueId && queuedPreSendState !== "acked" && queuedPostSendState === undefined) {
         try {
           await markDeliveryPlatformSendDispatched(
@@ -268,9 +274,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
           );
           queuedPreSendState ??= "marked";
         } catch (dispatchMarkError) {
-          // Any SQLite-fenced live producer must prove it still owns the row at
-          // dispatch. Continuing after a failed refresh can outlive the lease and
-          // let recovery duplicate a recipient-visible send.
           if (exactReconciliationRequired || producerClaimId) {
             throw dispatchMarkError;
           }
@@ -288,7 +291,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       }
     },
     onError: (err: unknown, payload: NormalizedOutboundPayload) => {
-      throwIfProducerLeaseLost();
+      if (deliveredResults.length === 0) {
+        throwIfProducerLeaseLost();
+      }
       params.onError?.(err, payload);
     },
     onPayloadDeliveryOutcome: (outcome: OutboundPayloadDeliveryOutcome) => {
@@ -299,11 +304,17 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       ) {
         outcome.sentBeforeError = true;
       }
-      payloadOutcomes.push(outcome);
+      payloadOutcomes.push(
+        outcome.status === "sent" ? { ...outcome, results: [...outcome.results] } : { ...outcome },
+      );
+      decideDeliveryBatch();
       params.onPayloadDeliveryOutcome?.(outcome);
     },
     onDeliveryResult: async (result) => {
       deliveredResults.push(result);
+      if (params.deliveryQueueOwner) {
+        params.deliveryQueueOwner.signal = undefined;
+      }
       if (queueOwner && queuedPostSendState === undefined) {
         queuedPostSendState = await persistPostSendState(queueOwner);
       }
@@ -332,8 +343,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         ? params.deliveryCompletion
         : params.conversationDeliveryAttemptAuthority;
     if (conversationAttemptAuthority) {
-      // Conversation delivery was not stable-shipped before route fingerprints. An unfinished
-      // legacy intent cannot be rebound safely after upgrade, so missing authority fails closed.
       if (
         !conversationAttemptAuthority.routeFingerprint ||
         (!params.onDeliveryAttempt && !params.withDirectAdapterHandoff)
@@ -343,27 +352,31 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
           { cause: undefined, retryable: false },
         );
       }
-      // Released callbacks retain their attempt boundary. Bundled conversations also fence each
-      // concrete platform invocation after asynchronous preparation through the handoff owner.
       await params.onDeliveryAttempt?.();
       throwIfProducerLeaseLost();
     }
-    const results = await deliverOutboundPayloadsCore(wrappedParams);
-    // Core reconciles adapter progress objects with hook-bearing final results.
-    deliveredResults = results;
+    let results: OutboundDeliveryResult[];
+    try {
+      results = await deliverOutboundPayloadsCore(wrappedParams);
+      deliveredResults = results;
+    } finally {
+      decideDeliveryBatch(true);
+    }
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
       results.length === 0 && areOutboundPayloadsIntentionallySuppressed(payloadOutcomes);
-    throwIfProducerLeaseLost();
+    if (deliveredResults.length === 0) {
+      throwIfProducerLeaseLost();
+    }
     platformResultsReturned = true;
     if (
       queueOwner &&
       reusableProducerClaimId &&
       results.length > 0 &&
-      payloadOutcomes.some(
-        (outcome) =>
-          outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-      )
+      (payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+        ((params.cronRunReceipt !== undefined || params.onDeliveryBatch !== undefined) &&
+          failedOutcomes.length === 0 &&
+          !batchDecision.proof))
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);
@@ -421,8 +434,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             );
           });
         } else if (postSendState === "acked") {
-          // Direct ack is the fallback when the post-send marker cannot be
-          // written. Once the row is gone, recovery cannot run these hooks.
           await finishAck(() => failedTerminals("platform_send"));
         }
       } else {
@@ -435,11 +446,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               : undefined);
         await settleDeliveryCompletion(results.at(-1));
         if (results.length === 0 && postSendState === "marked") {
-          // The provider was invoked but returned no recipient-visible identity;
-          // never convert that ambiguous platform outcome into a success receipt.
           await failAfterPlatformSend(queueOwner, "platform send returned no delivery identity");
-          // Durable custody remains with recovery. Publishing a terminal here
-          // would make a later reconciliation reuse the same audit identity.
           return results;
         }
         const acked =
@@ -449,7 +456,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : undefined,
+                  : params.cronRunReceipt && batchDecision.proof
+                    ? { confirmedDelivery: { ...batchDecision.proof, directDelivery: true } }
+                    : undefined,
               )
               .then(() => true)
               .catch(async (err: unknown) => {
@@ -463,7 +472,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                       `failed to ack sent delivery: ${formatErrorMessage(err)}`,
                     );
                   } else {
-                    // Proven omission clears the handoff marker so recovery can safely retry.
                     await queueOwner.fail(
                       allPayloadsSuppressed ? failDeliveryBeforePlatformSend : failDelivery,
                       `failed to ack unsent delivery: ${formatErrorMessage(err)}`,
@@ -477,6 +485,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 if (queuePolicy === "required") {
                   throw err;
                 }
+                params.onDeliveryBatch?.(Boolean(batchDecision.proof), err);
                 log.warn(
                   hasSendEvidence
                     ? `failed to ack queued delivery ${queueId}; preserved unknown-after-send state: ${formatErrorMessage(err)}`
@@ -493,7 +502,15 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   } catch (caughtError) {
     let err = caughtError;
     try {
-      throwIfProducerLeaseLost();
+      if (err instanceof OutboundDeliveryError && err.results.length > 0) {
+        deliveredResults = err.results;
+        if (params.deliveryQueueOwner) {
+          params.deliveryQueueOwner.signal = undefined;
+        }
+      }
+      if (deliveredResults.length === 0) {
+        throwIfProducerLeaseLost();
+      }
       if (isOutboundDeliveryAdmissionClosedError(err)) {
         throw err;
       }
@@ -503,15 +520,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         queuedPostSendState === undefined &&
         !(err instanceof OutboundDeliveryError && err.sentBeforeError)
       ) {
-        // Initial handler/bootstrap failures precede every adapter handoff.
         try {
           assertOutboundHandoffCurrent(wrappedParams.assertDirectAdapterHandoff);
         } catch (rejection) {
           err = rejection;
         }
-      }
-      if (err instanceof OutboundDeliveryError && err.results.length > 0) {
-        deliveredResults = err.results;
       }
       const failureIsProvenNotSent = isProvenBatchNotSent(err, payloadOutcomes);
       const hasPlatformSendEvidence =
@@ -525,7 +538,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         err instanceof OutboundDeliveryError ? err.stage : "platform_send";
       if (queueOwner) {
         if (queueOwner.custody === "released") {
-          // This process is now the only owner that can publish terminal observers.
           await runCommitHooksAfterAck();
           emitFailedTerminals(platformSendFailureStage);
         } else if (params.abortSignal?.aborted) {
@@ -534,9 +546,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             deliveredResults.length === 0 &&
             params.deliveryCompletion
           ) {
-            // A pre-I/O fence may abort after its durable dispatch marker was
-            // written. Keep the wholly unsent final replayable, not ambiguous;
-            // the next attempt still rechecks its persisted writer authority.
             await queueOwner.fail(failDeliveryBeforePlatformSend, formatErrorMessage(err));
             queuedPostSendState = "failed";
           } else if (hasPlatformSendEvidence) {
@@ -577,8 +586,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 );
               }
             } catch (persistErr: unknown) {
-              // Do not convert concrete send evidence back into a generic retry.
-              // All canonical state transitions failed, so retain the original row.
               log.warn(
                 `failed to preserve queued delivery ${queueId} post-send evidence: ${formatErrorMessage(persistErr)}`,
               );
@@ -600,11 +607,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             if (permanentRejection) {
               await finishPermanentRejection(queueOwner, permanentRejection);
             } else {
-              // A caller that resends this failure itself must not leave a row
-              // behind: the recovery drain would send the same message again
-              // behind that retry (#124279). Callers that only report the error
-              // (CLI, gateway RPC) and durable completions keep their own owner,
-              // so their rows stay replayable (#100979).
               const callerOwnsRetry =
                 failureIsProvenNotSent &&
                 params.deliveryRetryOwner === "caller" &&
@@ -612,14 +614,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               if (callerOwnsRetry) {
                 try {
                   throwIfProducerLeaseLost();
-                  // Claim-fenced removal: the row is gone, so nothing replays it.
-                  // That also retires recovery's chance to report this delivery,
-                  // so the terminal audit fact is owed right here.
                   await queueOwner.retire();
                   emitFailedTerminals(platformSendFailureStage);
                 } catch (failErr: unknown) {
-                  // Claim loss or a failed removal leaves the row with its owner;
-                  // no terminal is emitted because recovery still owns the entry.
                   log.warn(
                     `failed to dead-letter queued delivery ${queueId} after proven-not-sent failure: ${formatErrorMessage(failErr)}`,
                   );

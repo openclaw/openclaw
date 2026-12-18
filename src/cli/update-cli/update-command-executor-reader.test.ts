@@ -44,7 +44,6 @@ beforeEach(() => {
     const database = openDatabase(location, options);
     if (location.includes("managed-update-handoffs.sqlite")) {
       opened.push(database);
-      // SQLite reports namespaced Windows paths; compare their native targets.
       expect(fs.realpathSync.native(database.location()!)).toBe(
         fs.realpathSync.native(databasePath),
       );
@@ -130,7 +129,6 @@ async function expectRevocationWithoutWrites(
     const intact = windowsSharingError ? snapshot() : undefined;
     const mutationError = captureFailure(() => mutate(fence));
     if (mutationError) {
-      // Windows can deny replacement while SQLite holds the original path open.
       expect(process.platform).toBe("win32");
       expect(windowsSharingError).toBeDefined();
       expect(mutationError).toMatchObject({ code: windowsSharingError });
@@ -149,7 +147,6 @@ async function expectRevocationWithoutWrites(
     expect(failure).toBeUndefined();
     return;
   }
-  // Preserve the original fixture error if admission or mutation failed first.
   if (refusal === undefined) {
     throw failure;
   }
@@ -171,14 +168,12 @@ describe("invocation-scoped update ownership reader", () => {
         for (let index = 0; index < 128; index++) {
           fence.assertCurrent();
         }
-        // A retained connection must not retain an idle read transaction or lock.
         write((database) => database.exec("BEGIN EXCLUSIVE; COMMIT"));
         expect(reader.isTransaction).toBe(false);
         expect(reader.prepare("PRAGMA writable_schema").get()?.writable_schema).toBe(0);
       }
       expect(snapshot()).toEqual(before);
       expect(opened).toHaveLength(admittedOpens);
-      // Fresh row reads share native preparation, not their result or authority.
       const preparations = leasePreparations.filter((database) => database === reader).length;
       expect(preparations).toBeGreaterThan(0);
       expect(preparations).toBeLessThanOrEqual(2);
@@ -303,7 +298,6 @@ describe("invocation-scoped update ownership reader", () => {
     vi.mocked(nodeSqlite.openNodeSqliteDatabase).mockImplementation((location, options) => {
       const database = observeOpen(location, options);
       if (options?.readOnly && ++reads === 2) {
-        // Revoke the newly pinned reader; hard links also work under Windows sharing locks.
         fs.linkSync(databasePath, path.join(root, "linked.sqlite"));
         before = snapshot();
       }
@@ -334,7 +328,6 @@ describe("invocation-scoped update ownership reader", () => {
       expect(snapshot()).toEqual(before);
     });
     expect(refusal).toBeInstanceOf(UpdateCommandRecoveryPendingError);
-    // The release owner can still reclaim a generation with a mismatched start identity.
     expectLeaseReleased();
   });
 
@@ -438,7 +431,6 @@ describe("invocation-scoped update ownership reader", () => {
         { encoding: "utf8", env: {}, timeout: 5000 },
       );
       expect(crashed.error).toBeUndefined();
-      // A self-directed Windows kill uses TerminateProcess(1), not a POSIX signal exit.
       expect({ status: crashed.status, signal: crashed.signal }, crashed.stderr).toEqual(
         process.platform === "win32"
           ? { status: 1, signal: null }

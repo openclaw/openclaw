@@ -7,12 +7,11 @@ import type { TooltipOwner, TooltipPolicyProps } from "../tooltip-owner.ts";
 import { TooltipElement, type TooltipRuntime } from "../tooltip.ts";
 import { retainShadowStyles } from "./shadow-styles.ts";
 import kbdStyles from "../kbd.css?inline";
-import overlayStyles from "./overlay.css?inline";
+import overlayStyles from "./overlay-shadow.css?inline";
 import tooltipStyles from "./tooltip.css?inline";
 
 export type { TooltipElement } from "../tooltip.ts";
 
-/** Policy and slots stay on the native tag; presentation loads only on reveal. */
 export function mountTooltipView(
   host: TooltipElement,
   surface: HTMLDivElement,
@@ -43,7 +42,6 @@ export function mountTooltipView(
   });
   overlay.bindSurface(surface);
   overlay.setParent(findOverlayParent(policy.trigger ?? host));
-  // Apply accepted-open policy synchronously; only completion events need forwarding.
   const unsubscribe = overlay.subscribe((open) => policy.acceptedOpen(open));
   const listeners = ["overlay-after-show", "overlay-after-hide"].map((type) => {
     const listener = (event: Event) => {
@@ -107,7 +105,6 @@ export function mountTooltipView(
 type ComponentProps = TooltipPolicyProps &
   Omit<JSX.HTMLAttributes<TooltipElement>, keyof TooltipPolicyProps>;
 
-/** Solid callers use the same native tag without pulling presentation into startup. */
 export const Tooltip = Object.assign(
   function Tooltip(props: ComponentProps) {
     return (

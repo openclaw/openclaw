@@ -1,11 +1,3 @@
-/**
- * node scripts/perf/module-import-measure.mjs --entry /absolute/built/module.js
- *   --iterations 5 --output result.json [--mode timing|allocation] [--preload loader.mjs]
- * Use only trusted, side-effect-free import entries: this imports but calls no API.
- * Each iteration starts a fresh child with isolated HOME/config/state.
- * Allocation sampling distorts CPU: use timing-mode CPU/elapsed results. Script
- * census enables Debugger only after import, sampling, and forced-GC heap readings.
- */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

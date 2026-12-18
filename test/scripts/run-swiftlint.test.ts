@@ -58,24 +58,24 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
   }
 
   it("keeps local strict lint failures unchanged, even when a local tool sets CI", () => {
-    const result = run([violation("line_length")], { github: false });
+    const result = run([violation("cyclomatic_complexity")], { github: false });
     expectNoWarnings(result, 2);
   });
 
   it("reports numeric limits as CI warnings with repository-relative paths", () => {
-    const result = run([violation("line_length")]);
+    const result = run([violation("cyclomatic_complexity")]);
     expect(result).toMatchObject({
       status: 0,
       output: expect.stringContaining(`::warning file=${fixtureFile},`),
-      summary: expect.stringContaining("line_length"),
+      summary: expect.stringContaining("cyclomatic_complexity"),
     });
   });
 
   it("retains strict correctness failures alongside advisory limits", () => {
-    const result = run([violation("line_length"), violation("force_try")]);
+    const result = run([violation("cyclomatic_complexity"), violation("force_try")]);
     expect(result).toMatchObject({
       status: 2,
-      output: expect.stringContaining("title=SwiftLint line_length"),
+      output: expect.stringContaining("title=SwiftLint cyclomatic_complexity"),
       stderr: expect.stringContaining("error: Fixture violation of force_try (force_try)"),
     });
     expect(result.summary).not.toContain("force_try");
@@ -96,9 +96,9 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
   });
 
   it.each([
-    [JSON.stringify([violation("file_length")]), 1],
+    [JSON.stringify([violation("cyclomatic_complexity")]), 1],
     ["not JSON", 0],
-    [JSON.stringify([{ rule_id: "line_length" }]), 0],
+    [JSON.stringify([{ rule_id: "cyclomatic_complexity" }]), 0],
   ] as const)("rejects tool failures and malformed reports: %s", (report, exit) => {
     expectNoWarnings(run(report, { exit }), 1);
   });

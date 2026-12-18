@@ -17,7 +17,6 @@ const root = process.env.OPENCLAW_HOME!;
 const control = path.join(root, "control");
 fs.mkdirSync(control, { recursive: true });
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => control });
-// Diagnostic logs are outside the state tree checked for foreign-owner mutations.
 setLoggerOverride({ file: process.env.OPENCLAW_TEST_LOG_FILE });
 let backendCalls = 0;
 const unusedCommand = async () => {
@@ -126,7 +125,6 @@ try {
       try {
         process.env.OPENCLAW_STATE_DIR = path.join(workerRoot, "state");
         process.env.OPENCLAW_CONFIG_PATH = path.join(workerRoot, "openclaw.json");
-        // Match WORKER_TOOL_CONFIG's shape; this probes the SDK no-op, not a worker turn.
         const result = await callApis(phase, { plugins: { enabled: false } }, workerRoot);
         await closeDatabases();
         send(phase, result);

@@ -29,7 +29,6 @@ vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
   return {
     ...actual,
     fetchWithSsrFGuard: async (params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) => {
-      // Keep the real guarded transport while allowing only this test's loopback server.
       const result = await actual.fetchWithSsrFGuard({
         ...params,
         lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
@@ -75,7 +74,6 @@ it("cancels a non-OK response body before releasing its guarded transport", asyn
   const base = await serve((request, response) => {
     request.socket.once("close", requestSocketClosed.resolve);
     response.writeHead(500, { "content-length": "1000000", "content-type": "text/plain" });
-    // Leave the declared body unfinished so cleanup must actively cancel it.
     response.write("error");
   });
   const { ctx, original, result } = startLink(`see ${base}/error`);
@@ -145,6 +143,31 @@ it("decodes declared charsets while deduping and limiting bare URLs", async () =
   expect(ctx.LinkUnderstanding).toEqual(["日本語", "/escaped", "/bare-two"]);
 });
 
+it.each(["[1]", "[{base}/label][1]", "![{base}/label][1]"])(
+  "preserves the pasted-link budget after reference syntax %s",
+  async (label) => {
+    const requests: string[] = [];
+    const base = await serve((req, res) => {
+      requests.push(req.url ?? "");
+      res.end(req.url);
+    });
+    const ctx: MsgContext = {
+      Body: `${label.replace("{base}", base)}\n\n[1]: ${base}/citation\n\nRead ${base}/pasted`,
+    };
+    await applyLinkUnderstanding({
+      ctx,
+      cfg: {
+        tools: {
+          links: { maxLinks: 1, models: [{ command: process.execPath, args: echoStdin }] },
+        },
+      },
+    });
+    expect(requests).toEqual(["/pasted"]);
+    expect(ctx.LinkUnderstanding).toEqual(["/pasted"]);
+    expect(ctx.BodyForAgent).toContain("\n\n/pasted");
+  },
+);
+
 it("stops processor descendants after caller cancellation", async (t) => {
   const receipts = await openFixtureReceiptChannel();
   onTestFinished(() => receipts.close());
@@ -167,7 +190,6 @@ it("stops processor descendants after caller cancellation", async (t) => {
     ]);
     const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
     try {
-      // IPC readiness is recorded before the socket receipt, which can arrive after settlement.
       const settled = result.catch((error: unknown) => {
         if (!existsSync(pidPath)) {
           throw error;
@@ -179,7 +201,6 @@ it("stops processor descendants after caller cancellation", async (t) => {
       controller.abort();
       await withinTest(rejected, t.signal);
       expect(ctx).toEqual(original);
-      // Caller rejection does not expose the adopted worker's native reap event.
       while (isPidAlive(workerPid)) {
         await delay(25, undefined, { signal: t.signal });
       }

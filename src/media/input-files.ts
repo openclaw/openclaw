@@ -16,6 +16,7 @@ import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-b
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { logWarn } from "../logger.js";
 import type { DocumentExtractionMetadata } from "../plugins/document-extractor-types.js";
+import type { InputFileLimits, InputImageLimits } from "./input-file-limits.js";
 import { convertHeicToJpeg } from "./media-services.js";
 import { extractPdfContent, type PdfExtractedImage } from "./pdf-extract.js";
 
@@ -25,32 +26,6 @@ type InputFileExtractResult = {
   images?: PdfExtractedImage[];
   metadata?: DocumentExtractionMetadata;
 };
-
-type InputPdfLimits = {
-  maxPages: number;
-  maxPixels: number;
-  minTextChars: number;
-};
-
-type InputSourceLimits = {
-  allowUrl: boolean;
-  urlAllowlist?: string[];
-  allowedMimes: Set<string>;
-  maxBytes: number;
-  maxRedirects: number;
-  timeoutMs: number;
-};
-
-export type InputFileLimits = InputSourceLimits & { maxChars: number; pdf: InputPdfLimits };
-
-export type InputFileLimitsConfig = Partial<
-  Omit<InputFileLimits, "allowedMimes" | "pdf" | "urlAllowlist">
-> & {
-  allowedMimes?: string[];
-  pdf?: Partial<InputPdfLimits>;
-};
-
-export type InputImageLimits = InputSourceLimits;
 
 export type InputImageSource =
   | {
@@ -71,31 +46,6 @@ type InputFetchResult = {
   contentType?: string;
 };
 
-export const DEFAULT_INPUT_IMAGE_MIMES = [
-  "image/jpeg",
-  "image/png",
-  "image/gif",
-  "image/webp",
-  "image/heic",
-  "image/heif",
-];
-const DEFAULT_INPUT_FILE_MIMES = [
-  "text/plain",
-  "text/markdown",
-  "text/html",
-  "text/csv",
-  "application/json",
-  "application/pdf",
-];
-export const DEFAULT_INPUT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-const DEFAULT_INPUT_FILE_MAX_BYTES = 5 * 1024 * 1024;
-const DEFAULT_INPUT_FILE_MAX_CHARS = 60_000;
-export const DEFAULT_INPUT_MAX_REDIRECTS = 3;
-export const DEFAULT_INPUT_TIMEOUT_MS = 10_000;
-const DEFAULT_INPUT_PDF_MAX_PAGES = 4;
-const DEFAULT_INPUT_PDF_MAX_PIXELS = 4_000_000;
-/** Default text threshold before PDF extraction keeps text-only output. */
-const DEFAULT_INPUT_PDF_MIN_TEXT_CHARS = 200;
 const NORMALIZED_INPUT_IMAGE_MIME = "image/jpeg";
 const HEIC_INPUT_IMAGE_MIMES = new Set(["image/heic", "image/heif"]);
 
@@ -110,36 +60,13 @@ function parseContentType(value: string | undefined): {
   try {
     return { mimeType, charset: new MIMEType(value).params.get("charset") ?? undefined };
   } catch {
-    // Invalid metadata still goes through byte classification and MIME allowlists.
     return { mimeType };
   }
 }
 
-/** Converts configured MIME lists into a normalized allowlist, using fallback defaults when empty. */
-export function normalizeMimeList(values: string[] | undefined, fallback: string[]): Set<string> {
-  const input = values && values.length > 0 ? values : fallback;
-  return new Set(input.flatMap((value) => normalizeMimeType(value) ?? []));
-}
-
-export function resolveInputFileLimits(config?: InputFileLimitsConfig): InputFileLimits {
-  return {
-    allowUrl: config?.allowUrl ?? true,
-    allowedMimes: normalizeMimeList(config?.allowedMimes, DEFAULT_INPUT_FILE_MIMES),
-    maxBytes: config?.maxBytes ?? DEFAULT_INPUT_FILE_MAX_BYTES,
-    maxChars: config?.maxChars ?? DEFAULT_INPUT_FILE_MAX_CHARS,
-    maxRedirects: config?.maxRedirects ?? DEFAULT_INPUT_MAX_REDIRECTS,
-    timeoutMs: config?.timeoutMs ?? DEFAULT_INPUT_TIMEOUT_MS,
-    pdf: {
-      maxPages: config?.pdf?.maxPages ?? DEFAULT_INPUT_PDF_MAX_PAGES,
-      maxPixels: config?.pdf?.maxPixels ?? DEFAULT_INPUT_PDF_MAX_PIXELS,
-      minTextChars: config?.pdf?.minTextChars ?? DEFAULT_INPUT_PDF_MIN_TEXT_CHARS,
-    },
-  };
-}
-
 async function readInputSource(
   source: InputImageSource,
-  limits: InputSourceLimits,
+  limits: InputImageLimits,
   kind: "input_image" | "input_file",
   signal?: AbortSignal,
 ): Promise<InputFetchResult & { canonicalData?: string }> {
@@ -166,6 +93,7 @@ async function readInputSource(
     throw new Error(`${kind} URL sources are disabled by config`);
   }
   const { response, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "media",
     url: source.url,
     maxRedirects: limits.maxRedirects,
     timeoutMs: limits.timeoutMs,
@@ -203,7 +131,6 @@ async function readInputSource(
   } finally {
     await release();
   }
-  // Successful downloads can finish transport cleanup after their caller canceled.
   signal?.throwIfAborted();
   return result;
 }
@@ -214,10 +141,8 @@ function decodeTextContent(buffer: Buffer, charset: string | undefined, maxChars
   const decode = (label: string) => {
     const decoder = new TextDecoder(label);
     let text = "";
-    // Look past an exact limit: unread bytes may only contain decoder state, not omitted text.
     for (let offset = 0; offset < buffer.length && text.length <= limit; offset += 16_384) {
       const end = Math.min(offset + 16_384, buffer.length);
-      // Preserve charset state across chunks; only actual EOF flushes incomplete bytes.
       text += decoder.decode(buffer.subarray(offset, end), { stream: end < buffer.length });
     }
     const prefix = truncateUtf16Safe(text, limit);
@@ -235,7 +160,6 @@ function decodeTextContent(buffer: Buffer, charset: string | undefined, maxChars
   }
 }
 
-/** Validates image bytes and converts HEIC/HEIF to JPEG, keeping the original Buffer otherwise. */
 export async function normalizeInputImageBuffer(params: {
   buffer: Buffer;
   mimeType?: string;
@@ -265,7 +189,6 @@ export async function normalizeInputImageBuffer(params: {
     return { buffer: params.buffer, mimeType: sourceMime };
   }
 
-  // Normalize HEIC/HEIF to JPEG because downstream model and channel surfaces expect common images.
   const normalizedBuffer = await convertHeicToJpeg(params.buffer);
   if (normalizedBuffer.byteLength > params.limits.maxBytes) {
     throw new Error(
@@ -293,7 +216,6 @@ export async function extractImageContentFromSource(
       : parseContentType(contentType).mimeType;
   const image = await normalizeInputImageBuffer({ buffer, mimeType, limits });
   signal?.throwIfAborted();
-  // Conversions replace the buffer; unchanged bytes already have validated base64.
   const data =
     image.buffer === buffer && canonicalData ? canonicalData : image.buffer.toString("base64");
   return { type: "image", data, mimeType: image.mimeType };
@@ -320,7 +242,6 @@ export async function extractFileContentFromSource(params: {
   return extracted;
 }
 
-/** Extracts text from borrowed bytes or PDFs from owned bytes after shared size and MIME checks. */
 export async function extractFileContentFromBuffer(params: {
   buffer: Buffer;
   filename?: string;
@@ -338,8 +259,6 @@ export async function extractFileContentFromBuffer(params: {
     throw new Error(`File too large: ${buffer.byteLength} bytes (limit: ${limits.maxBytes} bytes)`);
   }
 
-  // Direct input_file callers declare their content type; the filename is
-  // display metadata and must not override an explicitly allowlisted MIME.
   const classification =
     params.classification ??
     (await classifyAttachmentBytes({ buffer, declaredMime: params.mimeType }));
@@ -368,7 +287,6 @@ export async function extractFileContentFromBuffer(params: {
     );
     let extracted: Awaited<ReturnType<typeof extractPdfContent>>;
     try {
-      // Legacy extractors may not cooperate, but the worker receives the same cancellation.
       extracted = await racePromiseWithAbortSignal(
         () =>
           extractPdfContent({

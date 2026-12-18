@@ -2,7 +2,6 @@ import { findMarkdownCodeSpans } from "./markdown-code-regions.js";
 import { reduceReasoningText, type ReductionState } from "./reasoning-tag-syntax.js";
 export { REASONING_TAG_NAMES, scanReasoningTags } from "./reasoning-tag-syntax.js";
 
-/** Strips reasoning tags using the same reducer as streamed partitioning. */
 export function stripReasoningTagsFromMarkdown(
   text: string,
   options: {

@@ -16,7 +16,7 @@ security headers, cache policy, and WebSocket behavior.
 
 The [UI build](https://github.com/openclaw/openclaw/blob/main/ui/vite.config.ts)
 produces Brotli quality 11 for the measured boot assets and service worker,
-quality 10 for other eligible assets, and libdeflate gzip level 11 sidecars.
+quality 10 for other eligible assets, and libdeflate gzip level 12 sidecars.
 Maximum Brotli effort stays on the first-load graph to limit rebuild cost. The
 [static response owner](https://github.com/openclaw/openclaw/blob/main/src/gateway/control-ui-static.ts)
 selects a representation using `Accept-Encoding`, emits `Vary: Accept-Encoding`,
@@ -238,3 +238,10 @@ enabled HTTP caches, the production static handler, and synthetic bootstrap/RPC
 data. They do not measure full Gateway authentication or agent-model latency.
 `font-display: swap` allows a usable transcript before its final font arrives;
 the font improvement is not a transcript-latency claim.
+
+## App-shell fallback
+
+For unmatched HTTP paths, the app-shell fallback respects the request's `Accept`
+header. An explicit HTML rejection such as `text/html;q=0, */*` overrides the
+wildcard, so the request gets the startup `503` or final `404` response.
+Headerless and wildcard-only requests keep the browser navigation fallback.

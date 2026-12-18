@@ -6,7 +6,6 @@ import {
 import { createConfigIO } from "../config/io.js";
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { callGateway } from "../gateway/call.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import {
   readActiveGatewayLockIdentity,
@@ -14,6 +13,7 @@ import {
   resolveGatewayLockPaths,
   type GatewayLockIdentity,
 } from "../infra/gateway-lock.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 
 const RPC_TIMEOUT_MS = 10_000;
@@ -51,7 +51,6 @@ function sameOwner(left: GatewayLockIdentity, right: GatewayLockIdentity): boole
   );
 }
 
-/** Borrow an existing controller suspension; never resume or retire its owner. */
 export async function withGatewayMigrationQuiescence<T>(options: {
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
@@ -215,7 +214,6 @@ export async function withGatewayMigrationQuiescence<T>(options: {
       ) {
         throw new Error("Migration suspension has insufficient or invalid bounded lease runway.");
       }
-      // Remote expiry is capped by elapsed monotonic time, including the RPC.
       monotonicExpiry =
         expiry <= expiresAtMs
           ? Math.min(monotonicExpiry, startedAt + remaining)
@@ -249,8 +247,6 @@ export async function withGatewayMigrationQuiescence<T>(options: {
           !Array.isArray(prepared.blockers) ||
           prepared.blockers.length !== 0
         ) {
-          // Old Gateways lack renewal CAS. Preserve any discrepancy for the
-          // original controller; this helper must never resume/stop that owner.
           throw new Error("Migration suspension renewal changed identity or retained active work.");
         }
         acceptLease(prepared, prepareStarted);
@@ -277,7 +273,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
               schedule();
             }
           },
-          () => {}, // The linked signal preserves the actual renewal failure.
+          () => {},
         );
       }, RENEW_AFTER_MS);
       timer.unref?.();

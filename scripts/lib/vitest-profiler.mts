@@ -8,7 +8,6 @@ import type { TestProject } from "vitest/node";
 
 const PROFILE_ERROR_CODE = "OPENCLAW_VITEST_PROFILE_FAILED";
 
-// Vitest serializes worker errors into plain objects, preserving named fields.
 export function isVitestProfileError(error: unknown) {
   return (
     typeof error === "object" &&
@@ -25,11 +24,9 @@ declare module "vitest" {
   }
 }
 
-/** Root global setup also runs when only independent workspace projects are selected. */
 export default async function setupVitestProfiles(root: TestProject) {
   const state = root.vitest.state;
   const onUnhandledError = state.onUnhandledError;
-  // Workload error filters must not discard the profiler's own failed I/O.
   state.onUnhandledError = (error) =>
     isVitestProfileError(error) || onUnhandledError?.call(state, error);
   const { normalizePath } = await import("vite");
@@ -39,17 +36,16 @@ export default async function setupVitestProfiles(root: TestProject) {
   const preload = `data:text/javascript,${encodeURIComponent(
     `import { installVitestWorkerProfile } from ${JSON.stringify(profiler)}; await installVitestWorkerProfile(${JSON.stringify(outputDir)});`,
   )}`;
-  // Vitest awaits global setup before reading each project's worker arguments and
-  // runner. Root plugins and reporters are not inherited by independent projects.
   for (const project of root.vitest.projects) {
-    if (project.isBrowserEnabled() || !["forks", "threads"].includes(project.config.pool)) {
-      throw new Error("Runner profiling supports the forks and threads pools only.");
+    if (
+      project.isBrowserEnabled() ||
+      !["forks", "openclaw-forks", "threads"].includes(project.config.pool)
+    ) {
+      throw new Error("Runner profiling supports fork and thread pools only.");
     }
     if (project.config.execArgv.some((arg) => /^--(?:cpu|heap)-prof/.test(arg))) {
       throw new Error("Use the profiler output directory instead of native CPU/heap flags.");
     }
-    // Client environments enforce Vite's filesystem scope. Admit only our injected
-    // modules, not their directory, and retain the user's deny rules.
     const allowedFiles = project.vite.config.server.fs.allow;
     for (const file of [runner, fileURLToPath(profiler)].map(normalizePath)) {
       if (!allowedFiles.includes(file)) {
@@ -62,7 +58,6 @@ export default async function setupVitestProfiles(root: TestProject) {
   }
 }
 
-/** Own the Inspector session and finish both files before releasing it. */
 export async function startVitestProfile(outputDir: string, heap: boolean) {
   const session = new Session();
   session.connect();
@@ -96,7 +91,6 @@ export async function startVitestProfile(outputDir: string, heap: boolean) {
               writeFile(path.join(outputDir, `Heap.${name}.heapprofile`), JSON.stringify(profile)),
             )
         : undefined;
-      // Wait for both writes even if one fails; cleanup must not abandon a writer.
       const results = await Promise.allSettled([cpu, memory]);
       const errors = results.flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
@@ -120,8 +114,6 @@ function workerProfileState() {
 }
 
 export async function installVitestWorkerProfile(outputDir: string) {
-  // A Node preload owns one capture per worker, outside Vitest's resettable graph.
-  // Reconstructing runners must neither restart nor overlap the heap sampler.
   await (workerProfileState()[WORKER_PROFILE] ??= startVitestProfile(outputDir, true));
 }
 

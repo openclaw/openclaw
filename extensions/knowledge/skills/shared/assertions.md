@@ -10,8 +10,13 @@ sentence. The page stays the readable synthesis.
   `evidence`.
 - `knowledge_create_relationship`: `from`/`to` page IDs, a declared ontology
   label (check direction in the definition), title, body, attribution, evidence.
-- Both need a fresh `requestId`, `expectedVaultId` and
-  `expectedOntologyFingerprint`. Reuse existing evidence with verified locators.
+- Pass `expectedVaultId` and `expectedOntologyFingerprint` for both. Reuse
+  existing evidence with verified locators.
+- For a new claim, omit `requestId` and keep the ID from the receipt. Redelivery
+  of the same call in the same run reuses it. A new call can duplicate the claim.
+- For relationships or claims you may need to retry after losing the receipt,
+  supply a fresh lowercase UUID as `requestId` on the first call. Retry with
+  that ID and identical input.
 
 | Source meaning              | Representation                                                        |
 | --------------------------- | --------------------------------------------------------------------- |
@@ -63,6 +68,11 @@ dates, entities and evidence; for relationships also endpoints and label.
   `continuity: [{id, relation: "reaffirms" | "updates" | "contradicts", basis,
   evidence}]`. This does not supersede the earlier claim.
 - Explicit correction: `knowledge_correct` via the `knowledge-correct` skill.
+- A standing statement (preference, decision, rule) that the same person or
+  authority later explicitly replaces: `knowledge_correct` the earlier claim
+  with the new one; the reason quotes the replacing statement. Different
+  holders, contrary evidence or your own inference never qualify; use
+  `continuity`.
 - Never resurrect a withdrawn or superseded assertion on reimport. Check
   `historical: true` connections before inferring absence.
 
@@ -75,7 +85,6 @@ lifecycle.
 
 ```json
 {
-  "requestId": "<new UUID>",
   "expectedVaultId": "<vault UUID>",
   "expectedOntologyFingerprint": "<fingerprint>",
   "title": "Send reliability report",

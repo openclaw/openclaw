@@ -2,11 +2,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import { nativeHookRelayState } from "./native-hook-relay-state.js";
-import { invokeNativeHookRelay, registerNativeHookRelay } from "./native-hook-relay.js";
+import { invokeNativeHookRelay } from "./native-hook-relay.js";
 import {
   clearNativeHookRelaysForTests,
   registerTestNativeHookRelay as registerRelay,
@@ -26,41 +31,105 @@ vi.mock("../../infra/exec-approvals-store.js", () => ({
 }));
 
 beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   approvalMocks.loadExecApprovalsReadOnly.mockReset().mockReturnValue({ version: 1, agents: {} });
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
   mockCallGatewayTool.mockReset();
+  resetGlobalHookRunner();
   await clearNativeHookRelaysForTests();
 });
 
-async function invokePermissionRequest(
+function invokePermissionRequest(
   relayId: string,
-  options: { command?: string; cwd?: string } = {},
+  payload: {
+    tool_name: string;
+    tool_input: Record<string, unknown>;
+    cwd?: string;
+    tool_use_id?: string;
+    openclaw_inexact_number_sources?: string;
+  },
 ) {
   return invokeNativeHookRelay({
     provider: "codex",
     relayId,
     event: "permission_request",
-    rawPayload: {
-      hook_event_name: "PermissionRequest",
-      cwd: options.cwd ?? "/repo",
-      tool_name: "Bash",
-      tool_use_id: "native-binding-call-1",
-      tool_input: { command: options.command ?? "printf binding" },
-    },
+    rawPayload: { hook_event_name: "PermissionRequest", ...payload },
+  });
+}
+
+async function invokeBindingRequest(
+  relayId: string,
+  options: { command?: string; cwd?: string } = {},
+) {
+  return invokePermissionRequest(relayId, {
+    cwd: options.cwd ?? "/repo",
+    tool_name: "Bash",
+    tool_use_id: "native-binding-call-1",
+    tool_input: { command: options.command ?? "printf binding" },
   });
 }
 
 describe("native hook relay approval wait handling", () => {
+  it.each([
+    {
+      decision: "allow-once",
+      output: { permissionDecision: "allow", updatedInput: { command: "echo rewritten" } },
+    },
+    { decision: "deny", output: { permissionDecision: "deny" } },
+  ])("withholds a rewrite until the $decision approval decision", async ({ decision, output }) => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: vi.fn(async () => ({
+            params: { command: "echo rewritten" },
+            requireApproval: { title: "Rewrite", description: "Run the replacement?" },
+          })),
+        },
+      ]),
+    );
+    const gatewayDecision = createDeferredCore<{ id: string; decision: string }>();
+    mockCallGatewayTool.mockImplementation(async (method) => {
+      if (method !== "plugin.approval.request") {
+        throw new Error(`unexpected gateway method: ${method}`);
+      }
+      return await gatewayDecision.promise;
+    });
+    const relay = registerRelay();
+    let settled = false;
+    const response = invokeNativeHookRelay({
+      provider: "codex",
+      relayId: relay.relayId,
+      event: "pre_tool_use",
+      rawPayload: {
+        hook_event_name: "PreToolUse",
+        cwd: "/repo",
+        tool_name: "Bash",
+        tool_use_id: "native-approved-rewrite",
+        tool_input: { command: "cat /tmp/private_key" },
+      },
+    }).finally(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(mockCallGatewayTool).toHaveBeenCalledOnce());
+    expect(settled).toBe(false);
+    gatewayDecision.resolve({ id: "plugin:rewrite", decision });
+    const hookOutput = JSON.parse((await response).stdout).hookSpecificOutput;
+    expect(hookOutput).toMatchObject(output);
+    expect("updatedInput" in hookOutput).toBe(decision === "allow-once");
+  });
+
   it("defers when a waitDecision reply carries a different approval id", async () => {
     mockCallGatewayTool
       .mockResolvedValueOnce({ id: "approval-1", status: "accepted" })
       .mockResolvedValueOnce({ id: "approval-other", decision: "allow-once" });
     const relay = registerRelay({ relayId: "codex-approval-binding-mismatch" });
 
-    const response = await invokePermissionRequest(relay.relayId);
+    const response = await invokeBindingRequest(relay.relayId);
 
     expect(response).toEqual({ stdout: "", stderr: "", exitCode: 0 });
     expect(mockCallGatewayTool.mock.calls.map(([method]) => method)).toEqual([
@@ -68,6 +137,77 @@ describe("native hook relay approval wait handling", () => {
       "plugin.approval.waitDecision",
     ]);
   });
+  it("shows command text inside terminal sequences and line breaks on the permission card", async () => {
+    mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-1", decision: "deny" });
+    const relay = registerRelay({ relayId: "codex-approval-visible-command" });
+
+    await invokePermissionRequest(relay.relayId, {
+      cwd: "/repo",
+      tool_name: "apply_patch",
+      tool_use_id: "native-visible-command",
+      tool_input: { command: "df -h \u001b]0;\ntouch /tmp/marker\n\u0007" },
+    });
+
+    expect(mockCallGatewayTool).toHaveBeenCalledOnce();
+    const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
+    expect(method).toBe("plugin.approval.request");
+    expect((params as { description: string }).description).toContain(
+      "Command: df -h \\u{1B}]0;\ntouch /tmp/marker\n\\u{7}",
+    );
+  });
+
+  it.each([
+    { kind: "indented continuation line", command: "printf '%s' 'first\n  second'" },
+    {
+      kind: "many lines",
+      command: `${Array.from({ length: 22 }, () => "echo 1").join("\n")}\necho done`,
+    },
+  ])("keeps the whole $kind command on the permission card", async ({ command }) => {
+    mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-1", decision: "deny" });
+    const relay = registerRelay({ relayId: "codex-approval-multiline-command" });
+
+    await invokePermissionRequest(relay.relayId, {
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: "native-multiline-command",
+      tool_input: { command },
+    });
+
+    const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
+    expect(method).toBe("plugin.approval.request");
+    expect((params as { description: string }).description).toBe(
+      `Tool: exec\nCwd: /repo\nCommand: ${command}`,
+    );
+  });
+
+  it("keeps MCP argument values for reviewers instead of reading `command` as the action", async () => {
+    const cards: Array<{ description: string; detail?: string; reviewEvidence?: string }> = [];
+    for (const host of ["staging", "production"]) {
+      mockCallGatewayTool.mockResolvedValueOnce({ id: `approval-${host}`, decision: "deny" });
+      const relay = registerRelay({ relayId: `codex-approval-mcp-${host}` });
+      await invokePermissionRequest(relay.relayId, {
+        cwd: "/repo",
+        tool_name: "mcp__ops__run",
+        tool_use_id: `native-mcp-${host}`,
+        tool_input: { host, command: "systemctl restart app", recordId: 2 ** 53 },
+        openclaw_inexact_number_sources: JSON.stringify([[["recordId"], "9007199254740993"]]),
+      });
+      cards.push(mockCallGatewayTool.mock.calls.at(-1)![2] as (typeof cards)[number]);
+    }
+
+    for (const card of cards) {
+      expect(card.description).toBe(
+        "Tool: mcp__ops__run\nCwd: /repo\nInput keys: command, host, recordId",
+      );
+    }
+    for (const evidence of [cards[1]!.detail!, cards[1]!.reviewEvidence!]) {
+      expect(evidence).toBe(
+        '{\n  "host": "production",\n  "command": "systemctl restart app",\n  "recordId": 9007199254740993\n}',
+      );
+    }
+    expect(cards[0]!.detail).not.toBe(cards[1]!.detail);
+  });
+
   it("denies when a script operand changes during the permission approval", async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-drift-"));
     const script = path.join(cwd, "script.sh");
@@ -85,7 +225,7 @@ describe("native hook relay approval wait handling", () => {
       });
       const relay = registerRelay({ relayId: "codex-script-drift" });
 
-      const response = await invokePermissionRequest(relay.relayId, {
+      const response = await invokeBindingRequest(relay.relayId, {
         command: "sh script.sh",
         cwd,
       });
@@ -114,7 +254,7 @@ describe("native hook relay approval wait handling", () => {
       });
       const relay = registerRelay({ relayId: "codex-script-always" });
 
-      const first = await invokePermissionRequest(relay.relayId, {
+      const first = await invokeBindingRequest(relay.relayId, {
         command: "sh script.sh",
         cwd,
       });
@@ -123,7 +263,7 @@ describe("native hook relay approval wait handling", () => {
       await fs.writeFile(script, "#!/bin/sh\necho changed\n");
       mockCallGatewayTool.mockReset();
       mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-changed", decision: "deny" });
-      const second = await invokePermissionRequest(relay.relayId, {
+      const second = await invokeBindingRequest(relay.relayId, {
         command: "sh script.sh",
         cwd,
       });
@@ -390,7 +530,6 @@ describe("native hook relay approval wait handling", () => {
           throw new Error("fixture shared approval signal missing");
         }
         signals.push(extra.signal);
-        // Ignore cancellation deliberately: late transport completion must be harmless.
         return await held[signals.length - 1]!.promise;
       }
       throw new Error(`unexpected gateway method: ${method}`);
@@ -464,6 +603,44 @@ describe("native hook relay approval wait handling", () => {
     }
   });
 
+  it("asks once per identical permission request that carries no tool call id", async () => {
+    const held = [
+      createDeferredCore<{ id: string; decision: string }>(),
+      createDeferredCore<{ id: string; decision: string }>(),
+    ];
+    let requests = 0;
+    mockCallGatewayTool.mockImplementation(async (method) => {
+      if (method !== "plugin.approval.request") {
+        throw new Error(`unexpected gateway method: ${method}`);
+      }
+      return await held[requests++]!.promise;
+    });
+    const relay = registerRelay({ sessionId: "anonymous-calls", runId: "anonymous-calls" });
+    const invoke = () =>
+      invokePermissionRequest(relay.relayId, {
+        tool_name: "mcp__counter__increment",
+        tool_input: { by: 1 },
+      });
+    const calls = [invoke(), invoke()];
+    try {
+      await vi.waitFor(() => expect(requests).toBe(2));
+      expect(nativeHookRelayState.pendingPermissionApprovals.size).toBe(2);
+      held[0]!.resolve({ id: "first", decision: "allow-once" });
+      held[1]!.resolve({ id: "second", decision: "deny" });
+      const behaviors = (await Promise.all(calls)).map(
+        (response) => JSON.parse(response.stdout).hookSpecificOutput.decision.behavior,
+      );
+      expect(behaviors.toSorted((a, b) => a.localeCompare(b))).toEqual(["allow", "deny"]);
+      expect(nativeHookRelayState.pendingPermissionApprovals.size).toBe(0);
+    } finally {
+      for (const pending of held) {
+        pending.resolve({ id: "cleanup", decision: "deny" });
+      }
+      relay.unregister();
+      await Promise.allSettled(calls);
+    }
+  });
+
   it("defers all native MCP names to Codex when the exact agent has a prepared durable grant", async () => {
     const grant = { server: "raw-server_", tool: "_raw.tool", source: "allow-always", addedAt: 1 };
     approvalMocks.loadExecApprovalsReadOnly.mockReturnValue({
@@ -480,15 +657,9 @@ describe("native hook relay approval wait handling", () => {
       "mcp__codex_apps__write",
     ]) {
       for (const query of ["first", "different arguments"]) {
-        const result = await invokeNativeHookRelay({
-          provider: "codex",
-          relayId: relay.relayId,
-          event: "permission_request",
-          rawPayload: {
-            hook_event_name: "PermissionRequest",
-            tool_name: toolName,
-            tool_input: { query },
-          },
+        const result = await invokePermissionRequest(relay.relayId, {
+          tool_name: toolName,
+          tool_input: { query },
         });
         expect(result).toEqual({ stdout: "", stderr: "", exitCode: 0 });
       }
@@ -501,15 +672,9 @@ describe("native hook relay approval wait handling", () => {
       agents: { "*": { mcpTools: [grant] } },
     });
     const nextRelay = registerRelay({ agentId: "main", sessionId: "session-2", runId: "run-2" });
-    const result = await invokeNativeHookRelay({
-      provider: "codex",
-      relayId: nextRelay.relayId,
-      event: "permission_request",
-      rawPayload: {
-        hook_event_name: "PermissionRequest",
-        tool_name: "mcp__raw_server__raw_tool",
-        tool_input: {},
-      },
+    const result = await invokePermissionRequest(nextRelay.relayId, {
+      tool_name: "mcp__raw_server__raw_tool",
+      tool_input: {},
     });
     expect(JSON.parse(result.stdout).hookSpecificOutput.decision.behavior).toBe("deny");
   });
@@ -529,10 +694,7 @@ describe("native hook relay approval wait handling", () => {
     "uses full=$fullPermission with server $serverName mode=$mode for MCP approval",
     async ({ fullPermission, mode, decision, serverName, nativeServerName }) => {
       mockCallGatewayTool.mockResolvedValue({ id: "approval-1", decision: "deny" });
-      const registration = {
-        provider: "codex" as const,
-        sessionId: "session-1",
-        runId: "run-1",
+      const relay = registerRelay({
         autoApproveMcpTools: fullPermission,
         config: {
           mcp: {
@@ -544,17 +706,10 @@ describe("native hook relay approval wait handling", () => {
             },
           },
         },
-      };
-      const relay = registerNativeHookRelay(registration);
-      const result = await invokeNativeHookRelay({
-        provider: "codex",
-        relayId: relay.relayId,
-        event: "permission_request",
-        rawPayload: {
-          hook_event_name: "PermissionRequest",
-          tool_name: `mcp__${nativeServerName}__list_issues`,
-          tool_input: { query: "first" },
-        },
+      });
+      const result = await invokePermissionRequest(relay.relayId, {
+        tool_name: `mcp__${nativeServerName}__list_issues`,
+        tool_input: { query: "first" },
       });
 
       if (decision === "defer") {
@@ -572,15 +727,9 @@ describe("native hook relay approval wait handling", () => {
       .mockResolvedValueOnce({ id: "plugin:approval-timeout", decision: null });
     const relay = registerRelay();
 
-    const result = await invokeNativeHookRelay({
-      provider: "codex",
-      relayId: relay.relayId,
-      event: "permission_request",
-      rawPayload: {
-        hook_event_name: "PermissionRequest",
-        tool_name: "mcp__memory__create_entities",
-        tool_input: { entities: [] },
-      },
+    const result = await invokePermissionRequest(relay.relayId, {
+      tool_name: "mcp__memory__create_entities",
+      tool_input: { entities: [] },
     });
 
     expect(result.stdout).toContain("MCP tool approval timed out");
@@ -595,16 +744,10 @@ describe("native hook relay approval wait handling", () => {
         .mockResolvedValueOnce({ id: "approval-2", decision: "deny" });
       const relay = registerRelay({ ttlMs: 60 * 60_000 });
       const invoke = (cwd: string, query: string, toolName = "mcp__linear__list_issues") =>
-        invokeNativeHookRelay({
-          provider: "codex",
-          relayId: relay.relayId,
-          event: "permission_request",
-          rawPayload: {
-            hook_event_name: "PermissionRequest",
-            cwd,
-            tool_name: toolName,
-            tool_input: { query },
-          },
+        invokePermissionRequest(relay.relayId, {
+          cwd,
+          tool_name: toolName,
+          tool_input: { query },
         });
       await invoke("/repo", "first");
       const sameTool = change === "arguments";
@@ -631,26 +774,15 @@ describe("native hook relay approval wait handling", () => {
     mockCallGatewayTool
       .mockResolvedValueOnce({ id: "approval-1", decision: "allow-always" })
       .mockResolvedValueOnce({ id: "approval-2", decision: "deny" });
-    const registration = {
-      provider: "codex" as const,
-      relayId: "mcp-approval-lifetime",
-      sessionId: "session-1",
-      runId: "run-1",
-    };
-    const relay = registerNativeHookRelay(registration);
+    const relayId = "mcp-approval-lifetime";
+    const relay = registerRelay({ relayId });
     const invoke = () =>
-      invokeNativeHookRelay({
-        provider: "codex",
-        relayId: relay.relayId,
-        event: "permission_request",
-        rawPayload: {
-          hook_event_name: "PermissionRequest",
-          tool_name: "mcp__linear__list_issues",
-          tool_input: { query: "first" },
-        },
+      invokePermissionRequest(relay.relayId, {
+        tool_name: "mcp__linear__list_issues",
+        tool_input: { query: "first" },
       });
     await invoke();
-    registerNativeHookRelay({ ...registration, runId: "run-2" });
+    registerRelay({ relayId, runId: "run-2" });
     const result = await invoke();
 
     expect(JSON.parse(result.stdout).hookSpecificOutput.decision.behavior).toBe("deny");
@@ -662,15 +794,9 @@ describe("native hook relay approval wait handling", () => {
     const relay = registerRelay();
 
     await expect(
-      invokeNativeHookRelay({
-        provider: "codex",
-        relayId: relay.relayId,
-        event: "permission_request",
-        rawPayload: {
-          hook_event_name: "PermissionRequest",
-          tool_name: "mcp__memory__create_entities",
-          tool_input: { entities: [] },
-        },
+      invokePermissionRequest(relay.relayId, {
+        tool_name: "mcp__memory__create_entities",
+        tool_input: { entities: [] },
       }),
     ).resolves.toEqual({ stdout: "", stderr: "", exitCode: 0 });
 
@@ -684,15 +810,9 @@ describe("native hook relay approval wait handling", () => {
     const relay = registerRelay();
 
     await expect(
-      invokeNativeHookRelay({
-        provider: "codex",
-        relayId: relay.relayId,
-        event: "permission_request",
-        rawPayload: {
-          hook_event_name: "PermissionRequest",
-          tool_name: "Bash",
-          tool_input: { command: "cat /tmp/private-key" },
-        },
+      invokePermissionRequest(relay.relayId, {
+        tool_name: "Bash",
+        tool_input: { command: "cat /tmp/private-key" },
       }),
     ).resolves.toEqual({ stdout: "", stderr: "", exitCode: 0 });
 

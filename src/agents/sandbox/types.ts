@@ -3,7 +3,39 @@ import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { SandboxDockerSettings } from "../../config/types.sandbox.js";
 import type { SkillEligibilityContext, SkillUsagePath } from "../../skills/types.js";
 import type { SandboxBackendHandle, SandboxBackendId } from "./backend-handle.types.js";
-import type { SandboxFsBridge } from "./fs-bridge.types.js";
+import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
+
+export type LocalWorkspacePausePhase =
+  | "pause"
+  | "operation"
+  | "operation.gitState"
+  | "operation.pristine"
+  | "operation.snapshot"
+  | "operation.commit"
+  | "operation.callback"
+  | "operation.sourceAdmission"
+  | "operation.gitPolicy"
+  | "operation.snapshotSafety"
+  | "operation.snapshotIndex"
+  | "operation.snapshotStage"
+  | "operation.snapshotAdmission"
+  | "operation.snapshotVerification"
+  | "operation.snapshotCleanup"
+  | "recovery"
+  | "capture"
+  | "scan"
+  | "staging"
+  | "materialization"
+  | "preflight"
+  | "patch"
+  | "apply"
+  | "acceptance"
+  | "verification"
+  | "cleanup"
+  | "resume"
+  | "resumeInspect"
+  | "resumeAuthority"
+  | "unpause";
 
 type RequiredDockerConfigKeys =
   | "image"
@@ -15,9 +47,15 @@ type RequiredDockerConfigKeys =
   | "capDrop";
 
 export type SandboxDockerConfig = Omit<SandboxDockerSettings, RequiredDockerConfigKeys> &
-  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>>;
+  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>> & {
+    agentBindSource?: {
+      agentId: string;
+      startIndex?: number;
+      externalSourcesDisabled: boolean;
+      reservedTargetsDisabled: boolean;
+    };
+  };
 
-/** In-process provenance, bound to the original resolved allowlist; never serialized. */
 export const SANDBOX_DEFAULT_TOOL_ALLOW = Symbol.for("openclaw.sandbox.defaultToolAllow");
 
 export type SandboxToolPolicy = {
@@ -28,10 +66,6 @@ export type SandboxToolPolicy = {
 
 export type SandboxToolPolicySource = {
   source: "agent" | "global" | "default";
-  /**
-   * Config key path hint for humans.
-   * (Keyed agent entries use `agents.entries.*.…` form.)
-   */
   key: string;
 };
 
@@ -46,7 +80,6 @@ export type SandboxToolPolicyResolved = SandboxToolPolicy & {
 
 export type SandboxWorkspaceAccess = NonNullable<AgentSandboxConfig["workspaceAccess"]>;
 
-/** Prepared resource ownership; only proven profiles retain cross-session workspaces. */
 export type SandboxIsolationSubject =
   | { kind: "profile"; profileId: string }
   | { kind: "session"; sessionKey: string };
@@ -78,10 +111,10 @@ export type SandboxScope = NonNullable<AgentSandboxConfig["scope"]>;
 export type SandboxConfig = {
   mode: "off" | "non-main" | "all";
   backend: SandboxBackendId;
+  dangerous_network_mode?: boolean;
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;
-  // Podman must omit only the inherited bare /run tmpfs default; explicit /run is rejected.
   dockerTmpfsSource: "default" | "configured";
   docker: SandboxDockerConfig;
   ssh: SandboxSshConfig;
@@ -97,18 +130,14 @@ export type SandboxBrowserContext = {
 };
 
 export type SandboxContext = {
-  /** Creators release retained authority after last use; supplied contexts remain caller-owned. */
+  fsPreparation?: SandboxFsPreparation;
   [Symbol.dispose]?: () => void;
   enabled: boolean;
-  /** Immutable creator policy: this session may never escape to a host execution target. */
   required?: true;
-  /** Core-prepared execution projection; ordinary rw sandboxes retain the requested workspace. */
   workspaceSource?: "managed-worktree";
-  /** Selected repository subdirectory within the full private projection. */
   workspaceCwd?: string;
   backendId: SandboxBackendId;
   sessionKey: string;
-  /** Agent admitted by sandbox policy resolution, which may differ from the requester. */
   agentId?: string;
   workspaceDir: string;
   agentWorkspaceDir: string;

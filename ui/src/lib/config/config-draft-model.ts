@@ -5,6 +5,7 @@ import {
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { coerceConfigFormNumberString } from "../../components/config-form.numeric.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import {
   copyWithPathPatch,
   removePathValue,
@@ -24,6 +25,8 @@ import {
   type LoadConfigOptions,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
+
+registerSettingsSidebarEnglish();
 
 const autoAllowlistedPluginIdsByState = new WeakMap<RuntimeConfigState, Set<string>>();
 
@@ -52,15 +55,19 @@ export function applyConfigSnapshot(
       options.preservePendingChanges === true) &&
     options.discardPendingChanges !== true;
   if (options.discardPendingChanges === true) {
-    // Discard resets pending edits and stale save status, but NOT the restart
-    // banner: a saved-but-unapplied config still needs an apply even after
-    // the local draft is thrown away.
     state.configAutoSaveStatus = "idle";
     state.configRecoveryError = null;
   }
   const currentRevisionHash = snapshot.configRevisionHash ?? snapshot.hash ?? null;
   if (snapshot.appliedConfigHash !== undefined) {
     state.configNeedsApply = currentRevisionHash !== snapshot.appliedConfigHash;
+    if (!state.configNeedsApply && state.configAutoSaveStatus === "deferred") {
+      state.configAutoSaveStatus = "idle";
+      state.lastError = null;
+    }
+    if (state.configNeedsApply && Date.now() >= state.configApplyPromptAfter) {
+      state.configApplyPromptHeld = false;
+    }
   }
   const draftBaseHash = state.configDraftBaseHash ?? state.configSnapshot?.hash ?? null;
   setConfigSnapshot(state, snapshot);
@@ -96,16 +103,16 @@ function coerceFormString(value: string, type: string | undefined) {
   return value;
 }
 
-function coerceFormValues(value: unknown, schema: JsonSchema): unknown {
+export function coerceConfigFormValues(value: unknown, schema: JsonSchema): unknown {
   if (value === null || value === undefined) {
     return value;
   }
 
   if (schema.allOf && schema.allOf.length > 0) {
     const { allOf, ...baseSchema } = schema;
-    let next: unknown = coerceFormValues(value, baseSchema);
+    let next: unknown = coerceConfigFormValues(value, baseSchema);
     for (const segment of allOf) {
-      next = coerceFormValues(next, segment);
+      next = coerceConfigFormValues(next, segment);
     }
     return next;
   }
@@ -122,12 +129,9 @@ function coerceFormValues(value: unknown, schema: JsonSchema): unknown {
 
     if (variants.length === 1) {
       const variant = variants[0];
-      return variant ? coerceFormValues(value, variant) : value;
+      return variant ? coerceConfigFormValues(value, variant) : value;
     }
     if (typeof value === "string") {
-      // Editors commit branch-validated types (including boolean literals),
-      // and loaded values already passed Gateway validation. Preserve strings
-      // instead of guessing again here.
       if (variants.some(schemaMayAcceptString)) {
         return value;
       }
@@ -144,7 +148,7 @@ function coerceFormValues(value: unknown, schema: JsonSchema): unknown {
         (variantType === "object" && isRecord(value)) ||
         (variantType === "array" && Array.isArray(value))
       ) {
-        return coerceFormValues(value, variant);
+        return coerceConfigFormValues(value, variant);
       }
     }
     return value;
@@ -165,7 +169,7 @@ function coerceFormValues(value: unknown, schema: JsonSchema): unknown {
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, val]) => {
         const propSchema = Object.hasOwn(props, key) ? props[key] : additional;
-        const coerced = propSchema ? coerceFormValues(val, propSchema) : val;
+        const coerced = propSchema ? coerceConfigFormValues(val, propSchema) : val;
         return coerced === undefined ? [] : [[key, coerced]];
       }),
     );
@@ -175,20 +179,19 @@ function coerceFormValues(value: unknown, schema: JsonSchema): unknown {
     if (Array.isArray(items)) {
       return value.map((item, index) => {
         const itemSchema = index < items.length ? items[index] : undefined;
-        return itemSchema ? coerceFormValues(item, itemSchema) : item;
+        return itemSchema ? coerceConfigFormValues(item, itemSchema) : item;
       });
     }
     return items
-      ? value.map((item) => coerceFormValues(item, items)).filter((item) => item !== undefined)
+      ? value
+          .map((item) => coerceConfigFormValues(item, items))
+          .filter((item) => item !== undefined)
       : value;
   }
   return value;
 }
 
 export function serializeFormForSubmit(state: RuntimeConfigState): string {
-  // A clean snapshot submits its raw bytes verbatim: reserializing the parsed
-  // form would destroy JSON5 comments/formatting the file already has (the
-  // restart banner's apply right after a raw-mode save hits exactly this).
   if (!state.configFormDirty && typeof state.configSnapshot?.raw === "string") {
     return state.configSnapshot.raw;
   }
@@ -202,24 +205,19 @@ export function configFormForSubmit(state: RuntimeConfigState): Record<string, u
   }
   const schema = isRecord(state.configSchema) ? (state.configSchema as JsonSchema) : null;
   const form = schema
-    ? (coerceFormValues(state.configForm, schema) as Record<string, unknown>)
+    ? (coerceConfigFormValues(state.configForm, schema) as Record<string, unknown>)
     : state.configForm;
-  // The draft original is include-resolved source; raw only describes the root file.
   return pruneEmptyConfigForm(form, state.configFormOriginal);
 }
 
 export type ConfigSubmittedDraft = {
   raw: string;
   form: Record<string, unknown> | null;
-  // Full-draft writes commit raw/form; independent writes do not submit this
-  // shared draft. Supply their pre-write source (the admitted source for a no-op), or
-  // null for a full draft or an independent write before the initial load.
   independentSnapshot: ConfigSnapshot | null;
 };
 
 export type ConfigWriteAck = { config: Record<string, unknown>; hash: string };
 
-// Gateway writes return persisted hashes; only a no-op patch omits one.
 export type ConfigPatchAck =
   | { noop: true; config: Record<string, unknown> }
   | (ConfigWriteAck & { noop?: false });
@@ -259,7 +257,6 @@ export function adoptConfigWriteAck(
 ) {
   const acknowledgedRaw = options.raw ?? serializeConfigForm(ack.config);
   const currentForm = configFormForSubmit(state);
-  // A refresh may already contain the submitted write; replay the actual local draft.
   const currentRaw = currentForm ? serializeConfigForm(currentForm) : state.configRaw;
   const previous = resolveEditableSnapshotConfig(submitted.independentSnapshot);
   const staleForm = Boolean(
@@ -341,7 +338,6 @@ function configFormValuesEqual(left: unknown, right: unknown): boolean {
   if (!isRecord(before) || !isRecord(after)) {
     return false;
   }
-  // Match JSON's omitted fields and key order without formatting unchanged branches.
   const beforeKeys = Object.keys(before).filter((key) => before[key] !== undefined);
   const afterKeys = Object.keys(after).filter((key) => after[key] !== undefined);
   return (
@@ -366,18 +362,10 @@ function syncConfigDraft(state: RuntimeConfigState, nextForm: Record<string, unk
   if (!state.configFormDirty) {
     state.configRaw = state.configRawOriginal;
   }
-  // configFormMode tracks which draft is authoritative for submission; a form
-  // edit supersedes any earlier raw-text draft.
   state.configFormMode = "form";
   resetStaleAutoSaveStatus(state);
 }
 
-/**
- * Any mutation invalidates a lingering "Saved"/"Save failed" indicator: a
- * dirty edit is about to reschedule, and a clean revert makes the old
- * failure moot (its error is cleared too). In-flight writes, stale snapshots,
- * reconnect pauses and publication recovery survive local edits.
- */
 export function resetStaleAutoSaveStatus(state: RuntimeConfigState) {
   if (
     state.configAutoSaveStatus === "saving" ||
@@ -403,10 +391,6 @@ function parseConfigRawDraft(raw: string): Record<string, unknown> | null {
   }
 }
 
-// Parse the authoritative raw once at ingestion so submit-time sanitizing
-// stays synchronous and never races the lazy JSON5 parser. Submit paths await
-// configRawOriginalParsePending so a JSON5 config racing the first parser load
-// cannot bypass redaction sanitizing.
 function setConfigRawOriginal(state: RuntimeConfigState, raw: string) {
   state.configRawOriginal = raw;
   state.configRawOriginalParsePending = null;
@@ -427,8 +411,6 @@ function setConfigRawOriginal(state: RuntimeConfigState, raw: string) {
         state.configRawOriginalParsed = null;
       }
     })
-    // Never-rejecting and self-clearing: submit gates await this promise, and
-    // a failed chunk load must not wedge every later save of this state.
     .catch(() => undefined)
     .finally(() => {
       if (state.configRawOriginalParsePending === pending) {
@@ -446,23 +428,14 @@ function mutateConfigForm(
 ) {
   let base: Record<string, unknown>;
   if (state.configFormDirty && state.configFormMode === "raw") {
-    // A dirty raw draft is authoritative. Form patches (Quick Settings shares
-    // this capability) may only apply on top of its parsed content — building
-    // on the stale parsed form would silently destroy the raw edits.
-    // Contract: merging onto the parsed raw draft is intentional — content is
-    // preserved, but the unsaved raw draft's formatting/comments are not once
-    // form editing resumes.
     const parsedRawDraft = parseConfigRawDraft(state.configRaw);
     if (!parsedRawDraft) {
-      // Unparseable raw draft: refuse the form edit and tell the user to
-      // resolve the raw buffer first; the raw draft stays authoritative.
       state.configAutoSaveStatus = "error";
       state.lastError = t("configView.rawDraftBlocksFormEdit");
       return;
     }
     base = parsedRawDraft;
   } else {
-    // Saved receipts and clean drafts share a tree; this is the mutation boundary.
     const current = state.configForm ?? resolveEditableSnapshotConfig(state.configSnapshot) ?? {};
     base = path ? current : structuredClone(current);
   }
@@ -560,8 +533,6 @@ export function updateConfigRawValue(
   value: string,
   hasPendingDraftWrite = false,
 ) {
-  // Raw drafts may carry JSON5 comments; warm the parser before any
-  // mutateConfigForm/diff path needs it synchronously.
   void warmJson5().catch(() => undefined);
   state.configRaw = value;
   state.configFormDirty = value !== state.configRawOriginal;
@@ -570,20 +541,15 @@ export function updateConfigRawValue(
   } else if (!hasPendingDraftWrite) {
     resetConfigPendingChanges(state);
   } else {
-    // The refreshed snapshot may contain the pending write, not this raw revert.
     state.configForm = state.configFormOriginal ?? {};
     clearConfigDraftTracking(state);
   }
-  // Raw edits own submission; a clean revert also restores the saved form
-  // above so a later form edit cannot resurrect discarded values.
   state.configFormMode = "raw";
   resetStaleAutoSaveStatus(state);
 }
 
 export function rebaseConfigDraft(state: RuntimeConfigState) {
   const editableConfig = resolveEditableSnapshotConfig(state.configSnapshot);
-  // A retained draft can predate a reconnect snapshot. Adopt its document and
-  // revision together; pairing old originals with the new hash bypasses CAS.
   state.configFormOriginal = editableConfig ?? {};
   const raw =
     state.configSnapshot?.raw ??
@@ -605,7 +571,6 @@ export function removeConfigFormValue(state: RuntimeConfigState, path: Array<str
   mutateConfigForm(state, (draft) => removePathValue(draft, path));
 }
 
-/** Rebase surviving edits onto the saved snapshot without replaying this field's intent. */
 export function discardConfigFormValue(state: RuntimeConfigState, path: Array<string | number>) {
   const canonical = resolveEditableSnapshotConfig(state.configSnapshot);
   const original = state.configFormOriginal;
@@ -634,8 +599,6 @@ export function discardConfigFormValue(state: RuntimeConfigState, path: Array<st
   } else {
     setPathValue(current, path, previous);
   }
-  // Restore absence with the submission owner's existing empty-container rules;
-  // otherwise Cancel alone leaves a dirty draft and schedules a redundant write.
   current = pruneEmptyConfigForm(current, original);
   if (configContentConflicts(original, current, canonical, "form")) {
     state.configAutoSaveStatus = "conflict";

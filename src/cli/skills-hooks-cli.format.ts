@@ -1,3 +1,4 @@
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
@@ -7,6 +8,7 @@ import {
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { RequirementConfigCheck, Requirements } from "../shared/requirements.js";
+import { formatCliCommand } from "./command-format.js";
 
 const REMAINING_ESC_SEQUENCE_REGEX = new RegExp(
   String.raw`\u001b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])`,
@@ -17,11 +19,18 @@ const UNSAFE_CONTROL_CHAR_REGEX = new RegExp(
   "g",
 );
 
-/** Keep description whitespace while removing terminal controls, including stray escapes. */
 export function sanitizeCliDescriptorText(value: string): string {
   return stripAnsi(value)
     .replace(REMAINING_ESC_SEQUENCE_REGEX, "")
     .replace(UNSAFE_CONTROL_CHAR_REGEX, "");
+}
+
+export function formatInventoryListCommand(
+  inventory: "skills" | "hooks",
+  agentId?: string,
+): string {
+  const scope = agentId === undefined ? "" : ` --agent ${normalizeAgentId(agentId)}`;
+  return formatCliCommand(`openclaw ${inventory} list${scope}`);
 }
 
 export function formatCliStatusTable(params: {
@@ -66,7 +75,6 @@ export function formatCliRequirements(
       const missing = status.missing[key];
       let value: string;
       if (key === "anyBins" || key === "os") {
-        // Missing arrays describe the whole alternative group, not individual availability.
         const prefix = key === "anyBins" ? "any of: " : "";
         value = formatStatus(`(${prefix}${required.join(", ")})`, missing.length === 0);
       } else if (key === "config" && configChecks) {

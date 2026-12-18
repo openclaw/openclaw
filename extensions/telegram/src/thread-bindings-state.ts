@@ -18,10 +18,6 @@ type TelegramThreadBindingsState = {
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
 };
 
-/**
- * Keep Telegram thread binding state shared across bundled chunks so routing,
- * binding lookups, and binding mutations all observe the same live registry.
- */
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");
 let threadBindingsState: TelegramThreadBindingsState | undefined;
 
@@ -92,7 +88,6 @@ export function captureBindingMutation(
     publish(record: TelegramThreadBindingRecord | null, committed: boolean) {
       try {
         if (!isCurrent()) {
-          // A native compatibility mutation can follow COMMIT before its Promise continuation.
           if (!committed) {
             assertCurrent();
           }

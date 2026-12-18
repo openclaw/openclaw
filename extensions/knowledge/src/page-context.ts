@@ -1,17 +1,13 @@
 import type { FeatureClient } from "openclaw/plugin-sdk/feature-contract";
-import type { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
 import type { KnowledgeLocation } from "./page-location.js";
 import type { PageState, RecentCursor } from "./page-state.js";
 import type { TemporalSelection } from "./search-date-filters.js";
 
-/** Everything a Knowledge page view needs from its mount: state, shared
- * elements, and the navigation and loading entry points it may call. */
 export type Page = {
   s: PageState;
-  /** Store settings and the viewing selector. */
-  base: FeatureClient<typeof contract>;
-  /** Reads as the selected agent's effective store. */
-  feature: FeatureClient<typeof contract>;
+  base: FeatureClient<FullOutputContract>;
+  feature: FeatureClient<FullOutputContract>;
   root: HTMLElement;
   content: HTMLElement;
   loading: HTMLElement;

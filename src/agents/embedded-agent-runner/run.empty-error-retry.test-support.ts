@@ -14,6 +14,7 @@ import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js"
 import { hasRecordedModelFallbackStop } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedClassifyAssistantFailoverReason,
@@ -57,8 +58,6 @@ function emptyErrorAttempt(
   content: AssistantContent = [],
   errorMessage?: string,
 ): EmbeddedRunAttemptResult {
-  // Models can report stopReason=error with no output after tool activity; that
-  // is replay-safe only when the attempt metadata records no side effects.
   const assistant = {
     role: "assistant",
     stopReason: "error",
@@ -144,7 +143,14 @@ describe("runEmbeddedAgent silent-error retry", () => {
           ...emptyErrorAttempt("anthropic", "claude-opus-4-8"),
           terminal: { kind: "failed", source: "prompt", error },
           ...(recovered
-            ? { preflightRecovery: { handled: true, source: "mid-turn", route: "compact_only" } }
+            ? {
+                preflightRecovery: {
+                  handled: true,
+                  source: "mid-turn",
+                  route: "compact_only",
+                  pressure: "overflow",
+                },
+              }
             : {}),
         }),
       );
@@ -201,6 +207,36 @@ describe("runEmbeddedAgent silent-error retry", () => {
       message: "No answer was returned. Ask again if you still need one.",
       fallbackSafe: true,
     });
+  });
+
+  it("stops after one provider policy refusal without a format failure", async () => {
+    useOpenAIPlatformAuthFixture();
+    const refusal = makeAssistantMessageFixture({
+      api: "openai-responses",
+      ...openai,
+      stopReason: "error",
+      content: [],
+      errorCode: "cyber_policy",
+      errorType: "invalid_request",
+      errorMessage: "This content was flagged for possible cybersecurity risk.",
+    });
+    mockedRunEmbeddedAttempt.mockResolvedValue(
+      makeAttemptResult({
+        assistantTexts: [],
+        lastAssistant: refusal,
+        currentAttemptAssistant: refusal,
+      }),
+    );
+
+    const result = await run({ ...openai });
+
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+    expect(result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      code: "cyber_policy",
+      fallbackSafe: false,
+    });
+    expect(classifyEmbeddedAgentRunResultForModelFallback({ ...openai, result })).toBeNull();
   });
 
   describe("current-assistant provenance", () => {

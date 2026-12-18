@@ -138,8 +138,6 @@ export function syncPluginVersions(
     const versionChanged = pkg.version !== targetVersion;
     const devDependencyChanged = syncVersionRange(pkg.devDependencies, "openclaw", targetVersion);
     const peerDependencyChanged = syncVersionRange(pkg.peerDependencies, "openclaw", targetVersion);
-    // minHostVersion is a compatibility floor, not release alignment metadata.
-    // Keep it stable unless the owning plugin intentionally raises it.
     const pluginApiChanged = syncVersionRange(pkg.openclaw?.compat, "pluginApi", targetVersion);
     const buildOpenClawVersionChanged = syncBuildOpenClawVersion(pkg, targetVersion);
     const packageChanged =

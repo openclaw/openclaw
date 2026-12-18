@@ -95,7 +95,6 @@ export function resolveExternalCliAuthOverlayScopeFromSelection(params: {
   }
   const authScopeProviderIds = [...new Set(discoveredProviderIds)];
   if (!pinnedProfileId && orderedProfileIds.length === 0) {
-    // Without explicit order, select only when compatibility is unambiguous.
     selectedProviderId = compatibleProfileCount === 1 ? authScopeProviderIds[0] : undefined;
   }
   const selectedRuntimeProvider =
@@ -118,8 +117,6 @@ export function resolveExternalCliAuthOverlayScopeFromSelection(params: {
   return {
     ...(providerIds.length > 0 ? { providerIds } : {}),
     ignoreAutoPreferredProfile:
-      // Claude CLI should not auto-prefer a profile when runtime selection has
-      // already chosen Claude CLI and the user did not pin a profile.
       !params.userPinnedAuthProfileId && selectedProvider === CLAUDE_CLI_PROVIDER_ID,
   };
 }

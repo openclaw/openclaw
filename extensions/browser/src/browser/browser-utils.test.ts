@@ -1,4 +1,3 @@
-// Browser tests cover browser utils plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   appendCdpPath,

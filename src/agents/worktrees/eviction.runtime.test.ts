@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ import {
 } from "./eviction.runtime.js";
 import {
   expectPrivateMetadata,
+  gitDirectory,
   linkDirectory,
   read,
   relocatePrivateGitDirectory,
@@ -60,16 +62,39 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const unrelatedCheckout = unrelated.records[0]!;
   const unrelatedHead = await git(unrelated.repoRoot, ["rev-parse", "HEAD"]);
   const unrelatedInventory = await listGitWorktrees(unrelated.repoRoot);
+  const peerAdministrations = new Set(
+    await Promise.all(records.slice(1).map((record) => gitDirectory(record.path))),
+  );
   vi.stubEnv("GIT_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_COMMON_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_WORK_TREE", unrelatedCheckout.path);
   const text = vi.spyOn(gitExec, "executeGitCommand");
   const bytes = vi.spyOn(gitExec, "executeGitCommandBytes");
   const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
-  vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const readDirectory = vi.spyOn(fsSync, "opendirSync");
+  const nativeRealpath = vi.spyOn(fsSync.realpathSync, "native");
+  const ordinaryRealpath = Object.assign(vi.spyOn(fsSync, "realpathSync"), {
+    native: nativeRealpath,
+  });
 
   await purgeCheckout(victim, records);
 
+  const administrationRoot = path.join(repoRoot, ".git", "worktrees");
+  const inventoryOrder = readDirectory.mock.invocationCallOrder.filter(
+    (_, index) => readDirectory.mock.calls[index]?.[0] === administrationRoot,
+  );
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(inventoryOrder).toHaveLength(2);
+  expect(inventoryOrder[0]).toBeLessThan(effects.mock.invocationCallOrder[0]!);
+  expect(inventoryOrder[1]).toBeGreaterThan(effects.mock.invocationCallOrder[0]!);
+  const otherPaths = new Set(records.slice(1).map((record) => record.path));
+  expect(ordinaryRealpath.mock.calls.filter(([lookup]) => otherPaths.has(String(lookup)))).toEqual(
+    [],
+  );
+  for (const peer of peerAdministrations) {
+    expect(nativeRealpath.mock.calls.filter(([lookup]) => lookup === peer)).toHaveLength(2);
+  }
   expect(
     text.mock.calls.length + bytes.mock.calls.length + buffered.mock.calls.length,
   ).toBeLessThanOrEqual(2);
@@ -83,6 +108,25 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   }
   expect(await listGitWorktrees(unrelated.repoRoot)).toEqual(unrelatedInventory);
   expect(await git(unrelated.repoRoot, ["rev-parse", "HEAD"])).toBe(unrelatedHead);
+});
+
+it("refuses a second registration that points at the victim through an alias after admission", async () => {
+  const root = tempDirs.make("openclaw-eviction-backlink-alias-");
+  const { records } = await createEvictionCheckouts(root, 2);
+  const victim = records[0]!;
+  const other = records[1]!;
+  const admin = await gitDirectory(other.path);
+  const alias = path.join(root, "alias");
+  await linkDirectory(victim.path, alias);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async () => {
+    await write(admin, "gitdir", alias.replaceAll("\\", "/") + "/.git\n");
+  });
+
+  await expect(purgeCheckout(victim, records)).rejects.toThrow(/administration.*ambiguous/);
+
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(await read(victim.path, "unsaved.txt")).toBe("tree-0\n");
+  expect(await read(other.path, "unsaved.txt")).toBe("tree-1\n");
 });
 
 it("defers an expired metadata census before admitting or deleting the checkout", async () => {
@@ -166,6 +210,7 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   }
   await git(repoRoot, ["merge", "--squash", squashed.id]);
   await git(repoRoot, ["commit", "-m", "landed squash"]);
+  const landed = await git(repoRoot, ["rev-parse", "HEAD"]);
   expect(
     (await git(repoRoot, ["cherry", "main", squashed.id]))
       .split("\n")
@@ -185,10 +230,37 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
     current.mockRestore();
     vi.unstubAllEnvs();
   }
+  await write(repoRoot, "upstream", "unrelated upstream work\n");
+  await git(repoRoot, ["add", "."]);
+  await commitFixture(repoRoot, "advance default");
+  await commitFixture(repoRoot, "empty default commit", true);
+  const advanced = (await git(repoRoot, ["rev-list", "HEAD~2..HEAD"])).split("\n");
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+  expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "squashed" }]);
+  const history = patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p"));
+  expect(history).toHaveLength(1);
+  const [, logArgs, options] = history[0]!;
+  const revisions = options?.input?.toString().trim() ?? logArgs.at(-1)!;
+  const rendered = revisions.includes("..")
+    ? (await git(repoRoot, ["rev-list", revisions])).split("\n")
+    : revisions.split("\n");
+  expect(rendered.toSorted()).toEqual(advanced.toSorted());
+  patches.mockClear();
+
   await write(squashed.path, "new-work", "unlanded\n");
   await git(squashed.path, ["add", "."]);
   await git(squashed.path, ["commit", "-m", "new work"]);
   expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "idle-age" }]);
+  expect(patches.mock.calls.some(([, args]) => args[0] === "log" && args.includes("-p"))).toBe(
+    false,
+  );
+  patches.mockRestore();
+
+  await git(repoRoot, ["revert", "--no-edit", landed]);
+  const replay = { id: "replay", path: path.join(root, "replay"), repoRoot };
+  await git(repoRoot, ["worktree", "add", "-b", replay.id, replay.path]);
+  await git(replay.path, ["cherry-pick", landed]);
+  expect(await classify([replay])).toEqual([{ id: "replay", reason: "idle-age" }]);
 
   await git(repoRoot, ["remote", "add", "origin", "https://example.invalid/repo.git"]);
   expect(await classify([merged])).toEqual([{ id: "merged", reason: "idle-age" }]);
@@ -215,6 +287,45 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   await expect(purgeCheckout({ id: "source", repoRoot, path: repoRoot }, [merged])).rejects.toThrow(
     "source repository",
   );
+});
+
+it("shares a history render when a range exceeds the commit cache", async () => {
+  const root = tempDirs.make("openclaw-eviction-wide-history-");
+  const repoRoot = await initializeGitFixture(root, "repo", "base", "base\n");
+  const base = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const branches = ["first", "second"];
+  for (const branch of branches) {
+    const checkout = path.join(root, branch);
+    await git(repoRoot, ["worktree", "add", "-b", branch, checkout]);
+    await write(checkout, branch, branch);
+    await git(checkout, ["add", "."]);
+    await commitFixture(checkout, branch);
+  }
+  const commits = Array.from(
+    { length: 8_193 },
+    (_, i) =>
+      `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> ${i + 1} +0000\ndata 1\nx\n` +
+      (i === 0 ? `from ${base}\n\n` : "\n"),
+  ).join("");
+  await git(repoRoot, ["fast-import", "--quiet"], { input: commits });
+  const defaultHead = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const records = await Promise.all(
+    branches.map(async (branch) => ({
+      id: branch,
+      branch,
+      repoRoot,
+      head: await git(repoRoot, ["rev-parse", branch]),
+      defaultHead,
+    })),
+  );
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+
+  expect(await classifyWorktreeEvictions(records)).toEqual(
+    branches.map((id) => ({ id, reason: "idle-age" })),
+  );
+  expect(
+    patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p")),
+  ).toHaveLength(1);
 });
 
 it.each([

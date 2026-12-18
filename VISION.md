@@ -50,7 +50,6 @@ Show what ran, failed, or was canceled, and how to recover after an interruption
 Contribution rules:
 
 - One PR = one issue/topic. Do not bundle multiple unrelated fixes/features.
-- PRs over ~5,000 changed lines are reviewed only in exceptional circumstances.
 - Do not open large batches of tiny PRs at once; each PR has review cost.
 - For very small related fixes, grouping into one focused PR is encouraged.
 

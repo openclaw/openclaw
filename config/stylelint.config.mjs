@@ -1,4 +1,5 @@
 // Control UI stylesheet hygiene. Error-class rules only — oxfmt owns formatting.
+
 const selectorFunction = String.raw`\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`;
 const selectorTail = String.raw`(?:[^([]|${selectorFunction}|\[[^\]]*\])*`;
 const selectorCompound = String.raw`(?:[^\s>+~(),[\]]|${selectorFunction}|\[[^\]]*\])*`;

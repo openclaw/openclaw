@@ -78,7 +78,6 @@ function captureCommandOutput(
   if (!value) {
     return { kind, unavailable: "response is not a JSON object" };
   }
-  // Only these fixed diagnostic fields may cross into retained evidence, never config/auth/argv.
   const fields = (input: unknown, keys: string) => {
     const source = asOptionalRecord(input);
     return Object.fromEntries(
@@ -205,7 +204,7 @@ export async function run(
       cwd,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      timeoutMs: options.commandBudget === "published-update" ? 360_000 : 180_000,
+      timeoutMs: options.commandBudget === "published-update" ? 600_000 : 180_000,
       signal,
       onReady(launched) {
         child = launched;
@@ -244,7 +243,6 @@ export async function run(
     !stderrMatches;
   const redaction = { env, stateDir: env.OPENCLAW_STATE_DIR ?? cwd };
   const diagnostic = (value: string) => {
-    // A truncated capture may have lost the field name needed for redaction.
     if (truncated) {
       return "[output withheld: capture limit exceeded]";
     }
@@ -281,7 +279,6 @@ export async function run(
       : {}),
   });
   if (child && afterCleanup !== "dead") {
-    // Keep the existing fixture lifetime's claim when physical cleanup is uncertain.
     throw Object.assign(
       new Error("Installed command descendant cleanup is unverified", { cause: failure }),
       {

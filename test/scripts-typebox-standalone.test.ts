@@ -2,7 +2,7 @@ import vm from "node:vm";
 import { build, transform } from "esbuild";
 import { Type } from "typebox";
 import { Build, type XSchema } from "typebox/schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileStandaloneValidators,
   emitStandaloneValidatorSource,
@@ -79,10 +79,55 @@ const cases: Array<[name: string, schema: XSchema, accepted: unknown[], rejected
     [{ word: "x" }, { word: 42 }, { word: "ok", extra: true }],
   ],
   [
+    "references into nested legacy resources",
+    {
+      $id: "https://example.test/root",
+      $defs: { word: { $id: "word", type: "string", minLength: 2 } },
+      type: "object",
+      properties: { word: { $ref: "word" } },
+      required: ["word"],
+      additionalProperties: false,
+    },
+    [{ word: "ok" }],
+    [{ word: "x" }, { word: 42 }, { word: "ok", extra: true }],
+  ],
+  [
+    "recursive resource references",
+    {
+      $id: "https://example.test/tree",
+      type: "object",
+      properties: { value: { type: "string" }, next: { $ref: "#" } },
+      required: ["value"],
+      additionalProperties: false,
+    },
+    [{ value: "leaf" }, { value: "root", next: { value: "leaf" } }],
+    [{ value: 42 }, { value: "root", next: { value: 42 } }],
+  ],
+  [
     "structural array uniqueness",
     Type.Array(Type.Object({ value: Type.Number() }), { uniqueItems: true }),
     [[{ value: 1 }, { value: 2 }]],
     [[{ value: 1 }, { value: 1 }]],
+  ],
+  [
+    "exactly-one union counts",
+    {
+      oneOf: [
+        { type: "number", minimum: 0 },
+        { type: "number", maximum: 10 },
+      ],
+    },
+    [-1, 11],
+    [5, "5"],
+  ],
+  [
+    "bounded contains counts",
+    { type: "array", contains: { const: 1 }, minContains: 2, maxContains: 3 },
+    [
+      [1, 1],
+      [1, 0, 1, 1],
+    ],
+    [[1], [1, 1, 1, 1], [0, 0]],
   ],
   [
     "unevaluated properties without leaking evaluation state between inputs",
@@ -96,6 +141,29 @@ const cases: Array<[name: string, schema: XSchema, accepted: unknown[], rejected
 ];
 
 describe("standalone TypeBox checks", () => {
+  it("avoids rescanning the shared definition graph for every local reference", async () => {
+    const entries = Array.from({ length: 32 }, (_, index) => ({
+      name: `check${index}`,
+      schema: Type.Object({ kind: Type.Literal(index), value: Type.String() }),
+    }));
+    const ownNames = Object.getOwnPropertyNames;
+    let graphWalks = 0;
+    const names = vi.spyOn(Object, "getOwnPropertyNames").mockImplementation((value) => {
+      if (value && typeof value === "object" && "$defs" in value && "$ref" in value) {
+        graphWalks++;
+      }
+      return ownNames(value);
+    });
+    let source: string;
+    try {
+      source = await compileStandaloneValidators(entries, sharedOptions);
+    } finally {
+      names.mockRestore();
+    }
+    expect(source).toContain("check31");
+    expect(graphWalks).toBeLessThanOrEqual(2);
+  });
+
   it("emits the same shared module regardless of earlier compilations", async () => {
     const entries = [{ name: "check", schema: Type.Array(Type.Number(), { minItems: 1 }) }];
     const first = await compileStandaloneValidators(entries, sharedOptions);
@@ -152,6 +220,32 @@ describe("standalone TypeBox checks", () => {
       }
     },
   );
+
+  it("counts matches without writing reducer parameters", async () => {
+    const schema: XSchema = {
+      type: "array",
+      contains: { oneOf: [{ const: 1 }, { type: "integer", minimum: 1 }] },
+      minContains: 1,
+      maxContains: 2,
+      uniqueItems: true,
+    };
+    for (const options of [{}, sharedOptions]) {
+      const source = await compileStandaloneValidators([{ name: "check", schema }], options);
+      expect(source).toContain("?result+1:result,0)");
+      expect(source).not.toContain("++result");
+    }
+    const schemaWithCapture = Type.Refine(Type.Integer(), (value) => value >= 0);
+    await expect(
+      compileStandaloneValidators([{ name: "check", schema: schemaWithCapture }], {
+        externals: new Map([
+          [
+            schemaWithCapture["~refine"][0],
+            "{ check: value => { let result = value; return ++result > 0; } }",
+          ],
+        ]),
+      }),
+    ).rejects.toThrow("Unsupported TypeBox counting reducer shape");
+  });
 
   it("requires a static owner for refinement captures instead of dropping their constraint", async () => {
     const schema = Type.Refine(Type.Integer(), (value) => value >= 0);

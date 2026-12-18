@@ -14,9 +14,13 @@ import {
   SetupTargetLockedError,
   withSetupMigrationTargetLock,
 } from "../../wizard/setup.migration-snapshot.js";
+import {
+  readGatewayDeviceReconnectSourceIdentity,
+  readGatewayDeviceRevocationSignal,
+  retainGatewayDeviceRevocation,
+} from "../device-revocation.js";
 import { captureOperatorToolGatewayContinuationContext } from "../server-plugin-in-process-authority.js";
 import { bindWizardLoginOwner } from "../server-wizard-sessions.js";
-import { retainGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestOptions, RespondFn } from "./types.js";
 
 const SETUP_ADMISSION_BUSY_MESSAGE =
@@ -25,9 +29,15 @@ const SETUP_ADMISSION_BUSY_MESSAGE =
 let wizardSessionInProgress = false;
 const wizardSessionAdmissionSettlements = new WeakMap<object, Promise<unknown>>();
 
+const externalUrlHandoffs = new WeakSet<WizardSession>();
+const detachedLogins = new WeakMap<object, { target: string; session: WizardSession }>();
+
+export function noteWizardExternalUrlHandoff(session: WizardSession) {
+  externalUrlHandoffs.add(session);
+}
+
 export class SetupAdmissionBusyError extends Error {}
 
-/** Only admission failures may promise that no setup task or session began. */
 export function respondSetupAdmissionBusy(respond: RespondFn): void {
   respond(
     false,
@@ -56,7 +66,6 @@ export async function runExclusiveSystemAgentSetupActivation<T>(
   }
 }
 
-/** Resolves after both the wizard runner and its setup-target admission have settled. */
 export function whenAdmittedWizardSessionSettled(session: {
   whenSettled(): Promise<unknown>;
 }): Promise<unknown> {
@@ -71,7 +80,6 @@ export async function createAdmittedWizardSession(
     return undefined;
   }
   wizardSessionInProgress = true;
-  // Keep the runner attached to the Gateway shutdown that admitted it.
   const gatewaySignal = getAsyncWorkSignal();
   const drainSignal = getGatewayRestartDrainSignal();
   const signal = gatewaySignal ? AbortSignal.any([gatewaySignal, drainSignal]) : drainSignal;
@@ -109,8 +117,6 @@ export async function createAdmittedWizardSession(
       : create();
     const settled = trackAsyncWork(() => admissionSettled ?? session.whenSettled());
     wizardSessionAdmissionSettlements.set(session, settled);
-    // The runner outlives its start RPC and inherits that request's admission.
-    // Keep the root live so later prompts and post-auth probes remain subordinate work.
     releaseGatewayWork = retainGatewayRootWorkAdmissionContinuation();
     void settled.then(releaseSession, releaseSession);
     return session;
@@ -123,25 +129,18 @@ export async function createAdmittedWizardSession(
   }
 }
 
-/**
- * Owns every Gateway-started background wizard. The runner outlives its start
- * reply, so the starting operator's grant is retained before that reply and
- * stays revocable until the runner settles. Connection-bound wizards (browser
- * sign-in) also stop when the starting connection closes.
- */
 export async function startGatewayWizard(params: {
   request: GatewayRequestOptions;
   sessionId: string;
-  connectionBound?: boolean;
+  connectionBound?: boolean | { externalUrlTarget: string };
+  closeInputOnDisconnect?: boolean;
   lockSetupTarget?: boolean;
-  /** Caller-specific facts that must stay unchanged, such as the selected login. */
   assertCurrent?: () => void;
   admit?: (
     create: () => WizardSession,
     assertCurrent: () => void,
   ) => Promise<WizardSession | undefined>;
   createSession: (assertCurrent: () => void) => WizardSession;
-  /** Replaces the default running reply, after the session is registered. */
   respondStarted?: (session: WizardSession) => Promise<void>;
 }): Promise<void> {
   const { client, context, respond } = params.request;
@@ -151,30 +150,60 @@ export async function startGatewayWizard(params: {
     reject("wizard session already exists");
     return;
   }
-  const connection = params.connectionBound ? client : undefined;
+  const connection = params.connectionBound || params.closeInputOnDisconnect ? client : undefined;
   if (params.connectionBound && !connection) {
     reject("Client required");
     return;
   }
-  let authority: ReturnType<typeof retainGatewayRequestMutationAuthority> | undefined;
+  let releaseDevice: (() => void) | undefined;
   let continuation: Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>;
   const release = () => {
-    authority?.release();
+    releaseDevice?.();
     continuation?.release();
   };
+  const target =
+    typeof params.connectionBound === "object"
+      ? params.connectionBound.externalUrlTarget
+      : undefined;
+  const source =
+    target && connection
+      ? readGatewayDeviceReconnectSourceIdentity(
+          params.request.hasCurrentClientAuthority,
+          connection,
+        )
+      : undefined;
+  const device = target
+    ? readGatewayDeviceRevocationSignal(params.request.hasCurrentClientAuthority)
+    : undefined;
+  let session: WizardSession | undefined;
+  // A mobile browser can suspend the UI socket while the provider handles sign-in.
+  // Only the work outlives that socket; wizard access stays bound to the original client.
+  const handedOff = () =>
+    continuation &&
+    device &&
+    session &&
+    !connection?.invalidated &&
+    externalUrlHandoffs.has(session);
   const assertCurrent = () => {
-    connection?.connectionSignal?.throwIfAborted();
+    device?.throwIfAborted();
+    if (!handedOff()) {
+      connection?.connectionSignal?.throwIfAborted();
+    }
     params.assertCurrent?.();
     continuation?.assertCurrent();
-    authority?.assertCurrent();
   };
-  let session: WizardSession | undefined;
   try {
-    authority = retainGatewayRequestMutationAuthority(params.request);
+    releaseDevice = retainGatewayDeviceRevocation(params.request.hasCurrentClientAuthority);
     continuation = await captureOperatorToolGatewayContinuationContext();
+    const previous = source && detachedLogins.get(source);
+    if (previous && previous.target === target) {
+      assertCurrent();
+      if (previous.session.cancel()) {
+        await whenAdmittedWizardSessionSettled(previous.session);
+      }
+    }
     const create = () => {
       assertCurrent();
-      // The runner starts in its constructor and inherits this retained scope.
       const createSession = () => params.createSession(assertCurrent);
       return continuation ? continuation.run(createSession) : createSession();
     };
@@ -200,12 +229,28 @@ export async function startGatewayWizard(params: {
     return;
   }
   if (connection) {
-    bindWizardLoginOwner(started, connection);
+    if (params.connectionBound) {
+      bindWizardLoginOwner(started, connection);
+    }
     const signal = connection.connectionSignal;
-    const cancel = () => started.close(new Error("Login connection closed."));
+    const cancel = () => {
+      if (!handedOff()) {
+        started.close(new Error("Setup connection closed."));
+      } else if (source && target) {
+        detachedLogins.set(source, { target, session: started });
+      }
+    };
+    const authority =
+      device && continuation ? AbortSignal.any([device, continuation.signal]) : undefined;
+    const revoke = () => started.close(new Error("Setup authorization ended."));
+    authority?.addEventListener("abort", revoke, { once: true });
     signal?.addEventListener("abort", cancel, { once: true });
     const settled = () => {
+      if (source && detachedLogins.get(source)?.session === started) {
+        detachedLogins.delete(source);
+      }
       signal?.removeEventListener("abort", cancel);
+      authority?.removeEventListener("abort", revoke);
       if (signal?.aborted || connection.invalidated) {
         context.purgeWizardSession(params.sessionId);
       }
@@ -217,6 +262,5 @@ export async function startGatewayWizard(params: {
     await params.respondStarted(started);
     return;
   }
-  // Return ownership before any prompt so cancellation survives a lost start reply.
   respond(true, { sessionId: params.sessionId, done: false, status: "running" }, undefined);
 }

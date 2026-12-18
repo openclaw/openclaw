@@ -21,6 +21,10 @@ blocks installation when enabled but unavailable.
 `security.installPolicy` in a process where plugin hooks have already been
 loaded, such as Gateway-backed install flows. Trusted official and bundled
 install paths can skip this hook; they still run the operator install policy.
+For skill dependency recipes, bundled skills and managed skills tracked by
+ClawHub skip the hook and the non-bundled-source warning. Local or untracked
+managed skills and skills from `skills.load.extraDirs` get the warning and
+run the hook when it is loaded.
 It is useful for plugin-owned observations, warnings, and compatibility checks,
 but it is not the primary enterprise or host security boundary for installs. The
 `builtinScan` field remains in the event payload for compatibility, but
@@ -80,6 +84,20 @@ snapshot (including `state.nextRunAtMs`, `state.lastRunStatus`, and
 of `not-requested` | `delivered` | `not-delivered` | `unknown`. Removed events
 are post-commit: they fire only after durable deletion succeeds and still carry
 the deleted job snapshot so external schedulers can reconcile state.
+
+A failed `finished` event can include `agentTerminal`, a version 1 snapshot of
+content-free observations from the agent attempt selected by the native result
+owner. Its bounded fields describe agent success, terminal message role, final
+text state, error source, assistant stop reason, and observed media. The boolean
+observations use the strings `"true"`, `"false"`, and `"unknown"`. These are
+symptoms, not root-cause or permission classifications. Consumers must preserve
+unknown values and tolerate an absent snapshot, including on older hosts and
+harnesses that do not supply these observations.
+
+The snapshot is omitted after recovery, on successful or skipped runs, and when
+cancellation or another failure replaces the agent outcome. Never borrow it
+from an earlier callback, attempt, or cached reply. It is transient hook metadata;
+it does not add message content or change persisted run-history schemas.
 
 A `scheduled` event is post-commit: it fires only after a successful durable
 write changes an existing job's effective `nextRunAtMs`, excluding that job's

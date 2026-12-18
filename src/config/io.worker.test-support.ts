@@ -3,17 +3,14 @@ import { openSqliteWorkerStore, type SqliteWorkerStore } from "../infra/sqlite-w
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import type { WorkerFixtureOperations } from "./io.worker-backend.test-support.js";
 
-/** Keep worker VMs warm while each config case still drains its own database actors. */
 export function createConfigIoWorkerFixture() {
   const stores: SqliteWorkerStore<WorkerFixtureOperations>[] = [];
   return {
     async setup(root: string) {
-      // Bun's broker deliberately dedicates a VM to each actor for native close safety.
       if (process.versions.bun) {
         return;
       }
       const threads = new Set<number>();
-      // The broker caps Node at eight threads; the next open must reuse one.
       for (let index = 0; index < 9; index++) {
         const store = await openSqliteWorkerStore<WorkerFixtureOperations>({
           moduleUrl: new URL("./io.worker-backend.test-support.ts", import.meta.url),

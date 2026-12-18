@@ -137,7 +137,6 @@ describe("media store remote sources", () => {
           });
           if (unfinished) {
             expect(matchedUrls).toEqual([url]);
-            // Observe closure before withServer's cleanup can close the socket itself.
             const [finished] = await Promise.all([responseClosed.promise, socketClosed.promise]);
             expect(finished).toBe(false);
             await expect(

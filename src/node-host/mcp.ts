@@ -1,4 +1,3 @@
-/** Process-lifetime MCP clients owned by the headless node host. */
 import { isDeepStrictEqual } from "node:util";
 import { Client, SdkErrorCode, type Tool } from "@modelcontextprotocol/client";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -8,13 +7,19 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import pLimit from "p-limit";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
+import { assignSafeServerNames } from "../agents/agent-bundle-mcp-names.js";
 import { listAllMcpTools } from "../agents/mcp-catalog-listing.js";
-import { sanitizeMcpMetadataText } from "../agents/mcp-metadata.js";
+import {
+  isAppOnlyMcpTool,
+  readMcpToolUiMetadata,
+  sanitizeMcpMetadataText,
+  summarizeServerCapabilities,
+} from "../agents/mcp-metadata.js";
 import {
   McpSdkCompatibilityError,
   mcpCallToolResultSchema,
 } from "../agents/mcp-sdk-compatibility.js";
-import { createMcpToolFilter } from "../agents/mcp-tool-filter.js";
+import { createListedMcpToolFilter } from "../agents/mcp-tool-filter.js";
 import {
   normalizeMcpToolCatalog,
   type McpToolCatalogMetadata,
@@ -27,13 +32,15 @@ import {
   NODE_MCP_TOOLS_CALL_COMMAND,
 } from "../infra/node-commands.js";
 import { VERSION } from "../version.js";
+import type { NodeHostClient } from "./client.js";
+import { bindNodeMcpElicitation } from "./mcp-elicitation.js";
+import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 
 const NODE_MCP_PLUGIN_ID = "node-mcp";
 const NODE_MCP_DESCRIPTION_MAX_CHARS = 1_024;
 const NODE_MCP_NAME_MAX_CHARS = 64;
 const NODE_MCP_SERVER_FRAGMENT_MAX_CHARS = 31;
-const NODE_MCP_ERROR_MAX_CHARS = 1_024;
-const NODE_MCP_MAX_DESCRIPTORS = 128;
+export const NODE_MCP_ERROR_MAX_CHARS = 1_024;
 const NODE_MCP_MAX_DESCRIPTOR_BYTES = 1024 * 1024;
 const NODE_MCP_MAX_CATALOG_BYTES = 10 * 1024 * 1024;
 const NODE_MCP_CONNECT_CONCURRENCY = 6;
@@ -47,6 +54,7 @@ type NodeHostMcpTransport = Pick<
 
 type NodeHostMcpSession = NodeHostMcpTransport & {
   client: Client;
+  withElicitation?: ReturnType<typeof bindNodeMcpElicitation>;
   connected: boolean;
   toolCallTimeoutMs: number;
   abortController: AbortController;
@@ -84,6 +92,7 @@ export class NodeHostMcpError extends Error {
 export type NodeHostMcpManager = Awaited<ReturnType<typeof startNodeHostMcpManager>>;
 
 type NodeHostMcpManagerDeps = {
+  elicitationClient?: NodeHostClient;
   onDescriptorsChanged?: () => void;
   signal?: AbortSignal;
 };
@@ -121,7 +130,6 @@ function reserveDescriptorName(baseName: string, usedNames: Set<string>): string
   }
 }
 
-/** Builds provider-safe MCP descriptors in stable server/tool order. */
 function buildNodeMcpToolDescriptors(
   listedTools: ReadonlyArray<{ serverName: string; tool: Tool }>,
 ): NodePluginToolDescriptor[] {
@@ -160,9 +168,6 @@ function buildNodeMcpToolDescriptors(
     }
     descriptors.push(descriptor);
     catalogBytes += descriptorBytes;
-    if (descriptors.length >= NODE_MCP_MAX_DESCRIPTORS) {
-      break;
-    }
   }
   return descriptors;
 }
@@ -180,7 +185,6 @@ async function disposeNodeHostMcpSession(
   }
 }
 
-/** Starts process-lifetime MCP server state for the node host. */
 export async function startNodeHostMcpManager(
   servers: Record<string, McpServerConfig> | undefined,
   deps: NodeHostMcpManagerDeps = {},
@@ -218,6 +222,9 @@ export async function startNodeHostMcpManager(
         retryDelayMs: NODE_MCP_RETRY_INITIAL_MS,
       },
     ]),
+  );
+  const safeServerNames = assignSafeServerNames(
+    Object.keys(servers ?? {}).filter((name) => states.has(name)),
   );
   let closed = false;
   let startupComplete = false;
@@ -290,19 +297,23 @@ export async function startNodeHostMcpManager(
     signal: AbortSignal,
     resetRetryDelay = false,
   ) => {
-    // Node-host tools use their own descriptor names, so filters stay raw-only here.
-    const isToolAllowed = createMcpToolFilter(state.config.toolFilter);
-    const normalized = await listAllMcpTools(session.client, session.requestTimeoutMs, signal).then(
-      (tools) =>
-        normalizeMcpToolCatalog(tools, createMcpJsonSchemaValidator(), (toolName) =>
-          isToolAllowed(toolName) ? "include" : "exclude",
-        ),
-    );
+    const tools = await listAllMcpTools(session.client, session.requestTimeoutMs, signal);
     if (closed || state.current !== session) {
       return;
     }
+    const isToolAllowed = createListedMcpToolFilter(
+      state.config.toolFilter,
+      safeServerNames.get(state.serverName) ?? state.serverName,
+      tools,
+      summarizeServerCapabilities(session.client.getServerCapabilities()),
+    );
+    const normalized = normalizeMcpToolCatalog(tools, createMcpJsonSchemaValidator(), (name) =>
+      isToolAllowed(name) ? "include" : "exclude",
+    );
     session.toolMetadata = normalized.metadata;
-    state.listedTools = normalized.tools;
+    state.listedTools = normalized.tools.filter(
+      (tool) => !isAppOnlyMcpTool(readMcpToolUiMetadata(tool)),
+    );
     if (resetRetryDelay) {
       state.retryDelayMs = NODE_MCP_RETRY_INITIAL_MS;
     }
@@ -311,8 +322,6 @@ export async function startNodeHostMcpManager(
 
   const connectAndList = (state: NodeHostMcpServerState, signal: AbortSignal): Promise<void> =>
     connectionAdmission(async () => {
-      // Admission rechecks lifecycle so close can drain queued work without
-      // creating a late client or transport.
       if (closed || signal.aborted) {
         return;
       }
@@ -328,6 +337,9 @@ export async function startNodeHostMcpManager(
         const client = new Client(
           { name: "openclaw-node-host", version: VERSION },
           {
+            ...(deps.elicitationClient
+              ? { capabilities: { elicitation: { form: {}, url: {} } } }
+              : {}),
             jsonSchemaValidator: createMcpJsonSchemaValidator(),
             versionNegotiation: { mode: "legacy" },
             listChanged: {
@@ -342,6 +354,9 @@ export async function startNodeHostMcpManager(
         const createdSession: NodeHostMcpSession = {
           ...resolved,
           client,
+          ...(deps.elicitationClient
+            ? { withElicitation: bindNodeMcpElicitation(client, deps.elicitationClient) }
+            : {}),
           connected: false,
           toolCallTimeoutMs: resolveMcpRequestTimeoutMs(
             state.config,
@@ -356,7 +371,6 @@ export async function startNodeHostMcpManager(
         };
         session = createdSession;
         state.current = createdSession;
-        // MCP Client exposes callback properties rather than an EventTarget surface.
         // oxlint-disable-next-line unicorn/prefer-add-event-listener
         client.onclose = () => {
           if (createdSession.connected && invalidateCurrent(state, createdSession)) {
@@ -380,8 +394,6 @@ export async function startNodeHostMcpManager(
         await enqueueCatalogWork(state, () =>
           updateCatalog(state, createdSession, listSignal, true),
         );
-        // A notification received during startup queues behind the initial list.
-        // Wait for that refresh so the manager never publishes the older snapshot.
         await state.catalogWork;
       } catch (error) {
         const lostOwnership = session !== undefined && state.current !== session;
@@ -478,13 +490,17 @@ export async function startNodeHostMcpManager(
 
   return {
     descriptors,
-    async callMcpTool(params: {
-      server: string;
-      tool: string;
-      arguments?: Record<string, unknown>;
-      timeoutMs?: number;
-      signal?: AbortSignal;
-    }) {
+    async callMcpTool(
+      this: void,
+      params: {
+        server: string;
+        tool: string;
+        arguments?: Record<string, unknown>;
+        elicitationId?: string;
+        timeoutMs?: number;
+        signal?: AbortSignal;
+      },
+    ) {
       const state = states.get(params.server);
       const session = state?.current;
       if (!state || !session?.connected) {
@@ -507,17 +523,28 @@ export async function startNodeHostMcpManager(
         clampPositiveTimerTimeoutMs(params.timeoutMs) ?? NODE_MCP_TOOL_CALL_TIMEOUT_MS;
       const validateResult = session.toolMetadata?.validatorForCall(params.tool);
       try {
-        const result = await session.client.request(
-          {
-            method: "tools/call",
-            params: { name: params.tool, arguments: params.arguments ?? {} },
-          },
-          mcpCallToolResultSchema,
-          {
-            timeout: Math.min(requestedTimeoutMs, session.toolCallTimeoutMs),
-            ...(params.signal ? { signal: params.signal } : {}),
-          },
-        );
+        const timeout = Math.min(requestedTimeoutMs, session.toolCallTimeoutMs);
+        const call = (options: { timeout: number; signal?: AbortSignal }) =>
+          session.client.request(
+            {
+              method: "tools/call",
+              params: { name: params.tool, arguments: params.arguments ?? {} },
+            },
+            mcpCallToolResultSchema,
+            options,
+          );
+        const result = session.withElicitation
+          ? await session.withElicitation(
+              params.elicitationId,
+              {
+                timeout,
+                signal: params.signal
+                  ? AbortSignal.any([params.signal, session.abortController.signal])
+                  : session.abortController.signal,
+              },
+              call,
+            )
+          : await call({ timeout, ...(params.signal ? { signal: params.signal } : {}) });
         validateResult?.(result);
         return result;
       } catch (error) {
@@ -572,23 +599,10 @@ export async function startNodeHostMcpManager(
         if (session) {
           await disposeNodeHostMcpSession(state.serverName, session);
         }
-        // Lifecycle work accepted before close may append catalog work. Drain it
-        // first, then await the latest catalog tail before releasing ownership.
         await state.work;
         await state.catalogWork;
       });
       await Promise.allSettled(closing);
     },
   };
-}
-
-function listEnabledNodeHostMcpServers(
-  servers: Record<string, McpServerConfig> | undefined,
-): ReadonlyArray<readonly [string, McpServerConfig]> {
-  return Object.entries(servers ?? {})
-    .filter(
-      ([serverName, config]) =>
-        serverName.length > 0 && serverName === serverName.trim() && config.enabled !== false,
-    )
-    .toSorted(([left], [right]) => left.localeCompare(right));
 }

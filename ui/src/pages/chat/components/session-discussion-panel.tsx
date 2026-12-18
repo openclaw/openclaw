@@ -14,6 +14,7 @@ import type {
   SessionDiscussionState,
 } from "../../../../../packages/gateway-protocol/src/index.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -49,7 +50,6 @@ type DiscussionProps = {
   onStateChange: SessionDiscussionStateListener | null;
   canOpen: boolean;
   sourceGeneration: number;
-  /** Native shell presentation, independent of the panel's width. */
   presentation?: "desktop" | "mobile";
 };
 const retireDiscussion = new WeakMap<HTMLElement, () => void>();
@@ -59,10 +59,6 @@ function resolveDiscussionUrl(value: string | undefined): string | null {
   return url && (url.protocol === "https:" || url.protocol === "http:") ? url.href : null;
 }
 
-// The frame runs with allow-scripts + allow-same-origin (cookies must flow for
-// the discussion app's session). A same-origin src would therefore inherit THIS
-// app's origin and could reach the parent DOM and gateway credentials — reject
-// it; cross-origin same-site hosts (the supported topology) pass.
 function resolveDiscussionEmbedUrl(value: string | undefined): string | null {
   const resolved = resolveDiscussionUrl(value);
   if (!resolved) {
@@ -76,12 +72,8 @@ function resolveDiscussionEmbedUrl(value: string | undefined): string | null {
     url.searchParams.get("openclawHostTheme") !== "1" ||
     !/^\/embed\/(?:channel|thread)\/[^/]+\/[^/]+\/?$/u.test(url.pathname)
   ) {
-    // Provider-issued and signed discussion URLs are opaque. Only ClickClack's
-    // documented embed routes support the first-paint theme query contract.
     return url.href;
   }
-  // The initial URL protects the first paint; hostOrigin binds subsequent
-  // full-palette messages to this exact Control UI parent.
   url.searchParams.set(
     "theme",
     document.documentElement.dataset.themeMode === "light" ? "light" : "dark",
@@ -111,7 +103,6 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
     result: Promise.withResolvers<SessionDiscussionInfo | null>(),
     retired: Promise.withResolvers<void>(),
   }));
-  // The read outlives each request, so a held result cannot park scope replacement.
   const info = createMemo(() => receipt().result.promise);
   const [opening, setOpening] = createOptimistic(false);
   let releaseTheme: (() => void) | undefined;
@@ -124,7 +115,6 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
       setOpening(true);
       affects(info);
     }
-    // The admitted chain below publishes failures through the read boundary.
     yield Promise.race([pending.catch(() => undefined), current.retired.promise]);
     if (isCurrent()) {
       void refresh(info);
@@ -266,7 +256,7 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
       <Errored
         fallback={(error) => (
           <div class="session-discussion__empty">
-            <div class="callout danger">{formatUiError(error())}</div>
+            <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
           </div>
         )}
       >
@@ -302,7 +292,6 @@ export const SessionDiscussionPanel = defineSolidBridge<DiscussionProps>(
       }
     },
     disconnected: (host) => {
-      // Match the bridge's retained root when the host moves within one turn.
       queueMicrotask(() => {
         if (!host.isConnected) {
           retireDiscussion.get(host)?.();

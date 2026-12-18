@@ -1,26 +1,3 @@
-/**
- * Lifecycle publication owner benchmark: 1,600 resident sessions in four-level trees,
- * 400 changing leaf keys and 10 synthetic Control UI recipients. Runs the real lifecycle
- * publisher, prepared row/ancestor owners, recipient projection and delivery planner.
- * The in-process sink omits sockets; model-phase publications do not persist a turn.
- *
- * Save the base lifecycle publisher beside its source, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --base-owner src/gateway/.base-lifecycle-publication.ts --pairs 5 --events 3000
- * Repeat with --allocations for a separate sampled-allocation pass. --profiles saves
- * profiles under --state-root. Pairs alternate AB/BA with setup and warmup excluded.
- * Acceptance: identical payloads after replacing generated ancestor revision UUIDs,
- * one ancestor traversal per publication instead of two, lower CPU/allocation.
- * Wide-parent single-revision arm (run base/candidate in separate processes):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --arm candidate --shape wide --sessions 151 --clients 20 --pairs 1 --events 3000
- * Use 51/151/501 sessions for 50/150/500 children. --churn state alternates one child's
- * persisted terminal status (failed/done) before each publication. Compare timing and allocation separately,
- * counterbalance process order, and require matching normalizedPayloadDigest values.
- * Wide-parent acceptance: child-count-independent membership reads and lower CPU/event;
- * wire bytes must match after only the generated ancestor revision normalization above.
- * This measures the publication owner, not whole-Gateway latency or production share.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,6 +26,8 @@ const { values } = parseArgs({
     events: { type: "string", default: "3000" },
     sessions: { type: "string", default: "1600" },
     clients: { type: "string", default: "10" },
+    identities: { type: "string" },
+    "base-traversals": { type: "string", default: "2" },
     allocations: { type: "boolean", default: false },
     profiles: { type: "boolean", default: false },
     "state-root": { type: "string", default: ".local/session-event-ancestors-measure" },
@@ -59,12 +38,16 @@ assert(["tree", "wide"].includes(values.shape));
 assert(["steady", "state"].includes(values.churn));
 assert(values.churn === "steady" || values.shape === "wide");
 const wide = values.shape === "wide";
-const integer = (name: "events" | "pairs" | "sessions" | "clients", fallback: number) =>
-  parseStrictIntegerOption({ raw: values[name], label: name, min: 1, fallback });
+const integer = (
+  name: "events" | "pairs" | "sessions" | "clients" | "identities" | "base-traversals",
+  fallback: number,
+) => parseStrictIntegerOption({ raw: values[name], label: name, min: 1, fallback });
 const events = integer("events", 3000);
 const pairs = integer("pairs", 5);
 const sessions = integer("sessions", 1600);
 const clientCount = integer("clients", 10);
+const identities = integer("identities", wide ? clientCount : 2);
+const baseTraversals = integer("base-traversals", 2);
 assert(
   wide ? sessions >= 2 : sessions >= 4 && sessions % 4 === 0,
   "Invalid session count for shape",
@@ -157,7 +140,7 @@ try {
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     const inspector = new Session();
     const peers = Array.from({ length: clientCount }, (_, index) => {
-      const profileId = `synthetic-profile-${wide ? index : index % 2}`;
+      const profileId = `synthetic-profile-${index % identities}`;
       return {
         client: {
           connId: `synthetic-connection-${index}`,
@@ -266,7 +249,6 @@ try {
             );
           }
           if (digest) {
-            // Only randomly generated reference tokens vary between equivalent publications.
             const payload: unknown = projected.payload;
             assert(isRecord(payload));
             digest.update(
@@ -313,7 +295,6 @@ try {
       );
       const run = async (variantIndex: number, count: number) => {
         for (let index = 0; index < count; index++) {
-          // Adjacent publications exercise both full ancestors and retained references.
           const sessionKey = leaves[Math.floor(index / 2) % leaves.length]!;
           if (values.churn === "state") {
             const leafIndex = (Math.floor(index / 2) % leaves.length) + 1;
@@ -400,7 +381,7 @@ try {
           assert.equal(frames, events * clientCount);
           assert.equal(
             ancestorTraversals,
-            events * (!values.arm && variants[index]!.name === "base" ? 2 : 1),
+            events * (!values.arm && variants[index]!.name === "base" ? baseTraversals : 1),
           );
           let allocatedBytes: number | undefined;
           if (values.allocations) {
@@ -447,6 +428,7 @@ try {
         sessions,
         leafSessions: leaves.length,
         clients: clientCount,
+        identities,
         pairs,
         mode: values.allocations ? "allocation" : "timing",
         normalizedPayloadDigest: digests[0],

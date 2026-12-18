@@ -1,13 +1,18 @@
 import type { SessionTranscriptWorkerInput } from "./session-transcript-worker.types.js";
 
 const historyReadKinds = [
+  "transcript-facts-discover",
+  "transcript-facts-probe",
+  "agent-tool-usage",
+  "agent-tool-usage-import",
+  "trajectory-log-source",
   "trajectory-events",
-  "trajectory-retention",
   "board-snapshot",
   "board-widget-document",
   "transcript-match",
   "branch-summaries",
   "session-title-fields",
+  "session-search-titles",
   "session-preview",
   "model-context",
   "context-messages",
@@ -17,6 +22,7 @@ const historyReadKinds = [
   "transcript-anchors",
   "transcript-raw-delta",
   "transcript-visible-delta",
+  "transcript-replay-groups",
   "transcript-latest-assistant",
   "session-memory-capture",
   "session-pending-input-receipts",

@@ -1,9 +1,4 @@
-/* Phosphor palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="phosphor"] {
-  /*
-   * Accent — phosphor green on green-cast black
-   */
   --ring: #4ade80;
   --accent: #4ade80;
   --accent-hover: #6ee79b;
@@ -45,10 +40,6 @@
 
   --grid-line: rgba(200, 255, 210, 0.04);
 
-  /* The whole surface is one face, prose included. Mono is a deliberate
-     character choice for an operator console, not a readability claim; it is
-     why this theme is opt-in. --mono already named JetBrains Mono, but nothing
-     shipped it until this theme did. */
   --mono:
     "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
   --font-body: var(--mono);
@@ -58,9 +49,6 @@
 }
 
 :root[data-theme="phosphor-light"] {
-  /*
-   * Accent — deep green on cool paper
-   */
   --ring: #10693a;
   --accent: #10693a;
   --accent-hover: #0b512c;
@@ -77,7 +65,6 @@
   --card-foreground: #16201a;
   --card-highlight: rgba(20, 50, 30, 0.02);
   --popover-foreground: #16201a;
-  --session-hovercard-surface: var(--card);
 
   --text: #2a352b;
   --text-strong: #16201a;

@@ -48,7 +48,6 @@ const execute = wrapPreparedCliRunWithTestAdmission(executePreparedCliRun);
 const owners: ReturnType<typeof createDiagnosticEmbeddedRunOwner>[] = [];
 const cleanups: (() => Promise<unknown>)[] = [];
 
-// Backend records enter the real parser-to-watchdog and parser-to-diagnostics paths.
 const parseJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
   if (!line.includes("compacting") && !line.includes("compact_result")) {
     return null;
@@ -168,7 +167,6 @@ it.each(["success", "failed"] as const)("releases compaction liveness after %s",
     await expect(run).rejects.toThrow("produced no output");
     return;
   }
-  // Beyond the reported 180,444ms silence and the ordinary 180s watchdog.
   await vi.advanceTimersByTimeAsync(240_000);
   expect(recover).not.toHaveBeenCalled();
   expect(snapshot(context)).toMatchObject({

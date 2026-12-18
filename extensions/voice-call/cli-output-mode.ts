@@ -14,7 +14,6 @@ const MACHINE_OUTPUT_COMMANDS = new Set([
   "tail",
 ]);
 
-/** Voice-call result actions emit JSON, while tail reserves stdout for JSONL. */
 function isVoiceCallMachineOutput(params: { argv: readonly string[] }): boolean {
   const [, command] = getRootOptionAwareCommandPath(params.argv, 2);
   return MACHINE_OUTPUT_COMMANDS.has(command ?? "");

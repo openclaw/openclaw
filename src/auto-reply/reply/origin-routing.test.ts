@@ -1,4 +1,3 @@
-// Tests canonical message-provider resolution for reply routing.
 import { describe, expect, it } from "vitest";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 

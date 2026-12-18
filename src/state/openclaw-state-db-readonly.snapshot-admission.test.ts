@@ -72,7 +72,6 @@ vi.mock("../infra/sqlite-snapshot-source.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/sqlite-readonly-location-cleanup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-readonly-location-cleanup.js")>()),
-  // Preparation is mocked; this fixture has no private directory to retain.
   retainSnapshotTempDirectory: () => () => {},
 }));
 
@@ -90,6 +89,7 @@ import {
   executeExistingOpenClawStateRead as readExisting,
   forkActiveOpenClawStateDatabaseReadSnapshot as forkSnapshot,
   getActiveOpenClawStateDatabaseReadSnapshot as activeSnapshot,
+  hasActiveOpenClawStateDatabaseReadSnapshot as hasSnapshot,
   withDisposableOpenClawStateReads,
   withExistingOpenClawStateDatabaseCurrentReadOnly as readCurrent,
   withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync as readPreserving,
@@ -169,11 +169,13 @@ it("closes an unused lazy scope without source admission, including escaped read
   await withSnapshot(
     async () => {
       escaped = AsyncLocalStorage.snapshot();
+      expect(hasSnapshot(options)).toBe(true);
       expect(await forkSnapshot(options)).toBeUndefined();
     },
     { ...options, lazy: true },
   );
   await escaped(expectRetiredAdmission);
+  expect(hasSnapshot(options)).toBe(false);
   expectCalls(0, mocks.capture, mocks.prepare, mocks.start, mocks.cleanup, mocks.forbiddenNative);
 });
 
@@ -595,7 +597,6 @@ it.each([false, true])(
   },
 );
 
-// Escaped continuations retain ALS, but admission ends before private bytes are removed.
 async function expectRetiredAdmission() {
   const attempts = {
     fork: () => forkSnapshot(options),

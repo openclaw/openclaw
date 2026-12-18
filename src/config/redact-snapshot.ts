@@ -1,4 +1,3 @@
-// Redacts runtime config snapshots before diagnostics or UI exposure.
 import {
   hasSensitiveUrlHintTag,
   isSensitiveUrlConfigPath,
@@ -60,8 +59,6 @@ function collectSensitiveStrings(value: unknown, values: string[]): void {
   }
   if (isObjectRecord(value)) {
     const obj = value;
-    // SecretRef objects include structural fields like source/provider that are
-    // not secret material and may appear widely in config text.
     if (isSecretRefShape(obj)) {
       collectSensitiveStrings(obj.id, values);
       return;
@@ -76,12 +73,6 @@ function isExplicitlyNonSensitivePath(hints: ConfigUiHints | undefined, paths: s
   return paths.some((path) => hints?.[path]?.sensitive === false);
 }
 
-/**
- * Sentinel value used to replace sensitive config fields in gateway responses.
- * Write-side handlers (config.set, config.apply, config.patch) detect this
- * sentinel and restore the original value from the on-disk config, so a
- * round-trip through the Web UI does not corrupt credentials.
- */
 export { REDACTED_SENTINEL } from "./redact-sentinel.js";
 
 function isSecretRefWithProvider(
@@ -90,13 +81,6 @@ function isSecretRefWithProvider(
   return isSecretRefShape(value) && typeof value.provider === "string";
 }
 
-// ConfigUiHints' keys look like this:
-// - path.subpath.key (nested objects)
-// - path.subpath[].key (object in array in object)
-// - path.*.key (object in record in object)
-// records are handled by the lookup, but arrays need two entries in
-// the Set, as their first lookup is done before the code knows it's
-// an array.
 function buildRedactionLookup(hints: ConfigUiHints): ReadonlySet<string> | undefined {
   const result = new Set<string>();
 
@@ -127,14 +111,11 @@ function buildRedactionLookup(hints: ConfigUiHints): ReadonlySet<string> | undef
   return result;
 }
 
-// Schema hints are immutable once published and the Gateway reuses one response
-// per config, so request paths (Control UI bootstrap, config.get) share a lookup.
 const redactionLookups = new WeakMap<ConfigUiHints, ReadonlySet<string> | undefined>();
 
 type RedactionContext = {
   hints: ConfigUiHints | undefined;
   lookup: ReadonlySet<string> | undefined;
-  warnOnMissingOriginal: boolean;
 };
 
 function createRedactionContext(hints?: ConfigUiHints): RedactionContext {
@@ -147,11 +128,9 @@ function createRedactionContext(hints?: ConfigUiHints): RedactionContext {
       redactionLookups.set(hints, lookup);
     }
   }
-  return { hints, lookup, warnOnMissingOriginal: true };
+  return { hints, lookup };
 }
 
-// Schema lookup coverage is prefix-scoped. After a path misses, heuristic detection must own the
-// whole subtree so dynamic plugin, channel, and env keys cannot escape redaction or restoration.
 function withoutRedactionLookup(context: RedactionContext): RedactionContext {
   return context.lookup ? { ...context, lookup: undefined } : context;
 }
@@ -277,28 +256,14 @@ function redactValue(
   return result;
 }
 
-/**
- * Redact sensitive fields from a plain config object (not a full snapshot).
- * Used by write endpoints (config.set, config.patch, config.apply) to avoid
- * leaking credentials in their responses.
- */
 export function redactConfigObject<T>(value: T, uiHints?: ConfigUiHints): T {
   return redactObject(value, createRedactionContext(uiHints));
 }
 
-/**
- * Returns a copy of the config snapshot with all sensitive fields replaced by
- * {@link REDACTED_SENTINEL}. The `hash` is preserved because it tracks config identity.
- *
- * Both `config` (the parsed object) and `raw` (the JSON5 source) are scrubbed so no credential can
- * leak through either path. Schema hints determine sensitivity when supplied; otherwise path-based
- * detection applies.
- */
 export function redactConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   uiHints?: ConfigUiHints,
 ): Omit<ConfigFileSnapshot, "authoredConfig" | "sourceConfigBeforeMigrations"> {
-  // Internal migration inputs can contain resolved secrets; never expose them in public snapshots.
   const {
     authoredConfig: _authoredConfig,
     sourceConfigBeforeMigrations: _sourceConfigBeforeMigrations,
@@ -307,7 +272,6 @@ export function redactConfigSnapshot(
   } = snapshot as typeof snapshot & { pluginMetadataSnapshot?: unknown };
 
   if (!snapshot.valid) {
-    // Invalid configs cannot be safely redacted and restored, so withhold their contents.
     const redactedConfig = {} as ConfigFileSnapshot["config"];
     const redactedResolved = {} as ConfigFileSnapshot["resolved"];
     return {
@@ -321,8 +285,6 @@ export function redactConfigSnapshot(
     };
   }
   const context = createRedactionContext(uiHints);
-  // Raw replacement uses only runtime-config secrets. Other projections can hold
-  // different values, so their redaction must not contribute to this collection.
   const sensitiveValues: string[] = [];
   const redactedConfig = redactObject(snapshot.config, context, sensitiveValues);
   const redactedParsed = snapshot.parsed ? redactObject(snapshot.parsed, context) : snapshot.parsed;
@@ -337,13 +299,7 @@ export function redactConfigSnapshot(
     redactedRaw &&
     shouldFallbackToStructuredRawRedaction({
       redactedRaw,
-      originalConfig: snapshot.parsed ?? snapshot.config,
-      // Missing originals only reject this raw-text view; actual writes still warn.
-      restoreParsed: (parsed) =>
-        restoreRedactedValuesWithContext(parsed, snapshot.config, {
-          ...context,
-          warnOnMissingOriginal: false,
-        }),
+      redactedConfig: redactedParsed ?? redactedConfig,
     })
   ) {
     redactedRaw = null;
@@ -367,13 +323,6 @@ type RedactionResult = {
   humanReadableMessage?: string;
 };
 
-/**
- * Deep-walk `incoming` and replace any {@link REDACTED_SENTINEL} values
- * (on sensitive paths) with the corresponding value from `original`.
- *
- * This is called by config.set / config.apply / config.patch before writing,
- * so that credentials survive a Web UI round-trip unmodified.
- */
 export function restoreRedactedValues(
   incoming: unknown,
   original: unknown,
@@ -424,14 +373,11 @@ function restoreOriginalValueOrThrow(
   original: Record<string, unknown>,
   key: string,
   path: string,
-  context: RedactionContext,
 ): unknown {
   if (Object.hasOwn(original, key)) {
     return original[key];
   }
-  if (context.warnOnMissingOriginal) {
-    log.warn(`Cannot un-redact config key ${path} as it doesn't have any value`);
-  }
+  log.warn(`Cannot un-redact config key ${path} as it doesn't have any value`);
   throw new RedactionError(path);
 }
 
@@ -469,8 +415,6 @@ function maybeRestoreSecretRefId(params: {
 
   const originalObj = asNonArrayRecord(params.original);
   if (!isSecretRefWithProvider(originalObj)) {
-    // Automatic restore needs provider as part of the identity; source+id alone can match the
-    // wrong secret provider after config edits.
     if (isSecretRefShape(originalObj)) {
       throw new RedactionError(
         params.path,
@@ -484,8 +428,6 @@ function maybeRestoreSecretRefId(params: {
   }
 
   if (!isSecretRefWithProvider(incomingObj)) {
-    // A redacted id is only restorable when the incoming object still carries the stable SecretRef
-    // identity fields that were visible in the redacted snapshot.
     throw new RedactionError(
       params.path,
       `SecretRef at ${params.path} must include source, provider, and id when redacted placeholders are present.`,
@@ -493,15 +435,12 @@ function maybeRestoreSecretRefId(params: {
   }
 
   const restored = { ...incomingObj, id: originalObj.id };
-  // Unhinted secret objects also mask their identity fields during heuristic redaction.
   if (incomingObj.source === REDACTED_SENTINEL && incomingObj.provider === REDACTED_SENTINEL) {
     restored.source = originalObj.source;
     restored.provider = originalObj.provider;
   }
 
   if (restored.source !== originalObj.source || restored.provider !== originalObj.provider) {
-    // Changing source/provider while keeping a redacted id would silently bind the old secret id to
-    // a different backend. Require an explicit id for that edit.
     throw new RedactionError(
       params.path,
       `SecretRef at ${params.path} changed source/provider while id is redacted. Provide an explicit id when changing source/provider.`,
@@ -522,7 +461,6 @@ function readRedactedArrayItemId(item: unknown): string | undefined {
     return undefined;
   }
   const id = item.id;
-  // Authored env references and escapes differ from their resolved snapshot identities.
   if (
     typeof id !== "string" ||
     id.length === 0 ||
@@ -594,7 +532,6 @@ function restoreRedactedValue(
       } else if (
         !(incomingIdentity?.count === 1 && !originalIdentity && hasUniqueOriginalIdentity)
       ) {
-        // Positional fallback must not reuse a secret already reserved for another identified entry.
         originalItem = reservedOriginalIndexes.has(index) ? undefined : originalArray[index];
       }
       return item === REDACTED_SENTINEL && (schemaMatched || heuristicSensitive)
@@ -613,7 +550,6 @@ function restoreRedactedValue(
       ? [path, wildcardPath].find((entry) => context.lookup?.has(entry))
       : undefined;
     const hintPaths = [path, wildcardPath];
-    // Match redaction: explicit false disables name guessing, not URL credential protection.
     const canRestore =
       (candidate
         ? context.hints?.[candidate]?.sensitive === true
@@ -621,7 +557,7 @@ function restoreRedactedValue(
       hasSensitiveUrlHintPath(context.hints, hintPaths) ||
       isSensitiveUrlConfigPath(path);
     if (value === REDACTED_SENTINEL && canRestore) {
-      result[key] = restoreOriginalValueOrThrow(orig, key, candidate ?? path, context);
+      result[key] = restoreOriginalValueOrThrow(orig, key, candidate ?? path);
     } else if (typeof value === "object" && value !== null) {
       const restoredSecretRef =
         candidate || canRestore

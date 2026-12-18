@@ -7,7 +7,6 @@ export const USER_BACKGROUND_MAX_INPUT_BYTES = 8 * 1024 * 1024;
 export const USER_BACKGROUND_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 export const USER_BACKGROUND_PREFERENCE_KEY = "ui.background";
 
-/** Personal artwork metadata only. Image bytes and serving URLs never enter preferences. */
 export type BackgroundSource = BackgroundPreference["source"];
 
 export type BackgroundPreference = SchemaContract<Static<typeof BackgroundPreferenceSchema>>;
@@ -15,13 +14,12 @@ export type BackgroundPreference = SchemaContract<Static<typeof BackgroundPrefer
 const BACKGROUND_VISIBILITY_MIN = 0;
 const BACKGROUND_VISIBILITY_MAX = 1;
 export const DEFAULT_BACKGROUND_PREFERENCE: BackgroundPreference = {
-  source: { kind: "theme" },
+  source: { kind: "none" },
   showOnNewSession: true,
   showInSessions: true,
   visibility: 0.5,
 };
 
-/** Opaque identifiers, never paths, URLs, CSS, or data URIs. */
 export function isBackgroundAssetId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
@@ -63,7 +61,6 @@ export function normalizeBackgroundPreference(value: unknown): BackgroundPrefere
   };
 }
 
-/** First upload opts in only on New Session; replacement retains placement choices. */
 export function selectBackgroundSource(
   source: BackgroundSource,
   previous?: BackgroundPreference,

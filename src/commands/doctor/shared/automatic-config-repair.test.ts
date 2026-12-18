@@ -13,9 +13,15 @@ import {
 } from "../../../config/resolution-facts.js";
 import { writeOpenClawConfig } from "../../../config/test-helpers.js";
 import type { ConfigFileSnapshot } from "../../../config/types.js";
-import { recordDeferredPluginMigrations } from "../../../infra/deferred-plugin-migrations.js";
+import {
+  readDeferredPluginMigrations,
+  recordDeferredPluginMigrations,
+} from "../../../infra/deferred-plugin-migrations.js";
 import { isPathInside } from "../../../infra/path-guards.js";
+import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
+import { withPluginGenerationSourceCustody } from "../../../plugins/plugin-generation-source-lookup.js";
 import * as pluginModuleLoader from "../../../plugins/plugin-module-loader-cache.js";
+import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { withDoctorConfigPreflightHome } from "../../doctor-config-preflight.test-support.js";
@@ -88,6 +94,70 @@ const pending = {
 };
 
 describe("automatic config repair", () => {
+  it.each([
+    ["fixture-model", "fixture-model"],
+    ["grok-4-1-fast-non-reasoning", "grok-4.3"],
+  ])(
+    "preserves legacy X Search preferences for %s across repair and reload",
+    async (model, target) => {
+      await withOpenClawTestState({ label: "doctor-x-search" }, async (state) => {
+        const settings = {
+          enabled: false,
+          model,
+          inlineCitations: true,
+          maxTurns: 2,
+          timeoutSeconds: 17,
+          cacheTtlMinutes: 0,
+        };
+        await state.writeConfig({ tools: { web: { x_search: settings } } });
+        const snapshot = await readFixture(state.configPath);
+        const plan = await requireRepair(snapshot);
+        await commitAutomaticConfigRepair(plan, snapshot);
+
+        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(saved).toHaveProperty("plugins.entries.xai.config.xSearch", {
+          ...settings,
+          model: target,
+        });
+        expect(saved).not.toHaveProperty("tools.web.x_search");
+        const reloaded = await readFixture(state.configPath);
+        expect(reloaded.valid).toBe(true);
+        expect(await planAutomaticConfigRepair(reloaded)).toBeNull();
+      });
+    },
+  );
+
+  it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
+    await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
+      await state.writeConfig(
+        idleConfig({
+          plugins: { enabled: false },
+          models: {
+            providers: {
+              "local-fixture": {
+                baseUrl: "http://127.0.0.1:9/v1",
+                api: "openai-completions",
+                models: [
+                  { id: "local", name: "Local fixture", contextWindow: 8192, maxTokens: 1024 },
+                ],
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        await fs.stat(state.statePath("state", "openclaw.sqlite")).catch(() => null),
+      ).toBeNull();
+      const snapshot = await readFixture(state.configPath);
+      const plan = await requireRepair(snapshot);
+      await commitAutomaticConfigRepair(plan, snapshot);
+      expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toHaveProperty(
+        "agents.defaults.model.primary",
+        "local-fixture/local",
+      );
+    });
+  });
+
   it("preserves a resolved legacy channel owner in the same repair as the explicit roster", async () => {
     const coreSourceRoot = fileURLToPath(new URL("../../../", import.meta.url));
     const loadModule = pluginModuleLoader.getCachedPluginModuleLoader;
@@ -169,6 +239,64 @@ describe("automatic config repair", () => {
     },
   );
 
+  it("keeps a refreshed owner's cold Doctor source deferred through reference restoration", async () => {
+    await withDoctorConfigPreflightHome((home) =>
+      withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
+        const root = path.join(home, ".openclaw", "extensions", "pending-owner");
+        await fs.mkdir(root, { recursive: true });
+        await Promise.all([
+          fs.writeFile(
+            path.join(root, "package.json"),
+            JSON.stringify({
+              name: "@fixture/pending-owner",
+              version: "2.0.0",
+              type: "module",
+              openclaw: { extensions: ["./index.mjs"] },
+            }),
+          ),
+          fs.writeFile(path.join(root, "index.mjs"), "export default { register() {} };"),
+          fs.writeFile(
+            path.join(root, "openclaw.plugin.json"),
+            JSON.stringify({
+              id: "pending-owner",
+              configSchema: { type: "object" },
+              doctorContract: { configRepair: true },
+            }),
+          ),
+          fs.writeFile(
+            path.join(root, "doctor-contract-api.mjs"),
+            "export function normalizeCompatibilityConfig({ cfg }) { return { config: cfg, changes: [] }; }",
+          ),
+        ]);
+        await seedInstalledPluginIndex({
+          "pending-owner": {
+            source: "npm",
+            spec: "@fixture/pending-owner@2.0.0",
+            resolvedName: "@fixture/pending-owner",
+            resolvedVersion: "2.0.0",
+            installPath: root,
+          },
+        });
+        await recordDeferredPluginMigrations({ pending: [pending] });
+        const { configPath } = await writeFixture(home, {
+          gateway: { mode: "local" },
+          meta: { migrations: { utilityModelSeparation: true } },
+          tools: { exec: { timeoutSec: 45 } },
+          plugins: pendingPlugin,
+          legacyPluginInput,
+        });
+        const snapshot = await readFixture(configPath, { deferredPluginMigrations: [pending] });
+        await using cache = createPluginCache();
+        const plan = await withPluginCache(cache, () =>
+          withPluginGenerationSourceCustody(() => requireRepair(snapshot)),
+        );
+        expect(plan.writeConfig.tools?.exec).toEqual({ timeoutSeconds: 45 });
+        expect(plan.writeConfig).toHaveProperty("legacyPluginInput", legacyPluginInput);
+        expect(readDeferredPluginMigrations()).toContainEqual(expect.objectContaining(pending));
+      }),
+    );
+  });
+
   it.each(["deferred", "unavailable", "commit"])(
     "preserves plugin inputs during core repair (%s)",
     async (availability) => {
@@ -186,7 +314,6 @@ describe("automatic config repair", () => {
           : { session: { idleMinutes: 45 }, plugins };
         const { configPath, raw } = await writeFixture(home, source, true);
         if (availability === "commit") {
-          // The write must publish against the recorded deferral generation.
           await recordDeferredPluginMigrations({ env: process.env, pending: [pending] });
         }
         const snapshot = await readFixture(
@@ -270,7 +397,6 @@ describe("automatic config repair", () => {
   );
 
   it("plans a config whose only migration is plugin-owned after state admission", async () => {
-    // Doctor's full planner owns plugin contracts; backup projection uses core-only selection.
     const snapshot = invalidSnapshot(
       { plugins: { entries: { "active-memory": { config: { qmd: { enabled: true } } } } } },
       ["plugins.entries.active-memory.config.qmd"],
@@ -283,8 +409,6 @@ describe("automatic config repair", () => {
   });
 
   it("projects legacy backup roots without touching the shared state database", async () => {
-    // Backup discovery resolves before state-database admission;
-    // a broken store (here: a directory at the canonical path) must not break the preview.
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-startup-repair-preview-"));
     try {
       await fs.mkdir(path.join(root, "state", "openclaw.sqlite"), { recursive: true });
@@ -324,6 +448,43 @@ describe("automatic config repair", () => {
     }
   });
 
+  it.each([false, true])(
+    "projects heartbeat only for backup (legacy session=%s)",
+    async (legacySession) => {
+      await withDoctorConfigPreflightHome(async (home) => {
+        const { configPath, raw } = await writeFixture(home, {
+          ...(legacySession ? { session: { idleMinutes: 45 } } : {}),
+          agents: {
+            defaults: {
+              model: { primary: "${BACKUP_HEARTBEAT_MODEL}" },
+              heartbeat: { every: "30m" },
+            },
+            entries: { main: { heartbeat: { every: "1h" } } },
+          },
+        });
+        const snapshot = await readFixture(configPath, {
+          env: { ...process.env, BACKUP_HEARTBEAT_MODEL: "openai/gpt-4.1" },
+        });
+        const original = structuredClone(snapshot.sourceConfig);
+        const resolved = await resolveLegacyConfigSnapshotForBackup(snapshot);
+        expect(resolved?.valid).toBe(true);
+        expect(resolved?.sourceConfig.session?.reset?.idleMinutes).toBe(
+          legacySession ? 45 : undefined,
+        );
+        expect(resolved?.sourceConfig.agents?.defaults).not.toHaveProperty("heartbeat");
+        expect(resolved?.sourceConfig.agents?.entries?.main).not.toHaveProperty("heartbeat");
+        expect(
+          getResolvedConfigEnvSecretRef(resolved?.sourceConfig, "agents.defaults.model.primary")
+            ?.id,
+        ).toBe("BACKUP_HEARTBEAT_MODEL");
+        expect(await planAutomaticConfigRepair(snapshot)).toBeNull();
+        expect(snapshot.sourceConfig).toEqual(original);
+        expect(snapshot.raw).toBe(raw);
+        expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+      });
+    },
+  );
+
   it.each<[string, Record<string, unknown>, string[]?]>([
     ["a non-legacy type error", { gateway: { port: "not-a-number" } }],
     [
@@ -331,6 +492,11 @@ describe("automatic config repair", () => {
       idleConfig({ agents: { entries: { main: { default: true }, ops: { default: true } } } }),
     ],
     ["a migration with a remaining type error", idleConfig({ gateway: { port: "not-a-number" } })],
+    ["malformed retired heartbeat", { agents: { defaults: { heartbeat: { every: 42 } } } }],
+    [
+      "an unknown heartbeat sibling",
+      { agents: { defaults: { heartbeat: { every: "30m" }, unknownSetting: true } } },
+    ],
     ["an included config source", idleConfig(), ["/tmp/included.json"]],
     [
       "an include directive without recorded include paths",
@@ -351,8 +517,6 @@ describe("automatic config repair", () => {
   ])("refuses %s", async (_name, config, includedPaths) => {
     const snapshot = invalidSnapshot(config, [], includedPaths);
     expect(await planAutomaticConfigRepair(snapshot)).toBeNull();
-    if (config.plugins && typeof config.plugins === "object" && "installs" in config.plugins) {
-      expect(await resolveLegacyConfigSnapshotForBackup(snapshot)).toBeUndefined();
-    }
+    expect(await resolveLegacyConfigSnapshotForBackup(snapshot)).toBeUndefined();
   });
 });

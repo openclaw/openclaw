@@ -88,7 +88,6 @@ describe("config set input parsing", () => {
     execFileSync("mkfifo", [fifoPath]);
     const originalOpenSync = fs.openSync;
     using _ = vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
-      // Fail instead of hanging the test if a regression opens this FIFO in blocking mode.
       if (
         file === fifoPath &&
         (typeof flags !== "number" || (flags & fs.constants.O_NONBLOCK) === 0)

@@ -1,7 +1,3 @@
-// Isolated built-Gateway proof for Knowledge worker attribution and natural heap.
-// node --import ./scripts/tsx.mjs scripts/perf/knowledge-worker-diagnostics-measure.mjs \
-//   --output .local/knowledge-gateway-base [--root <built-checkout>] [--named]
-// Uses two synthetic stores, real plugin actions and the authenticated diagnostics HTTP route.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -71,7 +67,14 @@ do {
 } while (mockPort < 40000 || mockPort === port);
 applyMockOpenAiModelConfig(config, { mockPort });
 config.agents.defaults.utilityModel = "openai/gpt-5.6-luna";
-config.skills = { workshop: { autonomous: { mode: "off" } } };
+config.plugins.entries = {
+  ...config.plugins.entries,
+  "skill-workshop": { config: { autonomous: { mode: "off" } } },
+};
+config.meta = {
+  ...config.meta,
+  migrations: { ...config.meta?.migrations, skillWorkshopPlugin: true },
+};
 const report = {
   build: JSON.parse(readFileSync(path.join(root, "dist/build-info.json"), "utf8")),
   port,

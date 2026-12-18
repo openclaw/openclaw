@@ -95,7 +95,6 @@ beforeEach(async () => {
     },
     plugins: {
       allow: ["cold-probe"],
-      // Explicit source entry keeps artifact selection at the runtime owner boundary.
       load: { paths: [path.join(dir, "index.ts")] },
       slots: { memory: "none" },
       entries: { "cold-probe": { enabled: true } },
@@ -108,7 +107,6 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
   clearPluginLoaderCache();
   clearPluginMetadataLifecycleCaches();
-  // Capture retirement still owns its SQLite token beneath the fixture root.
   await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
   await state?.cleanup();
 });
@@ -133,7 +131,7 @@ async function executeProbe({ ctx }: HeadlessParams, condition = false) {
 }
 
 it("borrows the current Gateway plugins for detached conditions before and after reload", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
   const loadGateway = async (cfg: OpenClawConfig) => {
     const input = { config: cfg, workspaceDir: state.workspaceDir };
     const metadata = loadPluginMetadataSnapshot(input);
@@ -186,7 +184,6 @@ it("borrows the current Gateway plugins for detached conditions before and after
     };
     owner.publish(await loadGateway(nextConfig));
     setRuntimeConfigSnapshot(nextConfig, config);
-    // Both an existing watcher and a rebuilt cron service must use the new generation.
     for (const nextRuntime of [runtime, createRuntime(nextConfig)]) {
       await expectGeneration(nextRuntime, 2);
     }
@@ -198,8 +195,7 @@ it("borrows the current Gateway plugins for detached conditions before and after
 it.each(["gateway", "standalone"] as const)(
   "preserves %s artifact selection through both real preparation loads",
   async (owner) => {
-    // Artifact selection must not depend on how long cold module loading takes.
-    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     const metadataSnapshot = loadPluginMetadataSnapshot({
       config,
       workspaceDir: state.workspaceDir,
@@ -212,10 +208,7 @@ it.each(["gateway", "standalone"] as const)(
     });
     const artifact = owner === "gateway" ? "built" : "source";
     const run = (jobId: string, agentId = "main", toolsAllow = ["*"]) =>
-      runtime.executePayload({
-        ...invocation(jobId, agentId, toolsAllow),
-        timeoutSeconds: 5,
-      });
+      runtime.executePayload(invocation(jobId, agentId, toolsAllow));
     for (const [jobId, agentId] of [
       ["first", "main"],
       ["first", "main"],

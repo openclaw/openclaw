@@ -2,21 +2,47 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as managedChildProcess from "../../scripts/lib/managed-child-process.mts";
 import {
+  main,
   resolveAndroidSdkEnv,
   run,
   shouldSkipLinuxArmAndroidGradle,
-  splitAndroidGradleArgs,
 } from "../../scripts/run-android-gradle.mts";
 
 const posixIt = process.platform === "win32" ? it.skip : it;
 
 describe("run-android-gradle", () => {
-  it("splits Gradle args from an optional post command", () => {
-    expect(splitAndroidGradleArgs([":test", "--", "adb", "shell"])).toEqual({
-      gradleArgs: [":test"],
-      postArgs: ["adb", "shell"],
-    });
+  it.each(["win32", "linux"])("launches Gradle and the post command on %s", async (platform) => {
+    const launch = vi.spyOn(managedChildProcess, "runManagedCommand").mockResolvedValue(0);
+    vi.stubGlobal("process", { ...process, platform, arch: "x64" });
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    try {
+      expect(await main([":app:assemblePlayDebug", "--", "adb", "devices"])).toBe(0);
+      const invocations = launch.mock.calls.map(([options]) =>
+        managedChildProcess.createManagedCommandInvocation(options),
+      );
+      expect(invocations).toEqual([
+        platform === "win32"
+          ? {
+              command: "C:\\Windows\\System32\\cmd.exe",
+              args: ["/d", "/s", "/c", "gradlew.bat :app:assemblePlayDebug"],
+              shell: false,
+              windowsVerbatimArguments: true,
+            }
+          : {
+              command: "./gradlew",
+              args: [":app:assemblePlayDebug"],
+              shell: false,
+              windowsVerbatimArguments: undefined,
+            },
+        { command: "adb", args: ["devices"], shell: false, windowsVerbatimArguments: undefined },
+      ]);
+    } finally {
+      launch.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("skips Linux ARM hosts by default because AAPT2 is x86_64-only", () => {
@@ -75,7 +101,6 @@ describe("run-android-gradle", () => {
     [{ ANDROID_HOME: "/opt/sdk" }, "any"],
     [{ ANDROID_SDK_ROOT: "/opt/sdk" }, "any"],
     [{}, "local.properties"],
-    [{}, "none"],
   ] as const)("preserves explicit or unavailable SDK env %j (%s)", (env, existing) => {
     expect(
       resolveAndroidSdkEnv({

@@ -46,8 +46,6 @@ function nodeModulePath(repoRoot, packageName) {
   return path.join(repoRoot, "node_modules", ...packageName.split("/"));
 }
 
-// Follow Node's importer-relative lookup: hoisted installs can contain several versions,
-// and root-only traversal can misclassify a kept dependency as exclusive to an omitted plugin.
 function resolveNodeModulePackageDir(importerDir, packageName) {
   let currentDir = fs.realpathSync(importerDir);
 
@@ -72,9 +70,7 @@ function removeEmptyScopeDir(repoRoot, packageName) {
   const scopeDir = path.join(repoRoot, "node_modules", scope);
   try {
     fs.rmdirSync(scopeDir);
-  } catch {
-    // Scope still has other packages or does not exist.
-  }
+  } catch {}
 }
 
 function collectPackageRuntimeClosure(repoRoot, seeds, options = {}) {
@@ -159,9 +155,6 @@ function pruneNodeModulesForOmittedPlugins(repoRoot, bundledPluginDir, omittedPl
   );
 
   const keptClosure = collectPackageRuntimeClosure(repoRoot, keptSeeds);
-  // Hoisted workspace dev dependencies can satisfy optional peers of omitted
-  // plugins. Treat those installed peer-only branches as removal candidates;
-  // the kept runtime closure below remains authoritative.
   const omittedClosure = collectPackageRuntimeClosure(repoRoot, omittedSeeds, {
     includeOptionalPeers: true,
   });
@@ -186,12 +179,6 @@ function pruneNodeModulesForOmittedPlugins(repoRoot, bundledPluginDir, omittedPl
   return removed;
 }
 
-// Docker compiles selected externally distributed plugins into the unified dist
-// graph, but their dependencies stay plugin-local under the isolated pnpm install
-// instead of the root node_modules that dist/extensions/<id> can reach. Link them
-// under the packaged root, as isolated source checkouts do, and fail closed when a
-// declared dependency still does not resolve from there: the plugin would otherwise
-// ship loadable-looking but be rejected by dependency diagnostics at runtime.
 function linkRetainedPluginDependencies(repoRoot, bundledPluginDir, retainedPluginIds) {
   const unreachable = [];
   for (const pluginId of [...retainedPluginIds].toSorted((left, right) =>
@@ -302,8 +289,6 @@ export function pruneDockerPluginDist(params = {}) {
   );
   const removed = [];
 
-  // The removals below recurse into dist/ and dist-runtime/ plugin trees;
-  // refuse to follow a symlinked output root into its target.
   assertRealOutputRoot(path.join(repoRoot, "dist"));
   assertRealOutputRoot(path.join(repoRoot, "dist-runtime"));
 

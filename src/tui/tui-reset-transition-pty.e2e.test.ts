@@ -57,6 +57,86 @@ it("keeps pasted /exit in chat and /stop shared", async ({ signal }) => {
   }
 }, 25_000);
 
+for (const draft of ["First prompt for the new chat", "/tmp/window97-note.txt"]) {
+  it(`keeps blocked prompt ${draft} in the newly created chat for the next Enter`, async ({
+    signal,
+  }) => {
+    const release = path.join(tempDirs.make("openclaw-new-"), "release");
+    const fixture = await startTuiFixture({
+      env: { OPENCLAW_TUI_PTY_CREATE_RELEASE_PATH: release },
+    });
+    try {
+      await fixture.run.waitForOutput("local ready", 20_000);
+      await fixture.run.write("/new\r", { delay: false });
+      await fixture.waitForLogEntry((entry) => entry.method === "createSession", signal);
+      await fixture.run.write(`${draft}\r`, { delay: false });
+      await fixture.run.waitForOutput("wait for /new to finish");
+      await writeFile(release, "");
+      await fixture.run.waitForOutput("new session:");
+      expect(await sentEntries(fixture.logPath)).toEqual([]);
+      await fixture.run.write("\r", { delay: false });
+      const sent = await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
+      expect(sent.payload).toMatchObject({
+        message: draft,
+        sessionKey: expect.stringMatching(/^agent:main:tui-/),
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  }, 25_000);
+}
+
+for (const [draft, flush] of [
+  ["/btw What did that mean?", "before"],
+  ["/btw What did that mean?", "after"],
+  ["/followup Keep these notes", "before"],
+] as const) {
+  it(`keeps "${draft}" when input flushes ${flush} reset finishes`, async ({ signal }) => {
+    const resetReleasePath = path.join(tempDirs.make("openclaw-command-reset-"), "release");
+    const fixture = await startTuiFixture({
+      env: {
+        OPENCLAW_TUI_PTY_RESET_RELEASE_PATH: resetReleasePath,
+        OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: "50",
+      },
+    });
+    const warning = "session change in progress; wait for /reset to finish";
+    try {
+      await fixture.run.waitForOutput("local ready", 20_000);
+      await fixture.run.write("/reset\r", { delay: false });
+      await fixture.waitForLogEntry((entry) => entry.method === "resetSession", signal);
+      await fixture.run.write(`${draft}\r`, { delay: false });
+      if (flush === "before") {
+        await fixture.run.waitForOutput(warning);
+      } else {
+        await fixture.waitForLogEntry(
+          (entry) =>
+            entry.method === "submitBurstCaptured" && objectFieldEquals(entry, "value", draft),
+          signal,
+        );
+      }
+      await writeFile(resetReleasePath, "released\n");
+      await fixture.run.waitForOutput("session main (Reset session after)");
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (rows) =>
+          rows.some((row) => row.includes(draft)) &&
+          (flush === "before" || rows.some((row) => row.includes(warning))),
+        OUTPUT_TIMEOUT_MS,
+      );
+      expect(await sentEntries(fixture.logPath)).toEqual([]);
+      await fixture.run.write("\r", { delay: false });
+      await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
+      await fixture.run.write("/exit\r", { delay: false });
+      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
+      expect(await sentEntries(fixture.logPath)).toMatchObject([
+        { payload: { message: draft, sessionKey: "agent:main:main" } },
+      ]);
+    } finally {
+      await fixture.cleanup();
+    }
+  }, 25_000);
+}
+
 for (const nativePaste of [false, true]) {
   const input = nativePaste ? "large paste with default macOS coalescing" : "typed suffix";
   it.skipIf(nativePaste && process.platform !== "darwin")(
@@ -79,7 +159,6 @@ for (const nativePaste of [false, true]) {
           OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: nativePaste ? undefined : "1000",
           OPENCLAW_TUI_PTY_TYPE_CHUNK_SIZE: "1",
           OPENCLAW_TUI_PTY_TYPE_DELAY_MS: "2",
-          // Exercise macOS coalescing without Apple Terminal's modifier-state lookup.
           TERM_PROGRAM: nativePaste ? "iTerm.app" : undefined,
           NO_COLOR: undefined,
         },
@@ -108,7 +187,6 @@ for (const nativePaste of [false, true]) {
           await run.write("overlap during reset\r");
           await waitForLogEntry("submitBurstCaptured", ["value", "overlap during reset"]);
           await run.write(newerDraft);
-          // Admission must use the Enter-time transition snapshot, before the paste flush.
         }
         await writeFile(resetReleasePath, "released\n", "utf8");
         await run.waitForOutput("session main (Reset session after)");

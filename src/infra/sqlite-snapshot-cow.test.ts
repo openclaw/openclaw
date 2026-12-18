@@ -30,7 +30,6 @@ async function expectIndependent(paths: string[], mode: "auto" | "off") {
   expect(new Set(stats.map((stat) => stat.ino)).size).toBe(paths.length);
   expect(stats.map((stat) => stat.nlink)).toEqual(paths.map(() => 1));
   const metadata = await readCloneFileMetadata(paths);
-  // APFS exposes extent sharing; other filesystems still prove inode independence.
   if (metadata[0]) {
     const ids = metadata.map((entry) => entry?.cloneId);
     const required = paths.length === 2 ? ids.slice(1) : ids;

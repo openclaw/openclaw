@@ -72,6 +72,12 @@ const TelemetryResponseSchema = z.object({
 
 let lastFailedAttempt: { at: number; endpoint: string; stateDirectory?: string } | undefined;
 const inFlightUpdates = new Map<string, Promise<TelemetryUpdate | null>>();
+const scopedInFlightUpdates = new WeakMap<AbortSignal, typeof inFlightUpdates>();
+
+function telemetryRequestSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 const pendingSuccesses = new Map<string, SuccessfulTelemetryState>();
 
 type TelemetryStorage = { databasePath: string; worker?: OpenClawStateWorkerContext };
@@ -81,17 +87,10 @@ function captureTelemetryStorage(): TelemetryStorage {
   try {
     return { databasePath, worker: captureOpenClawStateWorkerContext({ path: databasePath }) };
   } catch {
-    // Storage admission failures retain the same best-effort read and success-cache behavior.
     return { databasePath };
   }
 }
 
-/**
- * CI jobs are not installs. Left unchecked they outnumber operators by orders of
- * magnitude and make version and platform counts meaningless, and someone else's
- * pipeline should not report to us on every job either. Custom test receivers
- * can exercise the path in CI, but explicitly naming production is not an opt-in.
- */
 function isAutomatedEnvironment(endpoint = resolveTelemetryEndpoint()): boolean {
   if (!isTruthyEnvValue(process.env.CI)) {
     return false;
@@ -130,10 +129,12 @@ async function reportInstallationCount(
   endpoint: string,
   day: number,
   getConfig: () => OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<void> {
   try {
     const config = getConfig();
     if (
+      signal?.aborted ||
       !context.worker ||
       isUpdateCheckDisabled(config, endpoint) ||
       !isInstallationCountEnabled(config)
@@ -151,17 +152,14 @@ async function reportInstallationCount(
     ) {
       return;
     }
-    // This independent, payload-free request cannot enter the receiver's raw update analytics.
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "User-Agent": INSTALLATION_COUNT_USER_AGENT, [INSTALLATION_COUNT_HEADER]: count },
       redirect: "error",
-      signal: AbortSignal.timeout(TELEMETRY_TIMEOUT_MS),
+      signal: telemetryRequestSignal(signal),
     });
     await response.body?.cancel();
-  } catch {
-    // A lost count must never discard a valid version response or retry an ambiguous attempt.
-  }
+  } catch {}
 }
 
 function isDoNotTrackEnabled(): boolean {
@@ -187,7 +185,6 @@ async function readTelemetry<Type extends "telemetry.readState" | "telemetry.cou
       )) ?? fallback
     );
   } catch {
-    // Optional local telemetry storage must not prevent the update check.
     return fallback;
   }
 }
@@ -220,11 +217,8 @@ async function persistTelemetrySuccess(
         pendingSuccesses.delete(key);
         return persisted;
       });
-    } catch {
-      // Retain the accepted response below when its local write fails.
-    }
+    } catch {}
   }
-  // A failed local write must not discard an accepted response or trigger another daily report.
   pendingSuccesses.delete(key);
   pendingSuccesses.set(key, state);
   pruneMapToMaxSize(pendingSuccesses, TELEMETRY_PENDING_SUCCESS_LIMIT);
@@ -337,9 +331,10 @@ async function prepareTelemetryPayload(
 
 export async function checkTelemetryUpdate(
   getConfig: () => OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<TelemetryUpdate | null> {
   const config = getConfig();
-  if (isUpdateCheckDisabled(config)) {
+  if (signal?.aborted || isUpdateCheckDisabled(config)) {
     return null;
   }
 
@@ -349,7 +344,12 @@ export async function checkTelemetryUpdate(
     endpoint,
     context.worker?.admission.coordinationKey ?? context.databasePath,
   ]);
-  const inFlight = inFlightUpdates.get(pendingKey);
+  let flights = signal ? scopedInFlightUpdates.get(signal) : inFlightUpdates;
+  if (!flights && signal) {
+    flights = new Map();
+    scopedInFlightUpdates.set(signal, flights);
+  }
+  const inFlight = flights?.get(pendingKey);
   if (inFlight) {
     return inFlight;
   }
@@ -414,8 +414,7 @@ export async function checkTelemetryUpdate(
         delete headers["Content-Type"];
         delete init.body;
       }
-      init.signal = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
-      // A CI test receiver must not forward update or feature reports to production.
+      init.signal = telemetryRequestSignal(signal);
       init.redirect = isTruthyEnvValue(process.env.CI) ? "error" : "follow";
       const response = await fetch(endpoint, init);
       if (response.status === 200) {
@@ -437,24 +436,23 @@ export async function checkTelemetryUpdate(
         );
         lastFailedAttempt = undefined;
         if (countDay !== null && !response.redirected) {
-          await reportInstallationCount(context, endpoint, countDay, getConfig);
+          await reportInstallationCount(context, endpoint, countDay, getConfig, signal);
         }
         return {
           version: persisted.latestVersion,
           ...(persisted.note ? { note: persisted.note } : {}),
         };
       }
-    } catch {
-      // A failed check keeps the previous accepted update.
+    } catch {}
+    if (!signal?.aborted) {
+      lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
     }
-    lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
     return cached;
   };
 
-  // Only callers for the same endpoint and physical installation share a check.
   const checking = check().finally(() => {
-    inFlightUpdates.delete(pendingKey);
+    flights?.delete(pendingKey);
   });
-  inFlightUpdates.set(pendingKey, checking);
+  flights?.set(pendingKey, checking);
   return checking;
 }

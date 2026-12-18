@@ -84,7 +84,6 @@ it("reports a lost HTTP response for an accepted QA reply and reuses its request
         const messages = busState.getSnapshot().messages;
         expect(messages).toMatchObject([{ direction: "outbound", text }]);
         expect(body).toMatchObject({ message: { id: messages[0]!.id, text } });
-        // The bus committed a business message, but the caller receives no HTTP response.
         accepted.resolve();
         await releaseResponse.promise;
         downstream.destroy();
@@ -156,12 +155,15 @@ it("reports a lost HTTP response for an accepted QA reply and reuses its request
           agentId: identity.agentId,
           sessionKey: identity.sessionKey,
           operationalRunInstance,
-          receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+          receiptAuthority: () => {
+            if (!validateAgentRunDelegatedAuthority(authority)) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
         },
         async () => {
           const runtimeIdentity = expectDefined(
             await resolveMessageActionAgentRuntimeIdentity({
-              opts: {},
               target: "local",
               runId: identity.runId,
               sessionId: identity.sessionId,
@@ -214,7 +216,6 @@ it("reports a lost HTTP response for an accepted QA reply and reuses its request
     expect(exchangeErrors).toEqual([]);
     expect([failed[0], failed[2]?.code]).toEqual([false, "UNAVAILABLE"]);
 
-    // Reconcile the original request; a fresh request has ordinary send semantics.
     const second = await withinTest(invoke("qa-call-first", "qa-request-first"), test.signal);
     expect(second.slice(0, 3)).toEqual(failed.slice(0, 3));
     expect(second[3]?.cached).toBe(true);

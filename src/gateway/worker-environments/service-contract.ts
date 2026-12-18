@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+  EnvironmentsCreateParams,
   EnvironmentsPrepareParams,
   EnvironmentsPrepareResult,
   SessionPlacementMachine,
@@ -19,6 +20,7 @@ import type {
   WorkerProfile,
 } from "../../plugins/capability-provider.types.js";
 import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type {
   WorkerEnvironmentPreparation,
   WorkerEnvironmentRecord,
@@ -44,6 +46,7 @@ import type {
   WorkerEnvironmentSessionReservationHandler,
 } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
+import type { UnreadableWorkerEnvironment } from "./store.types.js";
 import type {
   WorkerTunnelHandle,
   WorkerTunnelRequest,
@@ -61,7 +64,6 @@ export function deriveEnvironmentIntent(idempotencyKey: string): {
   };
 }
 
-/** Non-secret worker projection available to Gateway request handlers. */
 export type WorkerEnvironmentServiceRecord = {
   startStatus?: import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
   environmentId: string;
@@ -94,7 +96,6 @@ export type WorkerDesktopObserveResult = Omit<ProtocolWorkerDesktopObserveResult
   transport: "rfb";
 };
 
-/** Request-facing lifecycle methods, kept separate from persistence and provider internals. */
 export type WorkerEnvironmentServiceContract = {
   observeProcesses?(
     input: Omit<
@@ -104,10 +105,10 @@ export type WorkerEnvironmentServiceContract = {
     assertCurrent: () => void,
     signal?: AbortSignal,
   ): Promise<
+    | import("../../worker/worker-process-observation.js").WorkerProcessRequestersResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesListResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesStopResult
   >;
-  /** Current explicit provider attestation, never the persisted legacy default. */
   getDedicatedNodeLeaseSignal(environmentId: string): AbortSignal | undefined;
   captureSessionAttachment(identity: WorkerEnvironmentSessionIdentity): {
     binding: WorkerEnvironmentAttachment;
@@ -159,6 +160,10 @@ export type WorkerEnvironmentServiceContract = {
     close: () => Promise<void>;
   }>;
   list(): WorkerEnvironmentServiceRecord[];
+  listForDisplay(): {
+    environments: WorkerEnvironmentServiceRecord[];
+    unreadable: UnreadableWorkerEnvironment[];
+  };
   readPreparedPoolSummary(): { maxTotal: number; reservedEnvironmentIds: string[] };
   readReadyWorkerTarget(profileId: string): number;
   get(environmentId: string): WorkerEnvironmentServiceRecord | undefined;
@@ -167,6 +172,11 @@ export type WorkerEnvironmentServiceContract = {
     environmentId: string,
     prepared?: WorkerEnvironmentPlacementFacts,
   ): SessionPlacementMachine | undefined;
+  readStartStatus(
+    environment: WorkerEnvironmentPlacementFacts,
+  ):
+    | import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus
+    | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
   readProviderDisplayId(profileId: string): string | undefined;
@@ -186,16 +196,27 @@ export type WorkerEnvironmentServiceContract = {
     os?: string,
     runSetupScript?: boolean,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  createWithRequest(
+    request: EnvironmentsCreateParams & {
+      beforeProvision?: () => void;
+      provisionSource?: QueuedOperatorRecoverySource;
+    },
+  ): Promise<WorkerEnvironmentServiceRecord>;
   destroy(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
-  /** Stop session work and return after provider acceptance; physical cleanup remains owned. */
   reclaim(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
-  destroyUnattached(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
+  destroyUnattached(
+    environmentId: string,
+    authorize?: () => void,
+  ): Promise<WorkerEnvironmentServiceRecord>;
   observeDesktop(request: {
     environmentId: string;
     control: boolean;
     requester?: DesktopObserveRequester;
   }): Promise<WorkerDesktopObserveResult>;
-  launchDesktopApp(request: WorkerDesktopLaunchParams): Promise<WorkerDesktopLaunchResult>;
+  launchDesktopApp(
+    request: WorkerDesktopLaunchParams,
+    authorize?: () => void,
+  ): Promise<WorkerDesktopLaunchResult>;
   ensureRetainedRunning(
     request: import("./provider-retained-lifecycle.js").WorkerRetainedRequest,
   ): Promise<void>;
@@ -206,11 +227,9 @@ export type WorkerEnvironmentServiceContract = {
 export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdentity & {
   profileId: string;
   executionMode: WorkerPlacementExecutionMode;
-  /** Initial mandatory admission cannot cancel the input it is preparing. Never exposed over RPC. */
   requiredProfile?: string;
-  /** Current dispatch caller's setup authority; never inherited by a new caller. */
   runSetupScript?: boolean;
-  /** Current request only; never persisted or sent over RPC. */
+  reusePreparedSetup?: true;
   readNativeCredential?: GitHubCredentialReader;
   devicePlacement?: DevicePlacementRequirement;
   idempotencyKey?: string;
@@ -232,10 +251,13 @@ export type WorkerPlacementDispatchAdmission = <T>(
 
 export type WorkerPlacementRedispatch = (
   placement: Extract<WorkerSessionPlacementRecord, { state: "reclaimed" | "failed" }>,
-  options: { assertCurrent: () => void; signal?: AbortSignal },
+  options: {
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    readNativeCredential?: GitHubCredentialReader;
+  },
 ) => Promise<Extract<WorkerSessionPlacementRecord, { state: "active" }>>;
 
-/** Canonical admission rejected the session owner, not a caller or process cancellation. */
 export class WorkerPlacementAdmissionTargetError extends Error {
   readonly code = "invalid_state";
 }
@@ -261,21 +283,15 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
   abandonSource?: true;
 };
 
-/** Closure-bound request authority; in-process only and never part of durable placement intent. */
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
-/** Exact source eligibility may follow only transitions published by captured predecessors. */
 export type WorkerPlacementReclaimSourceCheck = ((
   predecessor?: WorkerPlacementCancellationTarget,
 ) => void) & {
-  /** Host-only eligibility, without placement reads; ends when drain commits. */
   assertCurrent?: WorkerPlacementAuthorization;
 };
 
-// Leaf dispatch contract: GatewayRequestContext must not import the dispatch
-// runtime (it reaches agents/plugins and closes an import cycle through core).
 export type WorkerPlacementDispatchContract = {
-  /** Server-owned placement under existing session creation/run authority, not manual dispatch. */
   withRequiredSession?: RequiredSessionPlacementAdmission;
   getPendingDeviceDispatchCount?(deviceId: string, excludeSessionId?: string): number;
   /** @deprecated Await getAdmittedDeviceSessionCountsAsync; retained through the next Plugin SDK major. */
@@ -302,6 +318,7 @@ export type WorkerPlacementDispatchContract = {
   forceDestroyEnvironment?(
     environmentId: string,
     onCleanupError?: (error: unknown) => void,
+    authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
   reconcileActive?(environmentId?: string): Promise<void>;
 };

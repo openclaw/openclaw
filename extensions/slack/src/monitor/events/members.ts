@@ -48,7 +48,6 @@ export function registerSlackMemberEvents(params: {
             : {};
           const channelType = channelInfo.type ?? payload.channel_type;
           if (verb === "joined" && payload.user === runtimeContext.botUserId && channelId) {
-            // Native C/G markers cannot distinguish private channels from multi-person DMs.
             const roomType = channelInfo.type;
             if (!roomType) {
               runtimeContext.runtime.log?.(
@@ -57,8 +56,6 @@ export function registerSlackMemberEvents(params: {
               return;
             }
             if (roomType === "channel" || roomType === "group") {
-              // Joining is conversation admission, not a human message: sender allowlists
-              // and requireMention cannot apply to the bot's own membership event.
               const roomAllowed = runtimeContext.isChannelAllowed({
                 teamId: eventScope?.teamId ?? runtimeContext.teamId,
                 channelId,

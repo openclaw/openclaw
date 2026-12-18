@@ -35,8 +35,6 @@ export function* finishPluginPreparations(
   }
   const batch = preparing.splice(0);
   let outcomes: PromiseSettledResult<void>[] | undefined;
-  // Only acquisition overlaps. Consume every result through its original candidate
-  // so registration, diagnostics, and rollback retain manifest order.
   yield async () => {
     outcomes = await Promise.allSettled(
       batch.map(({ prepare }) => Promise.resolve().then(() => runCandidate(prepare))),
@@ -60,12 +58,10 @@ export function* finishPluginPreparations(
       }
     }
   } catch (error) {
-    // Prepared instances are not in registry.plugins until their continuation runs.
-    // On an aborted load, let each suspended candidate roll back its own capture.
     const failures: unknown[] = [error];
     for (const { steps } of batch.slice(completed)) {
       try {
-        steps.throw(new PluginInventoryRetiredError());
+        runCandidate(() => steps.throw(new PluginInventoryRetiredError()));
       } catch (cleanupError) {
         failures.push(cleanupError);
       }

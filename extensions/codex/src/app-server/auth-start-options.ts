@@ -1,7 +1,10 @@
 import { homedir as readHomeDir } from "node:os";
 import path from "node:path";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import type {
+  CodexAppServerRuntimeOptions,
+  CodexAppServerStartOptions,
+} from "./config-contracts.js";
 import { isCodexAppServerProxyLaunch, normalizeCodexAppServerArgs } from "./launch-args.js";
 
 const CODEX_APP_SERVER_HOME_DIRNAME = "codex-home";
@@ -14,7 +17,6 @@ export function resolveCodexAppServerHomeDir(agentDir: string | undefined): stri
   return path.join(path.resolve(agentDir), CODEX_APP_SERVER_HOME_DIRNAME);
 }
 
-/** Resolves the native user Codex home used by Desktop and the CLI. */
 export function resolveCodexAppServerUserHomeDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir: () => string = readHomeDir,
@@ -23,7 +25,6 @@ export function resolveCodexAppServerUserHomeDir(
   return path.resolve(configured ?? path.join(homedir(), ".codex"));
 }
 
-/** Resolves the local CODEX_HOME used when starting one app-server connection. */
 export function resolveCodexAppServerLocalHomeDir(
   startOptions: CodexAppServerStartOptions,
   agentDir: string | undefined,
@@ -41,7 +42,22 @@ export function resolveCodexAppServerLocalHomeDir(
     : resolveCodexAppServerHomeDir(agentDir);
 }
 
-/** Forces OpenClaw-owned Codex auth to remain process-local. */
+export function resolveCodexAppServerVerifiedLocalHomeDir(
+  appServer: Pick<CodexAppServerRuntimeOptions, "start" | "remoteWorkspaceRoot">,
+  agentDir: string | undefined,
+  actualHome: string | undefined,
+): string | undefined {
+  if (
+    (appServer.start.transport !== "stdio" && appServer.start.transport !== "unix") ||
+    appServer.remoteWorkspaceRoot ||
+    !actualHome
+  ) {
+    return undefined;
+  }
+  const home = resolveCodexAppServerLocalHomeDir(appServer.start, agentDir);
+  return path.resolve(actualHome) === path.resolve(home) ? home : undefined;
+}
+
 export function withEphemeralCodexAuthStore(params: {
   startOptions: CodexAppServerStartOptions;
   preparedAuth?: unknown;
@@ -63,7 +79,6 @@ export function usesManagedCodexThreadUnloading(start: CodexAppServerStartOption
   );
 }
 
-// OpenClaw retains warm/child subscriptions; native post-release caching is redundant.
 export function withManagedCodexThreadUnloading(
   startOptions: CodexAppServerStartOptions,
 ): CodexAppServerStartOptions {

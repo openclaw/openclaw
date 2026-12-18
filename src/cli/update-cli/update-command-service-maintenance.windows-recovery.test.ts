@@ -91,6 +91,8 @@ it.each([
           failureFacts: [expect.objectContaining({ code: "windows-task-elevation-required" })],
           message: expect.stringContaining("elevated terminal (Run as administrator)"),
         });
+        expect(String(failure)).toContain("Rerun openclaw update");
+        expect(String(failure)).not.toContain("Config migration has not started");
         expect(String(failure)).toContain("npm i -g 'openclaw@<target>' --allow-scripts=openclaw");
         expect(String(failure)).toContain("openclaw doctor --fix");
         expect(String(failure)).toContain("openclaw gateway restart");
@@ -264,7 +266,7 @@ it.each(["before-disable", "after-disable"] as const)(
       expect(service.stop).not.toHaveBeenCalled();
       expect(String(failure)).toMatch(
         interruption === "before-disable"
-          ? /requester-revoked/
+          ? /interrupted/
           : /Scheduled Task disable failed: disable failed after commit/,
       );
     }),

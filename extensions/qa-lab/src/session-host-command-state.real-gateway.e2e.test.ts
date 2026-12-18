@@ -11,6 +11,7 @@ import {
   createControlUiE2eSuite,
   tooltipTitleText,
 } from "../../../ui/src/e2e/control-ui-e2e-suite.test-support.ts";
+import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { createQaGatewayChild } from "./gateway-child.ts";
 
 const COMMAND = "codex.exec-server.stdio.v1";
@@ -156,13 +157,16 @@ suite.define(() => {
             await confirmation.waitFor();
             await confirmation.getByRole("button", { name: /^Switch to /u }).click();
 
-            await page.locator("#new-session-where-trigger").click();
+            const openWherePicker = async () => {
+              await waitForControlUiGatewayReady(page);
+              await page.locator("#new-session-where-trigger").click();
+            };
+            await openWherePicker();
             const place = page.locator(".oc-popover.new-session-page__where-popover");
             const row = (deviceId: string) => place.locator(`[data-value="device:${deviceId}"]`);
             const disabledReason = async (deviceId: string) => tooltipTitleText(row(deviceId));
             const capture = async (name: string) => {
               if (captureUiProof) {
-                // Preserve the viewport: full-page captures resize the shared screencast surface.
                 await page.screenshot({
                   animations: "disabled",
                   path: path.join(suite.artifactDir, name),
@@ -188,7 +192,7 @@ suite.define(() => {
             expect(helloCounts.get(unauthorizedNode)).toBe(unauthorizedHelloCount);
 
             await page.reload();
-            await page.locator("#new-session-where-trigger").click();
+            await openWherePicker();
             await row(unauthorizedIdentity.deviceId).waitFor();
             await expect
               .poll(() => disabledReason(unauthorizedIdentity.deviceId))
@@ -207,7 +211,7 @@ suite.define(() => {
             );
             expect(helloCounts.get(unauthorizedNode)).toBe(unauthorizedHelloCount);
             await page.reload();
-            await page.locator("#new-session-where-trigger").click();
+            await openWherePicker();
             await row(unauthorizedIdentity.deviceId).waitFor();
             await expect.poll(() => row(unauthorizedIdentity.deviceId).isEnabled()).toBe(true);
             await capture("03-invocable-after-reallow.png");

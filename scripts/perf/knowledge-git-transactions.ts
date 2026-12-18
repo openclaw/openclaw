@@ -1,20 +1,3 @@
-/**
- * Synthetic Knowledge Git owner benchmark (real SQLite and Git; no Gateway).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/knowledge-git-transactions.ts
- *   [--iterations 2000] [--history 2000] [--jobs 10] [--sample]
- *   [--source /absolute/path/to/storage-base.ts]
- *   [--git-source /absolute/path/to/git-history.ts]
- *
- * Run timing and --sample allocation passes separately for each revision, in
- * alternating order. --source may select an adjacent baseline storage-base.ts
- * copy (relative imports must still resolve); otherwise run from each checkout.
- * Each arm creates and removes its own .local fixture. Setup is not measured.
- * Empty flushes see archived jobs/receipts; queued flushes commit 25 x 1 KiB
- * documents per job. Transaction holds include application work between BEGIN
- * and COMMIT, matching the slow-transaction diagnostic. CPU excludes Git child
- * processes; allocation samples include collected objects but exclude native
- * SQLite/Git allocations. This does not measure main-thread Gateway retention.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";

@@ -13,7 +13,7 @@ scenario:
     - The short approval leads to a real tool call on the next turn.
     - Final answer cites the actual file read instead of placeholder progress text.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/suite.ts

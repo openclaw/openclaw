@@ -199,7 +199,6 @@ describe("channel ingress drain lanes", () => {
   it.each(["received", "id"] as const)(
     "reads only unhanded same-lane backlog in %s order",
     async (orderBy) => {
-      // State-worker admission must keep its immediate I/O turns while drain timers are held.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
       try {
         await withTempState(async (stateDir) => {
@@ -208,6 +207,7 @@ describe("channel ingress drain lanes", () => {
           if (orderBy === "id") {
             queue.listUnsettled = undefined;
           }
+          const unsettledReads = queue.listUnsettled ? vi.spyOn(queue, "listUnsettled") : undefined;
           const finishDispatch = createDeferredCore();
           const lifecycles = new Map<string, ChannelIngressDispatchLifecycle>();
           const drain = createChannelIngressDrain<Payload>({
@@ -217,6 +217,7 @@ describe("channel ingress drain lanes", () => {
             deferredLaneOccupancy: "release",
             deriveLaneKey: (row) => row.payload.text,
             reconcileStoredLaneKey: (_row, storedLaneKey) => storedLaneKey === "old-lane",
+            getReconciliationLaneReadFilter: () => ({ laneKeyAliases: ["old-lane"] }),
             retryPolicy: { baseMs: 60_000, maxMs: 60_000 },
             dispatchClaimedEvent: async (event, lifecycle) => {
               lifecycles.set(event.id, lifecycle);
@@ -254,6 +255,18 @@ describe("channel ingress drain lanes", () => {
                 ? ["pending", "dispatching", "foreign"]
                 : ["dispatching", "foreign", "pending"];
             expect((await readBacklog()).map((row) => row.id)).toEqual(expectedIds);
+            expect((await readBacklog({ includeRetryBackoff: true })).map((row) => row.id)).toEqual(
+              orderBy === "received"
+                ? ["retry-delayed", ...expectedIds]
+                : [...expectedIds, "retry-delayed"],
+            );
+            if (unsettledReads) {
+              expect(unsettledReads).toHaveBeenCalledWith({
+                orderBy,
+                laneKey: "lane",
+                laneKeyAliases: ["old-lane"],
+              });
+            }
             const readDispatchingBacklog = expectDefined(
               lifecycles.get("dispatching")?.readLaneBacklog,
               "dispatching backlog",
@@ -268,6 +281,7 @@ describe("channel ingress drain lanes", () => {
             finishDispatch.resolve();
             await drain.waitForIdle();
             drain.dispose();
+            unsettledReads?.mockRestore();
           }
         });
       } finally {
@@ -339,7 +353,6 @@ describe("channel ingress drain lanes", () => {
         };
         const listPending = queue.listPending.bind(queue);
         const listUnsettled = expectDefined(queue.listUnsettled?.bind(queue), "list unsettled");
-        // The split-read negative control loses the head between these same boundaries.
         vi.spyOn(queue, "listPending").mockImplementationOnce((options) =>
           afterSnapshot(listPending(options)),
         );
@@ -467,8 +480,6 @@ describe("channel ingress drain lanes", () => {
       const tailClaim = await queue.claim("tail");
       await queue.release(tailClaim!, { lastError: "boom", releasedAt: currentNow });
 
-      // Snapshot keeps the eligible head, then a sibling drainer settles it. The
-      // freed lane must not hand the still-delayed tail an early attempt.
       const snapshot = await queue.listUnsettled!({ orderBy: "received" });
       const headClaim = await queue.claim("head");
       expect(headClaim).not.toBeNull();

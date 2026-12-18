@@ -42,6 +42,7 @@ final class PostUpdateModel {
 
 enum PostUpdateGatewayAction: Equatable {
     case none
+    case notify
     case verify
     case ownershipFailure
     case repair
@@ -694,6 +695,8 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         guard let serverLease = await GatewayConnection.shared.captureServerLease() else {
             return .retryLater
         }
+        // Waking a session with a system event is an admin action this connection may not hold.
+        guard await GatewayConnection.shared.grantsScope("operator.admin") else { return .noEligibleSession }
         if connectionMode == .remote {
             let gatewayVersion = await GatewayConnection.shared.cachedGatewayVersion(
                 ifCurrentServerLease: serverLease)
@@ -1075,7 +1078,13 @@ extension PostUpdateController {
         } else if !remote, context.bundledApp, context.usesSeededGateway,
                   !context.hasService || context.ownsManagedRuntime
         {
-            action = reconciliationOnly && context.localCompanionVerified ? .none : .prepareBundledRuntime
+            if context.localCompanionVerified, reconciliationOnly {
+                action = .none
+            } else if context.localCompanionVerified, receipt.needsOnlyNotificationForVerifiedBundle {
+                action = .notify
+            } else {
+                action = .prepareBundledRuntime
+            }
         } else if !context.ownsManagedRuntime {
             action = receipt.gatewayUpdateIncomplete ? .ownershipFailure : .none
         } else if context.bundledApp, context.hasService, context.installedCLI == nil {
@@ -1308,7 +1317,7 @@ extension PostUpdateController {
                 connectionMode: connectionMode,
                 receipt: self.receipt ?? receipt)
             return false
-        case .prepareBundledRuntime:
+        case .notify, .prepareBundledRuntime:
             break
         case .repair, .update:
             self.model.phase = .updating

@@ -181,8 +181,11 @@ are added by these accounting fields.
 
 `model.recovery.decision` marks report the existing attempt owner's accepted or
 rejected recovery branch alongside replay-safety and prior tool-settlement
-booleans. `model.retry.decision` marks explain the retry owner's budget, delay,
-and wait outcomes. These marks add no prompt, tool arguments, raw error text,
+booleans. When a stopped blank tool call or repetition stop is not continued,
+the rejected reason names the cause: `stopped_output_retry_used`,
+`retries_disabled`, `reply_delivered`, `reply_handed_off`, or `reply_composed`.
+Other rejections keep `replay_unsafe` or `no_recovery`. `model.retry.decision`
+marks explain the retry owner's budget, delay, and wait outcomes. These marks add no prompt, tool arguments, raw error text,
 model routes, or session identities. They do not change retry or timeout policy
 and are emitted only through the existing opt-in timeline.
 
@@ -206,10 +209,10 @@ requests or external runtime billing.
 Flags emit logs into the standard diagnostics log file. By default:
 
 ```
-/tmp/openclaw/openclaw-YYYY-MM-DD.log
+~/.openclaw/logs/openclaw-YYYY-MM-DD.log
 ```
 
-Named profiles use `/tmp/openclaw/openclaw-<profile>-YYYY-MM-DD.log`; for
+Named profiles use `~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log`; for
 example, `--dev` uses `openclaw-dev-YYYY-MM-DD.log`.
 
 If you set `logging.file`, use that path instead. Logs are JSONL (one JSON
@@ -269,6 +272,12 @@ broker dispatch, `postMessage`, worker preparation, backend execution, result
 serialization, and reply delivery. Backend execution includes owner code and SQL;
 it is not a native SQL timer. `replyReceived` marks broker receipt, before the
 caller resumes. Measure caller latency separately.
+
+OPEN requests also report `backendLoadStarted` / `backendLoadFinished` around
+backend module loading, `openGrantStarted` / `openGrantFinished` when requesting
+OPEN admission, and `factoryStarted` / `factoryFinished` through settlement of the
+backend factory result. These use the same optional timing object and omit phases
+the request never reaches.
 
 Framed requests retain the first receipt and backend execution timestamps through
 the final reply. `inputReady` marks complete command reconstruction before backend

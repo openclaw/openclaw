@@ -5,8 +5,10 @@ import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../state/openclaw-state-worker-error.js";
-import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
-import { SqliteSnapshotCleanupError } from "./sqlite-readonly-location-cleanup.js";
+import {
+  throwSqliteLifecycleErrors,
+  SqliteSnapshotCleanupError,
+} from "./sqlite-lifecycle-errors.js";
 import type {
   SqliteNativeOwnerRequest,
   SqliteNativeOwnerReply,
@@ -36,7 +38,6 @@ type Directory = {
   removed: boolean;
 };
 
-/** NativeLifetime installs this owner before delivering the port to its target Worker. */
 export function createNativeWorkerResource(
   port: NativeWorkerResourcePort,
   input: unknown,
@@ -184,7 +185,6 @@ export function createNativeWorkerResource(
       return await runSqliteReadOnlyWorkerOnce(
         request.pathname,
         {
-          // The surviving token session owns this directory; the killable child fills only payload.
           mode: request.mode === "sync" ? "staged-sync" : "staged-async",
           stagingRoot: request.stagingRoot,
           expectedSourceIdentity: request.expectedSourceIdentity,
@@ -214,7 +214,6 @@ export function createNativeWorkerResource(
     try {
       const allocating =
         request.mode === "staging-create" || request.mode === "staging-create-legacy";
-      // A failed allocation can leak an unreported temp directory, but must not poison shutdown.
       const result = await session.native.run(request.pathname, { mode: request.mode });
       if (allocating && typeof result === "string") {
         const owned = {
@@ -224,7 +223,6 @@ export function createNativeWorkerResource(
           removed: false,
         };
         directories.set(result, owned);
-        // The surviving host must know this original path before the target can publish it.
         await announce(result, owned);
       }
       return result;
@@ -298,8 +296,6 @@ export function createNativeWorkerResource(
         for (const controller of copies.values()) {
           controller.abort(new Error("SQLite native resource closed"));
         }
-        // Session.close marks the connection retired and ignores late replies: collect
-        // accepted allocation facts first, under their original native operation budget.
         await Promise.allSettled(active);
         const fences = await Promise.allSettled(
           [...directories].map(async ([directory, owned]) => {
@@ -309,7 +305,6 @@ export function createNativeWorkerResource(
             }
           }),
         );
-        // Keep creator locks alive when a host reader has not acquired its disk token yet.
         throwSqliteLifecycleErrors(
           fences.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : [])),
           "SQLite snapshot host cleanup admission failed",

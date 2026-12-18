@@ -20,7 +20,6 @@ export async function updateSessionProfileInvolvementAsync(
       const identity = prepared.readCurrentIdentity(profileId);
       return {
         profileId: identity?.profileId ?? profileId,
-        // Preserve native ordering for mention generations with equal timestamps.
         aliases: [...new Set([profileId, ...(identity?.aliases ?? [])])],
       };
     });
@@ -31,7 +30,15 @@ export async function updateSessionProfileInvolvementAsync(
       (result, location, database, currentKeys) => {
         if (result.changed && database && (!currentKeys || currentKeys.has(location.sessionKey))) {
           publishSessionCollaborationChanges(
-            [{ ...location, facts: { kind: "unchanged" } }],
+            [
+              ...(result.memberFacts ?? []).map((facts) => ({
+                agentId: location.agentId,
+                storePath: location.storePath,
+                sessionKey: location.sessionKey,
+                facts,
+              })),
+              { ...location, facts: { kind: "unchanged" } },
+            ],
             database,
           );
           emitSessionLifecycleEvent({

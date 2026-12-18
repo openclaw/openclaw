@@ -7,7 +7,6 @@ export type PluginSdkDeprecatedApi = {
   removeAfter?: string;
 };
 
-// Reloads retain observations; a new Gateway process starts with no recorded usage.
 const usage = resolveGlobalMap<string, Map<string, PluginSdkDeprecatedApi>>(
   Symbol.for("openclaw.pluginSdkDeprecationUsage"),
 );

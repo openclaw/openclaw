@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "./test-helpers/service-audit-mocks.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import {
   auditGatewayServiceConfig as inspectGatewayServiceConfig,
   checkManagedServiceEnvDrift,
@@ -90,6 +92,23 @@ it("reports pending pin migration without recommending a different runtime", asy
   expect(result.runtimeNote).toBe("Runtime pin migration pending; run openclaw doctor.");
   expect(hasIssue(result, codes.gatewayRuntimeNodeVersionManager)).toBe(false);
   expect(hasIssue(result, codes.gatewayRuntimeNodeSystemMissing)).toBe(false);
+});
+
+it.skipIf(process.platform !== "darwin")("audits binary LaunchAgent startup flags", async () => {
+  const env = { HOME: tempDirs.make("launchd-policy-") };
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  await fs.mkdir(path.dirname(plistPath), { recursive: true });
+  execFileSync("/usr/bin/plutil", ["-convert", "binary1", "-o", plistPath, "--", "-"], {
+    input: `<plist><dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict></plist>`,
+  });
+
+  const result = await audit(null, { env, platform: "darwin" });
+  const issueCodes = result.issues.map((issue) => issue.code);
+  expect(issueCodes).not.toContain("launchd-run-at-load");
+  expect(issueCodes).toContain("launchd-keep-alive");
 });
 
 const auditBun = () =>
@@ -325,7 +344,6 @@ describe("auditGatewayServiceConfig systemd", () => {
   const auditUnit = (timeoutMs?: number) => audit({}, { env: env(), timeoutMs });
   const network = ["After=network-online.target", "Wants=network-online.target", "RestartSec=5"];
   async function writeUnit(lines: string[]) {
-    // systemd reads dependencies only from [Unit]; everything else here is a service directive.
     const isUnitKey = (line: string) => /^(?:After|Wants)=/.test(line);
     await fs.mkdir(path.dirname(unitPath), { recursive: true });
     await fs.writeFile(
@@ -447,6 +465,110 @@ describe("auditGatewayServiceConfig systemd", () => {
       "KillMode=control-group",
     ]);
     expect(systemdCodes(await auditUnit())).toEqual([]);
+  });
+
+  it.each([
+    ["no", "memory pids", "cpu memory pids", "cpu, io", true],
+    ["yes", "cpu memory pids", "cpu memory pids", "io", true],
+    ["no", "cpu memory pids", "cpu io memory", "io", false],
+  ] as const)(
+    "distinguishes missing service and user-manager controllers (%s, %s, %s)",
+    async (delegate, service, parent, missing, host) => {
+      await drainingUnit();
+      const user = "/user.slice/user-1234.slice/user@1234.service";
+      const group = `${user}/app.slice/openclaw-audit.service`;
+      manager([
+        "LoadState=loaded",
+        "ActiveState=active",
+        `ControlGroup=${group}`,
+        `Delegate=${delegate}`,
+      ]);
+      const read = fs.readFile.bind(fs);
+      using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+          return service;
+        }
+        if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+          return parent;
+        }
+        return read(...args);
+      });
+      const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+      expect(issue?.message).toContain(`missing: ${missing}`);
+      if (host) {
+        expect(issue?.message).toContain("user@1234.service lacks io");
+        expect(issue?.message).toContain("/etc/systemd/system/user@1234.service.d/override.conf");
+        expect(issue?.message).toContain("Delegate=pids memory cpu io");
+        expect(issue?.message).toContain("host controller support and enclosing slice policy");
+        expect(issue?.message).toContain("daemon-reload and recheck delegation");
+        expect(issue?.message).toContain("reboot");
+        expect(issue?.message).not.toContain("doctor --fix");
+        expect(issue?.repair).toBe("host");
+      } else {
+        expect(issue?.message).toContain("Delegate=yes");
+        expect(issue?.repair).toBeUndefined();
+      }
+    },
+  );
+
+  it("distinguishes recent delegation changes from persistent controller restrictions", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        return "cpu io memory";
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("missing: io");
+    expect(issue?.message).toContain("user@1234.service lists io");
+    expect(issue?.message).toContain(
+      "If you just changed delegation, run systemctl --user daemon-reexec",
+    );
+    expect(issue?.message).toContain("restart the Gateway");
+    expect(issue?.message).toContain("enclosing slices");
+    expect(issue?.message).toContain("DisableControllers=");
+    expect(issue?.repair).toBe("host");
+  });
+
+  it("keeps the generic delegation advice when the user-manager controllers are unreadable", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        throw new Error("unreadable");
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("Inspect controller delegation");
+    expect(issue?.message).not.toContain("lists io");
+    expect(issue?.repair).toBe("host");
   });
 
   it("reports an older manager's missing subgroup support as a host repair", async () => {
@@ -601,5 +723,44 @@ describe("managed service environment drift", () => {
       level: "recommended",
     });
     expect(JSON.stringify(result.issues)).not.toMatch(/old-value|new-value|old-token|new-token/);
+  });
+});
+
+describe("auditGatewayServiceConfig node version inspection", () => {
+  it("keeps other findings when a version directory is unreadable", async () => {
+    const home = tempDirs.make("openclaw-node-inspect-");
+    const versionDir = path.join(home, ".nvm/versions/node/v24.16.0");
+    const nodePath = path.join(home, ".nvm/versions/node/v24.22.1/bin/node");
+    const entrypointPath = path.join(versionDir, "lib/node_modules/openclaw/dist/index.js");
+    await fs.mkdir(path.dirname(nodePath), { recursive: true });
+    await fs.writeFile(nodePath, "");
+    await fs.mkdir(versionDir, { recursive: true });
+    const stat = fs.stat.bind(fs);
+    const statSpy = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+      if (args[0] === entrypointPath) {
+        throw Object.assign(new Error("EACCES: fixture version directory is unreadable"), {
+          code: "EACCES",
+        });
+      }
+      return stat(...args);
+    });
+    try {
+      const result = await audit(
+        {
+          programArguments: [nodePath, entrypointPath, "gateway", "--port", "18789"],
+          environment: {},
+        },
+        { platform: "aix" },
+      );
+      expect(result.issues.map((issue) => issue.code)).toEqual(
+        expect.arrayContaining([codes.gatewayPathMissing, codes.gatewayNodeVersionInspectFailed]),
+      );
+      expect(
+        result.issues.find((issue) => issue.code === codes.gatewayNodeVersionInspectFailed)
+          ?.message,
+      ).toContain("EACCES");
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

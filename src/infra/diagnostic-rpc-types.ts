@@ -18,15 +18,12 @@ type SessionsListAttribution = {
   filter: "search" | "children" | "owner" | "involving" | "active" | "general";
 };
 
-/** Payload-free facts from authenticated Gateway WebSocket request owners. */
 type DiagnosticGatewayRpcFields = {
   type: "gateway.rpc";
-  /** Registered method name, or a fixed other/unknown bucket. */
   method: string;
 } & (
   | {
       phase: "received";
-      /** Coarse handshake identity; never a device id, platform, or display name. */
       clientKind?: "control-ui" | "macos" | "ios" | "android" | "cli" | "node" | "plugin" | "other";
       cronList?: {
         clientKind: GatewayClientId;
@@ -49,7 +46,6 @@ type DiagnosticGatewayRpcFields = {
       phase: "response";
       outcome: "ok" | "error" | "unavailable" | "suppressed";
       durationMs: number;
-      /** Later sent frames carry bytes without repeating first-response timings. */
       firstResponse?: boolean;
       responseBytes?: number;
       sessionsList?: SessionsListAttribution & {
@@ -69,7 +65,6 @@ type DiagnosticGatewayRpcFields = {
       outcome: "returned" | "threw";
       durationMs: number;
       admissionMs: number;
-      /** Exclusive main-thread handler window; background work and GC can still affect it. */
       heapDeltaBytes?: number;
     }
   | {
@@ -88,16 +83,13 @@ export type GatewayWsSessionEventAttribution = {
   delivery: "subscribed" | "roster";
 };
 
-/** Payload-free observations from the physical WebSocket transport. */
 type DiagnosticGatewayWsFields =
   | {
       type: "gateway.ws.event";
       event: string;
       count: number;
       bytes: number;
-      /** Post-codec payload bytes; excludes WebSocket and lower-level headers. */
       wireBytes?: number;
-      /** Cumulative raw frame counts by fixed upper byte bound, including +Inf. */
       frameBytes?: Record<string, number>;
       sessionEvent?: GatewayWsSessionEventAttribution;
       presenceMode?: GatewayWsPresenceMode;
@@ -118,20 +110,24 @@ export type DiagnosticGatewayFields =
         | "history-evicted";
     }
   | {
-      /** Process totals for retained session-list views and their estimated memory. */
       type: "sessions.list.retention";
       views: number;
       refs: number;
       estimatedBytes: number;
     }
   | {
-      /** Process totals for per-connection session-event field-hash vectors. */
+      type: "sessions.projection.retention";
+      projections: number;
+      entries: number;
+      estimatedBytes: number;
+      truncatedProjections: number;
+    }
+  | {
       type: "sessions.event.retention";
       entries: number;
       estimatedBytes: number;
     }
   | {
-      /** Number of retained wire baselines retired by one bounded lifecycle cause. */
       type: "sessions.event.rows.reset";
       cause: SessionEventRowsResetCause;
       count: number;

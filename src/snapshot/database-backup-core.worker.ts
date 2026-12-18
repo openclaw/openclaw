@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
 import {
@@ -10,6 +11,7 @@ import {
   readDatabasePortAllocations,
 } from "../infra/database-engine/port.worker.js";
 import { sha256File } from "../infra/directory-durability.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
@@ -41,7 +43,6 @@ export async function assertDatabaseArtifact(
   }
 }
 
-/** Export from an admitted family into a private capture with its anchor already held. */
 export async function exportPostgresBackup(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -59,11 +60,9 @@ export async function exportPostgresBackup(params: {
   let verification;
   {
     params.assertCurrent();
-    // The private artifact must exist before the host admits a worker's native open.
     await fs.writeFile(raw, "", { flag: "wx", mode: 0o600 });
     using db = openNodeSqliteDatabase(raw, { readBigInts: true });
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
-    // Allocations are read inside the export snapshot so they cover every captured row ID.
     verification = await materializeDatabasePort({
       source,
       destination: { engine: "sqlite", db },
@@ -78,8 +77,6 @@ export async function exportPostgresBackup(params: {
           )
         : undefined,
     });
-    // The portable image uses SQLite allocation, while a matched PG restore retains its sequence.
-    // Sequences are not transactional; a later read can only leave gaps above captured rows.
     verification.allocations = await readDatabasePortAllocations(source, descriptor);
   }
   const sanitizedDifferences: string[] = [];
@@ -93,7 +90,6 @@ export async function exportPostgresBackup(params: {
     await createVerifiedSqliteSnapshot({
       sourcePath: raw,
       targetPath: image,
-      // This worker created and closed the private export; no live source locks need isolation.
       sourceAcquisition: {
         mode: "isolated-process",
         stagingRoot: params.directory,
@@ -121,7 +117,6 @@ export async function exportPostgresBackup(params: {
           sanitizedDifferences.push("transient-state");
         }
         if (params.gitIdentity) {
-          // Publish hashes of redacted rows, never fingerprints of omitted credentials.
           verification.tables = (
             await inspectDatabasePort({ engine: "sqlite", db }, descriptor)
           ).tables;
@@ -150,7 +145,82 @@ export async function exportPostgresBackup(params: {
   return manifest;
 }
 
-/** Restore an already verified capture; the caller owns its client and publication. */
+export async function clonePostgresSchema(params: {
+  client: Client;
+  descriptor: PortDescriptor;
+  anchor: Anchor;
+  assertCurrent: () => void;
+}) {
+  const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
+  try {
+    const verification = await materializeDatabasePort({
+      source: { engine: "postgres", db: params.client, namespace: params.anchor.namespace },
+      destination: { engine: "postgres", db: params.client, namespace },
+      descriptor: params.descriptor,
+      storeId: params.anchor.storeId,
+      assertCurrent: params.assertCurrent,
+    });
+    return { namespace, verification };
+  } catch (error) {
+    await discardPostgresNamespace(params.client, namespace);
+    throw error;
+  }
+}
+
+export async function capturePostgresSchema(params: {
+  client: Client;
+  descriptor: PortDescriptor;
+  anchor: Anchor;
+  directory: string;
+  prune?: { directoryPrefix: string; captureId: string };
+  assertCurrent: () => void;
+}): Promise<PostgresExportEnvelope> {
+  const { client, descriptor, anchor } = params;
+  let schema: string | undefined;
+  const marker = params.prune
+    ? JSON.stringify({
+        openclawCapture: {
+          prefixHash: createHash("sha256").update(params.prune.directoryPrefix).digest("hex"),
+          captureId: params.prune.captureId,
+        },
+      })
+    : undefined;
+  try {
+    const copied = await clonePostgresSchema({
+      ...params,
+      descriptor: {
+        ...descriptor,
+        postgresPostData: (namespace) =>
+          `${descriptor.postgresPostData?.(namespace) ?? ""}\n;\n` +
+          (marker ? `COMMENT ON SCHEMA "${namespace}" IS ${client.escapeLiteral(marker)}` : ""),
+      },
+    });
+    schema = copied.namespace;
+    const manifest: PostgresExportEnvelope = {
+      schemaVersion: 2,
+      snapshotId: path.basename(params.directory),
+      createdAt: new Date().toISOString(),
+      profile: "exact",
+      source: { ...anchor, owner: descriptor.id, schemaVersion: descriptor.version },
+      exportSchemaVersion: descriptor.version,
+      activeFragments: [...descriptor.activeFragments!],
+      verification: copied.verification,
+      carrier: "postgres-schema",
+      schema,
+      artifacts: { "anchor.sqlite": await artifact(path.join(params.directory, "anchor.sqlite")) },
+      sanitizedDifferences: [],
+    };
+    params.assertCurrent();
+    await writePostgresExportEnvelope(params.directory, manifest);
+    return manifest;
+  } catch (error) {
+    if (schema) {
+      await discardPostgresNamespace(client, schema);
+    }
+    throw error;
+  }
+}
+
 export async function restorePostgresBackup(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -169,19 +239,24 @@ export async function restorePostgresBackup(params: {
   }
   const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
   try {
-    using image = openNodeSqliteDatabase(path.join(params.directory, "database.sqlite"), {
-      readOnly: true,
-      readBigInts: true,
-    });
+    using image = manifest.schema
+      ? undefined
+      : openNodeSqliteDatabase(path.join(params.directory, "database.sqlite"), {
+          readOnly: true,
+          readBigInts: true,
+        });
     params.assertCurrent();
     const verified = await materializeDatabasePort({
-      source: { engine: "sqlite", db: image },
+      source: image
+        ? { engine: "sqlite", db: image }
+        : { engine: "postgres", db: client, namespace: manifest.schema! },
       destination: { engine: "postgres", db: client, namespace },
       descriptor,
       storeId: manifest.source.storeId,
       sourceAllocations: manifest.verification.allocations,
       activeFragments: manifest.activeFragments,
       assertCurrent: params.assertCurrent,
+      legacyDigest: !manifest.verification.digest,
     });
     if (params.profile === "exact" && !isDeepStrictEqual(verified, manifest.verification)) {
       throw new Error("Exact PostgreSQL export verification differs from its manifest.");
@@ -208,12 +283,51 @@ export async function restorePostgresBackup(params: {
   }
 }
 
-/** Only namespaces allocated by this restore owner may be discarded. */
 export async function discardPostgresNamespace(client: Client, namespace: string) {
   if (!/^restore_[a-f0-9]{32}$/.test(namespace)) {
     throw new Error("Refusing to discard a namespace not allocated by PostgreSQL restore.");
   }
   await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+}
+
+export async function pruneOrphanedPostgresCaptures(
+  client: Client,
+  params: { storeId: string; directoryPrefix: string },
+) {
+  const marked = await client.query<{ schema: string; note: string }>(
+    "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
+  );
+  const dropped: string[] = [];
+  const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
+  for (const { schema, note } of marked.rows) {
+    let marker: unknown;
+    try {
+      marker = JSON.parse(note);
+    } catch {
+      continue;
+    }
+    const capture = isRecord(marker) ? marker.openclawCapture : undefined;
+    if (
+      !isRecord(capture) ||
+      capture.prefixHash !== prefixHash ||
+      typeof capture.captureId !== "string" ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(capture.captureId)
+    ) {
+      continue;
+    }
+    const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
+    if (await fs.lstat(directory).catch(ignoreMissingPath)) {
+      continue;
+    }
+    const meta = await client.query<{ store_id: string }>(
+      `SELECT store_id FROM "${schema}".openclaw_schema_meta`,
+    );
+    if (meta.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
+      await discardPostgresNamespace(client, schema);
+      dropped.push(schema);
+    }
+  }
+  return dropped;
 }
 
 export async function fingerprintPostgresDatabase(params: { client: Client; anchor: Anchor }) {

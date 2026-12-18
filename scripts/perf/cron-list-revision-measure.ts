@@ -1,24 +1,3 @@
-/**
- * Cron read-owner workload: two interleaved stores of 200 jobs with 1 KiB payloads.
- * Each operation enters the real lock without publishing a change, then lists 25
- * rows. Every 50 operations per store publishes one changed worker postimage.
- * This models no-op scheduler/CRUD invalidation, not worker or Gateway latency.
- * Add --query synthetic to measure repeated search preparation within each revision.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-list-revision-measure.ts \
- *   --mode timing --output .local/cron-revision/head.json
- * Run five counterbalanced serial pairs and matched A/A controls. Separate modes:
- * allocation includes collected objects; promotion needs --trace-gc-nvp and
- * --gc-log pointing at redirected stdout. --lock accepts the baseline locked.ts
- * with its relative imports resolved to the same checkout. All other code stays
- * identical. --read likewise accepts a baseline ops-read.ts with resolved imports.
- * Compare rowDigest, publications, operations, and listPreparations.
- * coldRead includes initial store admission and full first-page preparation.
- * mainThreadCpuMsPerOperation separates owner CPU from loader/worker threads.
- * Row snapshots are retained for the current inventory; report cold and warm costs.
- * Decide on allocation/operation and CPU/operation with GC, promotion, latency,
- * loop tails and maxima under the campaign's absolute-materiality thresholds.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -31,6 +10,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -181,12 +161,7 @@ const observer = new PerformanceObserver((list) =>
 );
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
 }
 observer.observe({ entryTypes: ["gc"] });
 const loop = monitorEventLoopDelay({ resolution: 1 });

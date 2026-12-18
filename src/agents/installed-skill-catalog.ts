@@ -1,5 +1,4 @@
 import { isUtf8 } from "node:buffer";
-import type { Root } from "@openclaw/fs-safe/root";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
@@ -11,12 +10,13 @@ import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
-  /** Prompt-listed instructions retain the shipped Code Mode whole-read contract. */
+  instructionDelivery?: "local" | "forwarded";
+  catalogRevision?: string;
   promptListed?: boolean;
   assertCurrent?: () => void;
-  /** Only the local placement owner may grant access to this pinned skill directory. */
-  resourceRoot?: Promise<Root>;
-  /** The owner must bound I/O before allocating the returned content. */
+  resourceRoot?: Promise<{
+    read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
+  }>;
   readSearchContent?: (maxBytes: number, signal?: AbortSignal) => Promise<string>;
 };
 
@@ -30,13 +30,44 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_INDEX_BODY_BYTES = 4 * 1024 * 1024;
 const READ_CONCURRENCY = 4;
 
+type SearchView = {
+  key: string;
+  bytes: number;
+  metadata?: ReturnType<typeof getTextLexicalIndex>;
+  bodies: NonNullable<Parameters<typeof getTextLexicalIndex>[1]>;
+};
+const searchViews = new WeakMap<readonly InstalledSkill[], SearchView>();
+const catalogViews = new LruCache<SearchView>(4, {
+  maxBytes: 64 * 1024 * 1024,
+  sizeOf: (view) => view.bytes,
+});
+
+function getSearchView(skills: readonly InstalledSkill[]) {
+  const cached = searchViews.get(skills);
+  if (cached) {
+    return cached;
+  }
+  if (skills.some((skill) => !skill.catalogRevision)) {
+    return undefined;
+  }
+  const key = prepareTextLexicalDocument(
+    JSON.stringify(skills.map((skill) => [skill.catalogRevision, skill.name, skill.description])),
+  ).revision;
+  let view = catalogViews.get(key);
+  if (!view) {
+    view = { key, bytes: 128 + key.length * 2, bodies: {} };
+    catalogViews.set(key, view);
+  }
+  searchViews.set(skills, view);
+  return view;
+}
+
 type SearchBody = {
   document: ReturnType<typeof prepareTextLexicalDocument>;
   truncated: boolean;
 };
-// Completed file revisions only; live path admission still happens on every read.
-const localBodies = new LruCache<{ body: SearchBody; bytes: number }>(MAX_BODY_SKILLS, {
-  maxBytes: MAX_INDEX_BODY_BYTES,
+const preparedBodies = new LruCache<{ body: SearchBody; bytes: number }>(MAX_BODY_SKILLS * 2, {
+  maxBytes: MAX_INDEX_BODY_BYTES * 3,
   sizeOf: (entry) => entry.bytes,
 });
 
@@ -78,17 +109,14 @@ async function prepareBodyView(
           truncatedBodies += body?.truncated ? 1 : 0;
           return body && { value: skill, document: body.document };
         } catch {
-          // Unreadable bodies retain metadata.
           return undefined;
         } finally {
-          // Revocation and cancellation must not become partial search coverage.
           signal?.throwIfAborted();
           skill.assertCurrent?.();
           assertBodyReadable(canReadInstructions);
         }
       }),
     );
-    // Join all owned reads before surfacing cancellation or authority loss.
     for (const result of batch) {
       if (result.status === "rejected") {
         throw result.reason;
@@ -101,7 +129,10 @@ async function prepareBodyView(
   assertCatalogCurrent(skills, signal);
   assertBodyReadable(canReadInstructions);
   return {
-    bodies: getTextLexicalIndex(documents.map(({ document }) => document)),
+    bodies: getTextLexicalIndex(
+      documents.map(({ document }) => document),
+      searchViews.get(skills)?.bodies,
+    ),
     skills: documents.map(({ value }) => value),
     coverage: {
       bodyIndexed: documents.length,
@@ -118,19 +149,30 @@ async function readSearchBody(
 ): Promise<SearchBody | undefined> {
   const inline = skill.source.readContent;
   if (typeof inline === "string") {
-    const prefix = inline.slice(0, maxBytes);
-    // Keep UTF-8 replacement semantics for malformed or byte-truncated text.
-    if (prefix.isWellFormed() && Buffer.byteLength(prefix) <= maxBytes) {
-      return {
-        document: prepareTextLexicalDocument(prefix),
-        truncated: prefix.length < inline.length,
-      };
+    const revision = skill.catalogRevision
+      ? `inline:${JSON.stringify([skill.catalogRevision, maxBytes])}`
+      : undefined;
+    const cached = revision && preparedBodies.get(revision);
+    if (cached) {
+      return cached.body;
     }
-    const bytes = Buffer.from(prefix);
-    return {
-      document: prepareTextLexicalDocument(bytes.subarray(0, maxBytes).toString("utf8")),
-      truncated: prefix.length < inline.length || bytes.length > maxBytes,
+    const prefix = inline.slice(0, maxBytes);
+    const bytes =
+      !revision && prefix.isWellFormed() && Buffer.byteLength(prefix) <= maxBytes
+        ? undefined
+        : Buffer.from(prefix);
+    const text = bytes ? bytes.subarray(0, maxBytes).toString("utf8") : prefix;
+    const body = {
+      document: prepareTextLexicalDocument(text),
+      truncated: prefix.length < inline.length || (bytes !== undefined && bytes.length > maxBytes),
     };
+    if (revision) {
+      preparedBodies.set(revision, {
+        body,
+        bytes: text.length * 2 + revision.length * 2 + 256,
+      });
+    }
+    return body;
   }
   if (skill.readSearchContent) {
     const content = await skill.readSearchContent(maxBytes, signal);
@@ -139,8 +181,6 @@ async function readSearchBody(
     }
     return { document: prepareTextLexicalDocument(content), truncated: false };
   }
-  // An opaque reader is not permission to read an ambient host path, nor a
-  // guarantee that a whole-resource read is bounded enough for catalog search.
   if (skill.reader) {
     return undefined;
   }
@@ -156,11 +196,10 @@ async function readSearchBody(
       stat.ctimeMs,
       maxBytes,
     ]);
-    const cached = localBodies.get(revision);
+    const cached = preparedBodies.get(revision);
     if (cached) {
       return cached.body;
     }
-    // One extra byte detects truncation without reading the rest of the file.
     const buffer = Buffer.alloc(maxBytes + 1);
     let total = 0;
     while (total < buffer.length) {
@@ -177,7 +216,7 @@ async function readSearchBody(
       ),
       truncated: total > maxBytes,
     };
-    localBodies.set(revision, {
+    preparedBodies.set(revision, {
       body,
       bytes: body.document.text.length * 2 + revision.length * 2 + 256,
     });
@@ -192,7 +231,6 @@ const bodyViews = new WeakMap<
   Promise<Awaited<ReturnType<typeof prepareBodyView>> | void>
 >();
 
-/** Search only the prepared, eligible catalog. No filesystem or marketplace discovery. */
 export async function searchInstalledSkills(
   skills: readonly InstalledSkill[],
   query: string,
@@ -212,6 +250,7 @@ export async function searchInstalledSkills(
     throw new ToolInputError(`limit must be an integer between 1 and ${MAX_RESULTS}.`);
   }
   assertCatalogCurrent(skills, signal);
+  const view = getSearchView(skills);
   const includeBodies = canReadInstructions();
   let index: Awaited<ReturnType<typeof prepareBodyView>> | void = undefined;
   if (includeBodies) {
@@ -220,8 +259,6 @@ export async function searchInstalledSkills(
       if (pending) {
         index = await racePromiseWithAbortSignal(pending, signal);
       } else {
-        // Reads belong to this run; only positional postings are shared by content.
-        // Waiters can cancel independently or retry after failed reads have joined.
         const build = prepareBodyView(skills, canReadInstructions, signal);
         bodyViews.set(
           skills,
@@ -233,13 +270,22 @@ export async function searchInstalledSkills(
       }
     }
   }
-  // Tool-intent expansions (web, cron, etc.) do not belong to skill matching.
   const terms = [...new Set(tokenizeDocument(needle))].map((term) => ({ term, weight: 1 }));
   const scores = new Map<InstalledSkill, number>();
-  for (const { value, score } of scoreLexical(
-    getTextLexicalIndex(skills.map((skill) => `${skill.name} ${skill.description}`)),
-    terms,
-  )) {
+  const metadata =
+    view?.metadata ??
+    getTextLexicalIndex(skills.map((skill) => `${skill.name} ${skill.description}`));
+  if (view) {
+    view.metadata = metadata;
+    catalogViews.delete(view.key);
+    view.bytes =
+      128 +
+      (view.key.length + (view.bodies.revision?.length ?? 0)) * 2 +
+      metadata.bytes +
+      (view.bodies.index?.bytes ?? 0);
+    catalogViews.set(view.key, view);
+  }
+  for (const { value, score } of scoreLexical(metadata, terms)) {
     scores.set(skills[value]!, score * 2);
   }
   if (includeBodies && index) {
@@ -290,7 +336,6 @@ export async function searchInstalledSkills(
   };
 }
 
-/** Instructions are delivered whole or rejected, never silently truncated. */
 export async function readInstalledSkill(
   skills: readonly InstalledSkill[],
   name: string,
@@ -320,11 +365,7 @@ export async function readInstalledSkill(
     const root = await skill.resourceRoot;
     signal?.throwIfAborted();
     skill.assertCurrent?.();
-    const { buffer } = await root.read(relativePath, {
-      maxBytes: MAX_SKILL_INSTRUCTION_BYTES,
-      symlinks: "reject",
-      hardlinks: "reject",
-    });
+    const { buffer } = await root.read(relativePath, MAX_SKILL_INSTRUCTION_BYTES);
     if (buffer.includes(0) || !isUtf8(buffer)) {
       throw new ToolInputError("Skill companions must be UTF-8 text without NUL bytes.");
     }

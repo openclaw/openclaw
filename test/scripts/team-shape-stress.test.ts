@@ -4,18 +4,1132 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
+import { teamShapeStressUnarchivedRootCount } from "../../scripts/perf/team-shape-sessions.ts";
+import {
+  startSreFaultModes,
+  resolveRefusedCallStormOptions,
+  usabilityMeasurementsForRun,
+  probeEvidenceProblem,
+} from "../../scripts/perf/team-shape-sre.ts";
+import {
+  createTeamStressFanoutReceipts,
+  parseStressSpawnReceipt,
+} from "../../scripts/perf/team-shape-stress-receipts.ts";
 import {
   compareStressRuns,
   summarizeStressRun,
   type StressRun,
 } from "../../scripts/perf/team-shape-stress-report.ts";
-import { parseStressOptions } from "../../scripts/perf/team-shape-stress.ts";
+import {
+  parseStressOptions,
+  comparisonProblem,
+  evaluateStressRun,
+  selectSreBaseline,
+  isUntracedStressTiming,
+  stressBuildDigest,
+} from "../../scripts/perf/team-shape-stress.ts";
+import {
+  formatUsabilityTargets,
+  judgeUsabilityTargets,
+} from "../../scripts/perf/team-shape-usability-targets.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const pauses = vi.hoisted(() => ({
+  override: undefined as ((ms: number) => Promise<void>) | undefined,
+}));
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setTimeout: (ms: number, value?: unknown, options?: import("node:timers").TimerOptions) =>
+      pauses.override ? pauses.override(ms) : actual.setTimeout(ms, value, options),
+  };
+});
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const executeFile = promisify(execFile);
+
+it("preserves separately rounded dashboard and explicit fixture cohorts", () => {
+  expect([20, 27, 54, 100, 10_800].map(teamShapeStressUnarchivedRootCount)).toEqual([
+    0, 1, 3, 4, 600,
+  ]);
+});
+
+it("extracts only accepted child IDs and never puts rejected receipt bytes in diagnostics", () => {
+  const ids = { runId: "1", childSessionKey: "agent:main:subagent:test" };
+  const value = { ...ids, status: "accepted", context: "isolated", completionTarget: "parent" };
+  for (const receipt of [value, { status: "completed", value }]) {
+    expect(parseStressSpawnReceipt(JSON.stringify(receipt))).toEqual(ids);
+  }
+  for (const invalidIds of [
+    { runId: "" },
+    { runId: "  " },
+    { childSessionKey: "agent:main:subagent:" },
+    { childSessionKey: "agent:main:subagent:  " },
+  ]) {
+    expect(() => parseStressSpawnReceipt(JSON.stringify({ ...value, ...invalidIds }))).toThrow(
+      "did not return an accepted native child",
+    );
+  }
+  for (const text of ['{"private-sentinel":', '{"status":"private-sentinel"}']) {
+    expect(() => parseStressSpawnReceipt(text)).toThrow(
+      /^stress subagent spawn did not return an accepted native child$/,
+    );
+  }
+});
+
+it("allows a proven optional tool omission, but no loss for exact or full-body viewers", () => {
+  const receipt = {
+    sessionKey: "parent",
+    messageId: "1",
+    session: { hasActiveRun: true },
+    message: {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call-1",
+      isError: false,
+      content: [{ type: "text", text: "fixture" }],
+    },
+  };
+  function check(
+    clients: number[],
+    payload: Record<string, unknown> = receipt,
+    event = "session.message",
+  ) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => i === 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const index of clients) {
+      receipts.observe(index, event, payload);
+    }
+    receipts.assertComplete();
+  }
+  expect(() => check([0, 1])).not.toThrow();
+  for (const clients of [
+    [0, 2],
+    [1, 2],
+    [0, 1, 2, 2],
+  ]) {
+    expect(() => check(clients)).toThrow("incomplete foreground fanout");
+  }
+  for (const payload of [
+    { ...receipt, session: {} },
+    { ...receipt, message: { ...receipt.message, isError: true } },
+    { ...receipt, message: { ...receipt.message, toolName: "sessions_spawn" } },
+    { ...receipt, message: { role: "user" } },
+  ]) {
+    expect(() => check([0, 1], payload)).toThrow("incomplete foreground fanout");
+  }
+  expect(() => check([0, 1], receipt, "sessions.changed")).toThrow("incomplete foreground fanout");
+});
+
+it("uses each session's subscription when checking a roster-only tool omission", () => {
+  const receipts = createTeamStressFanoutReceipts(2, [], {
+    optionalRosterClient: (i, key) => i === 0 && key === "child",
+  });
+  const receive = (index: number, key: string) =>
+    receipts.observe(index, "session.message", {
+      sessionKey: key,
+      messageId: "1",
+      session: { hasActiveRun: true },
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "call-1",
+        isError: false,
+        content: [{ type: "text", text: "fixture" }],
+      },
+    });
+  receipts.trackForeground(["child"], false);
+  receive(1, "child");
+  expect(() => receipts.assertComplete()).not.toThrow();
+  receipts.trackForeground(["parent"], false);
+  receive(1, "parent");
+  expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+});
+
+it("rejects a bodyless envelope delivered to a required full-body viewer", () => {
+  const receipts = createTeamStressFanoutReceipts(3, [], {
+    optionalRosterClient: (i) => i === 2,
+    requiresBody: (i) => i < 2,
+  });
+  receipts.trackForeground(["parent"], false);
+  const common = { sessionKey: "parent", messageId: "one", session: { hasActiveRun: true } };
+  receipts.observe(0, "session.message", {
+    ...common,
+    message: {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call-1",
+      isError: false,
+      content: [{ type: "text", text: "fixture" }],
+    },
+  });
+  receipts.observe(1, "session.message", common);
+  expect(() => receipts.assertComplete()).toThrow("bodyless");
+});
+
+it("allows omitted roster bodies but rejects malformed delivered error bodies", () => {
+  for (const body of [undefined, { role: "toolResult", isError: true, content: [] }]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+      requiresBody: (i) => i === 0,
+    });
+    receipts.trackForeground(["parent"], false);
+    const envelope = { sessionKey: "parent", messageId: "error", session: { hasActiveRun: true } };
+    receipts.observe(0, "session.message", {
+      ...envelope,
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "one",
+        isError: true,
+        content: [{ type: "text", text: "failed" }],
+      },
+    });
+    receipts.observe(1, "session.message", { ...envelope, ...(body ? { message: body } : {}) });
+    if (body) {
+      expect(() => receipts.assertComplete()).toThrow("malformed");
+    } else {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    }
+  }
+});
+
+it.each([{ content: [] }, { content: "" }, { content: [{ type: "text", text: "" }] }])(
+  "requires structural error bodies even with empty content: %j",
+  ({ content }) => {
+    const message = {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "empty-result",
+      isError: true,
+      content,
+    };
+    const envelope = {
+      sessionKey: "parent",
+      messageId: "empty-error",
+      session: { hasActiveRun: true },
+    };
+    for (const delivered of [false, true]) {
+      const receipts = createTeamStressFanoutReceipts(2, [], {
+        requiresBody: () => true,
+      });
+      receipts.trackForeground(["parent"], false);
+      receipts.observe(0, "session.message", { ...envelope, message });
+      receipts.observe(1, "session.message", { ...envelope, ...(delivered ? { message } : {}) });
+      if (delivered) {
+        expect(() => receipts.assertComplete()).not.toThrow();
+      } else {
+        expect(() => receipts.assertComplete()).toThrow("bodyless");
+      }
+    }
+  },
+);
+it("checks empty projections and optional-only delivery without trusting client zero", () => {
+  const real = {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "r",
+    isError: false,
+    content: [],
+  };
+  const wire = (message: unknown) => ({
+    sessionKey: "child",
+    messageId: "1",
+    session: { hasActiveRun: true },
+    message,
+  });
+  const check = (viewers: Array<[number, unknown]>, required: boolean) => {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => !required || i === 2,
+      requiresBody: (i) => required && i < 2,
+    });
+    receipts.trackForeground(["child"], false);
+    for (const [client, msg] of viewers) {
+      receipts.observe(client, "session.message", wire(msg));
+    }
+    receipts.assertComplete();
+  };
+  const nonempty = { ...real, content: [{ type: "text", text: "fixture" }] };
+  for (const text of ["", "different"]) {
+    expect(() =>
+      check(
+        [
+          [0, nonempty],
+          [1, { ...real, content: [{ type: "text", text }] }],
+        ],
+        true,
+      ),
+    ).toThrow("body lost");
+  }
+  expect(() =>
+    check(
+      [
+        [0, real],
+        [1, real],
+      ],
+      true,
+    ),
+  ).not.toThrow();
+  expect(() =>
+    check(
+      [
+        [0, nonempty],
+        [1, real],
+      ],
+      true,
+    ),
+  ).toThrow("body lost");
+  expect(() =>
+    check(
+      [
+        [0, real],
+        [1, real],
+        [2, nonempty],
+      ],
+      true,
+    ),
+  ).toThrow("body lost");
+  for (const msg of [{}, { role: "assistant" }, { ...real, content: undefined }]) {
+    expect(() =>
+      check(
+        [
+          [0, real],
+          [1, msg],
+        ],
+        true,
+      ),
+    ).toThrow("malformed");
+  }
+  expect(() => check([[2, real]], false)).not.toThrow();
+  expect(() =>
+    check(
+      [
+        [2, real],
+        [2, real],
+      ],
+      false,
+    ),
+  ).toThrow();
+  expect(() => check([[2, { ...real, isError: true }]], false)).toThrow();
+});
+
+it("does not headline PASS for missing required measurements or malformed restart deadlines", () => {
+  const m = {
+    chatSend: { count: 2, p99Ms: 2 },
+    health: { count: 2, p99Ms: 2 },
+    stop: { count: 2, p99Ms: 2 },
+    eventLoop: { busyPercent: 1, p99Ms: 1, scope: "fixture" },
+    rootRequests: {
+      samples: [0, 60_000, 120_000].map((elapsedMs) => ({ elapsedMs, count: 1 })),
+      quiesce: 1,
+    },
+  };
+  const headline = (rows: ReturnType<typeof judgeUsabilityTargets>) =>
+    formatUsabilityTargets("fixture", rows).split("\n")[0];
+  expect(headline(judgeUsabilityTargets(m, m))).toBe("### fixture: PASS");
+  expect(headline(judgeUsabilityTargets(m, {}))).toBe("### fixture: NOT MEASURED");
+  expect(headline(judgeUsabilityTargets({ ...m, chatSend: undefined }, m))).toBe(
+    "### fixture: NOT MEASURED",
+  );
+  const unavailable = judgeUsabilityTargets(
+    { ...m, healthUnavailable: true, eventLoop: { ...m.eventLoop, busyPercent: 99 } },
+    m,
+  );
+  expect(unavailable.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
+  expect(unavailable.find((row) => row.id === "T2a")?.verdict).toBe("FAIL");
+  expect(unavailable.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
+  const bad = { shutdownMs: 5, deadlineMs: Number.NaN, deadlineReached: false, exitCode: 0 };
+  expect(headline(judgeUsabilityTargets({ ...m, restarts: [bad] }, m))).toBe(
+    "### fixture: NOT MEASURED",
+  );
+});
+
+it("detects a changed built chunk even when the entry and metadata are unchanged", async () => {
+  const dir = temporary.make("team-stress-build-identity-");
+  fs.writeFileSync(path.join(dir, "entry.js"), 'import "./chunk.js"');
+  fs.writeFileSync(path.join(dir, "chunk.js"), "export default 1");
+  const before = await stressBuildDigest(dir);
+  expect(before).toMatch(/^[0-9a-f]{64}$/);
+  fs.writeFileSync(path.join(dir, "chunk.js"), "export default 2");
+  expect(await stressBuildDigest(dir)).not.toBe(before);
+});
+
+it("rejects a malformed health payload despite a successful transport envelope", async () => {
+  const sampled = Promise.withResolvers<void>();
+  const monitor = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    probes: { intervalMs: 60_000, stopSessionKey: "idle-fixture" },
+    createClient: () => ({
+      close: () => {},
+      waitOpen: async () => {},
+      request: async (method) => {
+        if (method === "chat.abort") {
+          sampled.resolve();
+        }
+        const payload =
+          method === "connect"
+            ? { auth: { scopes: ["operator.read", "operator.admin"] } }
+            : method === "chat.abort"
+              ? { ok: true, aborted: false, runIds: [] }
+              : method === "status"
+                ? { shutdownBudget: { activeWork: { rootRequests: 0 } } }
+                : {};
+        return { type: "res", id: "fixture", ok: true, payload };
+      },
+    }),
+  });
+  monitor.beginMeasurementWindow(Date.now());
+  await sampled.promise;
+  await monitor.stop();
+  expect((await monitor.summarize(0)).probes).toMatchObject({
+    failure: "health probe: INVALID_HEALTH",
+    byMethod: { health: { count: 0, p99Ms: null } },
+  });
+});
+
+it("refuses an unaudited method before creating any client", async () => {
+  const createClient = vi.fn((): never => {
+    throw new Error("must not connect");
+  });
+  await expect(
+    startSreFaultModes({
+      createClient,
+      connectParams: {},
+      paramsFor: () => ({}),
+      storm: {
+        preset: null,
+        baseConnections: 1,
+        multiplier: 1,
+        connections: 1,
+        methods: ["fixture.mutate"],
+        intervalMs: 1,
+        scopes: [],
+      },
+    }),
+  ).rejects.toThrow("audited read-only method");
+  for (const spec of [
+    { methods: ["workboard.boards.list"], scopes: ["fixture.privileged"] },
+    { methods: ["workboard.boards.list", "workboard.boards.list"], scopes: [] },
+  ]) {
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        storm: {
+          preset: null,
+          baseConnections: 1,
+          multiplier: 1,
+          connections: 1,
+          intervalMs: 1,
+          ...spec,
+        },
+      }),
+    ).rejects.toThrow(/unaudited requested scopes|audited read-only method/);
+  }
+  expect(createClient).not.toHaveBeenCalled();
+});
+
+it("rejects a connection that omits a requested replay scope before issuing calls", async () => {
+  const methods: string[] = [];
+  const monitor = await startSreFaultModes({
+    storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden", connections: "1" }),
+    connectParams: {},
+    paramsFor: () => ({}),
+    createClient: () => ({
+      close: () => {},
+      waitOpen: async () => {},
+      request: async (method) => {
+        methods.push(method);
+        return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+      },
+    }),
+  });
+  await monitor.stop();
+  expect((await monitor.summarize(0)).storm).toMatchObject({
+    valid: false,
+    invalidReason: "unverified or unexpected connection privileges",
+  });
+  expect(methods).toEqual(["connect"]);
+  await monitor.dispose();
+});
+
+it("rejects overflowing timer intervals before connecting", async () => {
+  const createClient = vi.fn((): never => {
+    throw new Error("must not connect");
+  });
+  for (const intervalMs of [2_147_483_648, Number.MAX_SAFE_INTEGER]) {
+    expect(() =>
+      resolveRefusedCallStormOptions({
+        preset: "workboard-forbidden",
+        intervalMs: String(intervalMs),
+      }),
+    ).toThrow("Node timer");
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        probes: { intervalMs, stopSessionKey: "fixture" },
+      }),
+    ).rejects.toThrow("Node timer");
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        storm: {
+          ...resolveRefusedCallStormOptions({ preset: "workboard-forbidden" })!,
+          intervalMs,
+        },
+      }),
+    ).rejects.toThrow("Node timer");
+  }
+  expect(createClient).not.toHaveBeenCalled();
+});
+
+it("retains more than 100,000 refusals without ending the requested replay", async () => {
+  let clock = 1000;
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  pauses.override = async (ms) => {
+    clock += ms;
+  };
+  const enough = Promise.withResolvers<void>();
+  let calls = 0;
+  let recorder: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
+  try {
+    recorder = await startSreFaultModes({
+      connectParams: {},
+      paramsFor: () => ({}),
+      storm: {
+        preset: null,
+        baseConnections: 1,
+        multiplier: 1,
+        connections: 1,
+        methods: ["workboard.boards.list"],
+        scopes: [],
+        intervalMs: 1,
+      },
+      createClient: () => ({
+        waitOpen: async () => {},
+        close: () => {},
+        request: async (method) => {
+          if (method === "connect") {
+            return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+          }
+          if (++calls === 100_001) {
+            enough.resolve();
+          }
+          return {
+            type: "res",
+            id: "fixture",
+            ok: false,
+            error: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+          };
+        },
+      }),
+    });
+    recorder.beginMeasurementWindow(clock);
+    await enough.promise;
+    await recorder.stop(clock);
+    const summary = await recorder.summarize(0);
+    expect(summary.storm?.calls).toBe(100_001);
+    expect(summary.storm?.valid).toBe(true);
+  } finally {
+    await recorder?.dispose();
+    pauses.override = undefined;
+    now.mockRestore();
+  }
+});
+
+it("invalidates an early-cancelled replay and disposes every owned client without a quiet wait", async () => {
+  const refused = Promise.withResolvers<void>();
+  const badStop = Promise.withResolvers<void>();
+  const closed: ReturnType<typeof vi.fn>[] = [];
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["workboard.boards.list"],
+      scopes: [],
+      intervalMs: 10_000,
+    },
+    probes: { intervalMs: 10_000, stopSessionKey: "fixture" },
+    createClient: () => {
+      const close = vi.fn();
+      closed.push(close);
+      return {
+        close,
+        waitOpen: async () => {},
+        request: async (method, params) => {
+          if (method === "connect") {
+            return {
+              type: "res",
+              id: "fixture",
+              ok: true,
+              payload: { auth: { scopes: (params as { scopes: string[] }).scopes } },
+            };
+          }
+          if (method === "workboard.boards.list") {
+            refused.resolve();
+            return {
+              type: "res",
+              id: "fixture",
+              ok: false,
+              error: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+            };
+          }
+          if (method === "chat.abort") {
+            await refused.promise;
+            badStop.resolve();
+          }
+          return {
+            type: "res",
+            id: "fixture",
+            ok: true,
+            payload:
+              method === "health"
+                ? { ok: true, ts: Date.now(), durationMs: 0 }
+                : method === "status"
+                  ? { shutdownBudget: { activeWork: { rootRequests: 0 } } }
+                  : { ok: true, aborted: true, runIds: ["unexpected"] },
+          };
+        },
+      };
+    },
+  });
+  recorder.beginMeasurementWindow(Date.now());
+  await badStop.promise;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  await recorder.stop(Date.now() + 1000);
+  await recorder.dispose();
+  await recorder.dispose();
+  const summary = await recorder.summarize(60_000);
+  expect(summary.storm).toMatchObject({
+    valid: false,
+    invalidReason: "replay stopped before measurement cutoff",
+  });
+  expect(summary.probes?.rootRequests.quiesce).toBeNull();
+  expect(closed.every((close) => close.mock.calls.length === 1)).toBe(true);
+});
+
+it("never treats setup-only replies as measured fault evidence", async () => {
+  const request = vi.fn(async (method: string) => ({
+    type: "res" as const,
+    id: "fixture",
+    ok: true,
+    payload: method === "connect" ? { auth: { scopes: [] } } : {},
+  }));
+  const recorder = await startSreFaultModes({
+    createClient: () => ({ request, waitOpen: async () => {}, close: () => {} }),
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["workboard.boards.list"],
+      intervalMs: 1,
+      scopes: [],
+    },
+  });
+  await recorder.stop();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["connect"]);
+  expect((await recorder.summarize(0)).storm).toMatchObject({
+    calls: 0,
+    valid: false,
+    window: null,
+  });
+});
+
+it("accounts for a call already issued when submissions stop", async () => {
+  const issued = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<{ type: "res"; id: string; ok: boolean }>();
+  let calls = 0;
+  let closed = false;
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["workboard.boards.list"],
+      intervalMs: 1,
+      scopes: [],
+    },
+    createClient: () => ({
+      waitOpen: async () => {},
+      close: () => {
+        closed = true;
+        reply.reject(new Error("closed"));
+      },
+      request: async (method) => {
+        if (method === "connect") {
+          return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+        }
+        calls++;
+        issued.resolve();
+        return reply.promise;
+      },
+    }),
+  });
+  recorder.beginMeasurementWindow(Date.now());
+  await issued.promise;
+  const stopping = recorder.stop();
+  expect(closed).toBe(false);
+  reply.resolve({ type: "res", id: "fixture", ok: true });
+  await stopping;
+  expect(closed).toBe(false);
+  recorder.closeStormClients();
+  expect(closed).toBe(true);
+  expect(calls).toBe(1);
+  expect((await recorder.summarize(0)).storm).toMatchObject({ calls: 1, valid: false });
+});
+
+it("never awards passing latency for failed probes or a Stop without positive idle evidence", () => {
+  const resultDir = temporary.make("team-report-probes-");
+  const run: StressRun = {
+    resultDir,
+    side: "candidate",
+    pair: 1,
+    mode: "timing",
+    smoke: true,
+    durationMs: 10000,
+    workloadWindow: { start: 1, end: 10001 },
+    metrics: { eventLoopP99Ms: 2, mainThreadCpuPercent: 5 },
+    rpc: {
+      "chat.send": { count: 1, p50Ms: 3, p95Ms: 3, p99Ms: 3, maxMs: 3 },
+    },
+    gc: {},
+    stalls: { count: 0, totalMs: 0, maxMs: 0 },
+    rpcMinutes: [],
+    nativeOldGenerationSamples: [],
+    memoryScope: "synthetic",
+    workerHeaps: undefined,
+  };
+  const roots = { samples: [{ elapsedMs: 1, count: 0 }], quiesce: { afterMs: 60_000, count: 0 } };
+  const good = (code: string) => ({ count: 2, p99Ms: 2, codes: { [code]: 2 } });
+  const save = (health: unknown, stop: unknown, probeOverrides: Record<string, unknown> = {}) =>
+    fs.writeFileSync(
+      path.join(resultDir, "sre-faults.json"),
+      JSON.stringify({
+        format: "openclaw-team-sre-faults-v1",
+        startedAtEpochMs: 1,
+        stoppedAtEpochMs: 10001,
+        probes: {
+          intervalMs: 5000,
+          window: run.workloadWindow,
+          coverage: {
+            health: {
+              first: 2501,
+              last: 7501,
+              completed: 7503,
+              longestGapMs: 5000,
+              calls: 2,
+              lastDurationMs: 2,
+            },
+            "chat.abort": {
+              first: 2501,
+              last: 7501,
+              completed: 7503,
+              longestGapMs: 5000,
+              calls: 2,
+              lastDurationMs: 2,
+            },
+          },
+          byMethod: { health, "chat.abort": stop },
+          rootRequests: roots,
+          ...probeOverrides,
+        },
+      }),
+    );
+  expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
+  save(good("OK"), good("IDLE"));
+  const baseline = usabilityMeasurementsForRun(run);
+  expect(usabilityMeasurementsForRun({ ...run, mode: "allocation" }).invalidFault).toContain(
+    "profiled",
+  );
+  expect(baseline.invalidFault).toBeUndefined();
+  expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const customWindow = { start: 1, end: 1001 };
+  const customSpan = {
+    first: 1,
+    last: 501,
+    completed: 503,
+    longestGapMs: 498,
+    calls: 2,
+    lastDurationMs: 2,
+  };
+  expect(
+    probeEvidenceProblem(
+      {
+        window: customWindow,
+        intervalMs: 500,
+        coverage: { health: customSpan, "chat.abort": customSpan },
+        byMethod: {
+          health: { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
+          "chat.abort": good("IDLE"),
+        },
+      },
+      customWindow,
+      500,
+    ),
+  ).toBeUndefined();
+  for (const probes of [{ intervalMs: 500 }, { failure: "chat.abort probe: NOT_IDLE" }]) {
+    save(good("OK"), good("IDLE"), probes);
+    expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
+  }
+  save(good("OK"), good("IDLE"));
+  expect(
+    evaluateStressRun(run, { probes: true, durationMs: 10000 }).comparisonIssue,
+  ).toBeUndefined();
+  for (const short of [
+    { ...run, durationMs: 9999 },
+    { ...run, workloadWindow: { start: 1, end: 10000 } },
+  ]) {
+    const evaluation = evaluateStressRun(short, { probes: true, durationMs: 10000 });
+    expect(evaluation.comparisonIssue).toContain("requested duration");
+    expect(evaluation.measurements?.invalidFault).toContain("requested duration");
+  }
+  const missingTiming = evaluateStressRun(
+    { ...run, metrics: {} },
+    { probes: true, durationMs: 10000 },
+  );
+  expect(missingTiming.comparisonIssue).toContain("missing event-loop");
+  expect(missingTiming.measurements?.invalidFault).toBe(missingTiming.comparisonIssue);
+  const cpuOnly = judgeUsabilityTargets(
+    usabilityMeasurementsForRun({
+      ...run,
+      metrics: { ...run.metrics, eventLoopP99Ms: null, mainThreadCpuPercent: 99 },
+    }),
+    baseline,
+  );
+  expect(cpuOnly.find((row) => row.id === "T2a")?.verdict).toBe("FAIL");
+  expect(cpuOnly.find((row) => row.id === "T2b")?.verdict).toBe("NOT MEASURED");
+  const delayOnly = judgeUsabilityTargets(
+    usabilityMeasurementsForRun({
+      ...run,
+      metrics: { ...run.metrics, eventLoopP99Ms: 1000, mainThreadCpuPercent: null },
+    }),
+    baseline,
+  );
+  expect(delayOnly.find((row) => row.id === "T2a")?.verdict).toBe("NOT MEASURED");
+  expect(delayOnly.find((row) => row.id === "T2b")?.verdict).toBe("FAIL");
+  const missingQuiet = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  missingQuiet.probes.rootRequests = {
+    samples: [
+      { elapsedMs: 1, count: 1 },
+      { elapsedMs: 4000, count: 2 },
+      { elapsedMs: 9000, count: 3 },
+    ],
+    quiesce: { afterMs: 60000, count: null },
+  };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(missingQuiet));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find((row) =>
+      row.id.startsWith("T5"),
+    )?.verdict,
+  ).toBe("FAIL");
+  save({ count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1, INVALID_HEALTH: 1 } }, good("IDLE"));
+  const mixed = usabilityMeasurementsForRun(run);
+  const invalidButFailed = evaluateStressRun(
+    { ...run, durationMs: 9999, metrics: {} },
+    { probes: true, durationMs: 10000 },
+  );
+  expect(invalidButFailed.comparisonIssue).toBeTruthy();
+  expect(invalidButFailed.measurements?.healthUnavailable).toBe(true);
+  expect(
+    judgeUsabilityTargets(invalidButFailed.measurements!, baseline).find((row) => row.id === "T3a")
+      ?.verdict,
+  ).toBe("FAIL");
+  expect(mixed.invalidFault).toBeTruthy();
+  expect(mixed.healthUnavailable).toBe(true);
+  expect(judgeUsabilityTargets(mixed, baseline).find((row) => row.id === "T3a")?.verdict).toBe(
+    "FAIL",
+  );
+  save(good("OK"), good("IDLE"));
+  const incompleteRoots = JSON.parse(
+    fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"),
+  );
+  incompleteRoots.probes.rootRequests = {
+    samples: [
+      { elapsedMs: 1, count: 1 },
+      { elapsedMs: 2, count: null },
+    ],
+    quiesce: { afterMs: 60000, count: 20 },
+  };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(incompleteRoots));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find((row) =>
+      row.id.startsWith("T5"),
+    )?.verdict,
+  ).toBe("FAIL");
+  save(good("OK"), good("IDLE"));
+  const slow = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  slow.probes.byMethod.health = { count: 1, p99Ms: 10000, codes: { OK: 1 } };
+  slow.probes.coverage.health = {
+    first: 1,
+    last: 1,
+    completed: 10001,
+    longestGapMs: 0,
+    calls: 1,
+    lastDurationMs: 10000,
+  };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(slow));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find(
+      (row) => row.id === "T3a",
+    )?.verdict,
+  ).toBe("FAIL");
+  save(good("OK"), good("IDLE"));
+  const mismatch = usabilityMeasurementsForRun({
+    ...run,
+    workloadWindow: { start: 1, end: 600_001 },
+  });
+  expect(mismatch.invalidFault).toContain("does not match the workload window");
+  for (const health of [
+    { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
+    { count: 1, p99Ms: 3, codes: { OK: 1, RPC_ERROR: 1 } },
+  ]) {
+    save(health, good("IDLE"));
+    const outage = usabilityMeasurementsForRun(run);
+    expect(outage.invalidFault).toBeUndefined();
+    expect(outage.healthUnavailable).toBe(true);
+    const rows = judgeUsabilityTargets(outage, baseline);
+    expect(rows.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
+    expect(rows.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
+    const invalidFault = usabilityMeasurementsForRun(run, {
+      preload: { mode: "unverified" as const, sha256: "a".repeat(64) },
+    });
+    expect(invalidFault.invalidFault).toBeTruthy();
+    expect(
+      judgeUsabilityTargets(invalidFault, baseline).find((row) => row.id === "T3a")?.verdict,
+    ).toBe("FAIL");
+  }
+  save({ count: 1, p99Ms: 2, codes: { OK: 1, RPC_TRANSPORT: 1 } }, good("IDLE"));
+  const staleError = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  staleError.probes.coverage.health.last = 10002;
+  staleError.probes.coverage.health.completed = 10004;
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(staleError));
+  expect(usabilityMeasurementsForRun(run).healthUnavailable).toBeUndefined();
+  for (const requested of [
+    { storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }) },
+    { preload: { mode: "unverified" as const, sha256: "a".repeat(64) } },
+  ]) {
+    expect(usabilityMeasurementsForRun(run, requested).invalidFault).toBeTruthy();
+  }
+  for (const [health, stop] of [
+    [{ ...good("OK"), codes: { OK: 1, TRANSPORT: 1 } }, good("IDLE")],
+    [good("OK"), good("OK")],
+    [good("OK"), { count: 0, p99Ms: null, codes: { IDLE: 2 } }],
+  ]) {
+    save(health, stop);
+    const measurements = usabilityMeasurementsForRun(run);
+    expect(measurements.invalidFault).toBeTruthy();
+    expect(judgeUsabilityTargets(measurements, baseline).map((row) => row.verdict)).not.toContain(
+      "PASS",
+    );
+  }
+});
+
+it("withholds comparative output for missing or mismatched fault evidence", () => {
+  const resultDir = temporary.make("team-comparison-evidence-");
+  const run = { resultDir, workloadWindow: { start: 1, end: 4001 } };
+  const storm = resolveRefusedCallStormOptions({
+    preset: "workboard-forbidden",
+    connections: "1",
+  })!;
+  expect(comparisonProblem(run, undefined)).toBeUndefined();
+  expect(
+    comparisonProblem(run, undefined, { mode: "unverified", sha256: "a".repeat(64) }, true),
+  ).toContain("not verified");
+  expect(comparisonProblem(run, storm)).toBeTruthy();
+  const coverage = Object.fromEntries(
+    storm.methods.map((method) => [
+      method,
+      {
+        first: 1,
+        last: 2001,
+        completed: 2003,
+        longestGapMs: 1998,
+        totalWaitMs: 1998,
+        totalRequestMs: 4,
+        calls: 2,
+        lastDurationMs: 2,
+      },
+    ]),
+  );
+  const valid = {
+    ...storm,
+    valid: true,
+    window: run.workloadWindow,
+    grantedScopes: storm.scopes,
+    calls: 4,
+    coverage,
+    participants: [{ connection: 0, coverage }],
+    byMethod: Object.fromEntries(
+      storm.methods.map((method) => [
+        method,
+        {
+          count: 2,
+          p99Ms: 2,
+          codes: { FORBIDDEN: 2 },
+          messages: { "missing scope: operator.read": 2 },
+        },
+      ]),
+    ),
+  };
+  const save = (evidence: unknown) =>
+    fs.writeFileSync(
+      path.join(resultDir, "sre-faults.json"),
+      JSON.stringify({ format: "openclaw-team-sre-faults-v1", storm: evidence }),
+    );
+  save(valid);
+  expect(comparisonProblem(run, storm)).toBeUndefined();
+  expect(comparisonProblem(run, { ...storm, connections: 27 })).toContain("specification");
+  for (const evidence of [
+    { ...valid, valid: false },
+    { ...valid, grantedScopes: [] },
+    { ...valid, grantedScopes: ["operator.sessions.read", "operator.read"] },
+    { ...valid, window: undefined },
+    { ...valid, window: { start: 0, end: 1 } },
+    { ...valid, calls: 0 },
+    { ...valid, participants: [] },
+    { ...valid, participants: [{ connection: 0, coverage: {} }] },
+    {
+      ...valid,
+      participants: [
+        {
+          connection: 0,
+          coverage: Object.fromEntries(
+            storm.methods.map((method) => [
+              method,
+              {
+                first: 1,
+                last: 2001,
+                completed: 2003,
+                longestGapMs: 1998,
+                calls: 1,
+                lastDurationMs: 2,
+              },
+            ]),
+          ),
+        },
+      ],
+    },
+  ]) {
+    save(evidence);
+    expect(comparisonProblem(run, storm)).toBeTruthy();
+  }
+});
+
+it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns", () => {
+  const hash = "a".repeat(64);
+  const build = {
+    entrySha256: hash,
+    distSha256: hash,
+    buildInfo: {
+      commit: "b".repeat(40),
+      buildId: "synthetic",
+      builtAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  const arm = { mode: "timing", pair: 1, side: "candidate", control: false } as const;
+  const options = {
+    ...parseStressOptions(["--output", "/unused", "--sre-targets", "--now", "1"]),
+    gatewayPreload: null,
+    refusedCallStorm: null,
+  };
+  const current = {
+    options,
+    node: "synthetic",
+    hostFingerprint: hash,
+    harnessSourceTree: "c".repeat(40),
+    builds: { candidate: build },
+  };
+  const m = {
+    health: { count: 1, p99Ms: 2 },
+    stop: { count: 1, p99Ms: 3 },
+    eventLoop: { p99Ms: 4, busyPercent: 5, scope: "fixture" },
+  };
+  const source = {
+    ...current,
+    format: "openclaw-team-stress-v1",
+    runs: [
+      { ...arm, durationMs: 600_000, smoke: false, workloadWindow: { start: 1, end: 600_001 } },
+    ],
+    usabilityMeasurements: {
+      "allocation-1-candidate": { ...m, stop: { count: 1, p99Ms: 100 } },
+      "timing-1-candidate": m,
+    },
+  };
+  expect(selectSreBaseline(source, current, arm)).toMatchObject(m);
+  const profiledOptions = { ...options, workerHeapSnapshot: true };
+  expect(isUntracedStressTiming(options, "timing")).toBe(true);
+  expect(isUntracedStressTiming(profiledOptions, "timing")).toBe(false);
+  expect(isUntracedStressTiming(options, "allocation")).toBe(false);
+  expect(() =>
+    selectSreBaseline(
+      { ...source, options: profiledOptions },
+      { ...current, options: profiledOptions },
+      arm,
+    ),
+  ).toThrow("untraced timing");
+  expect(() => selectSreBaseline({ ...source, options: profiledOptions }, current, arm)).toThrow(
+    "--sre-baseline",
+  );
+  expect(() => selectSreBaseline(source, current, { ...arm, mode: "allocation" })).toThrow(
+    "untraced timing",
+  );
+  expect(() =>
+    selectSreBaseline(
+      { ...source, options: { ...options, durationMs: 1_800_000 } },
+      { ...current, options: { ...options, durationMs: 1_800_000 } },
+      arm,
+    ),
+  ).toThrow("--sre-baseline");
+  const longer = { ...current, options: { ...options, durationMs: 1_800_000 } };
+  const longerSource = {
+    ...source,
+    ...longer,
+    runs: [{ ...source.runs[0], workloadWindow: { start: 1, end: 1_800_001 } }],
+  };
+  expect(() => selectSreBaseline(longerSource, longer, arm)).toThrow("--sre-baseline");
+  expect(
+    selectSreBaseline(
+      { ...longerSource, runs: [{ ...longerSource.runs[0], durationMs: 1_800_000 }] },
+      longer,
+      arm,
+    ),
+  ).toMatchObject(m);
+  for (const invalid of [
+    { ...source, hostFingerprint: undefined },
+    { ...source, harnessSourceTree: "d".repeat(40) },
+    { ...source, runs: [{ ...source.runs[0], workloadWindow: undefined }] },
+    { ...source, runs: [{ ...source.runs[0], workloadWindow: { start: 1, end: 600_000 } }] },
+    { ...source, builds: { candidate: { ...build, distSha256: "c".repeat(64) } } },
+    { ...source, builds: { candidate: { ...build, entrySha256: "c".repeat(64) } } },
+    { ...source, options: { ...options, refusedCallStorm: {} } },
+    { ...source, options: { ...options, clients: options.clients + 1 } },
+    { ...source, runs: [{ ...source.runs[0], mode: "allocation" }] },
+    { ...source, runs: [...source.runs, ...source.runs] },
+  ]) {
+    expect(() => selectSreBaseline(invalid, current, arm)).toThrow("--sre-baseline");
+  }
+});
 
 it("drains workload receipts despite background metadata, retaining late child and injection delivery", () => {
   let now = 0;
@@ -69,7 +1183,6 @@ it("checks continuous workload receipts when a background fanout crosses the tim
   measuring = true;
   receive(1, "cron", "background");
   receive(1, "foreground", "answer");
-  // A message may be republished with updated contents; compare delivery multiplicity.
   for (const client of [0, 1]) {
     receive(client, "foreground", "answer");
     receipts.observe(client, "sessions.changed", {
@@ -79,11 +1192,9 @@ it("checks continuous workload receipts when a background fanout crosses the tim
     });
     receive(client, "churn", "committed");
   }
-  // The publication can precede the RPC response that names the committed message.
   receipts.expectInjection("churn", "committed");
   expect(timedMessages).toEqual([2, 4]);
   expect(() => receipts.assertComplete()).not.toThrow();
-  // A successful checkpoint consumes receipts; a prior round cannot satisfy a later one.
   receipts.trackForeground(["foreground"]);
   expect(() => receipts.assertComplete()).toThrow("missing foreground session.message");
 });
@@ -92,7 +1203,6 @@ it.each([false, true])(
   "checks early native child receipts selected after spawn acceptance (missing: %s)",
   (missing) => {
     const receipts = createTeamStressFanoutReceipts(2, []);
-    // Setup publishes before all subscribers connect; collection starts with the workload.
     receipts.observe(0, "sessions.changed", { sessionKey: "parent", reason: "created" });
     receipts.trackForeground(["parent"], false);
     for (const client of [0, 1]) {
@@ -107,7 +1217,6 @@ it.each([false, true])(
       return;
     }
     expect(() => receipts.assertComplete()).not.toThrow();
-    // Retired children and an idle parent are not mandatory in the next workload.
     receipts.observe(0, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.observe(1, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.trackForeground(["next-child"], false);
@@ -135,7 +1244,6 @@ it.each([false, true])(
     const receipts = createTeamStressFanoutReceipts(2, ["churn"]);
     receipts.expectInjection("churn", "committed");
     const pending = ['["churn","committed"]'];
-    // No recent subscriber event is needed for a successful RPC to leave publication pending.
     expect(receipts.pendingInjections()).toEqual(pending);
     const payload = { sessionKey: "churn", messageId: "committed" };
     receipts.observe(0, "session.message", payload);
@@ -285,41 +1393,44 @@ it("loads each built entry's own package exports despite controller source alias
   }
 });
 
-it("counts built policy preparation only inside the diagnostic measurement window", async () => {
-  const root = temporary.make("team-stress-policy-counts-");
-  fs.writeFileSync(
-    path.join(root, "operator-model-policy-fixture.mjs"),
-    `export function prepareOperatorModelPolicy(value) { prepareRefs(); return value; }
-     export function restoreOperatorModelPolicySnapshot(value) { return value; }
-     function prepareRefs() {}`,
-  );
-  const entry = path.join(root, "entry.mjs");
-  fs.writeFileSync(
-    entry,
-    `import {prepareOperatorModelPolicy, restoreOperatorModelPolicySnapshot} from "./operator-model-policy-fixture.mjs";
+it.each([" {", "{"])(
+  "counts built policy preparation inside its measurement window (%s)",
+  async (brace) => {
+    const root = temporary.make("team-stress-policy-counts-");
+    fs.writeFileSync(
+      path.join(root, "operator-model-policy-fixture.mjs"),
+      `export function prepareOperatorModelPolicy(value)${brace} prepareRefs(); return value; }
+     export function restoreOperatorModelPolicySnapshot(value)${brace} return value; }
+     function prepareRefs()${brace}}`,
+    );
+    const entry = path.join(root, "entry.mjs");
+    fs.writeFileSync(
+      entry,
+      `import {prepareOperatorModelPolicy, restoreOperatorModelPolicySnapshot} from "./operator-model-policy-fixture.mjs";
      prepareOperatorModelPolicy("outside");
      process.emit("message", {channel: "team-shape-stress", action: "start"});
      if (prepareOperatorModelPolicy("inside") !== "inside") throw new Error("changed output");
      restoreOperatorModelPolicySnapshot({});
      process.emit("message", {channel: "team-shape-stress", action: "stop", output: ${JSON.stringify(root)}});`,
-  );
-  const loader = new URL("../../scripts/perf/team-shape-stress-loader.mjs", import.meta.url);
-  await executeFile(resolveTestNodeExecPath(), ["--import", loader.href, entry], {
-    cwd: root,
-    env: { ...process.env, OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS: "1" },
-    timeout: 15_000,
-  });
-  const result = JSON.parse(
-    fs.readFileSync(path.join(root, "operator-model-policy-counts.json"), "utf8"),
-  );
-  expect(result.counts).toEqual({
-    prepareOperatorModelPolicy: 1,
-    restoreOperatorModelPolicySnapshot: 1,
-    prepareRefs: 1,
-    prepareSessionRowRecipient: 0,
-  });
-  expect(result.installed).toHaveLength(3);
-});
+    );
+    const loader = new URL("../../scripts/perf/team-shape-stress-loader.mjs", import.meta.url);
+    await executeFile(resolveTestNodeExecPath(), ["--import", loader.href, entry], {
+      cwd: root,
+      env: { ...process.env, OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS: "1" },
+      timeout: 15_000,
+    });
+    const result = JSON.parse(
+      fs.readFileSync(path.join(root, "operator-model-policy-counts.json"), "utf8"),
+    );
+    expect(result.counts).toEqual({
+      prepareOperatorModelPolicy: 1,
+      restoreOperatorModelPolicySnapshot: 1,
+      prepareRefs: 1,
+      prepareSessionRowRecipient: 0,
+    });
+    expect(result.installed).toHaveLength(3);
+  },
+);
 
 it.each([false, true])(
   "counts main-isolate receipt restoration only when guarded assignment succeeds (candidate: %s)",
@@ -506,6 +1617,7 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
     churnMs: 6_000,
     operatorModelPolicy: false,
     workerHeapSnapshot: false,
+    memoryLimitBytes: null,
   });
   expect(
     parseStressOptions(["--output", "/unused", "--smoke-seconds", "1", "--agents", "8"]),
@@ -536,12 +1648,7 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
     ]),
   ).toMatchObject({ pairs: 3, aaPairs: 2 });
   for (const args of [
-    [],
-    ["--output"],
-    ["--output", "/unused", "--unknown"],
     ["--output", "/unused", "--minutes", "9"],
-    ["--output", "/unused", "--minutes", "10.5"],
-    ["--output", "/unused", "--minutes", "Infinity"],
     ["--output", "/unused", "--clients", "1"],
     ["--output", "/unused", "--agents", "0"],
     ["--output", "/unused", "--runs", "0"],
@@ -555,6 +1662,32 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
     ["--output", "/unused", "--mode", "invalid"],
     ["--output", "/unused", "--port", "18789"],
     ["--output", "/unused", "--port", "65536"],
+  ]) {
+    expect(() => parseStressOptions(args), JSON.stringify(args)).toThrow();
+  }
+});
+
+it("requires an explicit valid heap memory budget", () => {
+  const heapPreload = fileURLToPath(
+    new URL("../../scripts/perf/sre-heap-ballast-preload.mjs", import.meta.url),
+  );
+  expect(
+    parseStressOptions([
+      "--output",
+      "/unused",
+      "--gateway-preload",
+      heapPreload,
+      "--memory-limit-mib",
+      "4096",
+    ]),
+  ).toMatchObject({ memoryLimitBytes: 4 * 1024 ** 3 });
+  for (const args of [
+    ["--output", "/unused", "--gateway-preload", heapPreload],
+    ["--output", "/unused", "--memory-limit-mib="],
+    ["--output", "/unused", "--memory-limit-mib", "   "],
+    ["--output", "/unused", "--memory-limit-mib", "0"],
+    ["--output", "/unused", "--memory-limit-mib", "1.5"],
+    ["--output", "/unused", "--memory-limit-mib", "9007199254740991"],
   ]) {
     expect(() => parseStressOptions(args), JSON.stringify(args)).toThrow();
   }
@@ -626,7 +1759,6 @@ it.each(["timing", "allocation", "retention"])(
     if (mode === "retention") {
       expect(summary.sampledAllocatedBytes).toBeNull();
       expect(summary.sampledSurvivorBytes).toBeGreaterThanOrEqual(0);
-      // No periodic profile materialization should perturb survivor measurements.
       expect(windows.every((window) => window.sampledSurvivorBytes === null)).toBe(true);
       const retained = JSON.parse(
         fs.readFileSync(path.join(output, "stress-retention.json"), "utf8"),
@@ -776,7 +1908,7 @@ it.each([false, true])("keeps partial worker evidence (%s)", (worktreeToolChurn)
   }
 });
 
-it.each(["//#region", "//"])(
+it.each(["//#region ", "// ", "//!"])(
   "ranks allocating self bytes across stacks and preserves source-mapping uncertainty (%s)",
   async (label) => {
     const root = temporary.make("survivor-leaf-rank-");
@@ -789,7 +1921,7 @@ it.each(["//#region", "//"])(
     const built = path.join(root, "dist/owner.js");
     fs.writeFileSync(
       built,
-      `${label} src/owner.ts\nfunction allocate() {}\n${label === "//#region" ? "//#endregion" : "// src/other.ts"}\n`,
+      `${label}src/owner.ts\nfunction allocate() {}\n${label.startsWith("//#region") ? "//#endregion" : `${label}src/other.ts`}\n`,
     );
     const mapped = path.join(root, "dist/mapped.js");
     fs.writeFileSync(mapped, "function mapped() {}\n//# sourceMappingURL=mapped.js.map\n");

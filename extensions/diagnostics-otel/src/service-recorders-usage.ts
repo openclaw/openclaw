@@ -120,7 +120,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const spanAttrs: Record<string, string | number> = {
         ...attrs,
         ...(evt.usageReport ? { "openclaw.usage.state": evt.usageReport.state } : {}),
-        // Missing accounting is not a measured zero, including an aborted auxiliary attempt.
         ...(!unavailable
           ? {
               "openclaw.tokens.input": usage.input ?? 0,

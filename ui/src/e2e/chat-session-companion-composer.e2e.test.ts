@@ -1,3 +1,4 @@
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { ChatSendShortcut } from "../app/settings.ts";
@@ -125,14 +126,13 @@ suite.define(() => {
       ).toBe(0);
       await gateway.rejectDeferred(ask, {
         code: "UNAVAILABLE",
-        message: "The selected model does not support image input.",
+        message: "This session's model can't answer side questions.",
         retryable: false,
-        details: { reason: "image-input-unsupported" },
+        details: { reason: "model-unavailable" },
       });
       await text(
-        "This Side chat model cannot read images. Choose an image-capable model, then retry.",
+        "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
       ).waitFor();
-      expect(await text("No utility model is configured for this session.").count()).toBe(0);
       const retry = side.getByRole("button", { name: "Retry", exact: true });
       expect(await retry.isEnabled()).toBe(true);
       expect(await gateway.getRequests(ask)).toHaveLength(1);
@@ -140,7 +140,12 @@ suite.define(() => {
       await gateway.deferNext(ask);
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests(ask)).length).toBe(2);
-      expect((await gateway.getRequests(ask))[1]?.params).toEqual(original.params);
+      const { askId: originalId, ...originalInput } = asRecord(original.params);
+      const { askId: retryId, ...retryInput } = asRecord(
+        (await gateway.getRequests(ask))[1]?.params,
+      );
+      expect(retryInput).toEqual(originalInput);
+      expect(retryId).not.toBe(originalId);
       const answer = "The image shows a sunny landscape.";
       await gateway.resolveDeferred(ask, { answer, ts: 2 });
       await text(answer).waitFor();

@@ -23,7 +23,6 @@ const state = await setupAgentRunnerExecutionTestState();
 beforeEach(() => {
   state.isCliProviderMock.mockImplementation((provider) => provider === "codex-cli");
   state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
-  // WhatsApp has no buildToolContext adapter; preserve its default threading path.
   setActivePluginRegistry(
     createTestRegistry([
       {

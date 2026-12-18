@@ -1,23 +1,3 @@
-/**
- * Real cold-maintenance owner, isolated synthetic state; no Gateway or live data.
- * node --import ./scripts/tsx.mjs scripts/perf/archive-worker-churn-measure.ts
- *   --output .local/archive-base --owner-dir /absolute/base-overlay --iterations 40
- * --owner-dir contains only replaced source files at their repository-relative paths;
- * the canonical worker-retained-heap preload applies these bytes in every isolate.
- * Repeat against candidate, counterbalancing order. Defaults: 10k finished windows,
- * two stores. --interval-ms 30000 measures cadence; default 0 isolates work counts.
- * Run --allocations separately: main Inspector sampling plus worker GCProfiler.
- * --operation maintenance measures archive-bearing maintenance finalization instead
- * of empty cold sweeps; each iteration removes one target from the seeded store.
- * --entry <built archive worker> uses the same prebuilt worker in both arms; the
- * owner overlay still selects the host call site. This avoids source-loader startup cost.
- * Worker first-result cost includes entry imports and one empty selection, excludes
- * the loader/preload prelude and native allocation. V8 estimate = heap delta + GC
- * reclaimed bytes, without forced GC. RSS is process-wide, never per-worker RSS.
- * Acceptance: identical empty sweeps and archive/restore bytes, fewer starts, lower
- * CPU and allocation per sweep. Seed and correctness checks are outside timing.
- * This owner benchmark makes no whole-Gateway latency or client-load claim.
- */
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -31,6 +11,8 @@ import { parseArgs } from "node:util";
 import type { SessionLifecycleArchivedTranscript } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { OpenClawAgentDatabase } from "../../src/state/openclaw-agent-db.js";
+import { readSessionArchiveText } from "../../test/helpers/session-archive.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -74,7 +56,6 @@ Object.assign(process.env, {
   OPENCLAW_SKIP_CHANNELS: "1",
   TMPDIR: path.join(root, "tmp"),
 });
-// Both arms pay the same preload/hook cost, including when no source is replaced.
 const overlay = owner ?? path.join(root, "empty-overlay");
 if (!owner) {
   await mkdir(overlay);
@@ -95,9 +76,6 @@ const coldState: typeof import("../../src/config/sessions/session-cold-storage-s
   await load("src/config/sessions/session-cold-storage-state.ts");
 const codec: typeof import("../../src/config/sessions/session-cold-storage-codec.js") = await load(
   "src/config/sessions/session-cold-storage-codec.ts",
-);
-const compression: typeof import("../../src/config/sessions/archive-compression.js") = await load(
-  "src/config/sessions/archive-compression.ts",
 );
 const workers: typeof import("../../src/infra/worker-cpu.js") =
   await load("src/infra/worker-cpu.ts");
@@ -135,7 +113,6 @@ const seededAt = performance.now();
 for (const [agentIndex, agentId] of agentIds.entries()) {
   agentDb.runOpenClawAgentWriteTransaction(
     ({ db }) => {
-      // Offline synthetic fixture only; prepared inserts avoid timing fixture-generation SQL.
       const node = db.prepare(`INSERT INTO session_nodes
       (session_key,current_session_id,entry_json,updated_at,status,entry_valid)
       VALUES (?,?,?,?,'done',1)`);
@@ -182,8 +159,6 @@ if (values.allocations || values.entry) {
     "node:worker_threads",
   );
   const NativeWorker = workerThreads.Worker;
-  // Runtime workers choose explicit execArgv. Instrument only this benchmark process,
-  // preserving the source loader and leaving untraced timing passes untouched.
   workerThreads.Worker = class extends NativeWorker {
     constructor(
       inputFilename: string | URL,
@@ -234,12 +209,7 @@ let sampledMainBytes: number | null = null;
 let measurementEnd: ReturnType<typeof process.memoryUsage> | undefined;
 try {
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   loop.enable();
   for (let iteration = 0; iteration < iterations; iteration++) {
@@ -299,7 +269,7 @@ try {
         result.archivedTranscripts[0];
       assert(published);
       assert.equal(
-        compression.readSessionArchiveContentSync(published.archivedPath).trim(),
+        readSessionArchiveText(published.archivedPath).trim(),
         JSON.stringify({ type: "session", id: sessionId, version: 3 }),
       );
       assert.equal(

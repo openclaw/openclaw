@@ -4,17 +4,19 @@ import {
   buildCodeSpanIndex,
   createInlineCodeState,
 } from "../../packages/markdown-core/src/code-spans.js";
-import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
+import {
+  findFenceSpanAt,
+  scanFenceSpans,
+  type FenceScanState,
+} from "../../packages/markdown-core/src/fences.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { replaceOutsideCodeRegionParts } from "../utils/directive-tags.js";
 
-/** Colon bodies without directive tokens are visible speech, except reserved text markers. */
 function resolveTtsDirectiveBody(body: string): string | undefined {
   const text = body.trim();
   return text && !text.includes("=") && text.toLowerCase() !== "text" ? text : undefined;
 }
 
-/** Extract final-text TTS syntax into persisted facts, leaving markdown code spans unchanged. */
 export function extractTtsDirectiveFacts(text: string): {
   cleanedText: string;
   facts?: AssistantDeliveryTtsFacts;
@@ -109,16 +111,39 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   return parts;
 }
 
-// TRANSITIONAL(marker-retirement): the [[tts ...]] text DSL is a transitional
-// adapter for automatic-mode replies; structured voiceText/voiceProvider/voiceId
-// fields are canonical. Delete the DSL parse forms and this streaming cleaner
-// when the visibleReplies default flips to "message_tool".
-/** Streaming cleaner used to strip TTS tags before final text parsing is available. */
 type TtsDirectiveTextStreamCleaner = {
   push: (text: string) => string;
   flush: () => string;
   hasBufferedDirectiveText: () => boolean;
+  pendingFenceLine: () => string | undefined;
 };
+
+export function appendTtsBlockSource(
+  source: string,
+  text: string,
+  cleaner: TtsDirectiveTextStreamCleaner | undefined,
+  cleanerInput = text,
+): string {
+  if (!source || cleaner?.hasBufferedDirectiveText()) {
+    return source + text;
+  }
+  const marker = cleanerInput[0];
+  if (marker === "~" || marker === "`") {
+    const run = cleaner?.pendingFenceLine()?.trimStart();
+    if (
+      run?.startsWith(marker) &&
+      /^(?:~+|`+)$/u.test(run) &&
+      cleanerInput.startsWith(marker.repeat(Math.max(1, 3 - run.length)))
+    ) {
+      const joinedSource =
+        run.length === 2 && source.endsWith(marker + "\n" + marker)
+          ? source.slice(0, -2) + marker
+          : source;
+      return joinedSource + text;
+    }
+  }
+  return source + "\n" + text;
+}
 
 function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | "other" {
   const normalized = body.trim().replace(/\s+/g, "").toLowerCase();
@@ -139,13 +164,11 @@ function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | 
   return "other";
 }
 
-/** Create an incremental cleaner for hiding [[tts:*]] directive text while streaming. */
 export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
   let pending = "";
   let insideHiddenTextBlock = false;
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
-  // Speech-only Markdown must not change the code ownership of later visible text.
   const trackVisibleText = (
     text: string,
     code = buildCodeSpanIndex(text, inlineCode, fence),
@@ -165,10 +188,17 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
       while (index < input.length) {
         const tagStart = input.indexOf("[[", index);
         if (tagStart === -1) {
-          // A chunk can end on a single "["; hold it so the next chunk can
-          // complete "[[" instead of leaking markup or swallowing the rest.
-          const tail = input.endsWith("[") ? input.length - 1 : input.length;
+          let tail = input.endsWith("[") ? input.length - 1 : input.length;
           if (!insideHiddenTextBlock) {
+            const ticks = /`+$/.exec(input.slice(index, tail));
+            if (ticks) {
+              const start = tail - ticks[0].length;
+              const before = buildCodeSpanIndex(input.slice(index, start), inlineCode, fence);
+              const fenced = scanFenceSpans(input.slice(index, tail), fence).spans;
+              if (!before.inlineState.open && !findFenceSpanAt(fenced, tail - index - 1)) {
+                tail = start;
+              }
+            }
             output += trackVisibleText(input.slice(index, tail));
           }
           pending = input.slice(tail);
@@ -177,8 +207,6 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
 
         const tagEnd = input.indexOf("]]", tagStart + 2);
         if (tagEnd === -1) {
-          // Directive delimiters can cross chunk boundaries; buffer from the
-          // opener so a partial tag never leaks to a streamed client.
           if (!insideHiddenTextBlock) {
             output += trackVisibleText(input.slice(index, tagStart));
           }
@@ -195,7 +223,6 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
             index = tagEnd + 2;
             continue;
           }
-          // A tag can be the trailing text that prevents a fence from closing.
           output += trackVisibleText(
             input.slice(index, keepTag ? tagEnd + 2 : tagStart),
             keepTag ? code : undefined,
@@ -226,6 +253,7 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
       fence = {};
       return tail;
     },
+    pendingFenceLine: () => fence.pendingLine?.text,
     hasBufferedDirectiveText(): boolean {
       return pending.length > 0 || insideHiddenTextBlock;
     },

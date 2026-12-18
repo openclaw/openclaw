@@ -1,7 +1,7 @@
 import type { Request } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiChatHistoryMessage } from "../test-helpers/control-ui-chat-history-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiChatHistoryMessage } from "../test-helpers/control-ui-session-fixtures.ts";
 import { exactButton } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -25,7 +25,6 @@ suite.define(() => {
               : '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="teal"/></svg>',
           });
         });
-        // This fixture proves the browser's request and frame lifecycle, not YouTube playback.
         await context.route("https://www.youtube-nocookie.com/embed/**", async (route) => {
           playerRequests.push(route.request());
           await route.fulfill({
@@ -48,7 +47,6 @@ suite.define(() => {
             ),
           ],
         });
-        // The standard mock bootstrap disables generic external embed URLs.
         await page.goto(`${suite.server.baseUrl}chat`);
         const card = page
           .locator("openclaw-youtube-video")

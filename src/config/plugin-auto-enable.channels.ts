@@ -1,5 +1,5 @@
-// Detects configured channel candidates without provider or setup runtime imports.
 import {
+  listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
 } from "../channels/config-presence.js";
@@ -47,9 +47,6 @@ function collectPluginIdsForConfiguredChannel(
   for (const claim of claims) {
     for (const preferredOverId of claim.channelConfigs?.[normalizedChannelId]?.preferOver ?? []) {
       if (claimIds.has(preferredOverId)) {
-        // Keep both sides as candidates. The preferOver filter later disables
-        // the lower-priority plugin unless the preferred plugin is explicitly
-        // disabled/denied, preserving fallback to bundled channel support.
         preferredIds.add(claim.id);
         preferredIds.add(preferredOverId);
       }
@@ -68,6 +65,9 @@ export function collectAutoEnableChannelIds(
   discovery?: PluginDiscoveryResult,
   ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
+  const disabledChannelIds = new Set(
+    listExplicitlyDisabledChannelIdsForConfig(cfg).map(normalizeManifestChannelId),
+  );
   const configuredStateChannelIds = new Set(
     listBundledChannelIdsForPackageState("configuredState", discovery),
   );
@@ -77,6 +77,9 @@ export function collectAutoEnableChannelIds(
     ambientEnvTriggers,
   }).flatMap((signal) => {
     const channelId = normalizeManifestChannelId(signal.channelId);
+    if (disabledChannelIds.has(channelId.toLowerCase())) {
+      return [];
+    }
     if (
       signal.source === "env" &&
       configuredStateChannelIds.has(channelId) &&

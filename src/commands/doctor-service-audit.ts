@@ -2,6 +2,11 @@ import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
+  describeGatewayNodeVersionRepair,
+  isNodeVersionChangeIssue,
+} from "../daemon/node-version-prefix.js";
+import {
+  reportableDefinitionError,
   SERVICE_AUDIT_CODES,
   type ServiceConfigAudit,
   type ServiceConfigIssue,
@@ -9,6 +14,7 @@ import {
 import { SERVICE_PROXY_ENV_KEYS } from "../daemon/service-env.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  resolveServiceEntrypoint,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
 import { normalizeServiceEnvKey } from "../daemon/service-managed-env.js";
@@ -27,7 +33,6 @@ export function formatServiceConfigIssues(issues: ServiceConfigIssue[]): string[
   return issues.map(({ message, detail }) => `- ${message}${detail ? ` (${detail})` : ""}`);
 }
 
-/** Keep source-checkout and native audit findings in one panel. */
 export function reportGatewayServiceConfigAudit(
   audit: ServiceConfigAudit,
   layout: GatewayServiceLayoutSummary | undefined,
@@ -60,7 +65,6 @@ export function reportGatewayServiceConfigAudit(
   return sourceCheckoutWarningToShow;
 }
 
-/** Describe the selected install plan without changing runtime or launcher policy. */
 export function formatGatewayServiceRepairPreview(params: {
   command: GatewayServiceCommandConfig;
   managedDefinition: GatewayServiceCommandConfig;
@@ -70,6 +74,7 @@ export function formatGatewayServiceRepairPreview(params: {
   missingSystemNode: boolean;
   runtimeIssues: readonly ServiceConfigIssue[];
   definitionDrift: ServiceConfigAudit["definitionDrift"];
+  pinnedRuntimePath?: string;
 }): { preview: string; unresolvedFindings: HealthFinding[] } {
   const unresolvedFindings: HealthFinding[] = [];
   if (params.missingSystemNode) {
@@ -86,6 +91,27 @@ export function formatGatewayServiceRepairPreview(params: {
       fixHint: `Install system Node ${SUPPORTED_NODE_VERSIONS} and rerun Doctor to resolve the runtime finding.`,
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
+  }
+  const nodeVersionChange = params.runtimeIssues.find(isNodeVersionChangeIssue);
+  if (nodeVersionChange) {
+    const repair = describeGatewayNodeVersionRepair({
+      code: nodeVersionChange.code,
+      entrypointPath:
+        params.plannedLayout?.entrypointReal ?? resolveServiceEntrypoint(params.command),
+      plannedNodePath: params.plan.programArguments[0],
+      recordedNodePath: params.managedDefinition.programArguments[0],
+      pinnedRuntimePath: params.pinnedRuntimePath,
+    });
+    if (!repair.resolvesSplit) {
+      unresolvedFindings.push({
+        checkId: "core/doctor/gateway-service",
+        severity: "warning",
+        category: "recommended",
+        message: repair.remains,
+        fixHint: repair.action,
+        docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
+      });
+    }
   }
   if (params.plannedLayout?.entrypointSourceCheckout) {
     unresolvedFindings.push({
@@ -115,16 +141,16 @@ export function formatGatewayServiceRepairPreview(params: {
 }
 
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
+  const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-    ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
+    ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {
     note(messages.map((message) => `- ${message}`).join("\n"), "Gateway service definition");
   }
 }
 
-/** Installation repair cannot implicitly approve other service-definition changes. */
 export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): boolean {
   return (
     !audit.definitionDriftError &&
@@ -134,9 +160,16 @@ export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): bool
 }
 
 export function hasRepairableServiceDefinitionDrift(audit: ServiceConfigAudit): boolean {
+  const hostBlocksDelegation = audit.issues.some(
+    (issue) => issue.code === SERVICE_AUDIT_CODES.systemdExecDelegation && issue.repair === "host",
+  );
   return (
     !audit.definitionDriftError &&
-    audit.definitionDrift?.some((finding) => finding.kind === "outdated") === true &&
+    audit.definitionDrift?.some(
+      (finding) =>
+        finding.kind === "outdated" &&
+        !(hostBlocksDelegation && finding.key.startsWith("Service.Delegate")),
+    ) === true &&
     !audit.definitionDrift.some((finding) => finding.kind === "unknown-edit")
   );
 }
@@ -150,7 +183,6 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
-/** Native policy repair must not auto-approve unrelated command or credential changes. */
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
@@ -169,7 +201,6 @@ export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolea
   return audit.issues.every((issue) => policyCodes.has(issue.code));
 }
 
-/** The install plan retains pins/wrappers; only a changed, owned Node runtime is repairable. */
 export async function canRepairRuntime(
   audit: ServiceConfigAudit,
   command: GatewayServiceCommandConfig,
@@ -181,6 +212,7 @@ export async function canRepairRuntime(
     SERVICE_AUDIT_CODES.gatewayRuntimeNode,
     SERVICE_AUDIT_CODES.gatewayRuntimeNodeVersionManager,
     SERVICE_AUDIT_CODES.gatewayRuntimeNodeSystemMissing,
+    SERVICE_AUDIT_CODES.gatewayNodePrefixSkew,
     SERVICE_AUDIT_CODES.gatewayPathMissing,
     SERVICE_AUDIT_CODES.gatewayPathMissingDirs,
     SERVICE_AUDIT_CODES.gatewayPathNonMinimal,

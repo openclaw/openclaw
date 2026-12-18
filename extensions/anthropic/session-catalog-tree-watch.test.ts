@@ -9,12 +9,83 @@ import { createDirtyDirectoryWatch } from "./session-catalog-tree-watch.js";
 vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/file-access-runtime")>()),
 }));
+const POLL_WATCH_IDLE_CLOSE_MS = 60_000;
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const owners: Array<ReturnType<typeof createDirtyDirectoryWatch>> = [];
 afterEach(async () => {
   await Promise.all(owners.splice(0).map((owner) => owner.close()));
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("retires an idle polling watch and re-arms it on the next catalog read", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const subscriptions: observation.WatchSubscription[] = [];
+  const original = observation.watch;
+  const attach = vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
+    const subscription = original(authority, { ...options, mode: "poll" });
+    subscriptions.push(subscription);
+    return subscription;
+  });
+  const directory = path.join(temp.make("claude-watch-idle-"), "projects");
+  await fs.mkdir(path.join(directory, "existing"), { recursive: true });
+  const owner = createDirtyDirectoryWatch(directory);
+  owners.push(owner);
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(1));
+  const first = subscriptions[0]!;
+  await first.ready;
+  await vi.waitFor(() => expect(owner.takeDirty()).toEqual(new Set()));
+
+  await vi.advanceTimersByTimeAsync(POLL_WATCH_IDLE_CLOSE_MS - 1_000);
+  expect(owner.takeDirty()).toEqual(new Set());
+  await vi.advanceTimersByTimeAsync(POLL_WATCH_IDLE_CLOSE_MS - 1_000);
+  expect(first.health().state).not.toBe("closed");
+
+  await vi.advanceTimersByTimeAsync(1_001);
+  await vi.waitFor(() => expect(first.health().state).toBe("closed"));
+  expect(attach).toHaveBeenCalledTimes(1);
+
+  await fs.mkdir(path.join(directory, "new"));
+  expect(owner.takeDirty()).toBe("all");
+  await vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(2));
+  const second = subscriptions[1]!;
+  await second.ready;
+  await second.reconcile();
+  await vi.waitFor(() => expect(owner.takeDirty()).toEqual(new Set()));
+  await fs.mkdir(path.join(directory, "newer"));
+  await second.reconcile();
+  expect(owner.takeDirty()).toEqual(new Set(["newer"]));
+});
+
+it("keeps an event-backed replacement armed after a polling watch restarts", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const subscriptions: observation.WatchSubscription[] = [];
+  const original = observation.watch;
+  vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
+    const subscription = original(authority, { ...options, mode: "poll" });
+    subscriptions.push(subscription);
+    return subscriptions.length === 1
+      ? subscription
+      : { ...subscription, health: () => ({ ...subscription.health(), mode: "events" }) };
+  });
+  const home = temp.make("claude-watch-restart-");
+  const directory = path.join(home, "projects");
+  await fs.mkdir(directory, { recursive: true });
+  const owner = createDirtyDirectoryWatch(directory);
+  owners.push(owner);
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(1));
+  await subscriptions[0]!.ready;
+  await fs.rename(directory, path.join(home, "retired"));
+  await expect(subscriptions[0]!.reconcile()).rejects.toThrow();
+  await fs.mkdir(directory);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_001);
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(owner.takeDirty()).toBe("all");
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(2));
+  await subscriptions[1]!.ready;
+
+  await vi.advanceTimersByTimeAsync(POLL_WATCH_IDLE_CLOSE_MS + 1_000);
+  expect(subscriptions[1]!.health().state).not.toBe("closed");
 });
 
 it.each([2, 3])(

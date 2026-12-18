@@ -6,6 +6,7 @@ import {
   validateSessionsCatalogContinueParams,
   validateSessionsCatalogImportParams,
   validateSessionsCatalogReadParams,
+  validateSessionsCatalogRouteParams,
   validateSessionsCatalogStartTerminalParams,
   type SessionCatalogLocator,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -22,7 +23,10 @@ import { upsertSessionUpstreamLinkAsync } from "../../sessions/session-upstream-
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
-import { copySessionCatalogToGateway } from "./session-catalog-gateway-copy.js";
+import {
+  copySessionCatalogToGateway,
+  resolveSessionCatalogGatewayConversation,
+} from "./session-catalog-gateway-copy.js";
 import { importAuthorizedSessionCatalog } from "./session-catalog-import.js";
 import { retireSessionCatalogLists } from "./session-catalog-list-operations.js";
 import { listSessionCatalogHandler } from "./session-catalog-list.js";
@@ -35,6 +39,7 @@ import {
 } from "./session-catalog-provider-access.js";
 import { readAuthorizedSessionCatalog } from "./session-catalog-read.js";
 import { catalogError } from "./session-catalog-result.js";
+import { resolveSessionCatalogRoute } from "./session-catalog-route.js";
 import { resolveSessionCatalogThreadVisibility } from "./session-catalog-visibility.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -49,7 +54,6 @@ type SessionCatalogCreateTargetResolution =
   | { ok: true; target: SessionCatalogCreateTarget & { pluginOwnerId: string } }
   | { ok: false; message: string; unknownCatalog?: true };
 
-/** Resolves a catalog-owned create target at the start of sessions.create. */
 export function resolveRegisteredCatalogCreateTarget(
   catalogId: string,
   agentId: string,
@@ -130,6 +134,53 @@ async function authorizeSessionCatalogThread(
 
 export const sessionCatalogHandlers: GatewayRequestHandlers = {
   "sessions.catalog.list": listSessionCatalogHandler,
+  "sessions.catalog.route": defineValidatedGatewayHandler(
+    "sessions.catalog.route",
+    validateSessionsCatalogRouteParams,
+    ({ params, context, client, respond }) => {
+      respond(
+        true,
+        resolveSessionCatalogRoute(params, client, context.getGatewayMethodRegistry?.()),
+      );
+    },
+  ),
+
+  "sessions.catalog.resolve": defineValidatedGatewayHandler(
+    "sessions.catalog.resolve",
+    validateSessionsCatalogContinueParams,
+    async (options) => {
+      const provider = registrationOrRespond(options.params.catalogId, options.respond)?.provider;
+      if (!provider) {
+        return;
+      }
+      try {
+        const authorization = await authorizeSessionCatalogThread("read", provider, options);
+        if (!authorization) {
+          return;
+        }
+        const result = await resolveSessionCatalogGatewayConversation({
+          request: options.params,
+          provider,
+          client: options.client,
+          context: options.context,
+          assertCurrent: () => {
+            options.sessionMutationCommitGuard?.();
+            options.signal?.throwIfAborted();
+            if (options.hasCurrentClientAuthority?.() === false) {
+              throw new Error("Catalog resolution authority expired");
+            }
+          },
+        });
+        if (result.ok) {
+          options.respond(true, result.destination);
+        } else {
+          options.respond(false, undefined, result.error);
+        }
+      } catch (error) {
+        respondCatalogError(error, options.respond);
+      }
+    },
+  ),
 
   "sessions.catalog.read": defineValidatedGatewayHandler(
     "sessions.catalog.read",
@@ -189,18 +240,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         if (!authorization) {
           return;
         }
-        const creationError = authorizeGatewaySessionCreation({
-          cfg: context.getRuntimeConfig(),
-          client,
-          agentId: authorization.agentId,
-        });
-        if (creationError) {
-          respond(false, undefined, creationError);
-          return;
-        }
         const { catalogId: _catalogId, ...providerRequest } = request;
-        // Fail closed for unscoped callers: providers gate high-authority
-        // continues (e.g. node-executing bindings) on these scopes.
         const clientScopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
         const providerContinueParams = {
           ...providerRequest,
@@ -218,6 +258,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             client,
             context,
             commitGuard: sessionMutationCommitGuard,
+            hasCurrentClientAuthority: options.hasCurrentClientAuthority,
             signal,
           });
           if (!copied.ok) {
@@ -227,14 +268,21 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
           }
           return;
         }
+        const creationError = authorizeGatewaySessionCreation({
+          cfg: context.getRuntimeConfig(),
+          client,
+          agentId: authorization.agentId,
+        });
+        if (creationError) {
+          respond(false, undefined, creationError);
+          return;
+        }
         const continueSession = provider.continueSession;
         if (!continueSession) {
           throw new Error("catalog cannot continue this session");
         }
         const result = await continueSession(providerContinueParams);
         if (result.conversationBinding) {
-          // operator.write on Continue is the approval boundary. Per-turn plugin and
-          // node command authorization still applies after this binding is installed.
           await bindPluginSessionConversation({
             pluginId: registration.pluginId,
             pluginName: registration.pluginName,
@@ -244,13 +292,8 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             afterBind: result.afterConversationBound,
           });
         }
-        // Session creation canonicalizes the adopted key with its resolved agent,
-        // including non-default agents. Use the returned key's owner for links and events.
         const agentId = resolveAgentIdFromSessionKey(result.sessionKey);
         if (result.upstream) {
-          // Links exist only for adoptions made on this version: pre-upgrade adopted
-          // sessions are transient linkage with no shipped contract, and re-continuing
-          // from the catalog establishes the link. No doctor backfill by design.
           await upsertSessionUpstreamLinkAsync(
             {
               sessionKey: result.sessionKey,
@@ -347,9 +390,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         let cwdIsDirectory = false;
         try {
           cwdIsDirectory = path.isAbsolute(request.cwd) && statSync(request.cwd).isDirectory();
-        } catch {
-          // The caller owns worktree provisioning; missing/unreadable paths must not fall back home.
-        }
+        } catch {}
         if (!cwdIsDirectory) {
           respondError(
             respond,

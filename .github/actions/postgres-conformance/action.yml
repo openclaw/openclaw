@@ -8,6 +8,10 @@ inputs:
     description: Optional conformance shard (for example 1/3); empty runs the full suite.
     required: false
     default: ""
+  target:
+    description: Optional single test target; mutually exclusive with shard.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -16,7 +20,10 @@ runs:
       env:
         POSTGRES_IMAGE: ${{ inputs.image }}
       run: |
-        docker run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
+        docker_config="$(mktemp -d)"
+        trap 'rm -rf "$docker_config"' EXIT
+        printf '{"auths":{"https://index.docker.io/v1/":{}}}\n' > "$docker_config/config.json"
+        DOCKER_AUTH_CONFIG= docker --config "$docker_config" run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
           --shm-size=1g --user postgres "$POSTGRES_IMAGE" bash -ec \
           'initdb -A trust -U postgres -D /tmp/openclaw-pg >/dev/null;
            echo "host all all all trust" >> /tmp/openclaw-pg/pg_hba.conf;
@@ -28,10 +35,14 @@ runs:
       shell: bash
       env:
         CONFORMANCE_SHARD: ${{ inputs.shard }}
+        CONFORMANCE_TARGET: ${{ inputs.target }}
       run: |
         args=()
         if [[ -n "$CONFORMANCE_SHARD" ]]; then
           args+=(--shard "$CONFORMANCE_SHARD")
+        fi
+        if [[ -n "$CONFORMANCE_TARGET" ]]; then
+          args+=(-- "$CONFORMANCE_TARGET")
         fi
         node scripts/test-database-conformance.mjs --engine postgres --connection postgresql://postgres@127.0.0.1:5432/postgres "${args[@]}"
     - name: Stop PostgreSQL service

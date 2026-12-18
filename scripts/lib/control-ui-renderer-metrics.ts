@@ -30,7 +30,6 @@ export async function readRendererProcessSnapshot(
   ) {
     throw new Error("The owned browser did not provide valid renderer processes");
   }
-  // Only CDP-reported PIDs from this benchmark-owned browser reach ps.
   const rows = execFileSync(
     "/bin/ps",
     ["-o", "pid=,rss=", "-p", renderers.map(({ id }) => id).join(",")],

@@ -8,7 +8,6 @@ type ReadEmbeddingBatchJsonlOptions<T> = {
   onRecord: (record: T) => boolean;
 };
 
-/** Stream bounded JSONL records without buffering the provider output file. */
 export async function readEmbeddingBatchJsonl<T>(
   response: Response,
   options: ReadEmbeddingBatchJsonlOptions<T>,
@@ -53,8 +52,6 @@ export async function readEmbeddingBatchJsonl<T>(
   };
 
   const emitRecord = (): boolean => {
-    // Count physical rows before trimming so blank rows cannot bypass the
-    // provider's one-output-row-per-input budget.
     recordCount += 1;
     if (recordCount > options.maxRecords) {
       throw new Error(`${options.label}: JSONL output exceeds ${options.maxRecords} records`);
@@ -82,7 +79,6 @@ export async function readEmbeddingBatchJsonl<T>(
       if (done) {
         break;
       }
-      // Frame raw bytes so split UTF-8 sequences cannot evade the byte cap.
       let offset = 0;
       for (let index = 0; index < value.byteLength; index += 1) {
         if (value[index] !== 0x0a) {
@@ -90,7 +86,6 @@ export async function readEmbeddingBatchJsonl<T>(
         }
         appendRecordPart(value.subarray(offset, index));
         if (!emitRecord()) {
-          // Release the reader without waiting for a retained capture tee.
           void reader.cancel().catch(() => {});
           return;
         }
@@ -109,7 +104,6 @@ export async function readEmbeddingBatchJsonl<T>(
   }
 }
 
-/** Minimal OpenAI-compatible embedding batch output line. */
 export type EmbeddingBatchOutputLine = {
   custom_id?: string;
   error?: { message?: string } | null;
