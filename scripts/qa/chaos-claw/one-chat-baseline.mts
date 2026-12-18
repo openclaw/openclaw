@@ -13,6 +13,7 @@ import {
   splitMockConversationContext,
 } from "../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-input.ts";
 import { startQaProviderServer } from "../../../extensions/qa-lab/src/providers/server-runtime.ts";
+import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.ts";
 import { resolveOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.ts";
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
@@ -389,13 +390,19 @@ async function once() {
     browserStep = "ui-auth";
     await work(authenticateControlUi(page, gateway));
     browserStep = "navigate";
+    // The canonical chat URL is the public document; open the private app through session entry.
+    const chatUrl = new URL(controlUiSessionUrl(origin, key));
+    const entryUrl = new URL(buildControlUiSessionEntryUrl(chatUrl.pathname, ""), chatUrl);
     const response = await work(
-      page.goto(controlUiSessionUrl(origin, key), {
+      page.goto(entryUrl.href, {
         waitUntil: "domcontentloaded",
         timeout: Math.min(left(), 30_000),
       }),
     );
-    need(response?.ok() && new URL(response.url()).origin === origin, "ui-document");
+    need(response, "ui-document-no-response");
+    need(new URL(response.url()).origin === origin, "ui-document-wrong-origin");
+    need(response.status() === 200, `ui-document-http-${response.status()}`);
+    need((await work(page.locator("openclaw-app").count())) === 1, "ui-document-not-app");
     const uiEnd = Math.min(deadline, performance.now() + 35_000);
     const uiLeft = () => {
       const ms = Math.floor(Math.min(left(), uiEnd - performance.now()));

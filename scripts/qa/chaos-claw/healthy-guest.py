@@ -77,7 +77,8 @@ def unloaded(name):
 def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
     global unit, joined
     phase(name)
-    budget=min(budget,int(1440-(time.monotonic()-start)))
+    # Keep six minutes of the 26-minute step for capture, teardown and readback.
+    budget=min(budget,int(1200-(time.monotonic()-start)))
     need(budget>=(221 if name=="chat" else 15),"runner time reserved for cleanup")
     unit = user+"-"+name
     joined = False
@@ -310,9 +311,14 @@ finally:
         if subprocess.run(["sudo","-n","mountpoint","-q",ram]).returncode==0:
             root("umount",ram)
         need(all(subprocess.run(["sudo","-n","mountpoint","-q",p]).returncode==32 for p in (state,ram)),"mounted")
-        root("rm","-rf","--one-file-system","--",base)
-        need(not base.exists(),"workspace retained")
-        root("userdel",user)
+        # Record storage teardown before removing the large dependency tree.
+        # This intermediate receipt must never substitute for cleanup.json.
+        try:
+            record("mount-release.json",dict(attempt=trial,unmounted=True,detached=bool(loop),joined=joined))
+        finally:
+            root("rm","-rf","--one-file-system","--",base,timeout=180)
+            need(not base.exists(),"workspace retained")
+            root("userdel",user)
     record("cleanup.json",dict(joined=joined,removed=made,detached=bool(loop),attempt=trial))
 phase("verify")
 call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out)
