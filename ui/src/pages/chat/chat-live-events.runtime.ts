@@ -240,7 +240,9 @@ function applyPageGatewayEvent(
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
           if (terminalPayload) {
-            if (resumeOutbox) void resumeStoredChatOutboxes(state, event);
+            if (resumeOutbox) {
+              void resumeStoredChatOutboxes(state, event);
+            }
             if (sessionMatches) {
               if (isPresented()) {
                 refreshSessionWorkspace(

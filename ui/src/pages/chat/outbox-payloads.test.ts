@@ -443,12 +443,16 @@ it("rejects public payload adoption after the gateway owner changes", async () =
 it("reports a refused payload adoption write without replacing its source", async () => {
   const { host, owner, item } = await copiedQueue("refused-adoption");
   const ready = await prepareOutboxPayload(host, item);
-  if (ready.status !== "ready") throw new Error("Expected prepared copy");
+  if (ready.status !== "ready") {
+    throw new Error("Expected prepared copy");
+  }
   const key = storageTargetForComposer(host).key;
   const before = sessionStorage.getItem(key);
   const set = sessionStorage.setItem.bind(sessionStorage);
   vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-    if (target === key) throw new DOMException("Storage unavailable", "QuotaExceededError");
+    if (target === key) {
+      throw new DOMException("Storage unavailable", "QuotaExceededError");
+    }
     set(target, value);
   });
   expect(owner.adoptPayload(host, item, ready.update)).toBe("storage-failed");
@@ -458,10 +462,14 @@ it("reports a refused payload adoption write without replacing its source", asyn
 it("keeps a replacement made during payload adoption distinct from a storage failure", async () => {
   const { host, owner, item, scope } = await copiedQueue("adoption-replacement");
   const ready = await prepareOutboxPayload(host, item);
-  if (ready.status !== "ready") throw new Error("Expected prepared copy");
+  if (ready.status !== "ready") {
+    throw new Error("Expected prepared copy");
+  }
   let changed = false;
   const stop = subscribeStoredChatOutboxChanges(() => {
-    if (changed) return;
+    if (changed) {
+      return;
+    }
     changed = true;
     const current = expectDefined(owner.locate(host, item.id)?.item, "committed payload");
     expect(
@@ -508,9 +516,13 @@ it.each(["notification", "verification", "unavailable", "final-verification"])(
         breakFinalRead();
         return;
       }
-      if (interruption !== "notification") return;
+      if (interruption !== "notification") {
+        return;
+      }
       const current = owner.locate(host, item.id)?.item;
-      if (changed || !current?.attachmentPayload) return;
+      if (changed || !current?.attachmentPayload) {
+        return;
+      }
       changed = true;
       expect(
         updateStoredChatComposerQueueItems(
@@ -535,11 +547,15 @@ it.each(["notification", "verification", "unavailable", "final-verification"])(
       };
       vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
         set(target, value);
-        if (target === key && interruption !== "final-verification") failRead = true;
+        if (target === key && interruption !== "final-verification") {
+          failRead = true;
+        }
       });
       vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
         if (target === key && failRead) {
-          if (interruption !== "unavailable") failRead = false;
+          if (interruption !== "unavailable") {
+            failRead = false;
+          }
           throw new Error("Synthetic verification read failure");
         }
         return get(target);
@@ -580,7 +596,9 @@ it("releases each refused tab-local copy while preserving the foreign source", a
   const key = storageTargetForComposer(host).key;
   const set = sessionStorage.setItem.bind(sessionStorage);
   vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-    if (target === key) throw new DOMException("Storage unavailable", "QuotaExceededError");
+    if (target === key) {
+      throw new DOMException("Storage unavailable", "QuotaExceededError");
+    }
     set(target, value);
   });
   const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
@@ -588,12 +606,12 @@ it("releases each refused tab-local copy while preserving the foreign source", a
     expect(await prepareQueuedChatPayload(host, item, scope.sessionKey)).toBe("storage-failed");
   }
   await Promise.all(
-    remove.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+    remove.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
   );
   const copies = remove.mock.calls.flatMap(([references]) => references);
   expect(copies).toHaveLength(3);
-  expect(new Set(copies.map(({ key }) => key)).size).toBe(3);
-  expect(copies.every(({ key }) => key !== original.key)).toBe(true);
+  expect(new Set(copies.map(({ key: copyKey }) => copyKey)).size).toBe(3);
+  expect(copies.every(({ key: copyKey }) => copyKey !== original.key)).toBe(true);
   expect(owner.locate(host, item.id)?.item.attachmentPayload).toEqual(original);
   const read = (reference: typeof original) =>
     payloadRead.readOutboxPayload(
@@ -606,8 +624,9 @@ it("releases each refused tab-local copy while preserving the foreign source", a
       reference,
     );
   expect((await read(original)).status).toBe("ready");
-  for (const copy of copies)
+  for (const copy of copies) {
     expect(await read(copy)).toEqual({ status: "failed", reason: "missing" });
+  }
 });
 
 it.each(["hydration", "send"])(
@@ -622,7 +641,9 @@ it.each(["hydration", "send"])(
     }> = [];
     vi.spyOn(payloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
       const result = await write(...args);
-      if (result.status !== "ready") throw new Error("Expected a fresh local copy");
+      if (result.status !== "ready") {
+        throw new Error("Expected a fresh local copy");
+      }
       const gate = createDeferred();
       allocated.push({ reference: result.value, release: () => gate.resolve() });
       await gate.promise;
@@ -648,7 +669,7 @@ it.each(["hydration", "send"])(
       await sending;
       await vi.waitFor(() => expect(remove).toHaveBeenCalled());
       await Promise.all(
-        remove.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+        remove.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
       );
       expect(
         remove.mock.calls.flatMap(([references]) => references.map(({ key }) => key)),
@@ -670,7 +691,9 @@ it.each(["hydration", "send"])(
       expect((await read(original)).status).toBe("ready");
       expect(await read(losing.reference)).toEqual({ status: "failed", reason: "missing" });
     } finally {
-      for (const allocation of allocated) allocation.release();
+      for (const allocation of allocated) {
+        allocation.release();
+      }
       await sending;
       stop();
     }

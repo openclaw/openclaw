@@ -37,7 +37,9 @@ it.each([false, true])(
     const originalSet = storage.setItem.bind(storage);
     let committedKey: string | undefined;
     vi.spyOn(storage, "getItem").mockImplementation((key) => {
-      if (key === committedKey) throw new Error("Storage readback unavailable");
+      if (key === committedKey) {
+        throw new Error("Storage readback unavailable");
+      }
       return originalGet(key);
     });
     vi.spyOn(storage, "setItem").mockImplementation((key, value) => {

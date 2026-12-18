@@ -532,7 +532,9 @@ describe("terminal retirement commit", () => {
       const key = storageTargetForComposer(state).key;
       const originalGet = sessionStorage.getItem.bind(sessionStorage);
       const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-        if (target === key) throw new Error("Storage unavailable");
+        if (target === key) {
+          throw new Error("Storage unavailable");
+        }
         return originalGet(target);
       });
       const stop = subscribeStoredChatOutboxChanges(() => {});
@@ -675,8 +677,12 @@ describe("terminal retirement commit", () => {
           expect(state.chatError).toBe(chatQueueCleanupError());
           expect(state.chatError).toContain("The Gateway accepted this message");
         }
-        if (failure === "write") expect(refused).toBe(true);
-        if (failure === "read" || failure === "read-once") expect(readFailed).toBe(true);
+        if (failure === "write") {
+          expect(refused).toBe(true);
+        }
+        if (failure === "read" || failure === "read-once") {
+          expect(readFailed).toBe(true);
+        }
         reader.mockRestore();
         expect(owner.durable(host, "terminal-input")?.queue[0]?.id).toBe(
           failure === "command" ? undefined : "terminal-input",

@@ -291,9 +291,9 @@ it.each([false, true])(
         },
       ],
     ];
-    store.sessions = Object.fromEntries(reverse ? [...entries].reverse() : entries);
+    store.sessions = Object.fromEntries(reverse ? entries.toReversed() : entries);
     expect(resolvePendingComposerSessions(store, host)).toBe(true);
-    expect(store.sessions[destinationKey]!.queue!.map((item) => item.id).sort()).toEqual([
+    expect(store.sessions[destinationKey]!.queue!.map((item) => item.id).toSorted()).toEqual([
       "from-global",
       "from-main",
     ]);

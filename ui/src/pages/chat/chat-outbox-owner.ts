@@ -251,7 +251,9 @@ class ChatOutboxGatewayOwner {
   }
   private observeDurable(id: string): void {
     const volatile = this.volatile.get(id);
-    if (volatile) this.replaceStage(volatile.item);
+    if (volatile) {
+      this.replaceStage(volatile.item);
+    }
     this.admissions.release(id);
     if (this.volatile.delete(id)) {
       for (const [pane, projection] of this.hosts) {
@@ -271,7 +273,9 @@ class ChatOutboxGatewayOwner {
     const visible = durable.map((item) => {
       const pending = local.find((entry) => entry.id === item.id);
       const stage = pending && this.staged.get(pending);
-      if (stage) stage.active = false;
+      if (stage) {
+        stage.active = false;
+      }
       state.durableSeen.add(item.id);
       this.observeDurable(item.id);
       const live = this.readLive(key, item.id, item)?.item;
@@ -341,7 +345,9 @@ class ChatOutboxGatewayOwner {
           if (result.status === "ready") {
             const adopted = this.adoptPayload(host, item, result.update);
             if (!adopted || typeof adopted === "string") {
-              if (!adopted || adopted === "storage-failed") discardCopy();
+              if (!adopted || adopted === "storage-failed") {
+                discardCopy();
+              }
               return;
             }
           } else {
@@ -427,7 +433,9 @@ class ChatOutboxGatewayOwner {
     for (const { queue } of state.byScope.values()) {
       for (const item of queue) {
         const stage = this.staged.get(item);
-        if (stage && durableIds.has(item.id)) stage.active = false;
+        if (stage && durableIds.has(item.id)) {
+          stage.active = false;
+        }
       }
     }
     reconcileChatOutboxProjection(state, durableIds, (id) => this.observeDurable(id));
@@ -460,9 +468,14 @@ class ChatOutboxGatewayOwner {
   }
   private replaceStage(previous: ChatQueueItem, next?: ChatQueueItem): void {
     const stage = this.staged.get(previous);
-    if (!stage) return;
-    if (next) this.staged.set(next, stage);
-    else stage.active = false;
+    if (!stage) {
+      return;
+    }
+    if (next) {
+      this.staged.set(next, stage);
+    } else {
+      stage.active = false;
+    }
   }
   keep(
     host: Host,
@@ -488,7 +501,9 @@ class ChatOutboxGatewayOwner {
     const stage =
       this.staged.get(item) ??
       this.staged.get(retained.find((entry) => entry.id === item.id) ?? item);
-    if (stage) this.staged.set(positioned, stage);
+    if (stage) {
+      this.staged.set(positioned, stage);
+    }
     if (!outboxPayloadMatchesOwner(host, positioned)) {
       return positioned;
     }
@@ -687,7 +702,9 @@ class ChatOutboxGatewayOwner {
         // All copies share this token. A committed or observed durable row revokes
         // rollback even when readback fails or the caller still holds an older copy.
         const stage = this.staged.get(positioned);
-        if (stage) stage.active = false;
+        if (stage) {
+          stage.active = false;
+        }
       },
     );
     if (result === "unverified") {

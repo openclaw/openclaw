@@ -403,7 +403,9 @@ export async function handleSendChat(
           queued.sendState = reconnectSafeQueuedSendState(host);
           const result = chatOutboxOwner(host).admit(host, admission, queued);
           if (result !== "admitted") {
-            if (result !== "unverified") chatOutboxOwner(host).remove(host, queued.id);
+            if (result !== "unverified") {
+              chatOutboxOwner(host).remove(host, queued.id);
+            }
             if (fromComposer && result !== "unverified") {
               host.chatMessage = previousDraft;
               host.chatMentions = previousMentions ?? [];

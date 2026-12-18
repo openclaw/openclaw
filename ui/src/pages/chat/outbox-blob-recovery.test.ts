@@ -8,9 +8,9 @@ import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
-  readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   readStoredOutboxStore as readStore,

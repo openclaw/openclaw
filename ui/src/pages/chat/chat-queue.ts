@@ -5,7 +5,7 @@ import type {
   ChatQueueItem,
 } from "../../lib/chat/chat-types.ts";
 import { readStoredChatOutboxResult } from "../../lib/chat/outbox-store-projection.ts";
-import { type StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";

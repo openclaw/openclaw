@@ -587,28 +587,28 @@ suite.define(() => {
       );
       await page.goto(`${suite.server.baseUrl}restricted-recovery-seed`);
       await page.evaluate(
-        ({ storageKey, gatewayOwner, recoveryScope, source, known, text }) => {
+        (seed) => {
           sessionStorage.setItem(
-            storageKey,
+            seed.storageKey,
             JSON.stringify({
               version: 4,
-              gatewayOwner,
+              gatewayOwner: seed.gatewayOwner,
               sessions: {},
               recovery: {
                 restricted: {
                   sourceVersion: 4,
-                  sourceScopeKey: known ? `${source}\u0000agent:main` : "unverifiable",
+                  sourceScopeKey: seed.known ? `${seed.source}\u0000agent:main` : "unverifiable",
                   session: {
                     updatedAt: 1,
                     queue: [
                       {
                         id: "restricted",
-                        text,
+                        text: seed.text,
                         createdAt: 1,
                         agentId: "main",
-                        ...(known ? { sessionKey: source } : {}),
+                        ...(seed.known ? { sessionKey: seed.source } : {}),
                         localCommandName: "compact",
-                        storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
+                        storageScope: JSON.stringify([seed.gatewayOwner, seed.recoveryScope]),
                       },
                     ],
                   },

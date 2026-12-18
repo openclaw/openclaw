@@ -92,7 +92,9 @@ export function settleQueuedChatSendFailure(
   }
   if (err instanceof GatewayPayloadLimitError) {
     if (!restoreRejectedChatDelivery(host, prepared, options)) {
-      if (!setState("failed", error)) return storageFailed();
+      if (!setState("failed", error)) {
+        return storageFailed();
+      }
     }
     reportFailure();
     return "failed";
@@ -140,7 +142,9 @@ export function settleQueuedChatSendFailure(
           sendError: undefined,
           sendState: "waiting-reconnect",
         }));
-        if (!waiting) return storageFailed();
+        if (!waiting) {
+          return storageFailed();
+        }
         if (retryDelayMs !== null) {
           scheduleRetry(retryDelayMs);
         }
@@ -184,7 +188,9 @@ export function settleQueuedChatSendFailure(
     options?.restoreOnTerminalFailure === true &&
     restoreRejectedChatDelivery(host, prepared, options);
   if (!restoreCommand) {
-    if (!setState("failed", error)) return storageFailed();
+    if (!setState("failed", error)) {
+      return storageFailed();
+    }
   }
   if (isVisible() && activeLeafChanged) {
     void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);

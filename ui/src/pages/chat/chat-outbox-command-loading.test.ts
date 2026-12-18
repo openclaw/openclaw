@@ -51,7 +51,7 @@ it.each(
     { destination: second, sibling: first },
   ].flatMap((scope) =>
     (["none", "busy", "ready"] as const).flatMap((peerCommand) =>
-      [false, true].map((siblingFirst) => ({ ...scope, peerCommand, siblingFirst })),
+      [false, true].map((siblingFirst) => Object.assign({}, scope, { peerCommand, siblingFirst })),
     ),
   ),
 )(
@@ -107,7 +107,7 @@ it.each(
     await Promise.all(
       observers.map((observer) => resumeStoredChatOutboxes(observer, dependencies, frame)),
     );
-    const sentIds = send.mock.calls.map(([, id]) => id).sort();
+    const sentIds = send.mock.calls.map(([, id]) => id).toSorted();
     expect(sentIds).toEqual(
       peerCommand === "ready" ? ["peer-command", "waiting-command"] : ["waiting-command"],
     );
@@ -203,11 +203,12 @@ it.each(["route", "client", "epoch", "gateway"] as const)(
         started.resolve();
         return ready.promise;
       },
-      chatQueue: [first, second].map((sessionKey, index) => ({
-        ...createQueuedLocalCommand(`command-${index}`, "/reset", { sessionKey }),
-        routingSessionKey: sessionKey,
-        sendState: "waiting-idle",
-      })),
+      chatQueue: [first, second].map((sessionKey, index) =>
+        Object.assign(createQueuedLocalCommand(`command-${index}`, "/reset", { sessionKey }), {
+          routingSessionKey: sessionKey,
+          sendState: "waiting-idle" as const,
+        }),
+      ),
     });
     admitHostQueueItems(host);
     const owner = chatOutboxOwner(host);
@@ -275,15 +276,19 @@ it.each([false, true])(
         started.resolve();
         return ready.promise;
       },
-      chatQueue: (peerFirst ? [second, first] : [first, second]).map((sessionKey) => ({
-        ...createQueuedLocalCommand(
-          sessionKey === first ? "deferred-clear" : "peer-command",
-          sessionKey === first ? "/clear" : "/reset",
-          { sessionKey },
+      chatQueue: (peerFirst ? [second, first] : [first, second]).map((sessionKey) =>
+        Object.assign(
+          createQueuedLocalCommand(
+            sessionKey === first ? "deferred-clear" : "peer-command",
+            sessionKey === first ? "/clear" : "/reset",
+            { sessionKey },
+          ),
+          {
+            routingSessionKey: sessionKey,
+            sendState: "waiting-idle" as const,
+          },
         ),
-        routingSessionKey: sessionKey,
-        sendState: "waiting-idle" as const,
-      })),
+      ),
     });
     admitHostQueueItems(host);
     const owner = chatOutboxOwner(host);
@@ -504,7 +509,7 @@ it.each(
       { movedTo: first, peerKey: second, peerChange: "none" },
       { movedTo: second, peerKey: first, peerChange: "route" },
       { movedTo: second, peerKey: first, peerChange: "epoch" },
-    ].map((scenario) => ({ ...scenario, fail })),
+    ].map((scenario) => Object.assign({}, scenario, { fail })),
   ),
 )(
   "settles command loading for $movedTo with peer $peerKey/$peerChange (failure: $fail)",

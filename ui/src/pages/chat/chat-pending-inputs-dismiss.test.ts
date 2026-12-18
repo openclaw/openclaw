@@ -382,15 +382,21 @@ it.each(["read", "write"])(
     const originalSet = sessionStorage.setItem.bind(sessionStorage);
     const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
     const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-      if (target === key && failure === "read") throw new Error("Storage unavailable");
+      if (target === key && failure === "read") {
+        throw new Error("Storage unavailable");
+      }
       return originalGet(target);
     });
     const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-      if (target === key && failure === "write") throw new Error("Storage unavailable");
+      if (target === key && failure === "write") {
+        throw new Error("Storage unavailable");
+      }
       originalSet(target, value);
     });
     const remove = vi.spyOn(sessionStorage, "removeItem").mockImplementation((target) => {
-      if (target === key && failure === "write") throw new Error("Storage unavailable");
+      if (target === key && failure === "write") {
+        throw new Error("Storage unavailable");
+      }
       originalRemove(target);
     });
     const stop = subscribeStoredChatOutboxChanges(() => {});

@@ -178,7 +178,9 @@ export async function sendPreparedChatQueueItem(
       if (options?.target) {
         const access = readChatResetTargetAccess(host, options.target);
         if (!access.allowed) {
-          if (!setState("failed", access.reason)) return storageFailed();
+          if (!setState("failed", access.reason)) {
+            return storageFailed();
+          }
           reportFailure(access.reason);
           return "failed";
         }
@@ -197,7 +199,9 @@ export async function sendPreparedChatQueueItem(
       const attachmentError = attachmentBatchRejection(attachments, host.hello?.policy);
       if (attachmentError !== undefined) {
         if (!restoreRejectedChatDelivery(host, prepared, options)) {
-          if (!setState("failed", attachmentError)) return storageFailed();
+          if (!setState("failed", attachmentError)) {
+            return storageFailed();
+          }
         }
         reportFailure(attachmentError);
         return "failed";
@@ -256,7 +260,9 @@ export async function sendPreparedChatQueueItem(
 
       try {
         if (options?.canDispatch && !options.canDispatch()) {
-          if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) return storageFailed();
+          if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+            return storageFailed();
+          }
           reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
           return "failed";
         }
@@ -352,7 +358,9 @@ export async function sendPreparedChatQueueItem(
               armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
             });
           }
-          if (!failureSaved) return storageFailed();
+          if (!failureSaved) {
+            return storageFailed();
+          }
           reportFailure(error, {
             inline: storageMode === "durable" && !restoreCommand,
           });
@@ -477,7 +485,9 @@ export async function sendPreparedChatQueueItem(
           const error = formatConnectError(err);
           finishScopedChatSending(host, scope, isVisible);
           const failed = setState("failed", error);
-          if (!failed) return storageFailed();
+          if (!failed) {
+            return storageFailed();
+          }
           const canRetry = allowNativeRecovery
             ? await recoverNativeRuntime?.(restriction)
             : undefined;
@@ -493,7 +503,9 @@ export async function sendPreparedChatQueueItem(
               sessionId: restriction.recovery?.sessionId,
               sendState: "sending",
             }));
-            if (!retry) return storageFailed();
+            if (!retry) {
+              return storageFailed();
+            }
             return await sendQueuedChatMessage(
               host,
               id,

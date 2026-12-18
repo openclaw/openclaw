@@ -16,7 +16,10 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
-import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
+import {
+  resumeStoredChatOutboxes as resumeStoredWithDependencies,
+  scheduleStoredChatOutboxDrain,
+} from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   admitHostQueueItems,
@@ -724,10 +727,11 @@ describe("stored readiness owner and commit boundaries", () => {
       const host = makeChatHost({
         sessionKey: first,
         currentSessionId: null,
-        chatQueue: [first, second].map((route, index) => ({
-          ...queued(`readiness-${index}`, `Input ${index}`, index + 1, "waiting-idle"),
-          routingSessionKey: route,
-        })),
+        chatQueue: [first, second].map((route, index) =>
+          queued(`readiness-${index}`, `Input ${index}`, index + 1, "waiting-idle", {
+            routingSessionKey: route,
+          }),
+        ),
         requestHandlers: {
           "chat.history": (params: unknown) => {
             const route = String(requireRecord(params, "history").sessionKey);
@@ -743,7 +747,9 @@ describe("stored readiness owner and commit boundaries", () => {
       const originalSettings = host.settings;
       const account = vi.spyOn(originalClient, "recoveryScope", "get");
       if (owner === "gateway" || owner === "account") {
-        if (owner === "account") account.mockReturnValue("replacement-account");
+        if (owner === "account") {
+          account.mockReturnValue("replacement-account");
+        }
         const replacement = makeChatHost({
           client: originalClient,
           sessionKey: second,
@@ -774,13 +780,23 @@ describe("stored readiness owner and commit boundaries", () => {
           draining,
           "readiness history did not start",
         );
-        if (owner === "client") host.client = createTestGatewayClient(replacementRequest);
-        if (owner === "epoch") host.connectionEpoch += 1;
-        if (owner === "gateway")
+        if (owner === "client") {
+          host.client = createTestGatewayClient(replacementRequest);
+        }
+        if (owner === "epoch") {
+          host.connectionEpoch += 1;
+        }
+        if (owner === "gateway") {
           host.settings = { ...host.settings, gatewayUrl: "ws://replacement.invalid" };
-        if (owner === "account") account.mockReturnValue("replacement-account");
-        if (rejected) history.reject(new Error("old connection closed"));
-        else history.resolve(idleChatHistory(first));
+        }
+        if (owner === "account") {
+          account.mockReturnValue("replacement-account");
+        }
+        if (rejected) {
+          history.reject(new Error("old connection closed"));
+        } else {
+          history.resolve(idleChatHistory(first));
+        }
         await draining;
         expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
         expect(replacementRequest).not.toHaveBeenCalled();
@@ -806,9 +822,13 @@ describe("stored readiness owner and commit boundaries", () => {
       const started = createDeferred();
       const history = createDeferred<ReturnType<typeof idleChatHistory>>();
       const ordinary = {
-        ...queued("ordinary", "Retained input", peerFirst ? 2 : 1, "waiting-idle", {
-          ...(write === "mismatch" ? { sessionId: "original-physical" } : {}),
-        }),
+        ...queued(
+          "ordinary",
+          "Retained input",
+          peerFirst ? 2 : 1,
+          "waiting-idle",
+          write === "mismatch" ? { sessionId: "original-physical" } : {},
+        ),
         routingSessionKey: first,
       };
       const command = {
@@ -871,12 +891,12 @@ describe("stored readiness owner and commit boundaries", () => {
           event: "sessions.changed",
           payload: { key: second },
         };
-        joining = resumeStoredChatOutboxes(peer, dependencies, frame);
-        if (write === "rejection")
+        joining = resumeStoredWithDependencies(peer, dependencies, frame);
+        if (write === "rejection") {
           history.reject(
             new GatewayRequestError({ code: "FORBIDDEN", message: "History unavailable" }),
           );
-        else {
+        } else {
           const result = idleChatHistory(first);
           history.resolve({
             ...result,
@@ -948,13 +968,16 @@ describe("stored delivery commit boundaries", () => {
           },
           "chat.send": (params: unknown) => {
             if (requireRecord(params, "send").sessionKey === first) {
-              if (phase === "retirement" || phase === "reconnect") armed = true;
-              if (phase === "reconnect")
+              if (phase === "retirement" || phase === "reconnect") {
+                armed = true;
+              }
+              if (phase === "reconnect") {
                 throw new GatewayRequestError({
                   code: "UNAVAILABLE",
                   message: "Gateway temporarily unavailable",
                   retryable: true,
                 });
+              }
             }
             return ack("started")(params);
           },
@@ -997,7 +1020,7 @@ describe("stored delivery commit boundaries", () => {
       let joining: Promise<void> | undefined;
       try {
         await awaitGateBeforeSettlement(started.promise, draining, "first delivery did not start");
-        joining = resumeStoredChatOutboxes(peer, dependencies, {
+        joining = resumeStoredWithDependencies(peer, dependencies, {
           type: "event",
           event: "sessions.changed",
           payload: { key: second },
@@ -1088,7 +1111,9 @@ describe("stored delivery commit boundaries", () => {
         expect(owner.locate(host, "held-input")?.item.sendState).toBe(
           refuseWrite ? "waiting-idle" : "held",
         );
-        if (refuseWrite) expect(host.chatError).toBe(chatOfflineQueueStorageError());
+        if (refuseWrite) {
+          expect(host.chatError).toBe(chatOfflineQueueStorageError());
+        }
       } finally {
         writer.mockRestore();
       }
@@ -1703,11 +1728,14 @@ it.each(["ok", "started"])(
         target === key &&
         !value.includes('"id":"first-ack"') &&
         value.includes('"id":"peer-ack"')
-      )
+      ) {
         removalWritten = true;
+      }
     });
     const stop = subscribeStoredChatOutboxChanges(() => {
-      if (removalWritten && !failed) failRead = true;
+      if (removalWritten && !failed) {
+        failRead = true;
+      }
     });
     const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
       if (target === key && failRead && !failed) {
@@ -1768,10 +1796,14 @@ it("reports an unverified payload-failure update during retirement", async () =>
   let failed = false;
   const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
     originalSet(target, value);
-    if (target === key && value.includes('"attachmentStorageError":"missing"')) markWritten = true;
+    if (target === key && value.includes('"attachmentStorageError":"missing"')) {
+      markWritten = true;
+    }
   });
   const stop = subscribeStoredChatOutboxChanges(() => {
-    if (markWritten && !failed) failRead = true;
+    if (markWritten && !failed) {
+      failRead = true;
+    }
   });
   const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
     if (target === key && failRead && !failed) {
@@ -1822,7 +1854,9 @@ it.each(
     const before = sessionStorage.getItem(key);
     const originalGet = sessionStorage.getItem.bind(sessionStorage);
     const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-      if (target === key) throw new Error("Storage unavailable");
+      if (target === key) {
+        throw new Error("Storage unavailable");
+      }
       return originalGet(target);
     });
     const event = new StorageEvent("storage", { key });
@@ -1849,8 +1883,9 @@ it.each(
       }
       get.mockRestore();
       expect(sessionStorage.getItem(key)).toBe(before);
-      if (!volatile)
+      if (!volatile) {
         expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe("Keep this input");
+      }
     } finally {
       get.mockRestore();
       stop();
@@ -1881,7 +1916,9 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
   const key = storageTargetForComposer(host).key;
   const originalGet = sessionStorage.getItem.bind(sessionStorage);
   const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-    if (target === key) throw new Error("Storage unavailable");
+    if (target === key) {
+      throw new Error("Storage unavailable");
+    }
     return originalGet(target);
   });
   const event = new StorageEvent("storage", { key });
@@ -1921,13 +1958,19 @@ it.each(["unwritten", "unverified", "already-durable"] as const)(
     const originalSet = sessionStorage.setItem.bind(sessionStorage);
     let readUnavailable = false;
     const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-      if (target === key && readUnavailable) throw new Error("Storage unavailable");
+      if (target === key && readUnavailable) {
+        throw new Error("Storage unavailable");
+      }
       return originalGet(target);
     });
     const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-      if (target === key && mode === "unwritten") throw new Error("Storage unavailable");
+      if (target === key && mode === "unwritten") {
+        throw new Error("Storage unavailable");
+      }
       originalSet(target, value);
-      if (target === key && mode === "unverified") readUnavailable = true;
+      if (target === key && mode === "unverified") {
+        readUnavailable = true;
+      }
     });
     try {
       expect(owner.admit(host, admission, staged)).toBe(
