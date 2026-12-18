@@ -18,6 +18,7 @@ import type {
   TelegramMessageContextOptions,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
+import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import {
   buildSenderName,
   getTelegramTextParts,
@@ -375,7 +376,11 @@ export function createTelegramMessageContextRuntime({
     mediaByMessageId?: ReadonlyMap<string, TelegramMediaRef>,
     selectedMessageIds?: TelegramPromptContextMessageSelection,
   ): Promise<TelegramPromptContextEntry[]> => {
-    const body = getTelegramTextParts(msg).text.trim();
+    const textParts = getTelegramTextParts(msg);
+    const body = projectTelegramCommandText({
+      ...textParts,
+      commandSource: options?.preparedCommandSource ?? textParts.commandSource,
+    }).trim();
     if (
       !msg.forward_origin &&
       !options?.bufferedMessages?.some((message) => message.forward_origin) &&

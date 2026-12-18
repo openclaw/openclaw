@@ -1,3 +1,4 @@
+import type { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { DEFAULT_RESET_TRIGGERS } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
@@ -45,6 +46,15 @@ export async function hasExecutableCommand(
   },
 ): Promise<boolean> {
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
+  let publishedRuntime: ReturnType<typeof loadPublishedGatewayReplyDispatchRuntime> | undefined;
+  const getReplyRuntime = (agentId: string) => {
+    publishedRuntime ??= options.skillContext
+      ? import("../agents/prepared-model-runtime.js").then((runtime) =>
+          runtime.loadPublishedGatewayReplyDispatchRuntime({ agentId }),
+        )
+      : Promise.resolve(undefined);
+    return publishedRuntime;
+  };
   const getWorkspaceSkills = () => {
     workspaceSkills ??= (async () => {
       const [scope, skills, sessions, rollover] = await Promise.all([
@@ -62,11 +72,7 @@ export async function hasExecutableCommand(
             sessionKey: options.skillContext.sessionKey,
           })
         : undefined;
-      const replyRuntime = sessionKey
-        ? await (
-            await import("../agents/prepared-model-runtime.js")
-          ).loadPublishedGatewayReplyDispatchRuntime({ agentId })
-        : undefined;
+      const replyRuntime = await getReplyRuntime(agentId);
       const contexts =
         sessionEntry && sessionKey
           ? [sessionEntry, rollover.resolveReplySessionRolloverState(sessionEntry, sessionKey)]
@@ -93,7 +99,7 @@ export async function hasExecutableCommand(
   const { resolveSessionResetCommand } = await import("./reply/session-reset-command.js");
   for (const candidate of typeof text === "string" ? [text] : text) {
     const raw = stripInboundMetadata(candidate.trim());
-    if (options.groupContext && hasControlCommand(raw, cfg, options)) {
+    if (options.groupContext && hasControlCommand(raw, undefined, options)) {
       return true;
     }
     const prepared = options.groupContext
@@ -105,12 +111,13 @@ export async function hasExecutableCommand(
         )
       : raw;
     const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
+    const agentId =
+      options.agentId ??
+      (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg);
     const reset = resolveSessionResetCommand({
       ctx: { ...options.groupContext, BotUsername: options.botUsername },
       cfg,
-      agentId:
-        options.agentId ??
-        (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg),
+      agentId,
       isGroup: Boolean(options.groupContext),
       commandText: body,
       rawText: raw,
@@ -128,23 +135,14 @@ export async function hasExecutableCommand(
     if (!body.startsWith("/")) {
       continue;
     }
-    if (hasControlCommand(prepared, cfg, options)) {
+    if (hasControlCommand(prepared, undefined, options)) {
       return true;
     }
-    const [plugins, directives, inline, aliases, skills] = await Promise.all([
-      import("../plugins/plugin-command-runtime.js"),
+    const [directives, inline, aliases] = await Promise.all([
       import("./reply/directive-handling.parse.js"),
       import("./reply/reply-inline.js"),
       import("./reply/get-reply-model-aliases.js"),
-      import("../skills/discovery/chat-command-invocation.js"),
     ]);
-    if (
-      plugins.matchPluginCommandInvocation(plugins.createPluginCommandRuntime(), body, {
-        channel: options.channel,
-      })
-    ) {
-      return true;
-    }
     const directiveText = options.groupContext
       ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
       : body;
@@ -154,11 +152,33 @@ export async function hasExecutableCommand(
     if (
       directives.hasSessionDirectives(parsed) ||
       parsed.hasStatusDirective ||
-      inline.extractInlineSimpleCommand(parsed.cleaned) !== null ||
+      inline.extractInlineSimpleCommand(parsed.cleaned) !== null
+    ) {
+      return true;
+    }
+    const [plugins, skills, scope] = await Promise.all([
+      import("../plugins/plugin-command-runtime.js"),
+      import("../skills/discovery/chat-command-invocation.js"),
+      import("../plugins/runtime/gateway-request-scope.js"),
+    ]);
+    const replyRuntime = await getReplyRuntime(agentId);
+    const recognizePluginOrSkill = async () =>
+      Boolean(
+        plugins.matchPluginCommandInvocation(plugins.createPluginCommandRuntime(), body, {
+          channel: options.channel,
+        }),
+      ) ||
       skills.resolveSkillCommandInvocation({
         commandBodyNormalized: body,
         skillCommands: await getWorkspaceSkills(),
-      }) !== null
+      }) !== null;
+    if (
+      await (replyRuntime
+        ? scope.withPluginRuntimeRegistryScope(
+            replyRuntime.inboundPluginRegistry,
+            recognizePluginOrSkill,
+          )
+        : recognizePluginOrSkill())
     ) {
       return true;
     }

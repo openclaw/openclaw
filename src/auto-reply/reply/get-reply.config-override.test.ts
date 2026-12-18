@@ -12,7 +12,9 @@ import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycl
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -266,7 +268,7 @@ describe("getReplyFromConfig configOverride", () => {
       }),
     );
   });
-  it("recognizes commands from the published workspace without freezing ordinary paths", async () => {
+  it("recognizes commands from the published workspace and registry without freezing ordinary paths", async () => {
     const root = tempDirs.make("published-workspace-command-");
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
     const workspaceDir = path.join(root, "workspace");
@@ -288,18 +290,31 @@ describe("getReplyFromConfig configOverride", () => {
       skills: { allowBundled: [] },
     };
     const runtime = await import("../../agents/prepared-model-runtime.js");
+    const inboundPluginRegistry = createEmptyPluginRegistry();
+    const handler = vi.fn(async () => ({ text: "not executed" }));
+    expect(
+      registerPluginCommandInRegistry(inboundPluginRegistry, "published-command", {
+        name: "launchplugin",
+        description: "Published workspace command",
+        handler,
+      }),
+    ).toEqual({ ok: true });
     vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
-      createPreparedDispatchRuntime({ config: cfg, workspaceDir }),
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir, inboundPluginRegistry }),
     );
     const options = {
       channel: "telegram",
       agentId: "main",
       skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
     };
-    await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
-    await expect(hasExecutableCommand("/tmp is the working directory", cfg, options)).resolves.toBe(
-      false,
-    );
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await expect(hasExecutableCommand("/launchplugin", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+      await expect(
+        hasExecutableCommand("/tmp is the working directory", cfg, options),
+      ).resolves.toBe(false);
+    });
+    expect(handler).not.toHaveBeenCalled();
   });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {
     const preparedRuntime = createPreparedDispatchRuntime({
