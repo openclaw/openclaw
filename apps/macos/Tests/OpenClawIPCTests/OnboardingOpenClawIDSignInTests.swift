@@ -41,7 +41,7 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(step == .outstandingV2(claw: "studio.example.test"))
     }
 
-    @Test func `reopening interrupted v2 enrollment offers admission check instead of duplicate submission`() async throws {
+    @Test func `reopening v2 enrollment checks admission instead of resubmitting`() async throws {
         let environment = Self.environment(http: Discovery())
         let pending = MacOpenClawIDDevice(
             hostname: "studio.example.test",
@@ -124,9 +124,12 @@ struct OnboardingOpenClawIDSignInTests {
     @Test(arguments: [true, false])
     func `remote owner offers sign in again only without a current Discovery session`(active: Bool) {
         let device = MacOpenClawIDDevice(
-            hostname: "studio.example.test", clawID: Discovery.studio,
-            discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: UUID(),
-            nodeEnrollmentID: nil, approvedWith: .recoveryV2)
+            hostname: "studio.example.test",
+            clawID: Discovery.studio,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
         let session = OpenClawIDDiscoverySession(token: "fixture", accountID: "owner", email: nil, expiresAt: .max)
         let presentation = OpenClawIDSettingsModel.enrolledPresentation(
             device, device: "Mac",

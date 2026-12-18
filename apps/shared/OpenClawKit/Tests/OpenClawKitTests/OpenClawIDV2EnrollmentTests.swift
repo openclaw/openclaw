@@ -137,15 +137,18 @@ struct OpenClawIDV2EnrollmentTests {
         let (enrollment, kit) = try Self.target()
         let evidence = try await self.enroll(Relay(enrollment, mode: .accept), kit: kit).encoded
         let credential = try OpenClawIDV2Credential.restore(
-            evidence: evidence, secret: enrollment.keys.secret,
-            hostname: enrollment.target.hostname, clawID: enrollment.target.clawID)
+            evidence: evidence,
+            secret: enrollment.keys.secret,
+            hostname: enrollment.target.hostname,
+            clawID: enrollment.target.clawID)
         let resolver = OpenClawIDV2DialRoute(credential.channel)
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let session = OpenClawIDDiscoverySession(token: "ds_owner", accountID: "owner", email: nil, expiresAt: .max)
         func resolve(_ items: [JSON]) async throws -> OpenClawIDV2Channel {
             try await resolver.resolve(
                 session: session,
-                discovery: OpenClawIDDiscoveryAccount(origin: origin, http: AccountRead(items: items))) { _ in
+                discovery: OpenClawIDDiscoveryAccount(origin: origin, http: AccountRead(items: items)))
+            { _ in
                 Issue.record("A replacement binding is never installed as a route update")
             }
         }
@@ -175,8 +178,11 @@ struct OpenClawIDV2EnrollmentTests {
             "predecessorDigest": .string(Self.digest(Data([1]))), "serverKey": .string(server),
         ])
         let route = try OpenClawIDV2Route(
-            binding: target.binding, bindingDigest: target.route.bindingDigest,
-            context: target.context, hostname: target.hostname, text: text,
+            binding: target.binding,
+            bindingDigest: target.route.bindingDigest,
+            context: target.context,
+            hostname: target.hostname,
+            text: text,
             predecessor: OpenClawIDV2Route.predecessor(text: text, bindingDigest: target.route.bindingDigest))
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let session = OpenClawIDDiscoverySession(token: "ds_owner", accountID: "owner", email: nil, expiresAt: .max)
