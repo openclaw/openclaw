@@ -193,6 +193,51 @@ describe("Ollama app-guided setup HTTP discovery", () => {
     );
   });
 
+  it.each([
+    [4096, undefined, 4096],
+    [49_152, undefined, 32_768],
+    [4096, 8192, 8192],
+  ] as const)(
+    "respects app-guided output limits (provider %s, model %s)",
+    async (providerCap, modelCap, expected) => {
+      const id = "bare-alias";
+      await withOllamaServer({ models: [id], loaded: [id] }, async (baseUrl) => {
+        const result = await setup.prepare(
+          setupContext(baseUrl, id, {
+            maxTokens: providerCap,
+            models: modelCap === undefined ? [] : [{ ...model, id, maxTokens: modelCap }],
+          }),
+        );
+        expect(result?.configPatch?.models?.providers?.ollama).toMatchObject({
+          maxTokens: providerCap,
+          models: [{ id, contextTokens: 32_768, maxTokens: expected }],
+        });
+      });
+    },
+  );
+
+  it.each([
+    ["same endpoint", false, false, 6144],
+    ["other endpoint", true, false, 2048],
+    ["exact id after alias", false, true, 4096],
+  ] as const)("selects the model limit for %s", async (_, foreign, exact, expected) => {
+    await withOllamaServer({}, async (baseUrl) => {
+      const alias = {
+        ...model,
+        id: "setup-tools",
+        baseUrl: foreign ? "https://other.example.invalid" : `${baseUrl}/v1/`,
+        maxTokens: 6144,
+      };
+      const models = [alias, ...(exact ? [{ ...model, id: selected, maxTokens: 4096 }] : [])];
+      const result = await setup.prepare(
+        setupContext(baseUrl, selected, { maxTokens: 2048, models }),
+      );
+      const provider = result?.configPatch?.models?.providers?.ollama;
+      expect(provider?.models?.find((row) => row.id === selected)?.maxTokens).toBe(expected);
+      expect(provider?.models?.[0]).toEqual(alias);
+    });
+  });
+
   it.each(["local", "cloud"] as const)("handles %s models absent from tags", async (kind) => {
     const configured = { ...model, id: kind === "cloud" ? "setup-tools:cloud" : selected };
     await withOllamaServer({ models: [], loaded: [], show: {} }, async (baseUrl) => {
