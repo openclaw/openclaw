@@ -88,7 +88,7 @@ describe("memory source changes during indexing", () => {
     await manager.sync({ reason: "cli", force: true });
     expect(publishedRows()).toEqual(
       originalRows.map((row) =>
-        row.path === "memory/queued.md" ? { ...row, text: replacement } : row,
+        row.path === "memory/queued.md" ? Object.assign({}, row, { text: replacement }) : row,
       ),
     );
   });
