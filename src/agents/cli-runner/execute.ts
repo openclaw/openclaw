@@ -315,20 +315,19 @@ export async function executePreparedCliRun(
   let executionError: unknown;
   let outerCleanupError: Error | undefined;
   let forkResumeClaimed = false;
-  let forkSuccessorObserved = false;
+  let forkSuccessorSessionId: string | undefined;
   let openingFork: LiveCliForkRequester["opening"];
   const run = params.admittedRunContext.operationalRunInstance;
   let forkSuccessorPersistence: Promise<void> | undefined;
+  const resolveForkSuccessor = (sessionId?: string) =>
+    forkResumeClaimed && resolvedSessionId && sessionId !== resolvedSessionId
+      ? sessionId
+      : undefined;
   const observeForkSuccessor = (sessionId: string) => {
-    if (
-      forkSuccessorObserved ||
-      !forkResumeClaimed ||
-      !resolvedSessionId ||
-      sessionId === resolvedSessionId
-    ) {
+    if (forkSuccessorSessionId || !resolveForkSuccessor(sessionId)) {
       return;
     }
-    forkSuccessorObserved = true;
+    forkSuccessorSessionId = sessionId;
     if (openingFork) {
       openingFork.successorSessionId = sessionId;
     }
@@ -658,8 +657,10 @@ export async function executePreparedCliRun(
       // A rejected attempt has no new prefix. A fork can only update its
       // successor's prompt, even if the backend falls back to the parent ID.
       if (!nodePlacement && sendSystemPrompt && !params.controlOperation) {
-        const sessionId = runOutput.sessionId ?? resolvedSessionId;
-        if (sessionId && (!forkResumeClaimed || sessionId !== resolvedSessionId)) {
+        const sessionId = forkResumeClaimed
+          ? (forkSuccessorSessionId ?? resolveForkSuccessor(runOutput.sessionId))
+          : (runOutput.sessionId ?? resolvedSessionId);
+        if (sessionId) {
           rememberNativeSessionSystemPrompt(backendResolved.id, sessionId, sendSystemPrompt);
         }
       }
@@ -777,7 +778,7 @@ export async function executePreparedCliRun(
       observeForkSuccessor(completedOutput.sessionId);
     }
     await takeForkSuccessorPersistence();
-    if (forkResumeClaimed && !forkSuccessorObserved) {
+    if (forkResumeClaimed && !forkSuccessorSessionId) {
       throw new Error("forked CLI session did not report a successor session id");
     }
   } catch (error) {

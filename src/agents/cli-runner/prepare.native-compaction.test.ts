@@ -62,10 +62,12 @@ const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const onExecute = vi.fn<() => Promise<void>>();
+const forkSessionId = vi.fn(() => "fork-successor");
 
 beforeEach(() => {
   sent.length = 0;
   onExecute.mockReset();
+  forkSessionId.mockReset();
   grantContexts.length = 0;
   const backend = buildAnthropicCliBackend();
   cliBackendsTesting.setDepsForTest({
@@ -94,7 +96,7 @@ beforeEach(() => {
               throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
             }
             const sessionId = input.args.includes("--fork-session")
-              ? "fork-successor"
+              ? forkSessionId()
               : nativeSessionId;
             yield {
               type: "assistant",
@@ -476,6 +478,25 @@ it("reads the accepted prefix when a queued compaction reaches the session", asy
   await run(config, { prompt: "next", extraSystemPrompt: "QUEUED-GUIDANCE" });
   expect(sent[1]?.systemPrompt).toContain("QUEUED-GUIDANCE");
   expect((await queued)?.systemPrompt).toBe(sent[1]?.systemPrompt);
+});
+
+it("keeps the parent prefix when a fork never reports a successor", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  await run(config, { prompt: "parent", extraSystemPrompt: "PARENT-GUIDANCE" });
+  forkSessionId.mockReturnValueOnce(nativeSessionId);
+  const persist = vi.fn(async () => undefined);
+  await expect(
+    run(config, {
+      prompt: "child",
+      extraSystemPrompt: "UNCONFIRMED-GUIDANCE",
+      forkCliSessionOnResume: true,
+      claimCliSessionFork: async () => true,
+      persistCliSessionForkSuccessor: persist,
+    }),
+  ).rejects.toThrow("forked CLI session did not report a successor session id");
+  expect(persist).not.toHaveBeenCalled();
+  expect((await runCompaction(config))?.systemPrompt).toBe(sent[0]?.systemPrompt);
 });
 
 it("keeps a fork's prefix separate from the resumed parent", async () => {
