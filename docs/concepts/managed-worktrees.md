@@ -408,10 +408,10 @@ Creation and snapshot restore reserve a persisted slot before preparing files. N
 
 Sandbox projection preparation uses its existing worktree's mutation lease, so a cold
 dependency build does not hold global creation capacity. Preparations of the same
-template still share one build. Disk reservations account for concurrent writes.
-A clone that writes no new data, such as a Btrfs snapshot of the template's own
-commit, only checks the volume's free space against the fixed reserve instead of
-recording a reservation;
+template still share one build. Disk reservations account for concurrent writes and
+peer reservations. A clone that writes no new data, such as a Btrfs snapshot of the
+template commit, uses capacity admission, records a reserve claim and may wait for
+peer capacity;
 a preparation waiting for disk capacity releases its worktree and projection leases
 before retrying.
 
