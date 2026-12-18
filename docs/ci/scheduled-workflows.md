@@ -306,7 +306,7 @@ gh workflow run openclaw-performance.yml --ref main -f lane=runtime -f profile=s
 
 Manual dispatch benchmarks the workflow ref; `target_ref` selects another compatible candidate. QA Lab records harness and target revisions separately and owns workloads, collection, reports, and acceptance. Historical release tags need a compatible harness.
 
-The workflow has one QA Lab owner and no backend `mode` selector. Its `lane` input defaults to `runtime`, which runs the product suite. Select `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, or `source` to run only that subset. The concurrency, memory-cap, cold-turn, Vitest-pair, and Node-cache lanes also enter through QA Lab; they retain their specialized native reports and preparation requirements.
+The workflow has one QA Lab owner and no backend `mode` selector. Its `lane` input defaults to `runtime`, which runs the product suite. Select `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, or `source` with `publish_reports=false` for an artifact-only subset. The concurrency, memory-cap, cold-turn, Vitest-pair, and Node-cache lanes also enter through QA Lab; they retain their specialized native reports and preparation requirements.
 
 The default `runtime` lane runs three runtime lanes:
 

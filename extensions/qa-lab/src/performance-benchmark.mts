@@ -18,14 +18,13 @@ export async function runQaPerformanceBenchmark(lane: QaPerformanceBenchmarkLane
     process.execPath,
     [
       ...process.execArgv,
-      ...(gateway ? ["--import", path.join(harnessRoot, "scripts/tsx.mjs")] : []),
       "--input-type=module",
       "--eval",
       gateway
-        ? "const {runQaGatewayBenchmark} = await import(process.argv[1]); await runQaGatewayBenchmark(process.argv.slice(2));"
+        ? "const {runQaGatewayBenchmark} = await import(process.argv[1]); await runQaGatewayBenchmark(process.argv.slice(3), process.argv[2] === 'gateway-memory-caps');"
         : "const {runQaToolingBenchmark} = await import(process.argv[1]); await runQaToolingBenchmark(process.argv.slice(2));",
       entry.href,
-      ...(gateway ? [] : ["--lane", lane]),
+      ...(gateway ? [lane] : ["--lane", lane]),
       ...args,
     ],
     { stdio: "inherit" },

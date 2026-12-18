@@ -105,6 +105,22 @@ jobs:
       secret_eligible: ${{ steps.candidate_trust.outputs.secret_eligible }}
       cache_write_allowed: ${{ steps.candidate_trust.outputs.cache_write_allowed }}
     steps:
+      - name: Admit selected QA subset
+        env:
+          SELECTED_LANE: ${{ inputs.lane }}
+          PUBLISH_REPORTS: ${{ inputs.publish_reports }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$SELECTED_LANE" in
+            mock-provider|mock-deep-profile|live-openai-candidate|source)
+              if [[ "$PUBLISH_REPORTS" == true ]]; then
+                echo "::error::QA subset lanes are artifact-only; set publish_reports=false or select lane=runtime to publish reports."
+                exit 1
+              fi
+              ;;
+          esac
+
       - name: Prepare Git owner
         uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
 
@@ -259,6 +275,10 @@ jobs:
             reason="live_openai_candidate input is false"
           fi
           if [[ "$LANE_ID" == "live-openai-candidate" && "$run_lane" == "true" && "$SECRET_ELIGIBLE" != "true" ]]; then
+            if [[ "${PERFORMANCE_LANE:-}" == live-openai-candidate ]]; then
+              echo "::error::Explicit live QA performance requires the main workflow and its exact trusted target SHA."
+              exit 1
+            fi
             run_lane=false
             reason="candidate is not eligible for live credentials"
           fi
@@ -980,7 +1000,7 @@ jobs:
             Report after merge: ${{ steps.prepare.outputs.report_url }}
 
   artifact_only_guard:
-    name: Verify artifact-only report lane
+    name: Verify artifact-only report mode
     needs: [resolve_target, qa_lab, publish]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'runtime' && inputs.publish_reports != true }}
     runs-on: *linux_runner_ubuntu

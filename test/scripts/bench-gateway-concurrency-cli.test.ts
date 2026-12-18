@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -264,3 +264,50 @@ it
     await withBenchmark("workload", profile);
   },
 );
+
+it("launches a native Gateway primitive from a clean harness without a local loader install", () => {
+  const root = tempDirs.make("qa-native-harness-");
+  const source = path.join(root, "extensions/qa-lab/src");
+  mkdirSync(source, { recursive: true });
+  for (const file of [
+    "performance-cli.mts",
+    "performance-lanes.mts",
+    "performance-benchmark.mts",
+  ]) {
+    cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
+  }
+  mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
+  writeFileSync(
+    path.join(root, "scripts/lib/qa-performance-gateway.ts"),
+    'export async function runQaGatewayBenchmark() { console.log("QA_NATIVE_PRIMITIVE_OK"); }',
+  );
+  const result = spawnSync(
+    testNodeExecPath,
+    [path.join(source, "performance-cli.mts"), "--lane", "gateway-concurrency"],
+    { cwd: root, encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe("QA_NATIVE_PRIMITIVE_OK");
+});
+
+it("refuses an uncapped memory-cap lane before starting the workload", () => {
+  const root = tempDirs.make("qa-memory-cap-admission-");
+  const entry = path.join(root, "unused.mjs");
+  writeFileSync(entry, 'throw new Error("unexpected uncapped measurement");');
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      "--lane",
+      "gateway-memory-caps",
+      "--",
+      "--entry",
+      entry,
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(
+    "gateway-memory-caps requires a Control UI workload with --gateway-memory-gib",
+  );
+});

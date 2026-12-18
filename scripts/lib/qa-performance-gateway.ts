@@ -3665,12 +3665,17 @@ async function runBenchmarkSamples(params: {
   return { runs, warmupRuns };
 }
 
-async function runGatewayBenchmark(argv: string[]): Promise<void> {
+async function runGatewayBenchmark(argv: string[], memoryCaps: boolean): Promise<void> {
   if (hasHelpFlag(argv)) {
     printUsage();
     return;
   }
   const options = parseOptions(argv);
+  if (memoryCaps && options.controlUiLoad?.memoryLimitBytes === undefined) {
+    throw new CliArgumentError(
+      "gateway-memory-caps requires a Control UI workload with --gateway-memory-gib",
+    );
+  }
   if (options.controlUiLoad) {
     if (process.versions.bun) {
       throw new CliArgumentError(
@@ -3827,8 +3832,8 @@ export const testing = {
   warmGatewayProbes,
 };
 
-export async function runQaGatewayBenchmark(argv: string[]): Promise<void> {
-  await runGatewayBenchmark(argv)
+export async function runQaGatewayBenchmark(argv: string[], memoryCaps = false): Promise<void> {
+  await runGatewayBenchmark(argv, memoryCaps)
     .catch((error: unknown) => {
       console.error(
         redactLiveBenchmarkText(

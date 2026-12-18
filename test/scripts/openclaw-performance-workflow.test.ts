@@ -38,6 +38,7 @@ type WorkflowStep = {
 };
 
 type WorkflowJob = {
+  name?: string;
   concurrency?: { group: string; "cancel-in-progress": boolean; queue: string };
   env?: Record<string, string>;
   if?: string;
@@ -1232,6 +1233,11 @@ printf '%s\\n' \
           GITHUB_STEP_SUMMARY: join(root, "summary"),
         },
       });
+      if (lane === selected && lane === "live-openai-candidate" && eligible !== "true") {
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("Explicit live QA performance requires");
+        continue;
+      }
       expect(result.status, result.stderr).toBe(0);
       const expected =
         lane === selected && (lane !== "live-openai-candidate" || eligible === "true");
@@ -1239,9 +1245,26 @@ printf '%s\\n' \
     }
   });
 
+  posixIt.each(["runtime", "mock-provider", "source"])(
+    "does not silently drop a publication request for %s",
+    (lane) => {
+      const run = findStep("Admit selected QA subset", "resolve_target").run!;
+      for (const publish of ["true", "false"]) {
+        const result = runWorkflowCommand("bash", ["-c", run], {
+          env: { ...process.env, SELECTED_LANE: lane, PUBLISH_REPORTS: publish },
+        });
+        expect(result.status).toBe(lane !== "runtime" && publish === "true" ? 1 : 0);
+        if (result.status) {
+          expect(result.stdout).toContain("set publish_reports=false");
+        }
+      }
+    },
+  );
+
   it("selects co-versioned QA lanes without evaluator overrides", () => {
     const workflow = readWorkflow();
     const inputs = workflow.on?.workflow_dispatch?.inputs ?? {};
+    expect(workflow.jobs?.artifact_only_guard?.name).toBe("Verify artifact-only report mode");
     expect(Object.keys(inputs)).toEqual([
       "lane",
       "target_ref",
