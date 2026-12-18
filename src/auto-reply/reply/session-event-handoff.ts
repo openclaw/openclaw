@@ -185,6 +185,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let completedExecAnswer = false;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -494,6 +495,23 @@ export function enqueueSessionEventForHost(
             terminalAuthRecovery: resolveCronAuthRecovery(failover),
           };
         }
+      }
+      const execOwner =
+        input.execRequestOwners?.length === 1 ? input.execRequestOwners[0] : undefined;
+      if (
+        status === "completed" &&
+        completedExecAnswer &&
+        execOwner &&
+        execOwner.identity.runId === options.sourceRunId &&
+        !execOwner.signal.aborted &&
+        options.deliver !== false &&
+        target?.deliver !== false &&
+        !deliverySuppressionReason &&
+        !delivery.deliveryAmbiguous &&
+        (delivery.terminalAnswerDelivered || (!delivery.channelRoute && delivery.summary)) &&
+        options.failedExecSourceReplyOwed?.()
+      ) {
+        execOwner.failedSourceReplyOwed = undefined;
       }
       resolve({
         status,
@@ -818,6 +836,12 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            completedExecAnswer =
+              options.source === "exec" &&
+              outcome === "completed" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending;
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

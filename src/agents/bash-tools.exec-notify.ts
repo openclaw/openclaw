@@ -556,8 +556,9 @@ async function notifyOnExit(
       !isSubagentSessionKey(sessionKey) &&
       original &&
       session.startedByRunId &&
-      original.identity.runId === session.startedByRunId
-        ? original.failedSourceReplyOwed
+      original.identity.runId === session.startedByRunId &&
+      original.failedSourceReplyOwed
+        ? () => original.failedSourceReplyOwed?.() === true
         : undefined;
     try {
       const operatorSource =

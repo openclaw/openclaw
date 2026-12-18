@@ -84,11 +84,24 @@ it(
   { timeout: 120_000 },
   async () => {
     let workspace = "";
-    let sentToolCall = false;
+    let launchedCommands = 0;
+    let cleanupAttempts = 0;
+    const wakeRuns: string[] = [];
     let completionAttempts = 0;
     let sawRealExit = false;
     const result = "Foreground job finished (exit status 0).";
     const fixture = createChatFixture("failed-exec-wake", {
+      onEvent: ({ event, payload }) => {
+        if (event !== "agent" || !payload || typeof payload !== "object") {
+          return;
+        }
+        const frame = payload as { runId?: string; stream?: string; data?: { phase?: string } };
+        if (frame.stream === "lifecycle" && frame.data?.phase === "start" && frame.runId) {
+          if (!wakeRuns.includes(frame.runId)) {
+            wakeRuns.push(frame.runId);
+          }
+        }
+      },
       configure: (config) => {
         workspace = config.agents?.defaults?.workspace ?? "";
         return {
@@ -106,6 +119,11 @@ it(
         if (body.includes("conversationLabelSource")) {
           return "Foreground job";
         }
+        if (body.includes(String.raw`\nAuxiliary cleanup finished`)) {
+          cleanupAttempts += 1;
+          expect(body).toContain("code 0");
+          return "NO_REPLY";
+        }
         if (body.includes("Exec completed (")) {
           sawRealExit = body.includes("Foreground job finished") && body.includes("code 0");
           return ++completionAttempts === 1 ? "NO_REPLY" : result;
@@ -113,13 +131,15 @@ it(
         if (!body.includes('"tools"')) {
           return "Foreground job";
         }
-        if (!sentToolCall) {
-          sentToolCall = true;
+        if (launchedCommands < 2) {
+          const command = ++launchedCommands;
+          const release = command === 1 ? "release" : "release-cleanup";
+          const output = command === 1 ? "Foreground job finished" : "Auxiliary cleanup finished";
           writeToolCall(response, "exec", {
             command: nodeCommand(
-              'const fs = require("node:fs"); fs.appendFileSync("started", "1");' +
-                'const timer = setInterval(() => { if (fs.existsSync("release")) {' +
-                'clearInterval(timer); console.log("Foreground job finished"); } }, 50);',
+              `const fs = require("node:fs"); fs.appendFileSync("started", "${command}");` +
+                `const timer = setInterval(() => { if (fs.existsSync("${release}")) {` +
+                `clearInterval(timer); console.log("${output}"); } }, 50);`,
             ),
             yieldMs: 10,
             timeoutSeconds: 90,
@@ -143,7 +163,8 @@ it(
           "chat.send",
           {
             sessionKey,
-            message: "Run the foreground job and report the result.",
+            message:
+              "Run the foreground job and its auxiliary cleanup command. Report the job result once; the cleanup finishing needs no separate reply.",
             deliver: false,
             idempotencyKey: randomUUID(),
           },
@@ -156,7 +177,7 @@ it(
         );
         expect(original.status).toBe("error");
         expect(original.endedAt).toEqual(expect.any(Number));
-        expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("1");
+        expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("12");
         await fs.writeFile(path.join(workspace, "release"), "");
         await expect
           .poll(
@@ -175,8 +196,30 @@ it(
           .toBe(true);
         expect(sawRealExit).toBe(true);
         expect(completionAttempts).toBe(2);
+        const firstWake = wakeRuns.find((id) => id !== accepted.runId);
+        expect(firstWake).toBeDefined();
+        const firstTerminal = await fixture.client.request<{
+          status: string;
+          terminalReply?: { disposition: string };
+        }>("agent.wait", { runId: firstWake, timeoutMs: 20_000 }, { timeoutMs: 25_000 });
+        expect(firstTerminal.status).toBe("ok");
+        await fs.writeFile(path.join(workspace, "release-cleanup"), "");
+        await expect.poll(() => cleanupAttempts, { timeout: 20_000 }).toBeGreaterThan(0);
+        const secondWake = wakeRuns.find((id) => id !== accepted.runId && id !== firstWake);
+        expect(secondWake).toBeDefined();
+        const secondTerminal = await fixture.client.request<{
+          status: string;
+          terminalReply?: { disposition: string };
+        }>("agent.wait", { runId: secondWake, timeoutMs: 20_000 }, { timeoutMs: 25_000 });
+        expect(secondTerminal).toMatchObject({
+          status: "ok",
+          terminalReply: { disposition: "silent" },
+        });
+        expect(cleanupAttempts).toBe(1);
+        expect(completionAttempts).toBe(2);
+        expect(launchedCommands).toBe(2);
         expect(fixture.errors).toEqual([]);
-        expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("1");
+        expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("12");
       },
       () => fixture.close(),
     );

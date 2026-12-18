@@ -1863,14 +1863,22 @@ suite.define(() => {
           const actions = row.locator(".chat-run-failure__action");
           const actionButton = row.getByRole("button", { name: action, exact: true });
           if (reason === "server_error") {
-            await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+            await page
+              .getByRole("button", { name: "Stop", exact: true })
+              .waitFor({ state: "detached" });
             await paragraph(page, partial).waitFor();
-            await page.locator(".chat-retired-failure").first().waitFor({ state: "attached" });
+            await page
+              .locator(".chat-retired-failure, .chat-run-failure-row")
+              .first()
+              .waitFor({ state: "attached" });
             expect(await row.count()).toBe(0);
             expect(await gateway.getRequests("chat.send")).toHaveLength(1);
             await page.reload();
             await paragraph(page, partial).waitFor();
-            await page.locator(".chat-retired-failure").first().waitFor({ state: "attached" });
+            await page
+              .locator(".chat-retired-failure, .chat-run-failure-row")
+              .first()
+              .waitFor({ state: "attached" });
             expect(await row.count()).toBe(0);
             expect(await gateway.getRequests("chat.send")).toHaveLength(0);
             return;

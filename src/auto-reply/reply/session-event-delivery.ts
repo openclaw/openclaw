@@ -2,7 +2,12 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -66,6 +71,7 @@ export function createSessionEventReplyDelivery(params: {
   let labeled = false;
   const state: {
     delivered: boolean;
+    terminalAnswerDelivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -74,6 +80,7 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
+    terminalAnswerDelivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -152,6 +159,13 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      state.terminalAnswerDelivered ||=
+        kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        result.ok &&
+        result.delivered &&
+        !result.ambiguous;
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
         if (!params.options.scheduledAutomation) {
