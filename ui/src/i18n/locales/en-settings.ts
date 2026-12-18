@@ -2505,10 +2505,43 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    upgrade: {
+      title: "Knowledge is available",
+      blocked: "Can’t switch to Knowledge",
+      unsuccessful: "Couldn’t switch to Knowledge",
+      retry: "Try again",
+      check: "Check your memory import",
+      description:
+        "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
+      guide: "How Knowledge works",
+      importDetails:
+        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+      privateChats: "Past private chats aren’t searched automatically.",
+      pending:
+        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restart:
+        "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
+      paths:
+        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
+      sessions:
+        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
+      notes:
+        "Memory Core is still on. Some notes are outside the long-term and dated notes this import can copy. Keep Memory Core to search them.",
+      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
+      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      restored: "Memory Core is back on. {reason} Your originals are safe.",
+      restorePending:
+        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+      switch: "Switch to Knowledge",
+      switching: "Switching to Knowledge…",
+      failed:
+        "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
+      importFailed:
+        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
+    },
     tabs: {
       overview: "Overview",
       memories: "Memories",
-      dreams: "Dreams",
       settings: "Settings",
     },
 
@@ -2546,89 +2579,6 @@ const enSettings = {
     },
     import: {
       title: "Import",
-    },
-    dreaming: {
-      title: "Dreaming",
-      intro:
-        "Dreaming uses one automation for all agents. These settings apply to every agent and are managed by the {plugin} plugin.",
-      frequency: {
-        label: "Schedule (cron)",
-        help: "Schedule for the full dreaming sweep (light, REM, then deep). Leave empty for the plugin default.",
-      },
-      timezone: {
-        label: "Timezone",
-        help: "IANA timezone used to interpret the cron cadence.",
-        default: "Gateway local timezone",
-      },
-      model: {
-        label: "Dreaming model",
-        help: "Provider/model override for dream diary narration. Requires subagent model overrides to be allowed.",
-        placeholder: "anthropic/claude-sonnet-4-6",
-        default: "Agent model",
-      },
-      verboseLogging: {
-        label: "Verbose logging",
-        help: "Log each dreaming phase in detail. Useful when tuning thresholds.",
-      },
-      storage: {
-        title: "Storage",
-        description: "Where promoted memories and dreaming reports are written.",
-        modeLabel: "Storage mode",
-        modeHelp: "Inline writes into the memory file; separate keeps a dedicated report file.",
-        modes: {
-          inline: "Inline",
-          separate: "Separate",
-          both: "Both",
-        },
-        separateReportsLabel: "Separate reports",
-        separateReportsHelp: "Keep dreaming reports out of the main memory file.",
-      },
-      phases: {
-        title: "Phases",
-        light: {
-          title: "Light phase",
-          description: "Cheap recent-activity pass that stages replay candidates.",
-        },
-        deep: {
-          title: "Deep phase",
-          description: "Scored promotion pass that graduates short-term entries into memory.",
-        },
-        rem: {
-          title: "REM phase",
-          description: "Pattern pass that looks for recurring themes across the lookback window.",
-        },
-      },
-      phaseFields: {
-        enabled: "Enabled",
-        enabledHelp: "Run this phase during the sweep.",
-        lookbackDays: "Lookback days",
-        lookbackDaysHelp: "How far back this phase reads. Leave empty for the plugin default.",
-        limit: "Limit",
-        limitHelp: "Maximum entries this phase processes per run.",
-        dedupeSimilarity: "Dedupe similarity",
-        dedupeSimilarityHelp: "Similarity above which two candidates are treated as duplicates.",
-        minScore: "Minimum score",
-        minScoreHelp: "Promotion score an entry must reach.",
-        minRecallCount: "Minimum recalls",
-        minRecallCountHelp: "How often an entry must be recalled before it can be promoted.",
-        minUniqueQueries: "Minimum unique queries",
-        minUniqueQueriesHelp: "How many distinct queries must have surfaced the entry.",
-        recencyHalfLifeDays: "Recency half-life (days)",
-        recencyHalfLifeDaysHelp: "How quickly older recall signals lose weight.",
-        maxAgeDays: "Maximum age (days)",
-        maxAgeDaysHelp: "Ignore short-term entries older than this.",
-        maxPromotedSnippetTokens: "Max promoted snippet tokens",
-        maxPromotedSnippetTokensHelp:
-          "Token budget for each promoted snippet. Provenance stays attached.",
-        minPatternStrength: "Minimum pattern strength",
-        minPatternStrengthHelp: "Strength a recurring pattern must reach to be reported.",
-      },
-      unsupported: {
-        title: "Dreaming settings",
-        rowTitle: "Not available for this engine",
-        description:
-          "The {plugin} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.",
-      },
     },
   },
 } satisfies TranslationMap;

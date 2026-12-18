@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { asOptionalObjectRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTelegramCommandText } from "./ingress.js";
 import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 import {
   isTelegramAmbientSpooledUpdate,
@@ -32,14 +33,17 @@ function isTelegramSessionResetCommand(rawText: string, botUsername?: string): b
   return alias === "/new" || alias === "/reset";
 }
 
-function extractUpdateText(update: unknown): string {
+function extractUpdateText(
+  update: unknown,
+  commandOptions: Omit<Parameters<typeof resolveTelegramCommandText>[0], "msg">,
+): string {
   const root = asOptionalObjectRecord(update);
   for (const msg of telegramUpdateMessages(root)) {
     if (msg.forward_origin != null) {
       return "";
     }
-    const text = readStringField(msg, "text") ?? readStringField(msg, "caption");
-    if (text !== undefined) {
+    const text = resolveTelegramCommandText({ msg, ...commandOptions });
+    if (text) {
       return text;
     }
   }
@@ -49,6 +53,7 @@ function extractUpdateText(update: unknown): string {
 export function createShouldSupersedeTelegramSpooledPending(
   auth: Omit<TelegramSupersedeAuthContext, "cfg"> & {
     getConfig: () => TelegramSupersedeAuthContext["cfg"];
+    nativeCommandNames?: ReadonlyMap<string, string>;
   },
 ) {
   const authorize = async (update: unknown) => {
@@ -71,7 +76,7 @@ export function createShouldSupersedeTelegramSpooledPending(
     ) {
       return await authorize(newUpdate);
     }
-    const text = extractUpdateText(newUpdate);
+    const text = extractUpdateText(newUpdate, auth);
     if (!text) {
       return false;
     }

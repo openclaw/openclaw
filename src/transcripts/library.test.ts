@@ -34,7 +34,7 @@ import { cursorScope, encodeCursor } from "./store-read.js";
 import { readTranscriptSessionMatches } from "./store-sqlite-read.js";
 import { meetingTranscriptDb } from "./store-sqlite.js";
 import { transcriptSessionSelector } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);

@@ -43,9 +43,9 @@ export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
-export const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
+const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
-export const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
+const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
 
 export function formatSystemRunBindingRecovery(message: string): string | undefined {

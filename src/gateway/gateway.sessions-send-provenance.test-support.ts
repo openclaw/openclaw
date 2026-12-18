@@ -15,11 +15,7 @@ import { agentCommandFromIngress } from "../agents/agent-command.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "../auto-reply/dispatch.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
@@ -200,7 +196,6 @@ export async function expectProofIdle() {
 function resetGatewayState() {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
 }

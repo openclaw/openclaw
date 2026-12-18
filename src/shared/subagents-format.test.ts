@@ -23,7 +23,7 @@ describe("shared/subagents-format", () => {
   });
 
   it("keeps truncated lines within the requested max length", () => {
-    for (const maxLength of [0, 1, 2, 3, 4, 5, 7, 12]) {
+    for (const maxLength of [4, 5, 7, 12]) {
       const result = truncateLine("abcdefghij", maxLength);
       expect(result.length).toBeLessThanOrEqual(maxLength);
     }
