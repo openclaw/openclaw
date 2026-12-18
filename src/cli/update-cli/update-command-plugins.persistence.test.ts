@@ -25,6 +25,7 @@ import {
   getUpdateRunAsync,
   listUpdateRuns,
 } from "../../infra/update-run-ledger.js";
+import * as ledger from "../../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { getUpdateRunHistoryStatusAsync } from "../../infra/update-run-reader.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
@@ -41,6 +42,7 @@ import {
 } from "../../plugins/update-cohort-recovery.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
+import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -771,10 +773,13 @@ it.each([
   "later failure",
   "standalone refresh failure",
   "standalone convergence failure",
+  "standalone receipt write failure",
+  "standalone receipt unavailable",
 ] as const)(
   "runs the original-state copy before plugin records publish, never without a change (%s)",
   async (shape) => {
     const standalone = shape.startsWith("standalone");
+    const receiptRetry = shape.startsWith("standalone receipt");
     const history = shape === "completed history" || shape === "later failure";
     const changesConfig = shape === "records and config" || history || standalone;
     const runId = "00000000-0000-4000-8000-000000000091";
@@ -844,7 +849,27 @@ it.each([
           vi.spyOn(freshDoctor, "runUpdateFinalizationDoctorInFreshProcess").mockResolvedValue(
             undefined,
           );
-          vi.spyOn(freshDoctor, "completePostCorePluginUpdate").mockRejectedValueOnce(failure);
+          const completion = vi.spyOn(freshDoctor, "completePostCorePluginUpdate");
+          let receiptAttempts = 0;
+          let receiptWrites = 0;
+          if (receiptRetry) {
+            const record = ledger.recordUpdateRunStep;
+            vi.spyOn(ledger, "recordUpdateRunStep").mockImplementation((...args) => {
+              if (args[1].step === "plugins:config" && ++receiptAttempts === 1) {
+                if (shape === "standalone receipt unavailable") {
+                  return undefined;
+                }
+                throw new Error("early history write failed");
+              }
+              return record(...args);
+            });
+            completion.mockImplementation(async ({ pluginUpdate }) => ({
+              pluginUpdate,
+              configSnapshot: await readConfigFileSnapshot(),
+            }));
+          } else {
+            completion.mockRejectedValueOnce(failure);
+          }
           vi.spyOn(failureRecovery, "verifyUpdateFailureRecovery").mockImplementation(
             async ({ result }) => result,
           );
@@ -853,9 +878,27 @@ it.each([
           );
           expect(process.env.OPENCLAW_UPDATE_RUN_ID).toBeUndefined();
           expect(listUpdateRuns({}, { env: state.env })).toEqual([]);
-          await expect(
-            updateFinalizeCommand({ json: true, yes: true, deferCompletionCache: true }),
-          ).rejects.toBe(failure);
+          const sql = observeMainThreadSql({
+            onStatement(statement) {
+              if (/^update /iu.test(statement) && /config_migrations_json/u.test(statement)) {
+                receiptWrites++;
+              }
+            },
+          });
+          try {
+            const pending = updateFinalizeCommand({
+              json: true,
+              yes: true,
+              deferCompletionCache: true,
+            });
+            if (receiptRetry) {
+              await expect(pending).resolves.toBeUndefined();
+            } else {
+              await expect(pending).rejects.toBe(failure);
+            }
+          } finally {
+            sql.restore();
+          }
           expect(process.env.OPENCLAW_UPDATE_RUN_ID).toBeUndefined();
           const runs = listUpdateRuns({}, { env: state.env });
           expect(runs).toHaveLength(1);
@@ -867,13 +910,18 @@ it.each([
             plugins: { entries: { next: { enabled: true } } },
           });
           expect(freshDoctor.completePostCorePluginUpdate).toHaveBeenCalledTimes(
-            shape === "standalone convergence failure" ? 1 : 0,
+            shape === "standalone convergence failure" || receiptRetry ? 1 : 0,
           );
           expect(retained).toMatchObject({
-            status: "failed",
+            status: receiptRetry ? "succeeded" : "failed",
             phase: "finished",
             configMigrations: [{ kind: "migration", message: "Enabled fixture next." }],
           });
+          expect(receiptWrites).toBe(1);
+          if (receiptRetry) {
+            expect(receiptAttempts).toBe(2);
+            expect(renderUpdateRunSummary(retained!)).toContain("Enabled fixture next.");
+          }
           return;
         }
         const indexAtCopy: unknown[] = [];

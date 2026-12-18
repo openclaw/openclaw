@@ -117,7 +117,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
   runtime?: RuntimeEnv;
   cohort?: { runId: string; env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
   beforeRecordPublication?: () => Promise<void>;
-  onConfigChanges?: (changes: NonNullable<PostCorePluginUpdateResult["configChanges"]>) => void;
+  onConfigChanges?: (changes: NonNullable<PostCorePluginUpdateResult["configChanges"]>) => boolean;
 }): Promise<PostCorePluginUpdateResult> {
   if (!params.configSnapshot.valid) {
     params.assertCurrent?.();
@@ -225,8 +225,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
           try {
             assertCurrent();
             if (params.onConfigChanges) {
-              params.onConfigChanges(configChanges);
-              recorded = true;
+              recorded = params.onConfigChanges(configChanges);
             } else if (runId) {
               const saved = await recordUpdateRunStepAsync(
                 runId,

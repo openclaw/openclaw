@@ -311,13 +311,18 @@ export class UpdateFinalizationLifecycle {
     }
   }
 
-  recordPluginConfigChanges(changes: NonNullable<UpdateStepResult["configChanges"]>): void {
+  recordPluginConfigChanges(changes: NonNullable<UpdateStepResult["configChanges"]>): boolean {
     if (this.runId && changes.length) {
       try {
-        recordUpdateRunStep(
+        const saved = recordUpdateRunStep(
           this.runId,
           { step: "plugins:config", status: "completed", configChanges: changes },
           this.ledgerOptions,
+        );
+        return (
+          saved?.steps.some(
+            (step) => step.step === "plugins:config" && step.status === "completed",
+          ) === true
         );
       } catch (error) {
         if (hasCommandProcessCleanupError(error)) {
@@ -326,6 +331,7 @@ export class UpdateFinalizationLifecycle {
         defaultRuntime.error("Settings changes could not be saved to update history.");
       }
     }
+    return false;
   }
 
   recordDoctorStep(step: UpdateStepResult): void {

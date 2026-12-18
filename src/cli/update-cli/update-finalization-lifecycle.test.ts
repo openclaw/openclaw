@@ -73,6 +73,16 @@ function finalization(timeoutMs: number | undefined, json = false, attach = true
   return { lifecycle, stopChildren, read, hold };
 }
 
+it("does not acknowledge plugin migrations without an attached history run", () => {
+  const { lifecycle } = finalization(5_000, false, false);
+  expect(
+    lifecycle.recordPluginConfigChanges([
+      { kind: "migration", message: "Moved legacy heartbeat settings to Automations." },
+    ]),
+  ).toBe(false);
+  expect(listUpdateRuns()).toEqual([]);
+});
+
 it("reports standalone repair as repairing before Doctor maintenance", () => {
   const lifecycle = new UpdateFinalizationLifecycle(false, undefined, () => {});
   const runId = lifecycle.attachLedger(true);
