@@ -5,6 +5,7 @@ import type {
   RealtimeTranscriptionProviderPlugin,
   RealtimeTranscriptionWebSocketTransport,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { mulawToPcm } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
   asOptionalRecord,
@@ -47,20 +48,6 @@ function normalizeProviderConfig(
     }),
     model: normalizeOptionalString(google.model)?.replace(/^models\//u, ""),
   };
-}
-
-const MULAW_TO_PCM16 = Int16Array.from({ length: 256 }, (_, byte) => {
-  const inverted = ~byte & 0xff;
-  const magnitude = (((inverted & 0x0f) << 3) + 0x84) << ((inverted & 0x70) >> 4);
-  return inverted & 0x80 ? 0x84 - magnitude : magnitude - 0x84;
-});
-
-function mulawToPcm16(audio: Buffer): Buffer {
-  const pcm = Buffer.alloc(audio.length * 2);
-  for (let i = 0; i < audio.length; i += 1) {
-    pcm.writeInt16LE(MULAW_TO_PCM16[audio[i]!]!, i * 2);
-  }
-  return pcm;
 }
 
 export function buildGoogleRealtimeTranscriptionProvider({
@@ -136,9 +123,6 @@ export function buildGoogleRealtimeTranscriptionProvider({
         const final = normalizeOptionalString(event.serverContent?.inputTranscription?.text);
         if (final) {
           req.onTranscript?.(final);
-          if (ending) {
-            finish(transport);
-          }
         }
         if (event.voiceActivity?.type === "ACTIVITY_START") {
           req.onSpeechStart?.();
@@ -181,15 +165,14 @@ export function buildGoogleRealtimeTranscriptionProvider({
             realtimeInput: {
               audio: {
                 mimeType: `audio/pcm;rate=${GOOGLE_REALTIME_TRANSCRIPTION_SAMPLE_RATE}`,
-                data: mulawToPcm16(audio).toString("base64"),
+                data: mulawToPcm(audio).toString("base64"),
               },
             },
           });
         },
         onClose: (transport) => {
           ending = true;
-          // Gemini only ends an utterance on its own silence detection;
-          // audioStreamEnd makes it settle what it heard so far.
+          // audioStreamEnd can flush multiple utterances. One final does not end the stream.
           transport.sendJson({ realtimeInput: { audioStreamEnd: true } });
           finalizeTimer = setTimeout(
             () => finish(transport),

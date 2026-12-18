@@ -139,7 +139,8 @@ it("does not promote a partial transcript on reconnect", () => {
   expect(onTranscript).not.toHaveBeenCalled();
 });
 
-it("settles the last utterance when the caller stops mid-sentence", () => {
+it("drains every confirmed utterance when the caller stops mid-sentence", () => {
+  vi.useFakeTimers();
   const { options, transport, sent, onTranscript, receive } = createScenario();
   receive({ setupComplete: {} }, activity("ACTIVITY_START"), interim("Allume la"));
   options.onClose?.(transport);
@@ -148,7 +149,10 @@ it("settles the last utterance when the caller stops mid-sentence", () => {
   receive(activity("ACTIVITY_END"));
   expect(transport.closeNow).not.toHaveBeenCalled();
   receive(final("Allume la lumière."));
-  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Allume la lumière.");
+  expect(transport.closeNow).not.toHaveBeenCalled();
+  receive(final("Merci."));
+  expect(onTranscript.mock.calls).toEqual([["Allume la lumière."], ["Merci."]]);
+  vi.advanceTimersByTime(2_500);
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 

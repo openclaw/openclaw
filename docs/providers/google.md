@@ -538,41 +538,12 @@ provider. This is not the separate Cloud Text-to-Speech API path.
 
 ## Speech-to-text
 
-Google uses `gemini-3-flash-preview` for audio by default so that custom
-`tools.media.audio.prompt` instructions still apply. For a transcript without
-chat commentary, add `{ provider: "google", model: "gemini-transcribe-1", capabilities: ["audio"] }`
-to `tools.media.models`. The dedicated transcription model ignores custom prompts.
-Set `tools.media.audio.language` to a language tag such as `fr-FR` to guide
-recognition, or leave it unset for automatic language detection.
+For batch transcription, add `{ provider: "google", model: "gemini-transcribe-1", capabilities: ["audio"] }`
+to `tools.media.models`. Set `tools.media.audio.language` for language hints.
+Keep the default for custom prompts.
 
-The plugin also registers a streaming transcription provider on the Gemini Live
-API, `gemini-transcribe-live-1`, for Voice Call streaming and the Talk
-Gateway relay. Partial transcripts are previews. Only a confirmed transcript
-can trigger a reply. When no streaming provider is selected,
-automatic selection tries Google after the other bundled providers, so a setup
-that already has one of their keys keeps it.
-
-```json5
-{
-  plugins: {
-    entries: {
-      "voice-call": {
-        config: {
-          streaming: {
-            provider: "google",
-            providers: {
-              google: {
-                apiKey: "${GEMINI_API_KEY}", // optional if GEMINI_API_KEY or GOOGLE_API_KEY is set
-                model: "gemini-transcribe-live-1",
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-}
-```
+[Voice Call streaming](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
+and Talk use `gemini-transcribe-live-1`. Only confirmed transcripts trigger replies.
 
 ## Realtime voice
 

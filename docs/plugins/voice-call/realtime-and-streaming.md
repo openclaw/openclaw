@@ -480,14 +480,12 @@ options.
 
 ## Streaming transcription
 
-`streaming` connects Twilio Media Streams to a realtime transcription provider.
-The classic streaming path requires `provider: "twilio"`; configuration with
-Telnyx, Plivo, or mock is rejected. Telnyx live audio uses the separately
-authenticated `realtime.enabled` path instead.
+Streaming transcription requires Twilio Media Streams (`provider: "twilio"`).
+For Telnyx live audio, use the separately authenticated `realtime.enabled` path.
 
 Runtime behavior:
 
-- `streaming.provider` is optional. If unset, Voice Call selects the first configured realtime transcription provider in provider priority order. Providers named in `streaming.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
+- Omit `streaming.provider` to use the first configured provider in priority order. Voice Call discovers all entries in `streaming.providers`, subject to plugin enablement and allow/deny rules.
 - Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
 - Provider-owned raw config lives under `streaming.providers.<providerId>`.
 - After Twilio sends an accepted stream `start` message, Voice Call registers the stream immediately, queues inbound media through the transcription provider while the provider connects, and starts the initial greeting only after realtime transcription is ready.
@@ -498,10 +496,8 @@ Runtime behavior:
 
 <Tabs>
   <Tab title="Google">
-    Set the API key in `streaming.providers.google.apiKey`,
-    `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`.
-    Streaming transcription requires `gemini-transcribe-live-1`. Omit the
-    model to use it automatically. Gemini detects the end of each utterance.
+    Set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Google runs last in automatic selection.
+    Streaming requires `gemini-transcribe-live-1` and detects utterance boundaries automatically.
 
     ```json5
     {
@@ -509,17 +505,7 @@ Runtime behavior:
         entries: {
           "voice-call": {
             config: {
-              streaming: {
-                enabled: true,
-                provider: "google",
-                streamPath: "/voice/stream",
-                providers: {
-                  google: {
-                    apiKey: "${GEMINI_API_KEY}", // optional if GEMINI_API_KEY is set
-                    model: "gemini-transcribe-live-1",
-                  },
-                },
-              },
+              streaming: { enabled: true, provider: "google", streamPath: "/voice/stream" },
             },
           },
         },
