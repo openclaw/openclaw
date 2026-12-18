@@ -61,16 +61,16 @@ export function parkedChatQueueRows(
 export function chatOutboxHead(
   host: Host,
   queue: readonly ChatQueueItem[],
+  eligible: (entry: ChatQueueItem) => boolean,
   scope = paneScope(host),
   fresh?: ReadonlySet<string>,
-  eligible?: (entry: ChatQueueItem) => boolean,
 ) {
   const parked = parkedChatQueueRows(host, scope);
   return queue.find(
     (entry) =>
       (fresh?.has(entry.id) ||
         (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName))) &&
-      (!eligible || eligible(entry)),
+      eligible(entry),
   );
 }
 

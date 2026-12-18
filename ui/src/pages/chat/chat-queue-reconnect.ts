@@ -8,7 +8,8 @@ import {
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, isChatOutboxRebinding } from "./chat-outbox-owner.ts";
+import { chatOutboxConversationKey } from "./chat-outbox-scopes.ts";
 import { chatOutboxHead } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -24,7 +25,14 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
   if (host.chatRunId) {
     return host.chatRunId;
   }
-  const item = chatOutboxHead(host, host.chatQueue);
+  if (host.connected && isChatOutboxRebinding(host)) {
+    return null;
+  }
+  const item = chatOutboxHead(host, host.chatQueue, (entry) => {
+    const scope = { sessionKey: entry.sessionKey ?? host.sessionKey, agentId: entry.agentId };
+    const route = chatOutboxConversationKey(host, scope, entry);
+    return route !== undefined && visibleSessionMatches(host, route, scope.agentId);
+  });
   if (
     item?.sendRunId &&
     !item.pendingRunId &&
@@ -33,7 +41,6 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
       item.sendState === "submitting" ||
       item.sendState === "sending" ||
       item.sendState === "waiting-idle") &&
-    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
     !isQueuedMessageBeingEdited(host, item.id)
   ) {
     return item.sendRunId;

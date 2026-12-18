@@ -1,12 +1,15 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
-import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
+import { removeQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -19,6 +22,81 @@ const pending = () =>
 
 const first = "agent:main:main:thread:$Ab";
 const second = "agent:main:main:thread:$ab";
+
+it.each(["resume", "account change", "navigation", "discard"] as const)(
+  "waits for the pane's outbox after recovery becomes ready: %s",
+  async (outcome) => {
+    const host = makeChatHost({
+      connected: false,
+      currentSessionId: "train",
+      chatQueue: [pending()],
+      requestHandlers: {
+        "chat.history": idleChatHistory(),
+        "chat.send": { runId: "run-next", status: "started" },
+      },
+    });
+    admitAndSubscribe(host);
+    const client = host.client!;
+    const coordinator = createConnectionBootstrapCoordinator();
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(host.sessionKey);
+    coordinator.setForegroundPane(host, {
+      sessionKey: host.sessionKey,
+      client,
+      ready: true,
+      replyRunId: () => reconnectChatRunId(host),
+    });
+    onTestFinished(subscribeChatOutboxQueue(host, () => coordinator.reconcileReply(host)));
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+    coordinator.prioritizeReconnect(client);
+    host.connected = true;
+    host.connectionEpoch += 1;
+    coordinator.synchronize({ client, connected: true });
+    const read = vi.fn(async () => {});
+    const background = coordinator.run("inventory", read, { background: true });
+    syncChatSending(host);
+    expect(host.chatQueue).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    if (outcome === "account change") {
+      vi.spyOn(client, "recoveryScope", "get").mockReturnValue("other-account");
+    }
+    ready.mockReturnValue(true);
+    coordinator.synchronize({ client, connected: true });
+    expect(read).not.toHaveBeenCalled();
+    if (outcome === "navigation") {
+      coordinator.setForegroundRoute(null);
+      expect(read).toHaveBeenCalledOnce();
+    }
+    syncChatSending(host);
+    if (outcome === "account change") {
+      expect(host.chatQueue).toEqual([]);
+      expect(read).toHaveBeenCalledOnce();
+    } else if (outcome === "navigation") {
+      coordinator.setForegroundRoute(host.sessionKey);
+      expect(coordinator.foregroundReady).toBe(true);
+    } else if (outcome === "discard") {
+      expect(read).not.toHaveBeenCalled();
+      removeQueuedMessage(host, "next");
+      expect(host.chatQueue).toEqual([]);
+      expect(read).toHaveBeenCalledOnce();
+    } else {
+      expect(reconnectChatRunId(host)).toBe("run-next");
+      await resumeStoredChatOutboxes(host);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(host.chatRunId).toBe("run-next");
+      expect(read).not.toHaveBeenCalled();
+      reconcileChatRunLifecycle(host, {
+        runId: "run-next",
+        outcome: "interrupted",
+        sessionStatus: "killed",
+        clearLocalRun: true,
+      });
+      coordinator.reconcileReply(host);
+      expect(read).toHaveBeenCalledOnce();
+    }
+    await background;
+  },
+);
 
 it("resumes only the foreground route past a held sibling in the same stored bucket", async () => {
   const host = makeChatHost({

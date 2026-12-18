@@ -1016,6 +1016,12 @@ const subscriptions = new WeakMap<
   Composer,
   { owner: ChatOutboxGatewayOwner; onDiscard?: (item: ChatQueueItem) => void }
 >();
+
+export function isChatOutboxRebinding(host: Composer): boolean {
+  const subscription = subscriptions.get(host);
+  return subscription !== undefined && subscription.owner.ownerGatewayKey !== outboxOwnerKey(host);
+}
+
 export function chatOutboxOwner(host: Composer): ChatOutboxGatewayOwner {
   const key = outboxOwnerKey(host);
   const owner = owners.get(key) ?? new ChatOutboxGatewayOwner(key);

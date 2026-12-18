@@ -198,7 +198,7 @@ async function drainStoredChatOutbox(
         eligible(entry),
     );
     const storedItem =
-      priorityItem ?? chatOutboxHead(host, outbox.queue, scope, lane.freshAdmissions, eligible);
+      priorityItem ?? chatOutboxHead(host, outbox.queue, eligible, scope, lane.freshAdmissions);
     if (!storedItem) {
       return;
     }
