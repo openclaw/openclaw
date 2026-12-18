@@ -1,6 +1,7 @@
 import { consoleTools } from "../src/console/catalog.js";
 import { record } from "../src/console/lease.js";
 
+const trackingLimit = 64;
 const names = new Set(["crabbox", ...consoleTools.map((t) => t.name)]);
 type Target = { agentId: string; sessionKey: string };
 type Conversation = Target & { sessionId?: string; lifecycleRevision?: string };
@@ -13,7 +14,7 @@ export type ToolActivity = Conversation & {
   name: string;
   state: "running" | "finished" | "failed";
 };
-type Activity = ToolActivity & { call: string; run: string };
+type Activity = ToolActivity & { call: string; run: string; presentations?: Generation[] };
 type Generation = Pick<Conversation, "sessionId" | "lifecycleRevision">;
 function sameGeneration(a: Generation, b: Generation) {
   return (
@@ -54,7 +55,7 @@ export function watchCrabboxCalls(
   }
   function remember(run: string, { sessionId, lifecycleRevision }: Generation) {
     handled.set(run, { sessionId, lifecycleRevision });
-    if (handled.size > 64) {
+    if (handled.size > trackingLimit) {
       const first = handled.keys().next();
       if (!first.done) {
         handled.delete(first.value);
@@ -139,6 +140,8 @@ export function watchCrabboxCalls(
     if (!presented || !visible || typeof name !== "string" || !name) {
       return;
     }
+    const verifyIdentity =
+      (!sessionId && supplied.sessionId) || (!lifecycleRevision && supplied.lifecycleRevision);
     const args = record(data.args) ? data.args : {};
     if (
       name === "screen" ||
@@ -153,8 +156,16 @@ export function watchCrabboxCalls(
           candidate.agentId === agentId &&
           sameGeneration(candidate, generation)
         ) {
-          candidates.delete(candidate);
-          remember(candidate.run, candidate);
+          if (verifyIdentity) {
+            const claims = (candidate.presentations ??= []);
+            if (claims.length >= trackingLimit) {
+              claims.shift();
+            }
+            claims.push(generation);
+          } else {
+            candidates.delete(candidate);
+            remember(candidate.run, candidate);
+          }
         }
       }
       remember(run, generation);
@@ -170,8 +181,6 @@ export function watchCrabboxCalls(
       state: "running",
     };
     const explicit = names.has(name);
-    const verifyIdentity =
-      (!sessionId && supplied.sessionId) || (!lifecycleRevision && supplied.lifecycleRevision);
     if ((active(placement) || explicit) && !verifyIdentity) {
       show(item);
       return;
@@ -180,7 +189,7 @@ export function watchCrabboxCalls(
       return;
     }
     candidates.add(item);
-    if (candidates.size > 64) {
+    if (candidates.size > trackingLimit) {
       const oldest = candidates.values().next();
       if (!oldest.done) {
         candidates.delete(oldest.value);
@@ -196,28 +205,32 @@ export function watchCrabboxCalls(
         }
         const view = current();
         const resolved = value.session;
+        const matches = (scope: Generation) =>
+          (!scope.sessionId || scope.sessionId === resolved.sessionId) &&
+          (!scope.lifecycleRevision || scope.lifecycleRevision === resolved.lifecycleRevision);
         if (
           view.sessionKey !== sessionKey ||
           view.agentId !== agentId ||
           !view.presented ||
           !view.visible ||
-          (value.session.key !== undefined && value.session.key !== sessionKey) ||
-          (value.session.agentId !== undefined && value.session.agentId !== agentId) ||
-          ![view, item].every(
-            (scope) =>
-              (!scope.sessionId || scope.sessionId === resolved.sessionId) &&
-              (!scope.lifecycleRevision || scope.lifecycleRevision === resolved.lifecycleRevision),
-          )
+          (resolved.key !== undefined && resolved.key !== sessionKey) ||
+          (resolved.agentId !== undefined && resolved.agentId !== agentId) ||
+          !matches(view) ||
+          !matches(item)
         ) {
           return;
         }
-        if (explicit || active(view.placement ?? value.session.placement)) {
+        if (explicit || active(view.placement ?? resolved.placement)) {
           if (
-            typeof value.session.sessionId === "string" &&
-            typeof value.session.lifecycleRevision === "string"
+            typeof resolved.sessionId === "string" &&
+            typeof resolved.lifecycleRevision === "string"
           ) {
-            item.sessionId = value.session.sessionId;
-            item.lifecycleRevision = value.session.lifecycleRevision;
+            item.sessionId = resolved.sessionId;
+            item.lifecycleRevision = resolved.lifecycleRevision;
+          }
+          if (item.presentations?.some(matches)) {
+            remember(run, item);
+            return;
           }
           show(item);
         }

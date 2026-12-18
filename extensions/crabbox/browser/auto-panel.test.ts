@@ -275,6 +275,47 @@ describe("automatic Crabbox panel", () => {
       expect(open).toHaveBeenCalledTimes(1);
     },
   );
+  it.each([
+    { identity: { sessionId: "old" }, opens: 1 },
+    { identity: { lifecycleRevision: "old" }, opens: 1 },
+    { identity: { sessionId: "live", lifecycleRevision: "old" }, opens: 1 },
+    { identity: { sessionId: "live" }, opens: 0 },
+    { identity: { lifecycleRevision: "current" }, opens: 0 },
+    { identity: { sessionId: "live", lifecycleRevision: "current" }, opens: 0 },
+  ])(
+    "checks a filtered conversation's presentation against its resolved identity: $identity",
+    async ({ identity, opens }) => {
+      const { current, open, tool } = setup();
+      const lookup = Promise.withResolvers<unknown>();
+      const notify = vi.fn();
+      const receive = watchCrabboxCalls(
+        () => current,
+        open,
+        notify,
+        () => lookup.promise,
+      );
+      receive(tool("exec", "pending"));
+      receive({ ...tool("crabbox", "other", { presentation: "desktop" }), ...identity });
+      receive({ ...tool("portal", "retired"), sessionId: "stale" });
+      lookup.resolve({
+        session: {
+          key: current.sessionKey,
+          sessionId: "live",
+          lifecycleRevision: "current",
+          placement: { providerId: "crabbox", state: "active" },
+        },
+      });
+      await lookup.promise;
+      expect(open).toHaveBeenCalledTimes(opens);
+      expect(notify).toHaveBeenCalledTimes(opens);
+      receive({
+        ...tool("exec", "pending"),
+        data: { ...tool("exec", "pending").data, phase: "result" },
+      });
+      expect(notify).toHaveBeenCalledTimes(opens * 2);
+      expect(open).toHaveBeenCalledTimes(opens);
+    },
+  );
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };
