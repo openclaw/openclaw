@@ -1,9 +1,11 @@
 import { listAgentIds } from "../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import type { CronRunLogEntry } from "../../cron/run-log-types.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import type { CronJob } from "../../cron/types.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
@@ -11,7 +13,11 @@ import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { resolveCronJobOwnerAgentId } from "./cron-caller-scope.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-type CronSessionVisibility = (sessionKey: string, agentId?: string) => boolean;
+type CronSessionVisibility = (
+  sessionKey: string,
+  agentId?: string,
+  run?: Pick<CronRunLogEntry, "sessionId" | "jobId">,
+) => boolean;
 
 function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfig) {
   const identity = client?.internal?.agentRuntimeIdentity;
@@ -44,7 +50,7 @@ export function createCronSessionVisibility(
       if (!resolveCronEntryFilter(client, context.getRuntimeConfig())) {
         return undefined;
       }
-      return (sessionKey, agentId) => {
+      return (sessionKey, agentId, run) => {
         const cfg = context.getRuntimeConfig();
         const filter = resolveCronEntryFilter(client, cfg);
         if (!filter) {
@@ -70,7 +76,19 @@ export function createCronSessionVisibility(
             query = retained;
           }
         }
-        const target = projection.sharingTarget(query);
+        let target = projection.sharingTarget(query);
+        if (!target && run?.sessionId) {
+          const { baseSessionKey, runId } = parseCronRunScopeSuffix(query.key);
+          if (
+            runId === run.sessionId &&
+            baseSessionKey === `agent:${query.agentId}:cron:${run.jobId}`
+          ) {
+            const base = projection.sharingTarget({ agentId: query.agentId, key: baseSessionKey });
+            if (base?.entry.sessionId === run.sessionId) {
+              target = base;
+            }
+          }
+        }
         const sharing = prepareProjectedSessionSharing({
           client,
           cfg,
