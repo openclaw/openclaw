@@ -175,7 +175,19 @@ struct GatewayConnection: Equatable {
         if role == .operator { return !self.allowsOperatorReconnect }
         if self.node.pausedProblem != nil { return true }
         guard let problem = self.operator.pausedProblem else { return false }
-        return !self.isPausedOnlyForPairing && problem.kind != .operatorAccessDenied
+        return !problem.needsPairingApproval && problem.kind != .operatorAccessDenied
+    }
+
+    var pairingRetryRole: GatewaySessionRole? {
+        if self.isPausedOnlyForPairing {
+            return self.operator.pausedProblem == nil ? .node : .operator
+        }
+        guard let problem = self.node.pausedProblem, problem.needsPairingApproval,
+              problem.kind != .deviceTokenScopeMismatch,
+              self.operator.pausedProblem?.kind == .operatorAccessDenied ||
+              self.operator.pausedProblem?.kind == .deviceTokenScopeMismatch
+        else { return nil }
+        return .node
     }
 
     var isPausedOnlyForPairing: Bool {
@@ -567,8 +579,8 @@ final class NodeAppModel {
         self.routeAllowsReconnect && !self.connection.isPaused
     }
 
-    private func allowsAutomaticReconnect(owner: GatewaySessionRole?) -> Bool {
-        self.routeAllowsReconnect && !(owner.map { self.connection.isPaused(for: $0) } ?? self.connection.isPaused)
+    private func allowsAutomaticReconnect(owner: GatewaySessionRole) -> Bool {
+        self.routeAllowsReconnect && !self.connection.isPaused(for: owner)
     }
 
     private var routeAllowsReconnect: Bool {
@@ -751,6 +763,17 @@ final class NodeAppModel {
     private let operatorGateway = GatewayNodeSession()
     private var nodeGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var nodeApprovalTask: Task<Void, Never>?
+    private struct PersonalApproval: Equatable {
+        let route: GatewayNodeSessionRoute
+        let requestID: Data
+    }
+
+    @ObservationIgnored private var pendingPersonalApproval: PersonalApproval?
+    @ObservationIgnored private var refusedPersonalApproval: PersonalApproval?
+    var isApprovingPersonalNode: Bool {
+        self.pendingPersonalApproval != nil
+    }
+
     @ObservationIgnored private var nodeHostStatsTask: Task<Void, Never>?
     private var operatorGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var gatewaySessionResetTask: Task<Void, Never>?
@@ -4710,9 +4733,8 @@ extension NodeAppModel {
         pairingRetry: inout GatewayPairingRetry) -> GatewayReconnectWait?
     {
         let eligible = self.routeAllowsReconnect
-        let waitingRole: GatewaySessionRole = self.operatorGatewayProblem == nil ? .node : .operator
         if pairingRetry.isDue(
-            active: eligible && self.isSceneActive && owner == waitingRole && self.connection.isPausedOnlyForPairing,
+            active: eligible && self.isSceneActive && owner == self.connection.pairingRetryRole,
             now: .now)
         {
             self.resumeAfterUserAction(only: owner)
@@ -5492,12 +5514,25 @@ extension NodeAppModel {
               await self.operatorGateway.supportsServerMethod(method, ifCurrentRoute: route) == true,
               isPending()
         else { return false }
+        let approval = PersonalApproval(route: route, requestID: Data(requestID.utf8))
+        guard self.pendingPersonalApproval != approval, self.refusedPersonalApproval != approval else { return false }
+        self.pendingPersonalApproval = approval
+        defer {
+            if self.pendingPersonalApproval == approval { self.pendingPersonalApproval = nil }
+        }
         do {
             try await self.operatorGateway.requestAcknowledgement(
                 method: method,
                 params: ["requestId": .init(requestID)],
                 timeoutMs: 8000,
                 ifCurrentRoute: route)
+        } catch let error as GatewayResponseError {
+            if error.retryable != true, error.code == "FORBIDDEN" || error.code == "INVALID_REQUEST",
+               isPending(), self.pendingPersonalApproval == approval
+            {
+                self.refusedPersonalApproval = approval
+            }
+            return false
         } catch {
             let failure = error as NSError
             guard error is GatewayRequestSocketLost || (failure.domain == "Gateway" && failure.code == 5)
@@ -10212,7 +10247,7 @@ extension NodeAppModel {
             return makeResult(false, .unhandled, "not_backgrounded")
         }
         let gatewayConnected = self.gatewayConnected
-        guard self.allowsAutomaticReconnect(owner: gatewayConnected ? .node : nil) else {
+        guard self.allowsAutomaticReconnect(owner: .node) else {
             self.pushWakeLogger.info("Wake no-op wakeId=\(wakeId, privacy: .public): auto reconnect disabled")
             return makeResult(false, .unhandled, "auto_reconnect_disabled")
         }
@@ -10228,19 +10263,25 @@ extension NodeAppModel {
                 return makeResult(false, .unhandled, "no_active_gateway_config")
             }
             let generation = self.gatewayConnectGeneration
+            let restartBoth = self.canAutoReconnect
+            guard restartBoth || self.nodeGatewayTask != nil else {
+                return makeResult(false, .unhandled, "auto_reconnect_disabled")
+            }
             self.pushWakeLogger.info(
                 "Wake reconnect begin wakeId=\(wakeId, privacy: .public) stableID=\(cfg.stableID, privacy: .public)")
             self.grantBackgroundReconnectLease(seconds: 30, reason: "wake_\(wakeId)")
-            await self.resetGatewaySessionsForForcedReconnect()
-            guard !Task.isCancelled,
-                  generation == self.gatewayConnectGeneration,
-                  self.canAutoReconnect,
-                  self.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true
-            else {
-                return makeResult(false, .unhandled, "reconnect_superseded")
+            if restartBoth {
+                await self.resetGatewaySessionsForForcedReconnect()
+                guard !Task.isCancelled,
+                      generation == self.gatewayConnectGeneration,
+                      self.canAutoReconnect,
+                      self.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true
+                else {
+                    return makeResult(false, .unhandled, "reconnect_superseded")
+                }
+                self.talkMode.updateGatewayConnected(false)
+                self.applyGatewayConnectConfig(cfg, expectedGeneration: generation)
             }
-            self.talkMode.updateGatewayConnected(false)
-            self.applyGatewayConnectConfig(cfg, expectedGeneration: generation)
             appliedReconnect = true
             self.pushWakeLogger.info("Wake reconnect trigger applied wakeId=\(wakeId, privacy: .public)")
 

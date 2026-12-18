@@ -169,6 +169,14 @@ import Testing
         }
         let mismatch = GatewayConnection(node: .paused(Self.approvalProblem(.deviceTokenScopeMismatch)))
         #expect(!mismatch.isPausedOnlyForPairing)
+        #expect(mismatch.pairingRetryRole == nil)
+        let scope = GatewaySessionPhase.paused(Self.approvalProblem(.deviceTokenScopeMismatch))
+        let operatorMismatch = GatewayConnection(operator: scope)
+        #expect(operatorMismatch.isPaused(for: .operator))
+        #expect(!operatorMismatch.isPaused(for: .node))
+        #expect(operatorMismatch.pairingRetryRole == nil)
+        let pendingNode = GatewayConnection(node: .paused(Self.approvalProblem(.pairingRequired)), operator: scope)
+        #expect(pendingNode.pairingRetryRole == .node)
     }
 
     private static func approvalProblem(_ kind: GatewayConnectionProblem.Kind) -> GatewayConnectionProblem {
@@ -215,6 +223,9 @@ import Testing
         let mixed = try GatewayConnection(node: .paused(Self.rateLimitProblem()), operator: .paused(pairing))
         #expect(mixed.isPaused(for: .node))
         #expect(mixed.isPaused(for: .operator))
+        #expect(mixed.pairingRetryRole == nil)
+        let limited = try GatewayConnection(node: .paused(pairing), operator: .paused(Self.rateLimitProblem()))
+        #expect(limited.pairingRetryRole == nil)
     }
 
     @Test @MainActor func `a dropped node stays down while the operator is paused`() async throws {
@@ -358,6 +369,8 @@ import Testing
     @Test(arguments: ApprovalReply.allCases)
     @MainActor func `personal approval reconciles only an acknowledged or unknown current request`(_ reply: ApprovalReply) async throws {
         try await Self.withHeldNodeHeaders { server, model, headers in
+            model.setScenePhase(.inactive)
+            let approvals = Mutex(0)
             let received = AsyncTestGate()
             let release = AsyncTestGate()
             defer { release.open() }
@@ -371,7 +384,8 @@ import Testing
                 guard case let .data(data) = message else { throw URLError(.cannotParseResponse) }
                 let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 try #require(frame["params"] as? [String: String] == ["requestId": failure.requestId])
-                server.connectFailuresByRole = [:]
+                approvals.withLock { $0 += 1 }
+                if reply != .refused { server.connectFailuresByRole = [:] }
                 received.open()
                 await release.wait()
                 switch reply {
@@ -402,6 +416,7 @@ import Testing
             try await connectOperator()
             headers.release.open()
             try await received.wait("exact personal approval request")
+            try #require(model.isApprovingPersonalNode)
             try #require(server.roles == ["node"])
             if reply == .ackAfterRetirement || reply == .refusedAfterRetirement {
                 let original = try #require(await model.operatorSession.currentRoute())
@@ -440,11 +455,22 @@ import Testing
                 #expect(server.requests.filter(\.isWebSocket).allSatisfy { $0.headers["cf-access-token"] != nil })
             case .refused, .refusedAfterRetirement, .replacedRequest:
                 try await TestWait.state("approval response consumed") {
-                    socket.snapshotCallbackReceiveCount() > receiveCount
+                    socket.snapshotCallbackReceiveCount() > receiveCount && !model.isApprovingPersonalNode
                 }
                 let expected = reply == .replacedRequest ? replacementID : failure.requestId
                 #expect(model.connection.node.pausedProblem?.requestId == expected)
                 #expect(server.roles == ["node"])
+                if reply == .refused {
+                    model.setScenePhase(.active)
+                    try await TestWait.state("a new signed poll sees the same pending node") {
+                        server.roles.count >= 2 && model.connection.node.pausedProblem?.requestId == expected
+                            && !model.isApprovingPersonalNode
+                    }
+                    #expect(approvals.withLock { $0 } == 1)
+                    server.connectFailuresByRole = [:]
+                    try await TestWait.observed("external approval restores the node") { model.gatewayConnected }
+                    #expect(approvals.withLock { $0 } == 1)
+                }
             case .disconnected:
                 await model.waitForGatewaySessionResetIfNeeded()
                 #expect(!model.gatewayConnected)

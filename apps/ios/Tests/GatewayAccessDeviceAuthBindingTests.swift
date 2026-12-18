@@ -298,8 +298,10 @@ struct GatewayAccessDeviceAuthBindingTests {
         transient.retryable = true
         let terminal = rejection == .operatorAccessDenied
         let server = try await NativeGatewayWebSocketFixture.start(
-            issuedDeviceTokens: [], connectFailures: terminal ? [0: transient, 1: failure] : [:],
-            tls: true, requiredWebSocketHeaders: headers)
+            issuedDeviceTokens: [],
+            connectFailures: terminal ? [0: transient, 1: failure, 2: .pairingRequired] : [:],
+            tls: true,
+            requiredWebSocketHeaders: headers)
         defer { server.stop() }
         if !terminal { server.connectFailuresByRole = ["operator": failure] }
         let fingerprint = try #require(server.fingerprint)
@@ -347,6 +349,12 @@ struct GatewayAccessDeviceAuthBindingTests {
                 try await TestWait.observed("operator refusal from the pinned listener") {
                     model.connection.operator.pausedProblem?.requestId == failure.requestId
                 }
+                if terminal {
+                    try await TestWait.observed("node awaits approval while operator remains denied") {
+                        model.connection.node.pausedProblem?.kind == .pairingRequired
+                    }
+                    #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
+                }
                 if allowsNode {
                     try await TestWait.observed("shared node connected") { model.gatewayConnected }
                 }
@@ -369,13 +377,22 @@ struct GatewayAccessDeviceAuthBindingTests {
                     try #require(await model.handleBackgroundRefreshWake())
                     try await beacon.wait("node received the background refresh beacon")
                     #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
+                    model.suppressBackgroundReconnect(reason: "test_idle")
+                    try await TestWait.observed("background node suspended") { !model.gatewayConnected }
+                    let generation = model.gatewayConnectGeneration
+                    try #require(await model.handleBackgroundRefreshWake())
+                    #expect(model.gatewayConnected)
+                    #expect(model.gatewayConnectGeneration == generation)
+                    #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
                 }
             } catch {
                 await disconnect()
                 throw error
             }
             await disconnect()
-            let roles = terminal ? ["operator", "operator", "node"] : (allowsNode ? ["operator", "node"] : ["operator"])
+            let roles = terminal
+                ? ["operator", "operator", "node", "node", "node"]
+                : (allowsNode ? ["operator", "node"] : ["operator"])
             #expect(server.roles == roles)
             let upgrades = server.requests.filter(\.isWebSocket)
             #expect(upgrades.count == roles.count)
