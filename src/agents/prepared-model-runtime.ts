@@ -506,7 +506,6 @@ export function refreshPreparedModelRuntimeSnapshots(
   const acquisitionSignal = refreshCancellation.signal;
   const replacement = pendingModelRuntimeReplacement;
   let publicationAgentIds = initialAgentIds;
-  let configuredOwners: PreparedModelRuntimeOwner[] = [];
   const isPublicationCurrent = () =>
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const startup =
@@ -542,7 +541,7 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     rejectPendingPreparedModelRuntimeReplacement(replacement?.gateId, error);
   };
-  const commitReplacement = () => {
+  const commitReplacement = (configuredOwners: readonly PreparedModelRuntimeOwner[]) => {
     if (!replacement || pendingModelRuntimeReplacement !== replacement) {
       return;
     }
@@ -581,7 +580,9 @@ export function refreshPreparedModelRuntimeSnapshots(
         ? undefined
         : resolveSafeRefreshAgentIds(currentConfig, options, owners);
       retainedGatewayRunOwners.clear(owners);
-      configuredOwners = await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
+      // The queue retains isPublicationCurrent. Keep the batch local to this task so a
+      // surviving owner cannot pin its retired siblings after publication.
+      const configuredOwners = await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
         currentConfig,
         { ...options, agentIds: publicationAgentIds },
         {
@@ -599,29 +600,31 @@ export function refreshPreparedModelRuntimeSnapshots(
         return;
       }
       const drain = () =>
-        drainPendingAuthMutations(commitReplacement, options.pluginMetadataSnapshot);
+        drainPendingAuthMutations(
+          () => commitReplacement(configuredOwners),
+          options.pluginMetadataSnapshot,
+        );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);
       } else {
         await drain();
       }
     }, startup?.release)
-    .then(commitReplacement, (error: unknown) => {
-      const refreshError = toStringifiedError(error);
-      if (replacement?.degraded && isPublicationCurrent()) {
-        startup?.update(true);
-        if (pendingModelRuntimeReplacement === replacement) {
-          pendingModelRuntimeReplacement = undefined;
+    .then(
+      () => commitReplacement([]),
+      (error: unknown) => {
+        const refreshError = toStringifiedError(error);
+        if (replacement?.degraded && isPublicationCurrent()) {
+          startup?.update(true);
+          if (pendingModelRuntimeReplacement === replacement) {
+            pendingModelRuntimeReplacement = undefined;
+          }
+        } else {
+          rejectReplacement(refreshError);
         }
-      } else {
-        rejectReplacement(refreshError);
-      }
-      throw refreshError;
-    })
-    .finally(() => {
-      // The queue retains isPublicationCurrent. Don't pin retired siblings in its closure.
-      configuredOwners = [];
-    });
+        throw refreshError;
+      },
+    );
   return publicationQueue.complete(publication, isPublicationCurrent, options, startup);
 }
 
