@@ -189,6 +189,18 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
     ]);
   });
 
+  it.each([
+    { data: [], kind: "success" },
+    { data: [null, {}, { id: " " }], kind: "invalid-response" },
+    { data: [{ id: "disabled", enabled: false }], kind: "success" },
+  ])("classifies model list $data as $kind", async ({ data, kind }) => {
+    fetchWithSsrFGuardMock.mockImplementation(async () => guarded(Response.json({ data })));
+    await expect(
+      discoverOpenAICompatibleLocalModels({ ...rawDiscovery, discoverRuntimeContext: false }),
+    ).resolves.toMatchObject({ kind });
+    fetchWithSsrFGuardMock.mockReset();
+  });
+
   it("separates transport, HTTP, and invalid model-list responses", async () => {
     fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error("connection refused"));
     await expect(

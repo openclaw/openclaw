@@ -196,6 +196,32 @@ describe("oMLX setup through the inference catalog", () => {
     await expect(detectOmlx(guidedContext())).resolves.toBeNull();
   });
 
+  it("reports all advertised IDs even when eligibility and field spellings differ", async () => {
+    fixture([
+      null,
+      { model_name: " alternate ", model_type: "llm" },
+      { modelName: "voice", model_type: "tts" },
+      { model: "disabled", enabled: false },
+      { id: "chosen", model: "other" },
+    ]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      provider: { models: expect.arrayContaining([expect.objectContaining({ id: "alternate" })]) },
+      outcomes: [
+        {
+          status: "ready",
+          modelIdCatalog: { modelIds: ["alternate", "voice", "disabled", "chosen"] },
+        },
+      ],
+    });
+  });
+
+  it("reports unavailable for a nonempty list without model IDs", async () => {
+    fixture([null, {}, { id: " " }]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      outcomes: [{ status: "unavailable" }],
+    });
+  });
+
   it.each([401, 503])("does not produce configuration after HTTP %s", async (status) => {
     fixture(rows, status);
     await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);

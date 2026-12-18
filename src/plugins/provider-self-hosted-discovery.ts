@@ -31,6 +31,7 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { readOpenAICompatibleLiveModelId } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
@@ -163,12 +164,21 @@ async function fetchSelfHostedDiscoveryJson(params: {
   }
 }
 
-function readDiscoveryRows(body: unknown): Record<string, unknown>[] {
+function readDiscoveryRows(body: unknown, rawResult: boolean | undefined) {
   const bodyRecord = asOptionalRecord(body);
   if (!Array.isArray(bodyRecord?.data)) {
     throw new Error("model list must contain data[]");
   }
-  return bodyRecord.data.filter(isRecord);
+  const models = bodyRecord.data.filter(isRecord);
+  const hasId = models.some((model) =>
+    rawResult ? readOpenAICompatibleLiveModelId(model) : normalizeOptionalString(model.id),
+  );
+  // An empty listing can retire every model. Require an identifiable row
+  // before treating nonempty data as a replacement, even if all are disabled.
+  if (bodyRecord.data.length && !hasId) {
+    throw new Error("model list contains no model IDs");
+  }
+  return models;
 }
 
 function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
@@ -249,7 +259,7 @@ async function discoverOpenAICompatibleModelRows(
       modelList = { kind: "http-error", path: candidate.path, status: result.status };
     } else {
       try {
-        modelList = { kind: "success", models: readDiscoveryRows(result.body) };
+        modelList = { kind: "success", models: readDiscoveryRows(result.body, params.rawResult) };
       } catch (error) {
         modelList = { kind: "invalid-response", path: candidate.path, error };
       }

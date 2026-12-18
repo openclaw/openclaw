@@ -10,6 +10,7 @@ import {
 import {
   buildOpenAICompatibleLiveModels,
   LiveModelCatalogHttpError,
+  readLiveModelCatalogStringField,
   runLiveProviderCatalog,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -443,9 +444,15 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
             status: "ready" as const,
             modelIdCatalog: {
               baseUrl: listing.provider.baseUrl,
-              modelIds: listing.rows.flatMap(({ model }) =>
-                typeof model.id === "string" ? [model.id] : [],
-              ),
+              modelIds: listing.rows.flatMap(({ model }) => {
+                const id = readLiveModelCatalogStringField(model, [
+                  "id",
+                  "model",
+                  "model_name",
+                  "modelName",
+                ]);
+                return id ? [id] : [];
+              }),
             },
           },
         ],
