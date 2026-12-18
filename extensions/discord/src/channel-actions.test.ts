@@ -183,6 +183,22 @@ describe("discordMessageActions", () => {
       properties: { categoryId: { type: "string" }, clearParent: { type: "boolean" } },
     });
 
+    // Thread close/lock is only reachable through channel-edit, so the fields
+    // must not ride on the shared layout group.
+    const threadEdit = [defaults?.schema ?? []]
+      .flat()
+      .find((entry) => Object.hasOwn(entry.properties, "archived"));
+    expect(threadEdit).toMatchObject({
+      actions: ["channel-edit"],
+      visibility: "all-configured",
+      properties: {
+        archived: { type: "boolean" },
+        locked: { type: "boolean" },
+        autoArchiveDuration: { type: "integer", minimum: 0 },
+      },
+    });
+    expect(layout?.properties).not.toHaveProperty("archived");
+
     const admin = discordMessageActions.describeMessageTool?.({
       cfg: discordCfg({ token: "Bot token-main", actions: { roles: true, moderation: true } }),
     });

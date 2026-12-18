@@ -147,6 +147,15 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     categoryId: optionalStringSchema(),
     clearParent: optionalBooleanSchema("Clear parent/category when supported."),
   }),
+  // Thread-only fields. Kept off the layout group so channel-create and
+  // channel-move never advertise an archive/lock toggle they cannot apply.
+  actionFields(["channel-edit"], {
+    archived: optionalBooleanSchema("Close (true) or reopen (false) a thread or forum post."),
+    locked: optionalBooleanSchema("Lock (true) or unlock (false) a thread or forum post."),
+    autoArchiveDuration: optionalNonNegativeIntegerSchema({
+      description: "Thread auto-archive window in minutes: 60, 1440, 4320, or 10080.",
+    }),
+  }),
 ];
 
 export const discordMessageActions: ChannelMessageActionAdapter = {
