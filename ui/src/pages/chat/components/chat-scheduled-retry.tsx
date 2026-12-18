@@ -110,17 +110,11 @@ export function createChatPaneRetryTimer(
         : undefined;
     },
   );
-  const schedule = (runId: string, resetAt: number, retry: () => void, automatic = false) => {
+  const prepare = (runId: string, resetAt: number, retry: () => void, automatic = false) => {
     if (automatic && state?.autoRetryRunId !== runId) {
-      return;
+      return undefined;
     }
     const props = read();
-    if (state) {
-      state.autoRetryRunId = undefined;
-    }
-    if (automatic && (props?.draft || props?.selectedSession?.abortedLastRun)) {
-      return;
-    }
     if (
       props &&
       props.ownsComposer === true &&
@@ -131,8 +125,21 @@ export function createChatPaneRetryTimer(
       chatFailureRunId(props.runError, props.selectedSession) === runId &&
       resetAt > Date.now()
     ) {
-      setArmed({ runId, resetAt, lifetime: readLifetime(), retry });
+      const snapshot = readLifetime();
+      const skip = automatic && (props.draft || props.selectedSession?.abortedLastRun);
+      return () => {
+        if (automatic && state?.autoRetryRunId !== runId) {
+          return;
+        }
+        if (state) {
+          state.autoRetryRunId = undefined;
+        }
+        if (!skip) {
+          setArmed({ runId, resetAt, lifetime: snapshot, retry });
+        }
+      };
     }
+    return undefined;
   };
   onSettled(() => {
     if (!state) {
@@ -146,7 +153,7 @@ export function createChatPaneRetryTimer(
   });
   const timer = createMemo(() => ({
     runId: armed()?.runId,
-    schedule,
+    prepare,
     cancel,
   }));
   return {

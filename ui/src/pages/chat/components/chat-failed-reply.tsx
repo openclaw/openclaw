@@ -194,7 +194,7 @@ function RunFailure(props: ChatNoticeProps) {
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
           title: retryDate(),
-          run: () => timer.schedule(initialRunId, deadline, retry),
+          run: () => timer.prepare(initialRunId, deadline, retry)?.(),
         });
       } else {
         admitted.push({ id: "retry", run: retry });
@@ -207,20 +207,16 @@ function RunFailure(props: ChatNoticeProps) {
       const { runId, cause } = failure();
       const recovery = activeRecovery();
       const deadline = cause?.rateLimitResetAt;
+      const retry = recovery?.onRetryRun;
       return cause?.failoverReason === "rate_limit" &&
         deadline !== undefined &&
         recovery?.retryTimer &&
-        recovery.onRetryRun &&
+        retry &&
         actions().some((action) => action.id === "schedule_retry")
-        ? { runId, deadline, timer: recovery.retryTimer, retry: recovery.onRetryRun }
+        ? recovery.retryTimer.prepare(runId, deadline, () => retry(runId), true)
         : undefined;
     },
-    (pending) => {
-      if (pending) {
-        const { runId, deadline, timer, retry } = pending;
-        timer.schedule(runId, deadline, () => retry(runId), true);
-      }
-    },
+    (arm) => arm?.(),
   );
   const description = () => {
     const presentation = resolvedPresentation();

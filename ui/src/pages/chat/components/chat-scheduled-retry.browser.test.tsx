@@ -34,7 +34,7 @@ it("formats the retry time in the interface language, like the explanation above
         currentAgentId: "main",
         failureActionsRunId: "failed-run",
         onRetryRun: () => {},
-        retryTimer: { runId: armedRunId(), schedule: () => {}, cancel: () => {} },
+        retryTimer: { runId: armedRunId(), prepare: () => undefined, cancel: () => {} },
       }}
     />
   ));
