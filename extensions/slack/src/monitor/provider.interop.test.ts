@@ -357,11 +357,14 @@ describe("createSlackBoltApp", () => {
       expect(acknowledgements.get("control")).toBe(1);
       expect(processEvent).toHaveBeenCalledTimes(1);
 
+      const reconnecting = vi.fn();
+      receiver.client.on("reconnecting", reconnecting);
       const retired = new Promise<void>((resolve) => {
         original.once("close", () => resolve());
       });
       original.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
       await retired;
+      expect(reconnecting).not.toHaveBeenCalled();
       expect(connections).toHaveLength(2);
       expect(socketServer.clients.size).toBe(1);
       connections[1]!.send(
