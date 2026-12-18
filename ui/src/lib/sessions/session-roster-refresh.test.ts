@@ -77,6 +77,35 @@ describe("session roster refresh", () => {
     },
   );
 
+  it("settles a rejected paged refresh without a subscriber", async () => {
+    const { sessions } = rosterFixture(vi.fn().mockRejectedValue(new Error("Read failed")));
+    const query = { archivedFilter: "all" as const, limit: 1, pageSize: 1 };
+    await sessions.refreshList({ ...query, force: true });
+    expect(sessions.listSnapshot(query)).toMatchObject({ loading: false, error: "Read failed" });
+  });
+
+  it.each([true, false])(
+    "retries the failed operation without mixing pages (replacement=%s)",
+    async (replacement) => {
+      const query = { agentId: "main", archivedFilter: "all" as const, limit: 1 };
+      const request = vi.fn().mockResolvedValue(rosterPage(resultFor("main", 1).sessions, 2, 1));
+      const { sessions, watch, listRows } = rosterFixture(request);
+      watch(query);
+      await sessions.refreshList({ ...query, force: true });
+      request.mockRejectedValueOnce(new Error("Fixture refresh failed"));
+      await sessions.refreshList({ ...query, append: !replacement, force: replacement });
+      expect(sessions.listSnapshot(query).error).toBe("Fixture refresh failed");
+      const last = { key: "agent:main:last", kind: "direct" as const };
+      request.mockResolvedValue({ ...sessionsResult([last], 2), hasMore: false, nextOffset: null });
+      await sessions.refreshList({ ...query, append: true });
+      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 1);
+      expect(listRows(query)?.map((row) => row.key)).toEqual(
+        replacement ? [last.key] : ["agent:main:main", last.key],
+      );
+      expect(sessions.listSnapshot(query).error).toBeNull();
+    },
+  );
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
     const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);

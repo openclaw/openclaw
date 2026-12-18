@@ -3866,6 +3866,10 @@ const exceptionModules = new Set([
 ]);
 const cliModules = new Map([
   [
+    "extensions/knowledge/recovery-api.ts",
+    "Only scripts/knowledge-recover-device.ts reads and rebinds an accepted plan under exclusive offline Gateway ownership. Normal publication stays on the Knowledge worker.",
+  ],
+  [
     "src/trajectory/runtime-archive-read.ts",
     "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",
   ],
