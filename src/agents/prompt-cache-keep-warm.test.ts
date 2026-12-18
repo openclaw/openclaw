@@ -1100,6 +1100,7 @@ describe("keep-warm eligibility", () => {
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
   it.each([
     ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
+    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false],
     ["failed at the provider", "429 rate limited", true],
   ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
     await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {

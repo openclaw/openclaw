@@ -92,6 +92,7 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "personalProfile",
   "harness",
   "surface",
+  "wireModel",
 ] as const;
 type SystemPromptRoutePart = Exclude<(typeof SYSTEM_PROMPT_ROUTE_PARTS)[number], null>;
 type SystemPromptRestartReason =
@@ -106,9 +107,13 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(
-    SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part])),
-  );
+  const parts = SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part]));
+  // A configured alias can change targets without a model_change marker.
+  // Keep existing checkpoint bytes when the selected ID is the wire ID.
+  if (route.wireModel === undefined || route.wireModel === route.model) {
+    parts.pop();
+  }
+  return JSON.stringify(parts);
 }
 
 type SystemPromptRoute = Partial<Record<SystemPromptRoutePart, unknown>>;
@@ -132,13 +137,14 @@ export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute 
       route[part] = parts[index];
     }
   });
+  route.wireModel ??= route.model;
   return route;
 }
 
 type ActivePromptModel = {
   provider: string;
   modelId: string;
-  model: { api: string; baseUrl?: string };
+  model: { id?: string; api: string; baseUrl?: string };
 };
 
 export function matchesSystemPromptModel(
@@ -148,6 +154,7 @@ export function matchesSystemPromptModel(
   return (
     route.provider === active.provider &&
     route.model === active.modelId &&
+    route.wireModel === (active.model.id ?? active.modelId) &&
     route.api === active.model.api &&
     route.baseUrl === (active.model.baseUrl ?? null)
   );
