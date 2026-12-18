@@ -304,9 +304,9 @@ export async function createLmstudioEmbeddingProvider(
             models: discovered.models,
             modelType: "embedding",
           });
-          if (!match?.instance) {
-            client.model = match?.model.key?.trim() ?? model;
-          }
+          // Without preload we cannot revalidate a transient instance on each
+          // call. Keep both the wire target and the embedding cache on its owner.
+          client.model = match?.model.key?.trim() ?? model;
         }
       });
     } catch (error) {
