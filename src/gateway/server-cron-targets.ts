@@ -1022,6 +1022,10 @@ export function createGatewayCronTargetResolver(
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
+      if (skipRepairAfterPost) {
+        enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
+        return { ok: true as const };
+      }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),

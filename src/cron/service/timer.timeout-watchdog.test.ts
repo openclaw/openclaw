@@ -114,6 +114,20 @@ async function drain(...runs: Promise<unknown>[]) {
   await vi.waitFor(() => expect(getSuspensionVisibleCronTaskRunCount()).toBe(0));
 }
 
+async function settleRunner(
+  state: CronServiceState,
+  job: CronJob,
+  runner: ReturnType<typeof pendingRunner>,
+) {
+  runner.result.resolve(done);
+  await vi.waitFor(() => {
+    expect(
+      inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+    ).toBeUndefined();
+    expect(requireJob(state, job.id).state.runningAtMs).toBeUndefined();
+  });
+}
+
 it.each([false, true])(
   "bounds session adoption without charging lane wait to the payload (lane wait: %s)",
   async (waiting) => {
@@ -153,6 +167,7 @@ it.each([false, true])(
       await advance(waiting ? 1 : 1_000);
       expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
       await timer;
+      await settleRunner(state, job, runner);
       expect(jobState().runningAtMs).toBeUndefined();
       expect(readCronRunRecordsForTests(job.id)).toEqual([
         expect.objectContaining({ status: "timed_out", error: "cron: job execution timed out" }),
@@ -222,6 +237,7 @@ it.each(["announce", "webhook"] as const)(
       await advance(11);
       await timer;
       expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      await settleRunner(state, job, runner);
       expect(jobState().lastErrorReason).toBe("timeout");
       expect(requireJob(state, job.id).enabled).toBe(true);
       expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
@@ -311,8 +327,7 @@ it.each([
         }
         await round;
         if (kind === "scheduler") {
-          pending.result.resolve(done);
-          await drain(pending.result.promise);
+          await settleRunner(state, job, pending);
         }
         expect(run).toHaveBeenCalledTimes(index + 1);
         expect(jobState()).toMatchObject({
@@ -390,6 +405,7 @@ it("keeps timed-out cron runs from being overwritten by late cancellation", asyn
     expect(readCronRunRecordsForTests(job.id)).toEqual([]);
     releaseCleanup.resolve();
     await timer;
+    await settleRunner(state, job, runner);
     const record = readCronRunRecordsForTests(job.id).find((entry) => entry.runId === runId);
     expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
     expect(record).toMatchObject({
@@ -430,6 +446,7 @@ it.each([false, true])(
       await runner.started.promise;
       await advance(1_010);
       await first;
+      await settleRunner(state, job, runner);
       expect(jobState().lastErrorReason).toBe("timeout");
       expect(requireJob(state, job.id).enabled).toBe(!effects);
       expect(jobState().nextRunAtMs).toBe(effects ? undefined : SCHEDULED_AT + 30_000);
@@ -549,26 +566,19 @@ it.each(["one-shot", "recurring"])(
       await runner.started.promise;
       await advance(mode === "recurring" ? 21_010 : 1_010);
       await first;
-      expect(jobState().lastStatus).toBe("error");
+      expect(jobState().runningAtMs).toBeDefined();
       expect(requireJob(state, job.id).enabled).toBe(true);
-      const retryAt = jobState().nextRunAtMs;
-      expect(retryAt).toBeGreaterThan(SCHEDULED_AT);
-      if (retryAt === undefined) {
-        throw new Error("Expected a retained timeout retry");
-      }
       expect(
         inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
       ).toBeDefined();
-      vi.setSystemTime(retryAt + 1);
+      expect(jobState().nextRunAtMs).toBeLessThanOrEqual(SCHEDULED_AT);
+      vi.setSystemTime(SCHEDULED_AT + 120_000);
       await onTimer(state);
       expect(runner.run).toHaveBeenCalledTimes(1);
-      expect(jobState().nextRunAtMs).toBe(retryAt);
-      runner.result.resolve(done);
-      await vi.waitFor(() =>
-        expect(
-          inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
-        ).toBeUndefined(),
-      );
+      await settleRunner(state, job, runner);
+      expect(jobState().lastStatus).toBe("error");
+      expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+      expect(jobState().nextRunAtMs).toBeLessThan(Date.now());
       expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
       expect(jobState().consecutiveErrors).toBe(1);
       await onTimer(state);
@@ -666,7 +676,7 @@ it("gives CPU-starved isolated setup time to run but still bounds a hung runner"
   }
 });
 
-it("notifies setup timeout after startup catch-up finalization", async () => {
+it("notifies setup timeout while execution settlement is pending", async () => {
   const job = agentJob("startup-setup-timeout", 120);
   const runner = pendingRunner();
   const onIsolatedAgentSetupTimeout = vi.fn();
@@ -680,15 +690,18 @@ it("notifies setup timeout after startup catch-up finalization", async () => {
     await advance(60_100);
     await catchup;
     expect(signal?.aborted).toBe(true);
-    expect(jobState()).toMatchObject({
-      lastStatus: "error",
-      lastError: expect.stringContaining("setup timed out before runner start"),
-    });
+    expect(jobState().runningAtMs).toBeDefined();
     expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledWith({
       job: expect.objectContaining({ id: job.id }),
       error: expect.stringContaining("setup timed out before runner start"),
       timeoutMs: 60_000,
     });
+    await settleRunner(state, job, runner);
+    expect(jobState()).toMatchObject({
+      lastStatus: "error",
+      lastError: expect.stringContaining("setup timed out before runner start"),
+    });
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledOnce();
   } finally {
     stop(state);
     runner.result.resolve(done);
@@ -745,7 +758,8 @@ it.each(["finite", "unlimited", "trigger evaluating"] as const)(
         ? {
             evaluateCronTrigger: vi.fn(async () => {
               started.resolve(undefined);
-              return await new Promise<never>(() => {});
+              await release.promise;
+              throw new Error("synthetic trigger interrupted");
             }),
           }
         : {}),
@@ -779,13 +793,16 @@ it.each(["finite", "unlimited", "trigger evaluating"] as const)(
       } else {
         await timer;
         expect(runSessionEvent).not.toHaveBeenCalled();
+        release.resolve();
       }
-      expect(requireJob(state, job.id).state.lastError).toContain(
-        finite ? "job execution timed out" : "setup timed out before runner start",
+      await vi.waitFor(() =>
+        expect(requireJob(state, job.id).state.lastError).toContain(
+          finite ? "job execution timed out" : "setup timed out before runner start",
+        ),
       );
     } finally {
+      release.resolve();
       if (unlimited) {
-        release.resolve();
         await timer;
       }
     }
@@ -837,6 +854,7 @@ it("gives setup progress the full configured timeout and cleans up an abort-igno
     name: "TimeoutError",
     message: expect.stringContaining("job execution timed out"),
   });
+  await settleRunner(state, job, runner);
   expect(requireJob(state, job.id).state.lastStatus).toBe("error");
   expect(requireJob(state, job.id).state.lastError).toContain("job execution timed out");
   expect(requireJob(state, job.id).state.lastError).toContain("context-engine");
@@ -881,6 +899,7 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   const signal = await runner.started.promise;
   await advance(60_100);
   await timer;
+  await settleRunner(state, job, runner);
   const diagnostic =
     "cron: agent run stalled before execution start (last phase: runtime-plugins) — check this automation's run history for a later attempt before retrying.";
   const result = requireJob(state, job.id);

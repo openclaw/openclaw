@@ -836,7 +836,10 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (params.result.errorClassification?.kind === "aborted") {
+  if (
+    params.result.errorClassification?.kind === "aborted" &&
+    !params.result.hadPotentialSideEffects
+  ) {
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
@@ -862,10 +865,12 @@ export function finalizeCronFailureNotifications(
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
-      consecutiveCount:
+      consecutiveCount: Math.max(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+        params.result.hadPotentialSideEffects ? 1 : 0,
+      ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,

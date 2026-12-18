@@ -49,19 +49,64 @@ async function retryContendedFinalization<T>(
 
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
-  outcomes: readonly TimedCronRunOutcome[],
+  results: readonly TimedCronRunOutcome[],
   opts?: CompletedCronRunOutcomeFinalizationOptions,
 ): Promise<TimedCronRunOutcome[]> {
-  if (!outcomes.length) {
+  if (!results.length) {
     return [];
   }
   const context =
-    outcomes.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
+    results.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
     captureOpenClawStateWorkerContext();
-  const storeKey = state.deps.storeKey;
   const canPublish = (outcome: TimedCronRunOutcome) =>
     !(state.stopped && !state.handedOver && opts?.discardWhenStopped) &&
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
+  const outcomes: TimedCronRunOutcome[] = [];
+  for (const outcome of results) {
+    if (
+      !outcome.executionSettlement ||
+      outcome.status !== "error" ||
+      outcome.hadPotentialSideEffects
+    ) {
+      outcomes.push(outcome);
+      continue;
+    }
+    const { executionSettlement, ...result } = outcome;
+    if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
+      maybeNotifyManualIsolatedSetupTimeout(state, {
+        jobId: outcome.jobId,
+        job: outcome.request.executionJob,
+        isolatedAgentSetupTimeout: outcome.isolatedAgentSetupTimeout,
+      });
+    }
+    const settlement = trackAsyncWork(async () => {
+      const [settled] = await Promise.allSettled([executionSettlement]);
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          {
+            ...result,
+            runReceiptContext: result.runReceiptContext ?? context,
+            hadPotentialSideEffects:
+              result.hadPotentialSideEffects ||
+              (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects === true),
+          },
+        ],
+        opts,
+      );
+      wakeCronRunQueues(state);
+    }).catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: outcome.jobId, err: String(error) },
+        "cron: execution settlement failed",
+      );
+    });
+    opts?.onReceiptSettlement?.(settlement);
+  }
+  if (!outcomes.length) {
+    return [];
+  }
+  const storeKey = state.deps.storeKey;
   const finalized: TimedCronRunOutcome[] = [];
   let committedSuccessfully = false;
   const canRetry = () => !state.stopped || state.handedOver === true;

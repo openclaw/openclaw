@@ -6,7 +6,7 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
-import { peekSystemEvents } from "../infra/system-events.js";
+import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -120,7 +120,7 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   expect(handoff).not.toHaveBeenCalled();
 });
 
-it.each(["failed", "skipped", "no exact session"] as const)(
+it.each(["failed", "no exact session"] as const)(
   "keeps a possible-write notice visible without a model turn when direct posting has %s",
   async (outcome) => {
     const { job, resolver } = await createNoticeFixture();
@@ -142,17 +142,21 @@ it.each(["failed", "skipped", "no exact session"] as const)(
         throw new Error("Plain possible-write notice started a model turn");
       });
     const text = "This run may have made changes, so it was not retried. Check what changed.";
-    expect(
-      await targetResolver.enqueueSessionEvent(text, {
-        agentId: "main",
-        sessionKey,
-        jobId: job.id,
-        skipRepairAfterPost: true,
-      }),
-    ).toEqual({ ok: true });
-    expect(peekSystemEvents(sessionKey)).toContain(text);
-    expect(handoff).not.toHaveBeenCalled();
-    expect(post).toHaveBeenCalledTimes(outcome === "no exact session" ? 0 : 1);
+    try {
+      expect(
+        await targetResolver.enqueueSessionEvent(text, {
+          agentId: "main",
+          sessionKey,
+          jobId: job.id,
+          skipRepairAfterPost: true,
+        }),
+      ).toEqual({ ok: true });
+      expect(peekSystemEvents(sessionKey)).toContain(text);
+      expect(handoff).not.toHaveBeenCalled();
+      expect(post).toHaveBeenCalledTimes(outcome === "no exact session" ? 0 : 1);
+    } finally {
+      drainSystemEvents(sessionKey);
+    }
   },
 );
 

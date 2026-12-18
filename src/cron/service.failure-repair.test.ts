@@ -313,7 +313,7 @@ describe("CronService failure repair", () => {
           result.resolve({ status: "ok" });
           await run;
         }
-        expect(f.cron.getJob(job.id)?.state.lastStatus).toBe("error");
+        await vi.waitFor(() => expect(f.cron.getJob(job.id)?.state.lastStatus).toBe("error"));
         expectNotifications(f, 0, 0, 0);
         expect(f.cron.getJob(job.id)?.state.autoDisabled).toBeUndefined();
       }),
