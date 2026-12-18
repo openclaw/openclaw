@@ -227,10 +227,8 @@ describe("UpdateCampaignController", () => {
     });
     const windowEndMs = 1_000_000 + 4 * 60 * 60_000;
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
-
     expect(controller.hold()).toBe(true);
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
-
     await clock.advanceBy(60 * 60_000);
     queueSize = 0;
     await clock.advanceBy(5_000);
@@ -240,7 +238,6 @@ describe("UpdateCampaignController", () => {
     expect(controller.getState()?.state).toBe("waiting-for-idle");
     expect(controller.getState()?.applyAtMs).toBeUndefined();
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
-
     await clock.advanceTo(windowEndMs - 1);
     expect(apply).not.toHaveBeenCalled();
     await clock.advanceBy(1);
@@ -278,20 +275,10 @@ describe("UpdateCampaignController", () => {
     });
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
     clock.setTime(1_000_000 + 90 * 60_000);
-    controller.refreshGitTarget({
-      kind: "git",
-      upstreamRef: "origin/main",
-      upstreamSha: "bbb",
-      commitsBehind: 2,
-    });
+    controller.refreshGitTarget({ ...gitTarget, upstreamSha: "bbb", commitsBehind: 2 });
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
     clock.setTime(windowEndMs - 5 * 60_000);
-    controller.refreshGitTarget({
-      kind: "git",
-      upstreamRef: "origin/main",
-      upstreamSha: "ccc",
-      commitsBehind: 3,
-    });
+    controller.refreshGitTarget({ ...gitTarget, upstreamSha: "ccc", commitsBehind: 3 });
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs - 5 * 60_000 + 15 * 60_000);
   });
 

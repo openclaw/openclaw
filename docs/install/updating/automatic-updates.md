@@ -189,11 +189,11 @@ announcement). For example, to give a daily 04:00 update until 08:00:
 ```
 
 Omit `update.auto.schedule` to keep the existing hourly cadence, including
-startup discovery (note: without a schedule, `update.auto.window` starts a fresh
-deadline from each announced release). A configured cron expression opens a
+startup discovery (without `update.auto.schedule`, `update.auto.window` has no
+effect). A configured cron expression opens a
 one-minute start window by default, or `update.auto.window` when set. Startup,
-restart, and **Check for updates** do not catch up missed windows, though a
-check or restart inside an active window can still start a campaign for the
+restart, and **Check for updates** do not catch up missed windows, though startup,
+restart, or a scheduled check inside an active window can still start a campaign for the
 remaining window. Changes take effect without restarting the Gateway. Invalid
 cron expressions are rejected, keeping the saved schedule unchanged.
 
@@ -201,8 +201,9 @@ The schedule controls campaign starts, not completion time. Stable rollout
 delay and jitter still apply; if a release is not eligible in one window, it
 waits for a later one. Once announced, the idle/countdown policy below can
 finish outside that start window. **Hold 1 h** and manual **Update Gateway** retain
-their explicit override behavior. Changing the schedule cancels a pending
-campaign, but does not interrupt an update already applying.
+their explicit override behavior. Changing the schedule or window cancels a pending
+campaign (including an active hold) without interrupting an update already
+applying; if a new window is currently open, a fresh campaign can start.
 
 Cron timing uses the same owner as automations: nonexistent local times at
 the spring daylight-saving transition are skipped, and repeated local times
@@ -216,9 +217,9 @@ When an automatic update is due, the campaign waits for active work to finish,
 then starts a one-minute countdown. By default, once that countdown starts, new
 work does not reset it or return the campaign to waiting. When
 `update.auto.window` is set above 15 minutes, work observed during the countdown
-returns the campaign to waiting until the next idle countdown or the deadline
-(transitions log at `info`). A 15-minute hard deadline (or `update.auto.window`
-when configured) starts the update even if work remains, using the normal
+returns the campaign to waiting until the next idle countdown or the deadline.
+A 15-minute hard deadline (or the end of `update.auto.window` when paired with a
+schedule) starts the update even if work remains, using the normal
 restart drain and session-recovery path. Open terminal sessions do not defer the
 countdown or apply. The Gateway restart ends these process-local PTYs, and
 terminal sessions are not recovered afterward.

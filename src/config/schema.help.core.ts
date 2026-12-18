@@ -95,7 +95,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "update.auto.schedule":
     "Optional cron expression for Gateway automatic-update campaign starts, in the Gateway host timezone. Omit for the existing hourly cadence. Rollout delays and idle countdowns still apply; missed windows are skipped.",
   "update.auto.window":
-    "Optional quiet update window duration (15m to 24h, e.g. 4h; default: 15m forced-apply deadline, 1m scheduled start window). Meant to be paired with update.auto.schedule: extends the scheduled start window and lets the campaign wait for an idle countdown until the window ends.",
+    "Optional quiet update window duration (15m to 24h, e.g. 4h; default: 15m forced-apply deadline, 1m scheduled start window). Requires update.auto.schedule (ignored when unset): extends the scheduled start window and lets the campaign wait for an idle countdown until the window ends.",
   telemetry:
     "Explicit consent for anonymous feature statistics attached to the daily update check. Feature statistics are disabled by default and never include messages, credentials, or identifiers.",
   ...TELEMETRY_FIELD_HELP,

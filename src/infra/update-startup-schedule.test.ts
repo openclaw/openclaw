@@ -228,12 +228,10 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
   let updateCheck = await startAt("2026-01-17T04:00:00Z");
   const windowEnd = Date.parse("2026-01-17T08:00:00Z");
   expectWaiting(windowEnd);
-
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "2.0.0-beta.2" });
   await clock.advanceTo(Date.parse("2026-01-17T05:00:00Z"));
   expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "2.0.0-beta.2" });
   expectWaiting(windowEnd);
-
   queueSize = 0;
   await clock.advanceBy(5_000);
   expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
@@ -241,7 +239,7 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
   expect(run).toHaveBeenCalledOnce();
   await clock.advanceTo(Date.parse("2026-01-17T06:00:00Z"));
   expect(getUpdateSchedule()?.campaign).toBeUndefined();
-
+  expect(run).toHaveBeenCalledOnce();
   queueSize = 1;
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "2.0.0-beta.3" });
   const restartAt = async (iso: string) => {
@@ -250,6 +248,10 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
     lifecycle = createGatewayUpdateLifecycle(scheduler);
     updateCheck = await startAt(iso);
   };
+  await clock.advanceTo(Date.parse("2026-01-17T07:00:00Z"));
+  await restartAt("2026-01-17T07:10:00Z");
+  expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "2.0.0-beta.3" });
+  expectWaiting(windowEnd);
   await restartAt("2026-01-18T05:30:00Z");
   expectWaiting(Date.parse("2026-01-18T08:00:00Z"));
   cfg = {
@@ -263,4 +265,8 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "1.0.0" });
   await clock.advanceTo(Date.parse("2026-01-18T06:45:00Z"));
   expect(getUpdateSchedule()?.campaign).toBeUndefined();
+  cfg = { update: { channel: "beta", auto: { enabled: true, window: "4h" } } };
+  vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "2.0.0-beta.4" });
+  await restartAt("2026-01-19T00:00:00Z");
+  expectWaiting(Date.parse("2026-01-19T00:15:00Z"));
 });

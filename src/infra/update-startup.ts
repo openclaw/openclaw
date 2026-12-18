@@ -97,8 +97,8 @@ function autoScheduleWindow(cfg: OpenClawConfig, nowMs: number): number | undefi
     return occurrence;
   }
   const raw = cfg.update?.auto?.window;
-  const previous = raw ? computePreviousRunAtMs({ kind: "cron", expr }, nowMs) : undefined;
-  return previous !== undefined && nowMs < previous + parseDurationMs(raw!) ? previous : undefined;
+  const prev = raw ? computePreviousRunAtMs({ kind: "cron", expr }, nowMs) : undefined;
+  return raw && prev !== undefined && nowMs < prev + parseDurationMs(raw) ? prev : undefined;
 }
 
 function hasRecentAutoAttempt(cfg: OpenClawConfig, lastAttemptAt: number | null, nowMs: number) {
@@ -275,7 +275,8 @@ async function runGatewayUpdateCheckOwned(
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
   const configuredSchedule = cfg.update?.auto?.schedule;
   const configuredWindow = cfg.update?.auto?.window;
-  const configuredWindowMs = configuredWindow ? parseDurationMs(configuredWindow) : undefined;
+  const configuredWindowMs =
+    configuredSchedule && configuredWindow ? parseDurationMs(configuredWindow) : undefined;
   const runAuto: AutoUpdateRunner = async (runParams) => {
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");
     return runAutoUpdateCommand(runParams, params.log);
@@ -317,14 +318,10 @@ async function runGatewayUpdateCheckOwned(
         canApply() &&
         (!cfg.update?.auto?.schedule || autoScheduleWindow(cfg, Date.now()) !== undefined) &&
         (retry?.canStart() ?? true),
-      resetOnBusy: configuredWindowMs !== undefined && configuredWindowMs > 15 * 60_000,
-      forceDelayMs:
-        configuredWindowMs === undefined
-          ? undefined
-          : (nowMs: number) =>
-              (configuredSchedule ? (autoScheduleWindow(cfg, nowMs) ?? nowMs) : nowMs) +
-              configuredWindowMs -
-              nowMs,
+      resetOnBusy: Boolean(configuredWindowMs && configuredWindowMs > 15 * 60_000),
+      forceDelayMs: configuredWindowMs
+        ? (nowMs: number) => (autoScheduleWindow(cfg, nowMs) ?? nowMs) + configuredWindowMs - nowMs
+        : undefined,
       inspect: params.activeWorkInspectors,
       onChange: (campaign) => {
         const current = getUpdateSchedule();
@@ -401,7 +398,8 @@ async function runGatewayUpdateCheckOwned(
             lastAttemptAt,
             resolveUpdateCheckNowMs(Date.now()),
           ) &&
-          (!params.getConfig().update?.auto?.window ||
+          (!params.getConfig().update?.auto?.schedule ||
+            !params.getConfig().update?.auto?.window ||
             state.autoLastAttemptVersion === target.upstreamSha)
         ) {
           return;
@@ -553,7 +551,11 @@ async function runGatewayUpdateCheckOwned(
       scheduledWindow !== undefined &&
       (!lastCheckedAt ||
         lastCheckedAt < scheduledWindow ||
-        (configuredWindow !== undefined && !updateCampaign.getState() && !recentAttempt)));
+        (configuredWindowMs !== undefined &&
+          !updateCampaign.getState() &&
+          (!recentAttempt ||
+            (persistedAvailable !== null &&
+              state.autoLastAttemptVersion !== persistedAvailable.latestVersion)))));
   if (!keepManualPackageResult) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
@@ -614,7 +616,7 @@ async function runGatewayUpdateCheckOwned(
       });
     }
     if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
-      if (!recentAttempt || (configuredWindow && state.autoLastAttemptVersion !== upstreamSha)) {
+      if (!recentAttempt || (configuredWindowMs && state.autoLastAttemptVersion !== upstreamSha)) {
         await announceUpdate(target, installStatus, "dev", "dev");
       }
     } else {
