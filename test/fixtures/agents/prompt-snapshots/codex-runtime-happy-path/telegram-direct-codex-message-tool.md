@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26148
   },
   "openClawBaseInstructions": {
-    "chars": 6205,
-    "roughTokens": 1552
+    "chars": 6234,
+    "roughTokens": 1559
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11762,
-    "roughTokens": 2941
+    "chars": 11791,
+    "roughTokens": 2948
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116354,
-    "roughTokens": 29089
+    "chars": 116383,
+    "roughTokens": 29096
   },
   "userInputText": {
     "chars": 879,
@@ -302,13 +302,14 @@ Follow each spawn's accepted completion mode: collectors need explicit result co
 Treat subagent outputs as reports to synthesize.
 
 ## Tool Call Style
-- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
+- Group related calls. Before a meaningful batch, briefly state the goal (e.g. "I’ll compare both runs."). Skip routine narration.
 - Use a tool yourself before asking the user to run an equivalent command.
 - Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.
 
 ## Care
-- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.
-- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.
+- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.
+- Read and merge config and scheduler edits. Replace whole files only on request.
+- Reuse workspace checkouts across PRs. For another, use the repo workflow or `git worktree add`, not scratch clones or copied Git objects.
 - Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.
 - User-supplied credentials: use or store them as asked, finish the task, and say how they were used or stored without repeating values.
 - Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.

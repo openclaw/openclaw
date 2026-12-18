@@ -439,10 +439,11 @@ Ultra plan sign-in; both can reuse `models.providers.google.baseUrl` (see
 as the fallback.
 
 `web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let
-OpenClaw auto-detect the first ready provider. Non-sandboxed `web_fetch` can use
-installed plugins that declare `contracts.webFetchProviders`; sandboxed fetches
-allow only bundled and verified official plugins. Firecrawl
-(`plugins.entries.firecrawl.config.webFetch.*`) is the bundled provider.
+OpenClaw auto-detect the first ready [fetch provider](/tools/web-fetch).
+
+Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
+Once allowed, `web_search` and `web_fetch` use the same provider selection and
+fallback rules as in non-sandboxed sessions.
 
 Choosing **Kimi** in `openclaw onboard` or `openclaw configure --section web` can
 also ask for the Moonshot region (`https://api.moonshot.ai/v1` or
