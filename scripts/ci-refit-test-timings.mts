@@ -276,7 +276,8 @@ async function main() {
                       : compactJob
                         ? "tooling"
                         : undefined
-                    : source === "main" && job.name.startsWith("checks-ui-e2e (")
+                    : source === "main" &&
+                        /^checks-ui-e2e(?:-real-gateway)?(?: \(\d+\/\d+\))?$/u.test(job.name)
                       ? "uiE2e"
                       : compactJob || extensionJob
                         ? "compact"

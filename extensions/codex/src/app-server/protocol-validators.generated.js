@@ -2529,6 +2529,9 @@ var isCodexDynamicToolCallParams = (() => {
           !("instructionSources" in value) ||
           (Array.isArray(value.instructionSources) &&
             value.instructionSources.every((unique_2, index) => check_5(unique_2)))) &&
+        (value.isolatedDynamicTools === void 0 ||
+          !("isolatedDynamicTools" in value) ||
+          typeof value.isolatedDynamicTools == "boolean") &&
         typeof value.model == "string" &&
         typeof value.modelProvider == "string" &&
         (value.multiAgentMode === void 0 ||
