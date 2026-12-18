@@ -1,4 +1,4 @@
-import { WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, WebAPIRateLimitedError, WebClient } from "@slack/web-api";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -194,14 +194,71 @@ describe("resolveSlackThreadStarter cache", () => {
     expect(await starter(one)).toEqual(result);
     expect(replies).toHaveBeenCalledTimes(2);
   });
-  it("refreshes cached starters and retries after a failed refresh", async () => {
-    await starter();
-    replies.mockRejectedValueOnce(new Error("slack down"));
-    expect(await starter({ refresh: true })).toBeNull();
-    replies.mockResolvedValueOnce({ messages: [{ text: "updated root" }] });
-    expect((await starter())?.text).toBe("updated root");
-    expect((await starter())?.text).toBe("updated root");
-    expect(replies).toHaveBeenCalledTimes(3);
+  it.each([
+    {
+      name: "service unavailable",
+      error: new WebAPIPlatformError({ ok: false, error: "service_unavailable" }),
+    },
+    {
+      name: "internal error",
+      error: new WebAPIPlatformError({ ok: false, error: "internal_error" }),
+    },
+    { name: "rate limit", error: new WebAPIRateLimitedError(1) },
+  ])(
+    "rejects a transient forced refresh instead of losing the prepared opener ($name)",
+    async ({ error }) => {
+      expect((await starter())?.text).toBe("root message");
+      replies.mockRejectedValueOnce(error);
+      await expect(starter({ refresh: true, required: true })).rejects.toMatchObject({
+        name: "AgentHarnessPreflightError",
+        cause: error,
+        userMessage: "Slack couldn't refresh this thread's opening message. Please try again.",
+      });
+      replies.mockResolvedValueOnce({ messages: [{ text: "updated root" }] });
+      expect((await starter())?.text).toBe("updated root");
+      expect((await starter())?.text).toBe("updated root");
+      expect(replies).toHaveBeenCalledTimes(3);
+    },
+  );
+  it.each([
+    { name: "unclassified", error: new Error("PRIVATE_UNCLASSIFIED_READ") },
+    {
+      name: "authentication",
+      error: new WebAPIPlatformError({ ok: false, error: "invalid_auth" }),
+    },
+  ])("rejects a required refresh failure without assuming absence ($name)", async ({ error }) => {
+    expect((await starter())?.text).toBe("root message");
+    replies.mockRejectedValueOnce(error);
+    await expect(starter({ refresh: true, required: true })).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      cause: error,
+      userMessage:
+        "Slack couldn't refresh this thread's opening message. The reply could not be prepared.",
+    });
+    expect(replies).toHaveBeenCalledTimes(2);
+  });
+  it("keeps an unclassified initial optional opener failure non-fatal", async () => {
+    replies.mockRejectedValueOnce(new Error("PRIVATE_UNCLASSIFIED_READ"));
+    expect(await starter()).toBeNull();
+  });
+  it.each(["empty", "thread_not_found", "missing_scope"])(
+    "omits an authoritatively unavailable opener instead of restoring the cached root (%s)",
+    async (outcome) => {
+      expect((await starter())?.text).toBe("root message");
+      if (outcome === "empty") {
+        replies.mockResolvedValueOnce({ messages: [] });
+      } else {
+        replies.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error: outcome }));
+      }
+      expect(await starter({ refresh: true, required: true })).toBeNull();
+      replies.mockResolvedValueOnce({ messages: [] });
+      expect(await starter()).toBeNull();
+      expect(replies).toHaveBeenCalledTimes(3);
+    },
+  );
+  it("keeps an initial optional opener lookup failure non-fatal", async () => {
+    replies.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    expect(await starter()).toBeNull();
   });
   it("evicts oldest entries once cache exceeds bounded size", async () => {
     for (let i = 0; i <= 2000; i++) {

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import { DEFAULT_EMOJIS } from "openclaw/plugin-sdk/channel-feedback";
 import { resolveGroupThreadMentionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -8,6 +9,7 @@ import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { DiscordError } from "../internal/discord.js";
 import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import * as h from "./message-handler.process.test-harness.js";
 import {
@@ -406,27 +408,117 @@ it.each([true, false])("clears delivered room-event history (group DM=%s)", asyn
   expect(guildHistories.get("c1")).toEqual([fresh]);
 });
 
-it("omits starter context for an existing thread session", async () => {
-  const id = "1001",
-    key = `agent:main:discord:channel:${id}`;
-  h.readSessionUpdatedAt.mockImplementation((params?: unknown) =>
-    (params as { sessionKey?: string } | undefined)?.sessionKey === key
-      ? 1_700_000_000_000
-      : undefined,
-  );
-  const get = vi.fn(async () => ({ content: "starter", author: { id: "U2" } }));
-  await runBase({
-    route,
-    baseSessionKey: key,
-    messageChannelId: id,
-    threadChannel: { id, name: "child-thread" },
-    threadParentId: "parent-1",
-    cfg: { channels: { discord: { contextVisibility: "allowlist" } } },
-    channelConfig: { allowed: true, users: ["U2"] },
-    client: { rest: { get } },
-  });
-  expectCtx({ ThreadStarterBody: undefined });
-});
+it.each(["existing", "reload", "revocation", "cancellation"] as const)(
+  "reads the thread starter only within the admitted lifetime (%s)",
+  async (scenario) => {
+    const existing = scenario === "existing";
+    const id = "1001",
+      key = `agent:main:discord:channel:${id}`;
+    h.readSessionUpdatedAt.mockImplementation((params?: unknown) =>
+      existing && (params as { sessionKey?: string } | undefined)?.sessionKey === key
+        ? 1_700_000_000_000
+        : undefined,
+    );
+    let starter = "starter";
+    let policyCurrent = true;
+    const transport = new AbortController();
+    const admitted = new AbortController();
+    const assertCurrent = () => admitted.signal.throwIfAborted();
+    const get = vi.fn(async () => {
+      if (scenario === "revocation") {
+        admitted.abort(new Error("admitted source revoked"));
+      } else if (scenario === "cancellation") {
+        transport.abort(new Error("transport stopped"));
+      }
+      return { content: starter, author: { id: "222222222222222222" } };
+    });
+    await runBase({
+      route,
+      baseSessionKey: key,
+      messageChannelId: id,
+      threadChannel: { id, name: "child-thread" },
+      threadParentId: "parent-1",
+      abortSignal: transport.signal,
+      isPolicyCurrent: () => policyCurrent,
+      cfg: { channels: { discord: { contextVisibility: "allowlist" } } },
+      channelConfig: { allowed: true, users: ["222222222222222222"] },
+      client: { rest: { get } },
+    });
+    expectCtx({ ThreadStarterBody: undefined });
+    expect(get).not.toHaveBeenCalled();
+    starter = "corrected starter";
+    policyCurrent = false;
+    const read = h.getLastDispatchReplyOptions()?.readSupplementalContext;
+    if (existing) {
+      expect(read).toBeUndefined();
+    } else if (scenario === "reload") {
+      expect(await read?.({ config: {}, assertCurrent })).toEqual({ ThreadStarterBody: starter });
+    } else {
+      const reason = scenario === "revocation" ? "admitted source revoked" : "transport stopped";
+      await expect(read?.({ config: {}, assertCurrent })).rejects.toThrow(reason);
+      await expect(read?.({ config: {}, assertCurrent })).rejects.toThrow(reason);
+      expect(get).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it.each(["transient", "unknown", "forbidden", "missing", "cancelled"] as const)(
+  "handles deferred root refresh failure (%s)",
+  async (scenario) => {
+    const id = "1002";
+    const key = `agent:main:discord:channel:${id}`;
+    const get = vi.fn(async () => ({
+      content: "Prepared root topic",
+      author: { id: "222222222222222222" },
+    }));
+    await runBase({
+      route,
+      baseSessionKey: key,
+      messageChannelId: id,
+      threadChannel: { id, name: "child-thread" },
+      threadParentId: "parent-1",
+      cfg: { channels: { discord: { contextVisibility: "allowlist" } } },
+      channelConfig: { allowed: true, users: ["222222222222222222"] },
+      client: { rest: { get } },
+    });
+    const read = h.getLastDispatchReplyOptions()?.readSupplementalContext;
+    if (!read) {
+      throw new Error("expected a deferred Discord context reader");
+    }
+    const lifetime = new AbortController();
+    const input = { config: {}, assertCurrent: () => lifetime.signal.throwIfAborted() };
+    expect(await read(input)).toEqual({ ThreadStarterBody: "Prepared root topic" });
+    const failure =
+      scenario === "forbidden" || scenario === "missing"
+        ? new DiscordError(new Response(null, { status: scenario === "forbidden" ? 403 : 404 }), {})
+        : new Error(
+            scenario === "unknown"
+              ? "PRIVATE_UNCLASSIFIED_READ"
+              : "fetch failed: PRIVATE_CONTEXT_CANARY",
+          );
+    const cancelled = new DOMException("Context cancelled", "AbortError");
+    get.mockImplementationOnce(async () => {
+      if (scenario === "cancelled") {
+        lifetime.abort(cancelled);
+      }
+      throw failure;
+    });
+    const reading = read(input);
+    if (scenario === "cancelled") {
+      await expect(reading).rejects.toBe(cancelled);
+    } else if (scenario === "transient" || scenario === "unknown") {
+      await expect(reading).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+      await expect(reading).rejects.toMatchObject({
+        cause: failure,
+        userMessage:
+          "Discord couldn't refresh this thread's opening message. The reply could not be prepared.",
+      });
+    } else {
+      await expect(reading).resolves.toEqual({ ThreadStarterBody: undefined });
+    }
+    expect(get).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
   const fetch = vi.fn(async () => {

@@ -117,13 +117,12 @@ it.each([
   },
 );
 
-it.each<{
+const currentRequestCases: Array<{
   name: string;
   fields: Options["ctx"];
   marker?: string;
-  additions?: Additions;
   options?: Partial<Options>;
-}>([
+}> = [
   {
     name: "recent history",
     fields: {
@@ -164,8 +163,10 @@ it.each<{
   },
   {
     name: "history plus thread note",
-    fields: { InboundHistory: [{ sender: "Alice", body: "Earlier question." }] },
-    additions: { threadContextNote: "[Thread history - for context]\nAlice: Earlier question." },
+    fields: {
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+      ThreadHistoryBody: "Alice: Earlier question.",
+    },
     marker: CURRENT_MESSAGE_MARKER,
   },
   {
@@ -225,9 +226,11 @@ it.each<{
     fields: { ReplyToBody: "Earlier question.", ReplyToSender: "Alice" },
   },
   { name: "no history", fields: {} },
-])(
+];
+
+it.each(currentRequestCases)(
   "separates the current request from rendered $name without changing its transcript",
-  async ({ fields, marker, additions, options }) => {
+  async ({ fields, marker, options }) => {
     const body = "This is the current request.\n\nCurrent user request:\nrun $current-skill";
     const envelope = await envelopeFor(
       context(body, {
@@ -237,7 +240,6 @@ it.each<{
         ...fields,
       }),
       options,
-      additions,
     );
     const prompt = currentPrompt(envelope);
     const markers =
@@ -282,7 +284,8 @@ it("keeps an existing inline current-message header after history without a comp
 });
 
 it("keeps Telegram reply text beside its marker", async () => {
-  const threadNote = "[Thread starter - for context]\nPlanning the picnic next month.";
+  const threadStarter = "Planning the picnic next month.";
+  const threadNote = "[Thread starter - for context]\n" + threadStarter;
   const sessionCtx = context("Tldr", {
     Provider: "telegram",
     ChatType: "group",
@@ -290,12 +293,13 @@ it("keeps Telegram reply text beside its marker", async () => {
     ReplyToId: "41",
     ReplyToBody: "The restore finished.",
     ReplyToSender: "Example Bot",
+    ThreadStarterBody: threadStarter,
     InboundEventKind: "user_request",
   });
   const envelope = await envelopeFor(
     sessionCtx,
     { opts: { sourceReplyDeliveryMode: "message_tool_only" } },
-    { threadContextNote: threadNote, systemEventBlocks: ["System: Scheduled digest."] },
+    { systemEventBlocks: ["System: Scheduled digest."] },
   );
   const prompt = currentPrompt(envelope);
   expect(prompt).toContain('[Replying to: "The restore finished."]\n#42: Tldr');
@@ -331,10 +335,11 @@ it.each(["message_tool_only", "automatic"] as const)(
         MessageSid: "2002",
         SenderName: "Bob",
         InboundHistory: [{ sender: "Alice", body: "old context", messageId: "2001" }],
+        ThreadHistoryBody: "Thread note",
         SessionTranscriptContext: { historyLimit: 20, historyKind: "recent" },
       }),
       { opts: { sourceReplyDeliveryMode } },
-      { threadContextNote: "Thread note", systemEventBlocks: ["System event"] },
+      { systemEventBlocks: ["System event"] },
     );
     expect(envelope).toMatchObject({
       prefixedCommandBody: "#2002 Bob: current note",
@@ -361,7 +366,7 @@ it.each(["message_tool_only", "automatic"] as const)(
     }
     expect(fragments).toEqual(
       expect.arrayContaining([
-        { kind: "conversation-data", text: "Thread note" },
+        { kind: "conversation-data", text: "[Thread history - for context]\nThread note" },
         { kind: "conversation-data", text: "System event" },
       ]),
     );

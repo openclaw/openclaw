@@ -18,6 +18,7 @@ import {
   normalizeHistoryMediaEntries,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
@@ -290,24 +291,24 @@ export async function buildDiscordMessageProcessContext(params: {
     combinedBody = `${combinedBody}\n${forumContextLine}`;
   }
 
-  let threadStarterBody: string | undefined;
-  let threadLabel: string | undefined;
-  let parentSessionKey: string | undefined;
-  let modelParentSessionKey: string | undefined;
-  if (threadChannel) {
-    const includeThreadStarter = channelConfig?.includeThreadStarter !== false;
-    if (includeThreadStarter) {
+  const readThreadStarter: NonNullable<GetReplyOptions["readSupplementalContext"]> = async ({
+    assertCurrent,
+  }) => {
+    abortSignal?.throwIfAborted();
+    assertCurrent();
+    if (threadChannel && channelConfig?.includeThreadStarter !== false) {
       const starter = await resolveDiscordThreadStarter({
         channel: threadChannel,
         client,
         accountId,
+        refresh: true,
         parentId: threadParentId,
         parentType: threadParentType,
         resolveTimestampMs: parseDateStringTimestampMs,
+      }).finally(() => {
+        abortSignal?.throwIfAborted();
+        assertCurrent();
       });
-      if (!isHistoryCurrent()) {
-        return null;
-      }
       if (starter?.text) {
         const starterVisibility = evaluateSupplementalContextVisibility({
           mode: contextVisibilityMode,
@@ -320,12 +321,17 @@ export async function buildDiscordMessageProcessContext(params: {
           }),
         });
         if (starterVisibility.include) {
-          threadStarterBody = starter.text;
-        } else {
-          logVerbose(`discord: drop thread starter context (mode=${contextVisibilityMode})`);
+          return { ThreadStarterBody: starter.text };
         }
+        logVerbose(`discord: drop thread starter context (mode=${contextVisibilityMode})`);
       }
     }
+    return { ThreadStarterBody: undefined };
+  };
+  let threadLabel: string | undefined;
+  let parentSessionKey: string | undefined;
+  let modelParentSessionKey: string | undefined;
+  if (threadChannel) {
     const parentName = threadParentName ?? "parent";
     threadLabel = threadName
       ? `Discord thread #${normalizeDiscordSlug(parentName)} › ${threadName}`
@@ -554,7 +560,6 @@ export async function buildDiscordMessageProcessContext(params: {
           }
         : undefined,
       thread: {
-        starterBody: !effectivePreviousTimestamp ? threadStarterBody : undefined,
         label: threadLabel,
         senderAllowed: true,
       },
@@ -607,6 +612,8 @@ export async function buildDiscordMessageProcessContext(params: {
 
   return {
     ctxPayload,
+    readSupplementalContext:
+      threadChannel && !effectivePreviousTimestamp ? readThreadStarter : undefined,
     persistedSessionKey,
     capturedHistory,
     record: {

@@ -1,4 +1,3 @@
-import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
 import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
@@ -33,7 +32,11 @@ import {
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
-import { attachAmbientOverflowContext, attachPendingGroupHistory } from "./ambient-context.js";
+import {
+  appendQueuedInboundContext,
+  attachAmbientOverflowContext,
+  attachPendingGroupHistory,
+} from "./ambient-context.js";
 import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
 import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
 import {
@@ -77,7 +80,7 @@ export function handoffCompletedSourceReply(operation: ReplyOperation, source: F
   ) {
     return;
   }
-  next.currentInboundContext = appendCurrentInboundContext(next.currentInboundContext, [
+  appendQueuedInboundContext(next, [
     {
       kind: "runtime-instruction",
       text: "The immediately preceding turn already delivered its final user-visible reply via the message tool. Treat the current queued content as a fresh request; do not replay that answer merely to finish the preceding turn. Answer the new request normally, including explicit requests to repeat or discuss the prior reply.",

@@ -16,6 +16,7 @@ import {
   resolveSlackThreadHistory,
   type SlackThreadStarter,
 } from "../thread.js";
+import { isTransientSlackApiError } from "../transient-api-error.js";
 import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
@@ -37,6 +38,7 @@ export async function resolveSlackRoomHistory(params: {
   eventScope?: SlackEventScope;
   assertCurrent: () => void;
   abortSignal?: AbortSignal;
+  retainedHistory?: readonly HistoryEntry[];
 }): Promise<HistoryEntry[]> {
   if (params.ctx.historyLimit <= 0 || !params.message.ts) {
     return [];
@@ -53,6 +55,7 @@ export async function resolveSlackRoomHistory(params: {
       "Slack automatic history omitted",
     );
   };
+  let recoveredMessages: SlackThreadStarter[] | undefined;
   try {
     params.assertCurrent();
     const request = {
@@ -64,14 +67,24 @@ export async function resolveSlackRoomHistory(params: {
       limit: Math.max(DEFAULT_GROUP_HISTORY_LIMIT, params.ctx.historyLimit),
       assertCurrent: params.assertCurrent,
     };
+    let canRetainHistory = false;
     const messages = params.threadTs
       ? await resolveSlackThreadHistory({
           ...request,
           threadTs: params.threadTs,
-          onOmission: warnOmission,
+          onOmission: (reason, recoverable) => {
+            canRetainHistory = recoverable;
+            warnOmission(reason);
+          },
         })
       : await resolveSlackChannelHistory(request);
     params.assertCurrent();
+    if (canRetainHistory && params.retainedHistory) {
+      return params.retainedHistory.filter(
+        (entry) => entry.messageId !== (params.threadTs ?? params.message.thread_ts),
+      );
+    }
+    recoveredMessages = messages;
     const history = messages.filter(
       (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
     );
@@ -120,10 +133,12 @@ export async function resolveSlackRoomHistory(params: {
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
-      const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
-        kind: "image",
-        messageId: message.ts,
-      });
+      const media = params.retainedHistory
+        ? (params.retainedHistory.find((entry) => entry.messageId === message.ts)?.media ?? [])
+        : await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
+            kind: "image",
+            messageId: message.ts,
+          });
       params.assertCurrent();
       const { render } = await resolveSlackUserMentions([message.text], (id) =>
         params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
@@ -140,6 +155,19 @@ export async function resolveSlackRoomHistory(params: {
     return entries;
   } catch (error) {
     warnOmission(formatErrorMessage(error));
+    if (params.retainedHistory && isTransientSlackApiError(error)) {
+      params.assertCurrent();
+      return params.retainedHistory.flatMap((entry) => {
+        if (entry.messageId === (params.threadTs ?? params.message.thread_ts)) {
+          return [];
+        }
+        if (!recoveredMessages) {
+          return [entry];
+        }
+        const currentMessage = recoveredMessages.find((message) => message.ts === entry.messageId);
+        return currentMessage ? [{ ...entry, body: currentMessage.text }] : [];
+      });
+    }
     return [];
   }
 }

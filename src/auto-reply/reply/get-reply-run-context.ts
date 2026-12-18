@@ -40,6 +40,7 @@ import {
 } from "../command-turn-context.js";
 import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import { normalizeThinkLevel } from "../thinking.js";
@@ -471,20 +472,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       })
     : undefined;
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const inboundUserContextSessionCtx = isNewSession
-    ? {
-        ...sessionCtx,
-        ...(normalizeOptionalString(sessionCtx.ThreadHistoryBody)
-          ? { InboundHistory: undefined, ThreadStarterBody: undefined }
-          : {}),
-      }
-    : { ...sessionCtx, ThreadStarterBody: undefined };
+  let supplementalContext = sessionCtx;
+  const readInboundUserContext = () =>
+    isNewSession
+      ? {
+          ...supplementalContext,
+          ...(normalizeOptionalString(supplementalContext.ThreadHistoryBody)
+            ? { InboundHistory: undefined, ThreadStarterBody: undefined }
+            : {}),
+        }
+      : { ...supplementalContext, ThreadStarterBody: undefined };
   let inboundContextSessionEntry = isInternalEvent
     ? undefined
     : ((sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
       sessionEntryHandle?.getCurrent() ??
       sessionEntry);
-  const requester = getRequesterProfile(inboundUserContextSessionCtx);
+  const requester = getRequesterProfile(sessionCtx);
   const attributionEnabled = !isInternalEvent
     ? await preparePrAttribution({
         requesterProfileId: requester?.id,
@@ -504,13 +507,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     const context = isInternalEvent
       ? undefined
       : buildInboundUserContext(
-          inboundUserContextSessionCtx,
+          readInboundUserContext(),
           envelopeOptions,
           inboundContextSessionEntry,
           !isBareSessionReset &&
             !isSyntheticTurn &&
             inboundEventKind === "user_request" &&
-            !(isNewSession && normalizeOptionalString(sessionCtx.ThreadHistoryBody))
+            !(isNewSession && normalizeOptionalString(supplementalContext.ThreadHistoryBody))
             ? opts?.pendingGroupHistory
             : undefined,
         );
@@ -671,10 +674,25 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
 
   const buildPromptBodies = (additions: {
     prefixedBody?: string;
-    threadContextNote?: string;
     systemEventBlocks?: string[];
     media?: readonly MediaFact[];
   }) => {
+    const reusedThreadHistory = supplementalContext.ThreadHistoryBodyForReusedSession;
+    const useTranscriptFilteredHistory =
+      !isNewSession &&
+      reusedThreadHistory !== undefined &&
+      reusedThreadHistory.sessionKey === sessionKey;
+    const threadHistoryBody = normalizeOptionalString(
+      useTranscriptFilteredHistory
+        ? reusedThreadHistory?.body
+        : supplementalContext.ThreadHistoryBody,
+    );
+    const threadStarterBody = normalizeOptionalString(supplementalContext.ThreadStarterBody);
+    const threadContextNote = threadHistoryBody
+      ? `[Thread history - for context]\n${threadHistoryBody}`
+      : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
+        ? `[Thread starter - for context]\n${threadStarterBody}`
+        : undefined;
     const base = buildReplyPromptEnvelopeBase();
     const generatedMedia = buildInboundMediaNoteProjection(ctx, params.unavailableMediaIndexes);
     const mediaNote = generatedMedia.text;
@@ -682,7 +700,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     const prependMediaNote = (body: string): string =>
       mediaNote ? [mediaNote, body].filter(Boolean).join("\n").trim() : body;
     const sourceContext: RuntimeContextFragment[] = [
-      additions.threadContextNote,
+      threadContextNote,
       ...(additions.systemEventBlocks ?? []),
       appendChannelPromptContext("", sessionCtx.ChannelPromptContext),
     ]
@@ -690,7 +708,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       .map((text) => ({ kind: "conversation-data", text }));
     if (
       inboundEventKind !== "room_event" &&
-      (additions.threadContextNote?.trim() ||
+      (threadContextNote?.trim() ||
         (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
     ) {
       sourceContext.push({
@@ -782,6 +800,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
       pendingGroupHistory,
+      readSupplementalContext:
+        !isInternalEvent && !isBareSessionReset && opts?.readSupplementalContext
+          ? async (
+              admission: Parameters<NonNullable<GetReplyOptions["readSupplementalContext"]>>[0],
+            ): Promise<CurrentInboundPromptContext | undefined> => {
+              supplementalContext = {
+                ...sessionCtx,
+                ...(await opts.readSupplementalContext!(admission)),
+              };
+              if (groupParticipation) {
+                groupParticipation.replyToText = supplementalContext.ReplyToBody;
+              }
+              refreshInboundContextAfterAdmissionWait();
+              return buildPromptBodies(additions).currentInboundContext;
+            }
+          : undefined,
       currentInboundContext: sourceContext.length
         ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
         : base.currentInboundContext,

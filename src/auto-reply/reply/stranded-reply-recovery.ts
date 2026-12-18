@@ -14,14 +14,14 @@ import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
-import type { FollowupRun } from "./queue/types.js";
+import type { FollowupRun, InternalFollowupRun } from "./queue/types.js";
 import { expireSkillLibraryAuthoring } from "./transcript-followup-run.js";
 
 const STRANDED_REPLY_RETRY_MARKER = "stranded-reply-retry";
 
 type StrandedReplyRecovery =
   | { kind: "none" }
-  | { kind: "retry"; run: FollowupRun }
+  | { kind: "retry"; run: InternalFollowupRun }
   | { kind: "diagnostic"; payload: ReplyPayload };
 
 export function resolveStrandedReplyRecovery(params: {
@@ -72,6 +72,7 @@ export function resolveStrandedReplyRecovery(params: {
       transcriptPrompt: undefined,
       userTurnTranscriptRecorder: undefined,
       currentInboundContext: undefined,
+      readSupplementalContext: undefined,
       turnAdoptionLifecycle: undefined,
       replyOperationRunStates: undefined,
       run: {

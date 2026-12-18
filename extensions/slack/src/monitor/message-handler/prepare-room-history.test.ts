@@ -2,12 +2,30 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
-import { WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  dispatchInboundMessageWithBufferedDispatcher,
+  getReplyFromConfig,
+  type GetReplyOptions,
+  type ReplyPayload,
+} from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { slackPlugin } from "../../channel.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { registerSlackMessageEvents } from "../events/messages.js";
 import type * as SlackMediaRuntime from "../media.runtime.js";
@@ -83,6 +101,7 @@ describe("Slack platform-authoritative automatic room history", () => {
     const ctx = createContext();
     const account = createSlackTestAccount();
     type Input = Parameters<typeof prepareSlackMessage>[0];
+    let readSupplementalContext: GetReplyOptions["readSupplementalContext"];
     const prepare = async (
       messageOverrides: Partial<SlackMessageEvent> = {},
       opts: Partial<Input["opts"]> = {},
@@ -94,6 +113,7 @@ describe("Slack platform-authoritative automatic room history", () => {
         message: { ...message, ...messageOverrides },
         opts: { source: "app_mention", ...opts },
       });
+      readSupplementalContext = prepared?.readSupplementalContext;
       const payload = prepared?.ctxPayload;
       for (const media of [
         ...(payload?.media ?? []),
@@ -114,7 +134,20 @@ describe("Slack platform-authoritative automatic room history", () => {
       replies.mockImplementation(async ({ limit: pageLimit }: { limit: number }) => ({
         messages: pageLimit === 1 ? [root] : messages,
       }));
-    return { history, replies, createContext, ctx, account, prepare, setHistory, setThread, seed };
+    return {
+      history,
+      replies,
+      createContext,
+      ctx,
+      account,
+      prepare,
+      setHistory,
+      setThread,
+      seed,
+      supplementalReader: () => readSupplementalContext,
+      readSupplementalContext: () =>
+        readSupplementalContext?.({ config: cfg, assertCurrent: () => {} }),
+    };
   }
 
   it("drains bounded sender lookups when room history authority is revoked", async () => {
@@ -191,10 +224,27 @@ describe("Slack platform-authoritative automatic room history", () => {
       expect(prepared?.Body).not.toMatch(/future|first source|denied history|assistant output/);
       expect(prepared?.RawBody).toContain("current request");
     }
-    f.setHistory([{ ts: "19.000", user: "U1", text: "latest platform edit" }]);
+    f.setHistory([
+      { ts: "19.000", user: "U1", text: "latest platform edit" },
+      { ts: "18.000", user: "U1", text: "surviving reply" },
+    ]);
     const refreshed = await f.prepare();
-    expect(refreshed?.InboundHistory?.map((entry) => entry.body)).toEqual(["latest platform edit"]);
+    expect(refreshed?.InboundHistory?.map((entry) => entry.body)).toEqual([
+      "surviving reply",
+      "latest platform edit",
+    ]);
     expect(refreshed?.Body).not.toContain("offline discussion");
+    f.history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    expect((await f.readSupplementalContext())?.InboundHistory).toEqual(refreshed?.InboundHistory);
+    f.setHistory([{ ts: "18.000", user: "U1", text: "edited surviving reply" }]);
+    f.ctx.resolveUserName = async () => {
+      throw new WebAPIPlatformError({ ok: false, error: "internal_error" });
+    };
+    expect((await f.readSupplementalContext())?.InboundHistory?.map((entry) => entry.body)).toEqual(
+      ["edited surviving reply"],
+    );
+    f.setHistory([]);
+    expect((await f.readSupplementalContext())?.InboundHistory).toEqual([]);
   });
 
   it.each(["table image", "failed downloads"] as const)(
@@ -224,6 +274,8 @@ describe("Slack platform-authoritative automatic room history", () => {
         table ? { text: "<@B1> inspect the recent diagram", ts: "501.000" } : {},
       );
       const media = prepared?.InboundHistory?.flatMap((entry) => entry.media ?? []) ?? [];
+      const refreshed = await f.readSupplementalContext();
+      expect(refreshed?.InboundHistory?.flatMap((entry) => entry.media ?? []) ?? []).toEqual(media);
       expect(mediaFetchMock).toHaveBeenCalledTimes(table ? 1 : 4);
       expect(media).toHaveLength(table ? 1 : 0);
       if (table) {
@@ -390,7 +442,7 @@ describe("Slack platform-authoritative automatic room history", () => {
     );
   });
 
-  it("uses the edited thread root on the next mention with room history disabled", async () => {
+  it("uses current roots before and after edit notifications with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
     const root = { ts: "15.001", text: "original root", user: "U1" };
@@ -434,6 +486,10 @@ describe("Slack platform-authoritative automatic room history", () => {
         await mention("20.001");
         expect(starters).toEqual(["original root"]);
         root.text = "edited root";
+        const current = await f.readSupplementalContext();
+        const currentRoot = current?.ThreadHistoryBody ?? current?.ThreadStarterBody;
+        expect(currentRoot).toContain(root.text);
+        expect(currentRoot).not.toContain("original root");
         await deliver({
           type: "message",
           subtype: "message_changed",
@@ -443,7 +499,11 @@ describe("Slack platform-authoritative automatic room history", () => {
         await mention("22.001");
         await mention("23.001");
         expect(starters).toEqual(["original root", "edited root", "edited root"]);
-        expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+        expect(requests).toEqual([
+          "/api/conversations.replies",
+          "/api/conversations.replies",
+          "/api/conversations.replies",
+        ]);
       },
     );
   });
@@ -464,6 +524,36 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(active?.InboundHistory).toBeUndefined();
     expect(f.history).not.toHaveBeenCalled();
     expect(f.replies).not.toHaveBeenCalled();
+  });
+
+  it("prepares an allowed question without refreshing its excluded opener at historyLimit zero", async () => {
+    const f = fixture(0, "allowlist");
+    const root = { ts: "10.105", user: "UDENIED", text: "Excluded opening post." };
+    f.setThread(root, [root]);
+    const prepared = await f.prepare({ thread_ts: root.ts });
+    expect(prepared?.RawBody).toContain("current request");
+    expect(prepared?.ThreadStarterBody).toBeUndefined();
+    expect(prepared?.ThreadHistoryBody).toBeUndefined();
+    expect(f.replies).toHaveBeenCalledTimes(1);
+    f.replies.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    await expect(f.readSupplementalContext()).resolves.toMatchObject({
+      ThreadStarterBody: undefined,
+      ThreadHistoryBody: undefined,
+      InboundHistory: undefined,
+    });
+    expect(f.replies).toHaveBeenCalledTimes(1);
+    expect(f.history).not.toHaveBeenCalled();
+  });
+
+  it("keeps a history-enabled eager opener failure optional before execution", async () => {
+    const f = fixture();
+    f.replies.mockRejectedValueOnce(
+      new WebAPIPlatformError({ ok: false, error: "internal_error" }),
+    );
+    const prepared = await f.prepare({ thread_ts: "10.103" });
+    expect(prepared?.RawBody).toContain("current request");
+    expect(prepared?.ThreadStarterBody).toBeUndefined();
+    expect(f.replies).toHaveBeenCalledWith(expect.objectContaining({ ts: "10.103", limit: 1 }));
   });
 
   it("respects the canonical session start and reset tombstone without inspecting command text", async () => {
@@ -517,13 +607,15 @@ describe("Slack platform-authoritative automatic room history", () => {
     );
     f.ctx.resolveUserName = async (id) => ({ name: id === "U2" ? "Alice" : id });
     f.setHistory([{ ts: "19.000", user: "U1", text: "other channel discussion" }]);
-    f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
+    const root = { ts: "10.000", user: "U1", text: "thread root" };
+    const messages = [
       { ts: "11.000", user: "U1", text: "outside thread cap" },
       { ts: "18.000", user: "U1", text: "ask <@U2> about Friday" },
       { ts: "19.000", user: "U1", text: "thread history two" },
       { ts: "20.000", user: "U1", text: "current request" },
       { ts: "21.000", user: "U1", text: "future thread message" },
-    ]);
+    ];
+    f.setThread(root, messages);
     const prepared = await f.prepare({ thread_ts: "10.000" });
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual([
       "ask <@U2> (Alice) about Friday",
@@ -542,7 +634,278 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(f.replies).toHaveBeenLastCalledWith(
       expect.objectContaining({ channel: "C1", ts: "10.000", latest: "20.000" }),
     );
+    f.setThread({ ...root, text: "edited thread root" }, messages);
+    const current = await f.readSupplementalContext();
+    expect(current?.ThreadStarterBody).toBe("edited thread root");
+    expect(current?.ThreadHistoryBody).toBeUndefined();
+    expect(current?.InboundHistory).toEqual(prepared?.InboundHistory);
   });
+
+  it.each([false, true])(
+    "retains prepared replies, not a stale opener, when a deferred read is omitted (warm=%s)",
+    async (warm) => {
+      const f = fixture(5);
+      const root = { ts: "10.004", user: "U1", text: "old opener" };
+      if (warm) {
+        const now = Date.now();
+        await f.seed(
+          { sessionId: "warm-thread", updatedAt: now, lastInteractionAt: now },
+          `agent:main:slack:channel:c1:thread:${root.ts}`,
+        );
+      }
+      const replies = [
+        root,
+        { ts: "11.000", user: "U1", text: "preceding reply" },
+        { ts: "12.000", user: "UDENIED", text: "denied reply" },
+      ];
+      f.setThread(root, replies);
+      const prepared = await f.prepare({ thread_ts: root.ts });
+      expect(
+        warm
+          ? prepared?.InboundHistory?.map((entry) => entry.body).join("\n")
+          : prepared?.ThreadHistoryBody,
+      ).toContain("preceding reply");
+      const warn = vi.spyOn(f.ctx.logger, "warn").mockImplementation(() => undefined);
+      f.replies.mockImplementation(async ({ limit }: { limit: number }) => {
+        if (limit === 1) {
+          return { messages: [{ ...root, text: "edited opener" }] };
+        }
+        throw new WebAPIPlatformError({ ok: false, error: "internal_error" });
+      });
+      const refreshed = await f.readSupplementalContext();
+      expect(refreshed?.ThreadStarterBody).toBe("edited opener");
+      const refreshedHistory = warm
+        ? refreshed?.InboundHistory?.map((entry) => entry.body).join("\n")
+        : refreshed?.ThreadHistoryBody;
+      expect(refreshedHistory).toContain("preceding reply");
+      expect(refreshedHistory).not.toMatch(/old opener|denied reply/);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: expect.stringContaining("internal_error") }),
+        warm ? "Slack automatic history omitted" : "Slack automatic thread history omitted",
+      );
+
+      f.replies.mockImplementation(async ({ limit }: { limit: number }) => ({
+        messages: limit === 1 ? [] : [{ ts: "13.000", user: "U1", text: "partial refresh" }],
+        has_more: limit !== 1,
+      }));
+      const removedRoot = await f.readSupplementalContext();
+      expect(removedRoot?.ThreadStarterBody).toBeUndefined();
+      const retainedHistory = warm
+        ? removedRoot?.InboundHistory?.map((entry) => entry.body).join("\n")
+        : removedRoot?.ThreadHistoryBody;
+      expect(retainedHistory).toContain("preceding reply");
+      expect(retainedHistory).not.toMatch(/opener|denied reply|partial refresh/);
+
+      for (const outcome of ["empty", "thread_not_found", "missing_scope"]) {
+        f.setThread(root, replies);
+        await f.prepare({ thread_ts: root.ts });
+        let error = outcome;
+        f.replies.mockImplementation(async ({ limit }: { limit: number }) => {
+          if (limit === 1 || error === "empty") {
+            return { messages: [] };
+          }
+          throw new WebAPIPlatformError({ ok: false, error });
+        });
+        const unavailable = await f.readSupplementalContext();
+        expect(unavailable?.ThreadStarterBody).toBeUndefined();
+        expect(unavailable?.ThreadHistoryBody).toBeUndefined();
+        expect(unavailable?.InboundHistory).toEqual([]);
+        error = "internal_error";
+        const retried = await f.readSupplementalContext();
+        expect(retried?.ThreadHistoryBody).toBeUndefined();
+        expect(retried?.InboundHistory).toEqual([]);
+      }
+    },
+  );
+
+  it.for([
+    {
+      mode: "immediate",
+      threadTs: "10.101",
+      error: new WebAPIPlatformError({ ok: false, error: "service_unavailable" }),
+    },
+    {
+      mode: "followup",
+      threadTs: "10.102",
+      error: new WebAPIPlatformError({ ok: false, error: "internal_error" }),
+    },
+  ] as const)(
+    "delivers a retry notice without submitting the question after a $mode opener refresh failure at historyLimit zero",
+    async ({ mode, threadTs, error }, { signal }) => {
+      const state = await createOpenClawTestState({
+        label: `slack-refresh-${mode}`,
+        env: { OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1" },
+      });
+      const modelStarted = createDeferred<void>();
+      const releaseModel = createDeferred<void>();
+      const settled = createDeferred<void>();
+      const releaseOnAbort = () => releaseModel.resolve();
+      signal.addEventListener("abort", releaseOnAbort, { once: true });
+      const modelRequests: string[] = [];
+      const delivered: ReplyPayload[] = [];
+      let previous: ReturnType<typeof getReplyFromConfig> | undefined;
+      try {
+        await withServer(
+          (request, response) => {
+            void (async () => {
+              request.resume();
+              modelRequests.push(request.url ?? "");
+              if (mode !== "immediate" && modelRequests.length === 1) {
+                modelStarted.resolve();
+                await releaseModel.promise;
+              }
+              const chunk = (delta: unknown, finishReason: string | null) => ({
+                id: "synthetic-completion",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "test-model",
+                choices: [{ index: 0, delta, finish_reason: finishReason }],
+              });
+              response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+              response.write(
+                `data: ${JSON.stringify(chunk({ role: "assistant", content: "Synthetic answer." }, null))}\n\n`,
+              );
+              response.write(`data: ${JSON.stringify(chunk({}, "stop"))}\n\n`);
+              response.end("data: [DONE]\n\n");
+            })().catch((requestError: unknown) => {
+              response.destroy(
+                requestError instanceof Error ? requestError : new Error(String(requestError)),
+              );
+            });
+          },
+          async (baseUrl) => {
+            const f = fixture(0);
+            const cfg = f.ctx.cfg;
+            cfg.agents = {
+              entries: { main: { workspace: state.workspaceDir } },
+              defaults: {
+                workspace: state.workspaceDir,
+                model: { primary: "test-provider/test-model" },
+                thinkingDefault: "off",
+              },
+            };
+            cfg.messages = { queue: { mode: "followup", debounceMsByChannel: { slack: 0 } } };
+            cfg.tools = { profile: "minimal" };
+            cfg.models = {
+              providers: {
+                "test-provider": {
+                  api: "openai-completions",
+                  apiKey: "synthetic-test-key",
+                  baseUrl: `${baseUrl}/v1`,
+                  models: [
+                    {
+                      id: "test-model",
+                      name: "Synthetic model",
+                      reasoning: false,
+                      input: ["text"],
+                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                      contextWindow: 32768,
+                      maxTokens: 8192,
+                    },
+                  ],
+                },
+              },
+            };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg);
+            setActivePluginRegistry(
+              createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
+            );
+            const root = { ts: threadTs, user: "U1", text: "Prepared opening post." };
+            f.setThread(root, [root]);
+            const now = Date.now();
+            await f.seed(
+              { sessionId: `refresh-${mode}`, updatedAt: now, lastInteractionAt: now },
+              `agent:main:slack:channel:c1:thread:${threadTs}`,
+            );
+            if (mode !== "immediate") {
+              const earlier = await f.prepare({
+                thread_ts: threadTs,
+                ts: "19.500",
+                text: "<@B1> Earlier request",
+              });
+              if (!earlier) {
+                throw new Error("Expected the earlier Slack turn to be prepared");
+              }
+              previous = getReplyFromConfig(earlier, { abortSignal: signal }, cfg);
+              await Promise.race([
+                modelStarted.promise,
+                previous.then(() => {
+                  throw new Error("The earlier turn settled before model submission");
+                }),
+              ]);
+            }
+            const prepared = await f.prepare({ thread_ts: threadTs });
+            if (!prepared) {
+              throw new Error("Expected the Slack question to be prepared");
+            }
+            expect(prepared.ThreadStarterBody).toBe("Prepared opening post.");
+            expect(prepared.ThreadHistoryBody).toBeUndefined();
+            expect(prepared.InboundHistory ?? []).toEqual([]);
+            expect(f.history).not.toHaveBeenCalled();
+            const reader = f.supplementalReader();
+            if (!reader) {
+              throw new Error("Expected the production deferred Slack reader");
+            }
+            const preparedReads = f.replies.mock.calls.length;
+            f.replies.mockImplementation(async () => {
+              throw error;
+            });
+            const pending = dispatchInboundMessageWithBufferedDispatcher({
+              cfg,
+              ctx: prepared,
+              replyOptions: {
+                abortSignal: signal,
+                turnAdoptionLifecycle: { onAdopted: async () => {} },
+                readSupplementalContext: reader,
+                onQueuedFollowupReplyBatch: async (batch) => {
+                  delivered.push(...batch.payloads);
+                },
+                onQueuedFollowupSettled: () => {
+                  settled.resolve();
+                },
+              },
+              dispatcherOptions: {
+                deliver: async (payload) => {
+                  delivered.push(payload);
+                },
+              },
+            });
+            try {
+              if (mode === "followup") {
+                expect((await pending).deferredToActiveRun).toBe("followup");
+                expect(f.replies.mock.calls).toHaveLength(preparedReads);
+              }
+              releaseModel.resolve();
+              await previous;
+              const result = await pending;
+              if (mode !== "immediate") {
+                expect(result.deferredToActiveRun).toBe("followup");
+                await settled.promise;
+              }
+              expect(delivered.map((payload) => payload.text)).toEqual([
+                "Slack couldn't refresh this thread's opening message. Please try again.",
+              ]);
+              expect(modelRequests).toHaveLength(mode === "immediate" ? 0 : 1);
+              expect(f.replies.mock.calls).toHaveLength(preparedReads + 1);
+              expect(f.replies.mock.calls.every(([args]) => args.limit === 1)).toBe(true);
+            } finally {
+              releaseModel.resolve();
+              await previous?.catch(() => undefined);
+              await pending.catch(() => undefined);
+            }
+          },
+        );
+      } finally {
+        releaseModel.resolve();
+        signal.removeEventListener("abort", releaseOnAbort);
+        await previous?.catch(() => undefined);
+        clearRuntimeConfigSnapshot();
+        resetPluginRuntimeStateForTest();
+        await state.cleanup();
+      }
+    },
+  );
 
   it("keeps initial thread context single while honoring channel history scope", async () => {
     const f = fixture(2);

@@ -10,6 +10,7 @@ import type {
   SessionSourceCheck,
 } from "../config/sessions/session-source-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentCommandOutputEventFields } from "../infra/agent-activity-events.js";
 import type { AgentApprovalEventData } from "../infra/agent-events.types.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
@@ -24,6 +25,7 @@ import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-aut
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
 import type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
+import type { MsgContext } from "./templating.js";
 
 export type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
 export type { FollowupQueueDisposition } from "./reply/queue-policy.js";
@@ -179,6 +181,21 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
+  readSupplementalContext?: (admission: {
+    config: OpenClawConfig;
+    assertCurrent: () => void;
+  }) => Promise<
+    Pick<
+      MsgContext,
+      | "InboundHistory"
+      | "ThreadLabel"
+      | "ThreadStarterBody"
+      | "ThreadHistoryBody"
+      | "ThreadHistoryBodyForReusedSession"
+      | "ReplyToBody"
+      | "ReplyToSender"
+    >
+  >;
   pendingGroupHistory?: {
     owner: symbol;
     key: string;

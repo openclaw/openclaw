@@ -192,20 +192,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       prefixedBodyBase = removeDirectiveSpan(prefixedBodyBase, 0, firstToken.length);
     }
   }
-  const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
-  const useTranscriptFilteredHistory =
-    !isNewSession &&
-    reusedThreadHistory !== undefined &&
-    reusedThreadHistory.sessionKey === sessionKey;
-  const threadHistoryBody = normalizeOptionalString(
-    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
-  );
-  const threadContextNote = threadHistoryBody
-    ? `[Thread history - for context]\n${threadHistoryBody}`
-    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
-      : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
     !(
@@ -246,7 +232,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     traceRunPhase("reply.build_prompt_bodies", () =>
       context.buildPromptBodies({
         prefixedBody: prefixedBodyBase,
-        threadContextNote,
         systemEventBlocks: drainedSystemEventBlocks,
         media: opts?.media,
       }),

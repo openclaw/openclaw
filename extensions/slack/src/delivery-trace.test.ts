@@ -11,6 +11,10 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "./accounts.js";
 import {
@@ -32,6 +36,7 @@ import {
   createSlackSessionStoreFixture,
 } from "./monitor/message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./monitor/message-handler/types.js";
+import { createSlackRuntimeContextReader } from "./monitor/runtime-policy.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { markSlackStreamsStopped } from "./streaming.js";
 
@@ -127,6 +132,7 @@ afterAll(() => {
 afterEach(async () => {
   traceState.turnOutcome?.resolve({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
   await traceState.dispatchDone?.catch(() => {});
+  clearRuntimeConfigSnapshot();
   traceState.client = null;
   traceState.turn = null;
   traceState.turnStarted = null;
@@ -596,7 +602,7 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 
 describe("slack delivery trace goldens", () => {
   const store = createSlackSessionStoreFixture("slack-progress-clarification-");
-  it("keeps the human opener when first handling a long group DM thread", async () => {
+  it("keeps the current human opener after a queued config replacement in a long group DM thread", async () => {
     const channel = "G0OPENER";
     const root = {
       type: "message",
@@ -627,14 +633,22 @@ describe("slack delivery trace goldens", () => {
       cfg: {
         session: { store: store.makeTmpStorePath().storePath },
         messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
-        channels: { slack: { dm: { groupEnabled: true, groupChannels: [channel] } } },
+        channels: {
+          slack: {
+            allowFrom: ["*"],
+            groupPolicy: "open",
+            dm: { groupEnabled: true, groupChannels: [channel] },
+          },
+        },
       },
     });
     ctx.historyLimit = 50;
     ctx.botUserId = "U0OPENERBOT";
     ctx.botId = "B0OPENERBOT";
-    ctx.readRuntimeContext = async () => ctx;
-    ctx.isRuntimePolicyCurrent = () => true;
+    setRuntimeConfigSnapshot(ctx.cfg, ctx.cfg);
+    ctx.readRuntimeContext = createSlackRuntimeContextReader(ctx, "synthetic-lookup");
+    const ingressContext = await ctx.readRuntimeContext();
+    ctx.runtime.error = traceRuntimeError.mockClear();
     ctx.resolveChannelName = async () => ({ name: "opener-test", type: "mpim" });
     ctx.resolveUserName = async (id) => ({ name: id });
     const handle = createSlackMessageHandler({ ctx });
@@ -642,7 +656,64 @@ describe("slack delivery trace goldens", () => {
       ctx,
       handleSlackMessage: (event, opts) => handle(event, { ...opts, awaitDispatch: true }),
     });
+    let submitted:
+      | Awaited<
+          ReturnType<
+            NonNullable<NonNullable<CapturedTurn["replyOptions"]>["readSupplementalContext"]>
+          >
+        >
+      | undefined;
     traceState.scriptTurn = async (turn) => {
+      const previous = { ...root };
+      root.text = "The decision changed while this question was queued. MPIM-OPENER-C7A92";
+      await ingress.getHandler("message")!({
+        body: { api_app_id: "A1", team_id: "T1" },
+        event: {
+          type: "message",
+          subtype: "message_changed",
+          channel,
+          channel_type: "mpim",
+          message: { ...root, edited: { user: root.user, ts: "1767225603.000001" } },
+          previous_message: previous,
+        },
+      });
+      const config: OpenClawConfig = {
+        ...ctx.cfg,
+        agents: { defaults: { thinkingDefault: "high" } },
+        accessGroups: { unrelated: { type: "message.senders", members: { slack: ["U0OTHER"] } } },
+        channels: {
+          slack: {
+            ...ctx.cfg.channels?.slack,
+            channels: { C0OTHER: { enabled: false } },
+            reactionNotifications: "all",
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(config, config);
+      expect(ingressContext.isRuntimePolicyCurrent()).toBe(false);
+      const admission = new AbortController();
+      const assertCurrent = () => admission.signal.throwIfAborted();
+      const read = turn.replyOptions?.readSupplementalContext;
+      submitted = (await read?.({ config, assertCurrent })) ?? turn.ctxPayload;
+      const reads = vi.mocked(client.conversations.replies).mock.calls.length;
+      const installation = ctx.installationIdentity;
+      ctx.installationIdentity = { ...installation };
+      await expect(read?.({ config, assertCurrent })).rejects.toThrow("Slack installation changed");
+      ctx.installationIdentity = installation;
+      admission.abort(new Error("admitted source access revoked"));
+      await expect(read?.({ config, assertCurrent })).rejects.toThrow(
+        "admitted source access revoked",
+      );
+      expect(vi.mocked(client.conversations.replies).mock.calls).toHaveLength(reads);
+      const cancellation = new AbortController();
+      vi.mocked(client.conversations.replies).mockImplementationOnce(async () => {
+        cancellation.abort(new Error("admitted turn cancelled"));
+        return { ok: true, messages: [root, ...replies] };
+      });
+      await expect(
+        read?.({ config, assertCurrent: () => cancellation.signal.throwIfAborted() }),
+      ).rejects.toThrow("admitted turn cancelled");
+      expect(vi.mocked(client.conversations.replies).mock.calls).toHaveLength(reads + 1);
       await turn.replyOptions?.turnAdoptionLifecycle?.onAdopted();
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     };
@@ -658,9 +729,11 @@ describe("slack delivery trace goldens", () => {
       ts: "1767225602.000001",
       thread_ts: root.ts,
     });
-    const context = traceState.turn?.ctxPayload;
-    expect(context?.ChatType).toBe("group");
+    const context = submitted;
+    expect(traceRuntimeError).not.toHaveBeenCalled();
+    expect(traceState.turn?.ctxPayload.ChatType).toBe("group");
     expect(context?.ThreadHistoryBody).toContain(root.text);
+    expect(context?.ThreadHistoryBody).not.toContain("The opening post contains");
     expect(context?.ThreadHistoryBody?.match(/MPIM-OPENER-C7A92/g)).toHaveLength(1);
     expect(context?.ThreadHistoryBody).toContain(`${root.user} (user)`);
     expect(context?.ThreadHistoryBody?.match(/Discussion reply \d+/g)).toHaveLength(20);

@@ -30,10 +30,13 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import { consumePendingGroupHistory } from "./queue/ambient-context.js";
+import {
+  consumePendingGroupHistory,
+  preparePendingInboundContext,
+} from "./queue/ambient-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { clearFollowupQueue } from "./queue/state.js";
-import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
@@ -243,7 +246,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
         }),
       },
     );
-    const run = createRun(
+    const run: InternalFollowupRun = createRun(
       {
         prompt: "ask-" + senderId,
         originatingChannel: "whatsapp",
@@ -259,6 +262,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
       },
     );
     bindQueuedGroupHistory(run, pendingGroupHistory);
+    run.readSupplementalContext = async () => ({ text });
     return run;
   };
   const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
@@ -286,6 +290,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
+      await preparePendingInboundContext(run, () => {});
       run.currentInboundContext = consumePendingGroupHistory(run);
       calls.push(run);
     });

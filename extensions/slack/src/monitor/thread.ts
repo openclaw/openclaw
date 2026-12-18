@@ -1,6 +1,15 @@
-import type { ConversationsRepliesResponse, WebClient as SlackWebClient } from "@slack/web-api";
+import {
+  WebAPIPlatformError,
+  type ConversationsRepliesResponse,
+  type WebClient as SlackWebClient,
+} from "@slack/web-api";
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+  readErrorName,
+} from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   normalizeOptionalString,
@@ -17,6 +26,7 @@ import {
 } from "./block-text.js";
 import { inferSlackChannelType } from "./channel-type.js";
 import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
+import { isTransientSlackApiError } from "./transient-api-error.js";
 
 export type SlackThreadStarter = {
   text: string;
@@ -151,6 +161,7 @@ export async function resolveSlackThreadStarter(
   params: SlackThreadStarterKey & {
     client: SlackWebClient;
     refresh?: boolean;
+    required?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<SlackThreadStarter | null> {
@@ -187,6 +198,34 @@ export async function resolveSlackThreadStarter(
     logVerbose(
       `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );
+    if (params.refresh || params.required) {
+      if (
+        readErrorName(err) === "AbortError" ||
+        err instanceof PlatformMessageNotDispatchedError ||
+        err instanceof AgentHarnessPreflightError
+      ) {
+        throw err;
+      }
+      if (!params.required) {
+        return null;
+      }
+      if (
+        err instanceof WebAPIPlatformError &&
+        [
+          "thread_not_found",
+          "channel_not_found",
+          "not_found",
+          "missing_scope",
+          "not_in_channel",
+        ].includes(err.data.error ?? "")
+      ) {
+        return null;
+      }
+      const message = isTransientSlackApiError(err)
+        ? "Slack couldn't refresh this thread's opening message. Please try again."
+        : "Slack couldn't refresh this thread's opening message. The reply could not be prepared.";
+      throw new AgentHarnessPreflightError(message, { cause: err, userMessage: message });
+    }
     return null;
   }
 }
@@ -214,7 +253,7 @@ export async function resolveSlackThreadHistory(params: {
   limit?: number;
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
-  onOmission?: (reason: string) => void;
+  onOmission?: (reason: string, recoverable: boolean) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
   const maxMessages = params.limit ?? 20;
@@ -272,7 +311,7 @@ export async function resolveSlackThreadHistory(params: {
 
       cursor = normalizeOptionalString(response.response_metadata?.next_cursor);
       if (response.has_more && !cursor) {
-        params.onOmission?.("Slack returned an incomplete thread page without a cursor");
+        params.onOmission?.("Slack returned an incomplete thread page without a cursor", true);
         return [];
       }
     } while (cursor && pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES);
@@ -281,14 +320,14 @@ export async function resolveSlackThreadHistory(params: {
       logVerbose(
         `slack thread history capped channel=${params.channelId} ts=${params.threadTs} pages=${SLACK_THREAD_HISTORY_MAX_PAGES}`,
       );
-      params.onOmission?.("Slack thread exceeds the three-page automatic history budget");
+      params.onOmission?.("Slack thread exceeds the three-page automatic history budget", true);
       return [];
     }
 
     return retained.map(([message, text]) => toSlackHistoryMessage(message, text));
   } catch (err) {
     params.assertCurrent?.();
-    params.onOmission?.(formatErrorMessage(err));
+    params.onOmission?.(formatErrorMessage(err), isTransientSlackApiError(err));
     logVerbose(
       `slack thread history fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );

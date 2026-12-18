@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   combineAgentRunTerminalOutcomes,
   type AgentRunTerminalOutcome,
@@ -34,6 +33,7 @@ import {
   normalizePendingFinalDeliveryPayloads,
 } from "./pending-final-delivery.js";
 import { claimNextQueuedFollowupRequestFrom, enqueueFollowupRun } from "./queue.js";
+import { appendQueuedInboundContext } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { PendingReplyDelivery } from "./reply-input-admission.js";
 import {
@@ -85,10 +85,9 @@ export function continueStalledReplyTurn({
   if (queuedRequest) {
     queuedRequest.stalledTurnRecovery = true;
     followupRun.stalledTurnRecovery = true;
-    queuedRequest.currentInboundContext = appendCurrentInboundContext(
-      queuedRequest.currentInboundContext,
-      [{ kind: "runtime-instruction", text: STALLED_TURN_GUIDANCE }],
-    );
+    appendQueuedInboundContext(queuedRequest, [
+      { kind: "runtime-instruction", text: STALLED_TURN_GUIDANCE },
+    ]);
     return true;
   }
   if (followupRun.queuedFollowupReplyDisposition?.kind === "drop") {

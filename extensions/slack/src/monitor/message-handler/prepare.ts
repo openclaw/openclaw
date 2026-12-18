@@ -220,6 +220,7 @@ export async function prepareSlackMessage(params: {
 }): Promise<PreparedSlackMessage | null> {
   const { ctx, account, message, opts } = params;
   const { eventScope, onVisibleDrop, abortSignal, isRuntimePolicyCurrent } = opts;
+  const installationIdentity = ctx.installationIdentity;
   const teamId = eventScope?.teamId ?? ctx.teamId;
   const drop = (reason: SlackInboundDropReason, parentUserId?: string): null => {
     slackInboundLog.info(
@@ -995,7 +996,10 @@ export async function prepareSlackMessage(params: {
   });
 
   let combinedBody = body;
-  const dmHistoryContext =
+  const readDmHistory = async (
+    retainedContext?: Awaited<ReturnType<typeof resolveSlackDmHistoryContext>>,
+    assertCurrent?: () => void,
+  ) =>
     !assistantThreadContext &&
     !agentViewThreadTs &&
     !isThreadReply &&
@@ -1008,8 +1012,11 @@ export async function prepareSlackMessage(params: {
           limit: dmHistoryLimit,
           envelopeOptions,
           eventScope,
+          retainedContext,
+          assertCurrent,
         })
       : { body: undefined, inboundHistory: undefined };
+  let dmHistoryContext = await readDmHistory();
   if (dmHistoryContext.body) {
     combinedBody = `${dmHistoryContext.body}\n\n${combinedBody}`;
   }
@@ -1020,30 +1027,39 @@ export async function prepareSlackMessage(params: {
     channelConfig,
   });
 
-  const threadContextData = await resolveSlackThreadContextData({
-    ctx,
-    agentId: route.agentId,
-    account,
-    message,
-    isGroupDm,
-    isThreadReply,
-    threadTs,
-    threadStarter,
-    roomLabel,
-    storePath,
-    sessionKey,
-    forceInitialHistory: Boolean(directThreadRoutedToDmSession),
-    allowFromLower: threadContextAllowFromLower,
-    allowNameMatching: ctx.allowNameMatching,
-    contextVisibilityMode,
-    envelopeOptions,
-    effectiveDirectMedia,
-    eventScope,
-    historyLimit: isRoomish ? ctx.historyLimit : undefined,
-    excludedMessageIds,
-    assertHistoryCurrent,
-    abortSignal,
-  });
+  const readThreadContext = (
+    starter: SlackThreadStarter | null,
+    prepared?: Awaited<ReturnType<typeof resolveSlackThreadContextData>>,
+    assertCurrent = assertHistoryCurrent,
+  ) =>
+    resolveSlackThreadContextData({
+      ctx,
+      agentId: route.agentId,
+      account,
+      message,
+      isGroupDm,
+      isThreadReply,
+      threadTs,
+      threadStarter: starter,
+      sessionContext: prepared?.sessionContext,
+      retainedHistory: prepared?.retainedHistory,
+      starterMediaContext: prepared?.starterMediaContext,
+      roomLabel,
+      storePath,
+      sessionKey,
+      forceInitialHistory: Boolean(directThreadRoutedToDmSession),
+      allowFromLower: threadContextAllowFromLower,
+      allowNameMatching: ctx.allowNameMatching,
+      contextVisibilityMode,
+      envelopeOptions,
+      effectiveDirectMedia: prepared ? (effectiveDirectMedia ?? []) : effectiveDirectMedia,
+      eventScope,
+      historyLimit: isRoomish ? ctx.historyLimit : undefined,
+      excludedMessageIds,
+      assertHistoryCurrent: assertCurrent,
+      abortSignal,
+    });
+  const threadContextData = await readThreadContext(threadStarter);
   const {
     threadLabel,
     threadStarterMedia,
@@ -1053,27 +1069,35 @@ export async function prepareSlackMessage(params: {
     shouldSeedInitialThreadContext,
   } = threadContextData;
   const threadScopedHistory = isThreadReply && ctx.threadHistoryScope === "thread";
-  let roomHistory: HistoryEntry[] = [];
-  if (
-    useRoomHistory &&
-    (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
-    sessionEntry?.updatedAt !== 0
-  ) {
-    roomHistory = await resolveSlackRoomHistory({
-      ctx,
-      message,
-      threadTs: threadScopedHistory ? threadTs : undefined,
-      oldest: sessionEntry?.sessionStartedAt
-        ? (sessionEntry.sessionStartedAt / 1_000).toFixed(6)
-        : undefined,
-      excludedMessageIds,
-      allowFromLower: threadContextAllowFromLower,
-      contextVisibilityMode,
-      eventScope,
-      assertCurrent: assertHistoryCurrent,
-      abortSignal,
-    });
-  }
+  const readRoomHistory = async (
+    retainedHistory?: readonly HistoryEntry[],
+    assertCurrent = assertHistoryCurrent,
+  ): Promise<HistoryEntry[]> => {
+    if (
+      useRoomHistory &&
+      (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
+      sessionEntry?.updatedAt !== 0
+    ) {
+      return await resolveSlackRoomHistory({
+        retainedHistory,
+        ctx,
+        message,
+        threadTs: threadScopedHistory ? threadTs : undefined,
+        oldest: sessionEntry?.sessionStartedAt
+          ? (sessionEntry.sessionStartedAt / 1_000).toFixed(6)
+          : undefined,
+        excludedMessageIds,
+        allowFromLower: threadContextAllowFromLower,
+        contextVisibilityMode,
+        eventScope,
+        assertCurrent,
+        abortSignal,
+      });
+    }
+
+    return [];
+  };
+  let roomHistory = await readRoomHistory();
 
   const effectiveMedia =
     effectiveDirectMedia ?? threadStarterMedia ?? threadContextData.threadHistoryMedia;
@@ -1291,6 +1315,55 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
+    readSupplementalContext: async ({ assertCurrent }) => {
+      const assertDeferredHistoryCurrent = () => {
+        abortSignal?.throwIfAborted();
+        assertCurrent();
+        if (ctx.installationIdentity !== installationIdentity) {
+          throw new Error("Slack installation changed during history recovery");
+        }
+      };
+      assertDeferredHistoryCurrent();
+      const currentThread = await readThreadContext(
+        threadContextData.shouldRefreshThreadStarter && threadTs
+          ? await resolveSlackThreadStarter({
+              channelId: message.channel,
+              threadTs,
+              client: slackClient,
+              workspaceScope: { accountId: account.accountId, teamId },
+              refresh: true,
+              required: true,
+              signal: abortSignal,
+            })
+          : threadStarter,
+        threadContextData,
+        assertDeferredHistoryCurrent,
+      );
+      const currentHistory = await readRoomHistory(roomHistory, assertDeferredHistoryCurrent);
+      const currentDm = await readDmHistory(dmHistoryContext, assertDeferredHistoryCurrent);
+      assertDeferredHistoryCurrent();
+      threadContextData.retainedHistory = currentThread.retainedHistory;
+      roomHistory = currentHistory;
+      dmHistoryContext = currentDm;
+      return {
+        InboundHistory: useRoomHistory
+          ? buildInboundHistoryFromEntries({ entries: currentHistory, limit: ctx.historyLimit })
+          : currentDm.inboundHistory,
+        ThreadLabel: directThreadRoutedToDmSession ? undefined : currentThread.threadLabel,
+        ThreadStarterBody:
+          !directThreadRoutedToDmSession && (isRoomish || shouldSeedInitialThreadContext)
+            ? currentThread.threadStarterBody
+            : undefined,
+        ThreadHistoryBody:
+          directThreadRoutedToDmSession && !currentThread.threadHistoryBody
+            ? currentThread.threadStarterBody
+            : currentThread.threadHistoryBody,
+        ThreadHistoryBodyForReusedSession:
+          currentThread.threadHistoryBodyForReusedSession === undefined
+            ? undefined
+            : { sessionKey, body: currentThread.threadHistoryBodyForReusedSession },
+      };
+    },
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

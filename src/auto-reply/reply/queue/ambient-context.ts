@@ -1,13 +1,16 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  RuntimeContextFragment,
+} from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
-import { queuedContextLabel } from "./delivery-context.js";
+import { collectCurrentInboundContext, queuedContextLabel } from "./delivery-context.js";
 import {
   isFollowupRunAborted,
   type InternalFollowupRun,
@@ -254,6 +257,48 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   }
 }
 
+export function appendQueuedInboundContext(
+  run: InternalFollowupRun,
+  fragments: RuntimeContextFragment[],
+): void {
+  run.currentInboundContext = appendCurrentInboundContext(run.currentInboundContext, fragments);
+  const read = run.readSupplementalContext;
+  if (read) {
+    run.readSupplementalContext = async (admission) =>
+      appendCurrentInboundContext(await read(admission), fragments);
+  }
+}
+
+export async function preparePendingInboundContext(
+  run: InternalFollowupRun,
+  assertCurrent: () => void,
+): Promise<void> {
+  const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
+    run.controllerInput?.source ?? run,
+  ];
+  if (!sources.some((source) => source.readSupplementalContext)) {
+    return;
+  }
+  for (const source of sources) {
+    const read = source.readSupplementalContext;
+    if (!read || isFollowupRunAborted(source) || source.controllerInput?.retirementRequested) {
+      continue;
+    }
+    assertCurrent();
+    const context = await read({ config: run.run.config, assertCurrent });
+    assertCurrent();
+    if (isFollowupRunAborted(source) || source.controllerInput?.retirementRequested) {
+      continue;
+    }
+    source.currentInboundContext = context;
+    if (source.pendingGroupHistory?.attached) {
+      source.pendingGroupHistory.attached = undefined;
+      attachPendingGroupHistory(source);
+    }
+  }
+  run.currentInboundContext = collectCurrentInboundContext([...sources]);
+}
+
 export function consumePendingGroupHistory(
   run: InternalFollowupRun,
 ): CurrentInboundPromptContext | undefined {
@@ -407,7 +452,7 @@ export function attachAmbientOverflowContext(source: InternalFollowupRun): void 
     return;
   }
   context.attached = true;
-  source.currentInboundContext = appendCurrentInboundContext(source.currentInboundContext, [
+  appendQueuedInboundContext(source, [
     {
       kind: "conversation-data",
       text: `[Compacted ambient room context; oldest to newest; previews may be truncated. Background only, not requests from the current sender.]\n${context.entries.map((entry) => entry.line).join("\n")}`,

@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -18,7 +19,7 @@ import {
 } from "./agent-runner-steer-adoption.test-support.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
-import type { FollowupRun } from "./queue/types.js";
+import type { FollowupRun, InternalFollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
@@ -117,6 +118,66 @@ it("consumes human steering once after the same logical owner recovers its detac
       clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
+    }
+  });
+});
+
+it("queues a failed supplemental preflight without submitting stale steering", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:slack-refresh-steering";
+    const run: InternalFollowupRun = createQueueTestRun({
+      prompt: "What does the opener say?",
+      messageId: "refresh-question",
+      originatingChannel: "slack",
+    });
+    Object.assign(run.run, {
+      agentId: "main",
+      sessionKey: key,
+      messageProvider: "slack",
+      senderIsOwner: true,
+    });
+    run.currentInboundContext = { text: "Prepared opener" };
+    const read = vi.fn(async () => {
+      const message = "Slack couldn't refresh this thread's opening message. Please try again.";
+      throw new AgentHarnessPreflightError(message, { userMessage: message });
+    });
+    run.readSupplementalContext = read;
+    const { operation, fingerprint } = await prepareOperation(run);
+    const injected: string[] = [];
+    attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
+    const drained = createDeferred();
+    const followup = vi.fn(async (_queued: FollowupRun) => {
+      drained.resolve();
+    });
+    const state: ReplyOperationRunState = {};
+    try {
+      await expect(
+        runActiveReplySteer(
+          createSteerParams(key, run, operation, {
+            runFollowup: followup,
+            replyOperationRunState: state,
+          }),
+        ),
+      ).resolves.toBe("handled");
+      expect(read).toHaveBeenCalledOnce();
+      expect(injected).toEqual([]);
+      expect(followup).not.toHaveBeenCalled();
+      expect(state.admission).toEqual({
+        status: "accepted",
+        mode: "followup",
+        reason: "steering-unavailable",
+      });
+      const queue = getExistingFollowupQueue(key);
+      expect(new Set([...(queue?.items ?? []), ...(queue?.inFlight ?? [])])).toContain(run);
+      operation.complete();
+      await withinTest(drained.promise, signal);
+      expect(followup).toHaveBeenCalledExactlyOnceWith(run);
+      await run.controllerInput?.settlement.promise;
+    } finally {
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+      operation.complete();
     }
   });
 });

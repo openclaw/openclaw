@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
-import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
+import {
+  WebAPIPlatformError,
+  WebAPIRateLimitedError,
+  LogLevel,
+  type WebClientOptions,
+} from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -30,6 +35,7 @@ import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
+import { invalidateSlackThreadStarter } from "../thread.js";
 import { resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { prepareSlackMessage } from "./prepare.js";
@@ -1256,6 +1262,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       { text: "please choose A or B", bot_id: "B1", ts: "299.000" },
       { text: "earlier user context", user: "U1", ts: "0x12a" },
     ]);
+    history.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    const initialFailure = await prepareInbound(
+      ctx,
+      { text: "current answer", ts: "300.000" },
+      account,
+    );
+    expect(initialFailure?.ctxPayload.InboundHistory).toBeUndefined();
+    expect(initialFailure?.ctxPayload.RawBody).toBe("current answer");
     const prepared = await prepareInbound(ctx, { text: "current answer", ts: "300.000" }, account);
 
     assert(prepared);
@@ -1277,6 +1291,46 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       { sender: "Alice (user)", body: "earlier user context", timestamp: undefined },
       { sender: "Assistant (assistant)", body: "please choose A or B", timestamp: 299000 },
     ]);
+    const read = prepared.readSupplementalContext;
+    assert(read);
+    const options = { config: ctx.cfg, assertCurrent: () => {} };
+    history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    expect((await read(options)).InboundHistory).toEqual(prepared.ctxPayload.InboundHistory);
+
+    const currentMessages = [{ text: "current surviving reply", user: "U2", ts: "298.000" }];
+    history.mockResolvedValue({ messages: currentMessages });
+    ctx.resolveUserName = async () => {
+      throw new WebAPIPlatformError({ ok: false, error: "internal_error" });
+    };
+    const currentHistory = [
+      { sender: "U2 (user)", body: "current surviving reply", timestamp: 298000 },
+    ];
+    expect((await read(options)).InboundHistory).toEqual(currentHistory);
+    history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+    expect((await read(options)).InboundHistory).toEqual(currentHistory);
+    expect(logVerboseMock).toHaveBeenCalledWith(
+      expect.stringContaining("failed to resolve DM history sender"),
+    );
+    for (const outcome of ["empty", "channel_not_found", "missing_scope"]) {
+      history.mockResolvedValue({ messages: currentMessages });
+      expect((await read(options)).InboundHistory).toHaveLength(1);
+      if (outcome === "empty") {
+        history.mockResolvedValue({ messages: [] });
+      } else {
+        history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: outcome }));
+      }
+      expect((await read(options)).InboundHistory).toBeUndefined();
+      history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
+      expect((await read(options)).InboundHistory).toBeUndefined();
+    }
+    const admitted = new AbortController();
+    history.mockImplementationOnce(async () => {
+      admitted.abort(new Error("DM source revoked"));
+      throw new WebAPIPlatformError({ ok: false, error: "internal_error" });
+    });
+    await expect(
+      read({ config: ctx.cfg, assertCurrent: () => admitted.signal.throwIfAborted() }),
+    ).rejects.toThrow("DM source revoked");
   });
 
   it.each(["Deployment summary", undefined])(
@@ -1538,7 +1592,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it("keeps unavailable thread-root files visible beside hydrated media", async () => {
+  it("keeps unavailable thread-root files beside hydrated media when queued", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
       (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(
         "missing.pdf",
@@ -1578,24 +1632,37 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     });
 
     assert(prepared);
+    rootMessage.text = "Corrected root text. Inspect both attachments";
+    invalidateSlackThreadStarter({
+      channelId: "CROOTPARTIAL",
+      threadTs: "760.000",
+      workspaceScope: { accountId: slackCtx.accountId, teamId: slackCtx.teamId },
+    });
+    const context =
+      (await prepared.readSupplementalContext?.({
+        config: slackCtx.cfg,
+        assertCurrent: () => {},
+      })) ?? prepared.ctxPayload;
+    expect(context.ThreadStarterBody).toContain("Corrected root text.");
+    expect(mediaFetchMock).toHaveBeenCalledTimes(2);
 
     expect(prepared.ctxPayload.media).toHaveLength(1);
     expect(prepared.ctxPayload.media?.[0]).toMatchObject({
       contentType: "image/png",
       fileName: "available.png",
     });
-    expect(prepared.ctxPayload.ThreadStarterBody).toMatch(/^\[slack attachment unavailable\]/);
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain(
+    expect(context.ThreadStarterBody).toMatch(/^\[slack attachment unavailable\]/);
+    expect(context.ThreadStarterBody).toContain(
       "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
     );
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("Inspect both attachments");
-    expect(prepared.ctxPayload.ThreadStarterBody?.slice(0, 2_000)).toContain("missing.pdf");
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+    expect(context.ThreadStarterBody).toContain("HTTP 404");
+    expect(context.ThreadStarterBody).toContain("Inspect both attachments");
+    expect(context.ThreadStarterBody?.slice(0, 2_000)).toContain("missing.pdf");
+    expect(context.ThreadHistoryBody).toContain(
       "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
     );
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
+    expect(context.ThreadHistoryBody).toContain("HTTP 404");
+    expect(context.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
     expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
     expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
   });

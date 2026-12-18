@@ -6,7 +6,7 @@ import { isCronSessionKey } from "../../routing/session-key.js";
 import { isCronExecutionInputProvenance } from "../../sessions/input-provenance.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
-import type { FollowupRun } from "./queue/types.js";
+import type { FollowupRun, InternalFollowupRun } from "./queue/types.js";
 
 export function isAutomaticTranscriptFollowup(run: FollowupRun): boolean {
   return (
@@ -18,7 +18,7 @@ export function isAutomaticTranscriptFollowup(run: FollowupRun): boolean {
 export function buildTranscriptFollowupRun(
   base: FollowupRun,
   params: { prompt: string; sourceTool: string; expiredSkillAuthoringMessage: string },
-): FollowupRun {
+): InternalFollowupRun {
   const source = base.queuedFollowupReplyDisposition;
   return {
     ...base,
@@ -37,6 +37,7 @@ export function buildTranscriptFollowupRun(
     createPersonalCronEditor: undefined,
     sourceTurnId: undefined,
     currentInboundContext: undefined,
+    readSupplementalContext: undefined,
     images: undefined,
     imageOrder: undefined,
     media: undefined,

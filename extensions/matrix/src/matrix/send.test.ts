@@ -34,6 +34,7 @@ import {
   makeEncryptedMediaClient,
   registerMatrixMediaTests,
 } from "./send.test-support.js";
+import { resolveMatrixEditContent } from "./send/edit-content.js";
 
 const loadOutboundMediaFromUrlMock = vi.hoisted(() => vi.fn());
 const loadConfigMock = vi.fn(() => ({}));
@@ -830,6 +831,47 @@ describe("editMessageMatrix mentions", () => {
       };
     }
   });
+
+  it.each([false, true])(
+    "honors edit-read cancellation between relation pages (cancelled=%s)",
+    async (cancelled) => {
+      const original = createBundledReplacementEvent("$original");
+      const replacement = original.unsigned?.["m.relations"]?.["m.replace"];
+      delete original.unsigned;
+      const firstPage = Promise.withResolvers<void>();
+      const finishPage = Promise.withResolvers<void>();
+      getRelations
+        .mockReset()
+        .mockImplementationOnce(async () => {
+          firstPage.resolve();
+          await finishPage.promise;
+          return { events: [], nextBatch: "second" };
+        })
+        .mockResolvedValueOnce({ events: [replacement], nextBatch: null });
+      const lifetime = new AbortController();
+      const cancellation = new DOMException("Matrix edit read cancelled", "AbortError");
+      const reading = resolveMatrixEditContent({
+        client,
+        roomId: "!room:example.org",
+        event: original,
+        assertCurrent: () => lifetime.signal.throwIfAborted(),
+      });
+      await firstPage.promise;
+      if (cancelled) {
+        lifetime.abort(cancellation);
+        const rejected = expect(reading).rejects.toBe(cancellation);
+        finishPage.resolve();
+        await rejected;
+        expect(getRelations).toHaveBeenCalledTimes(1);
+      } else {
+        finishPage.resolve();
+        await expect(reading).resolves.toMatchObject({ body: "edited text" });
+        expect(getRelations).toHaveBeenCalledTimes(2);
+        expect(getRelations.mock.calls[1]?.[4]).toMatchObject({ from: "second" });
+      }
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it("selects the latest valid edit across pages by timestamp and event ID", async () => {
     const original = createBundledReplacementEvent("$original");

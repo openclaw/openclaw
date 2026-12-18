@@ -79,7 +79,7 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
-import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -383,7 +383,7 @@ function createMinimalRun(params?: {
   const sessionKey = params?.sessionKey ?? "main";
   const config = params?.runOverrides?.config ?? {};
 
-  const followupRun = {
+  const followupRun: InternalFollowupRun = {
     prompt: "hello",
     sourceTurnId,
     abortSignal: opts?.abortSignal,
@@ -1510,7 +1510,11 @@ describe("runReplyAgent active steering", () => {
     });
     const entry = { sender: "Ada", body: "Thursday" };
     let pending: () => readonly HistoryEntry[] = () => [];
+    let threadStarter = "Thursday root";
     followupRun.currentInboundContext = { text: entry.body };
+    followupRun.readSupplementalContext = async () => ({
+      text: `${entry.body}\n\n${threadStarter}`,
+    });
     bindQueuedGroupHistory(followupRun, {
       owner: Symbol("group-history"),
       key: "group",
@@ -1531,6 +1535,7 @@ describe("runReplyAgent active steering", () => {
           row.body = "Friday";
         }
         submitted = options.currentInboundContext?.consumeForSubmission?.().text;
+        threadStarter = "Saturday root";
         for (const row of pending()) {
           row.body = "Saturday";
         }
@@ -1542,12 +1547,18 @@ describe("runReplyAgent active steering", () => {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
-      expect(submitted).toBe("Friday");
+      expect(submitted).toBe("Friday\n\nThursday root");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
       active.complete();
       await requireScheduledFollowupRunner()(followupRun);
+      expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0].currentInboundContext?.text).toContain(
+        "Saturday root",
+      );
+      expect(
+        state.runEmbeddedAgentMock.mock.calls[0]?.[0].currentInboundContext?.text,
+      ).not.toContain("Thursday root");
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({

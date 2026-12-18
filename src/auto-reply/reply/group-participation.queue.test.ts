@@ -16,9 +16,45 @@ afterEach(async () => {
   await fixture.close();
 });
 
-it.each(["reply", "silent"] as const)(
-  "assesses queued %s and settles its source",
-  async (choice) => {
+it.each([
+  {
+    choice: "reply",
+    context: "no reader",
+    refresh: false,
+    supplemental: {},
+    expectedQuote: "Original thread opener.",
+  },
+  {
+    choice: "silent",
+    context: "no reader",
+    refresh: false,
+    supplemental: {},
+    expectedQuote: "Original thread opener.",
+  },
+  {
+    choice: "reply",
+    context: "edited quote",
+    refresh: true,
+    supplemental: { ReplyToBody: "Use port 8443." },
+    expectedQuote: "Use port 8443.",
+  },
+  {
+    choice: "silent",
+    context: "cleared quote",
+    refresh: true,
+    supplemental: { ReplyToBody: undefined },
+    expectedQuote: null,
+  },
+  {
+    choice: "reply",
+    context: "omitted quote field",
+    refresh: true,
+    supplemental: { ThreadStarterBody: "Updated thread starter." },
+    expectedQuote: "Original thread opener.",
+  },
+] as const)(
+  "assesses queued $choice using $context and settles its source",
+  async ({ choice, refresh, supplemental, expectedQuote }) => {
     const firstStarted = createDeferred();
     const releaseFirst = createDeferred();
     const queuedStarted = createDeferred();
@@ -43,23 +79,34 @@ it.each(["reply", "silent"] as const)(
     const batches: QueuedFollowupReplyBatch[] = [];
     const onAdopted = vi.fn();
     const onAbandoned = vi.fn();
+    const readSupplementalContext = refresh ? vi.fn(async () => supplemental) : undefined;
     const first = fixture.reply("First question.", `first-${choice}`, "-10004", undefined, {
       WasMentioned: true,
     });
     try {
       await awaitGateBeforeSettlement(firstStarted.promise, first, "First model did not start");
       decision.mockResolvedValue(judgment(choice));
-      const queued = await fixture.dispatch("Which port?", `queued-${choice}`, "-10004", {
-        turnAdoptionLifecycle: { onAdopted, onAbandoned },
-        onQueuedFollowupSettled: () => {
-          settlement.resolve();
+      const queued = await fixture.dispatch(
+        "Which port?",
+        `queued-${choice}`,
+        "-10004",
+        {
+          readSupplementalContext,
+          turnAdoptionLifecycle: { onAdopted, onAbandoned },
+          onQueuedFollowupSettled: () => {
+            settlement.resolve();
+          },
+          onQueuedFollowupReplyBatch: async (batch) => {
+            batches.push(batch);
+          },
         },
-        onQueuedFollowupReplyBatch: async (batch) => {
-          batches.push(batch);
-        },
-      });
+        { ReplyToBody: "Original thread opener." },
+      );
       expect(queued.deferredToActiveRun).toBe("followup");
       expect(decision).not.toHaveBeenCalled();
+      if (readSupplementalContext) {
+        expect(readSupplementalContext).not.toHaveBeenCalled();
+      }
       releaseFirst.resolve();
       await first;
       if (choice === "reply") {
@@ -72,6 +119,10 @@ it.each(["reply", "silent"] as const)(
       releaseQueued.resolve();
       await settlement.promise;
       expect(decision).toHaveBeenCalledOnce();
+      expect(decision.mock.calls[0]?.[0].state).toMatchObject({ replyTo: expectedQuote });
+      if (readSupplementalContext) {
+        expect(readSupplementalContext).toHaveBeenCalledOnce();
+      }
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(onAbandoned).not.toHaveBeenCalled();
       expect(fixture.requests).toHaveLength(choice === "reply" ? 2 : 1);

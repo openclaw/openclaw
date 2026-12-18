@@ -33,6 +33,7 @@ import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import { resetInboundDedupe } from "./inbound-dedupe.js";
 
 type ModelResponse = {
   delta: unknown;
@@ -78,6 +79,7 @@ export function judgment(choice: "reply" | "silent"): DecisionOutcome {
 }
 
 export async function createGroupReplyFixture() {
+  resetInboundDedupe();
   const state = await createOpenClawTestState({
     label: "group-participation-reply",
     env: { OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1" },

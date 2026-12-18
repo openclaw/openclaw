@@ -6,6 +6,7 @@ import {
   evaluateSupplementalContextVisibility,
   resolveChannelContextVisibilityMode,
 } from "openclaw/plugin-sdk/context-visibility-runtime";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixReplyToEventId } from "../relations.js";
@@ -330,6 +331,37 @@ export async function resolveMatrixInboundContext(config: {
     threadTarget,
     storePath,
     ctxPayload,
+    readSupplementalContext:
+      threadRootId &&
+      (ctxPayload.ThreadStarterBody !== undefined ||
+        (replyToEventId === threadRootId && ctxPayload.ReplyToBody !== undefined))
+        ? async ({
+            assertCurrent,
+          }: Parameters<NonNullable<GetReplyOptions["readSupplementalContext"]>>[0]) => {
+            const current = await resolveThreadContext({
+              roomId,
+              eventId: threadRootId,
+              refresh: true,
+              assertCurrent,
+            });
+            const quoteVisible = evaluateSupplementalContextVisibility({
+              mode: contextVisibilityMode,
+              kind: "quote",
+              senderAllowed: isRoomContextSenderAllowed(current.senderId),
+            }).include;
+            return {
+              ThreadStarterBody: shouldIncludeRoomContextSender(current.senderId)
+                ? current.threadStarterBody
+                : undefined,
+              ...(replyToEventId === threadRootId
+                ? {
+                    ReplyToBody: quoteVisible ? current.summary : undefined,
+                    ReplyToSender: quoteVisible ? current.senderLabel : undefined,
+                  }
+                : {}),
+            };
+          }
+        : undefined,
     replyTarget,
     sharedDmContextNotice,
   };

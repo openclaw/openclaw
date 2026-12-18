@@ -498,7 +498,9 @@ export async function executePreparedReplyRun(
     ),
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)
-        ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
+        ? Object.assign(groupParticipation, {
+            promptComponentByMode: assessedConversationContextByMode,
+          })
         : undefined,
     prompt: queuedBody,
     readAdmissionConfig,
@@ -726,6 +728,8 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
+  (followupRun as InternalFollowupRun).readSupplementalContext =
+    state.promptBodies.readSupplementalContext;
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
     bindQueuedMessageRefresh(followupRun, ctx);
   }

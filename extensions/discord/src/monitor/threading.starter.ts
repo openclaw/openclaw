@@ -1,4 +1,9 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
+import {
+  PlatformMessageNotDispatchedError,
+  readErrorName,
+} from "openclaw/plugin-sdk/error-runtime";
 import { createReplyReferencePlanner } from "openclaw/plugin-sdk/reply-reference";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
@@ -75,6 +80,7 @@ export async function resolveDiscordThreadStarter(params: {
   channel: DiscordThreadChannel;
   client: Client;
   accountId: string;
+  refresh?: boolean;
   parentId?: string;
   parentType?: ChannelType;
   resolveTimestampMs: (value?: string | null) => number | undefined;
@@ -88,6 +94,9 @@ export async function resolveDiscordThreadStarter(params: {
   }
   const cacheKey = `${params.accountId}:${params.channel.id}:${messageChannelId}`;
   const now = Date.now();
+  if (params.refresh) {
+    return await resolveDiscordThreadStarterUncached(params, cacheKey, messageChannelId);
+  }
   const cached = getCachedThreadStarter(cacheKey, now);
   if (cached) {
     return cached.kind === "hit" ? cached.starter : null;
@@ -132,8 +141,22 @@ async function resolveDiscordThreadStarterUncached(
     setCachedThreadStarter(cacheKey, { kind: "hit", starter: payload }, Date.now());
     return payload;
   } catch (error) {
+    if (
+      params.refresh &&
+      (readErrorName(error) === "AbortError" ||
+        error instanceof PlatformMessageNotDispatchedError ||
+        error instanceof AgentHarnessPreflightError)
+    ) {
+      throw error;
+    }
     if (error instanceof DiscordError && (error.status === 403 || error.status === 404)) {
       cacheMiss();
+      return null;
+    }
+    if (params.refresh) {
+      const message =
+        "Discord couldn't refresh this thread's opening message. The reply could not be prepared.";
+      throw new AgentHarnessPreflightError(message, { cause: error, userMessage: message });
     }
     return null;
   }

@@ -15,7 +15,10 @@ vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
-import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
+import {
+  splitExtraSystemPrompt,
+  type CurrentInboundPromptContext,
+} from "../../agents/internal-runtime-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
   getGatewayToolCallerIdentity,
@@ -1161,24 +1164,81 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
-  it("uses the thread starter when history is absent", async () => {
-    const params = baseParams({ isNewSession: false });
-    for (const context of [params.ctx, params.sessionCtx]) {
-      context.ThreadStarterBody = "starter message";
-      context.ThreadHistoryBody = undefined;
-    }
-    await expect(runPreparedReply(params)).resolves.toEqual({ text: "ok" });
-    const { followupRun } = requireRunReplyAgentCall();
-    const context = followupRun.currentInboundContext;
-    expect(context?.text).toContain("[Thread starter - for context]");
-    expect(context?.text).toContain("starter message");
-    expect(context?.fragments).toContainEqual({
-      kind: "conversation-data",
-      text: "[Thread starter - for context]\nstarter message",
-    });
-    expect(followupRun.prompt).toBe("[User sent media without caption]");
-    expect(followupRun.transcriptPrompt).not.toContain("starter message");
-  });
+  it.each([
+    ["followup", "edited starter"],
+    ["followup", undefined],
+    ["collect", "edited starter"],
+  ] as const)(
+    "reads the queued thread starter at model admission (%s, %s)",
+    async (mode, latest) => {
+      resetFollowupTurnTestState();
+      const key = "agent:default:slack:channel:queued-thread";
+      let starter: string | undefined = "starter message";
+      const admittedConfig = { agents: { defaults: { thinkingDefault: "high" as const } } };
+      const sources: FollowupRun[] = [];
+      for (let index = 0; index < (mode === "collect" ? 2 : 1); index += 1) {
+        const params = baseParams({ isNewSession: false, sessionKey: key });
+        for (const context of [params.ctx, params.sessionCtx]) {
+          context.ThreadStarterBody = starter;
+          context.ThreadHistoryBody = undefined;
+          context.MessageSid = `question-${index}`;
+          context.MessageThreadId = "shared-thread";
+        }
+        await runPreparedReply({
+          ...params,
+          opts: {
+            readSupplementalContext: async ({ config, assertCurrent }) => {
+              assertCurrent();
+              expect(config.agents?.defaults?.thinkingDefault).toBe("high");
+              return { ThreadStarterBody: starter ? `${starter} ${index}` : undefined };
+            },
+          },
+        });
+        const source = requireRunReplyAgentCall(-1).followupRun;
+        source.readAdmissionConfig = () => admittedConfig;
+        sources.push(source);
+      }
+      await replaceSessionEntry(
+        { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+        { sessionId: sources[0]!.run.sessionId, updatedAt: 1 },
+      );
+      for (const source of sources) {
+        expect(enqueueFollowupRun(key, source, { mode, debounceMs: 0 })).toBe(true);
+      }
+      starter = latest;
+      let failure: unknown;
+      scheduleFollowupDrain(key, async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, { runId: "thread", admit: true });
+        } catch (error) {
+          failure = error;
+        }
+      });
+      await Promise.all(
+        sources.map(
+          (source) => expectDefined(source.controllerInput, "queued thread").settlement.promise,
+        ),
+      );
+      expect(failure).toBeUndefined();
+      expect(getFollowupTurnTestState().execute).toHaveBeenCalledOnce();
+      const execution = getFollowupTurnTestState().execute.mock.calls[0]?.[0];
+      const context: CurrentInboundPromptContext | undefined =
+        execution?.followupRun.currentInboundContext;
+      expect(context?.text ?? "").not.toContain("starter message");
+      expect(
+        context?.fragments?.filter((fragment) => fragment.text.startsWith("[Thread")) ?? [],
+      ).toEqual(
+        latest
+          ? sources.map((_, index) => ({
+              kind: "conversation-data",
+              text: `[Thread starter - for context]\n${latest} ${index}`,
+            }))
+          : [],
+      );
+      expect(execution?.commandBody).toContain("[User sent media without caption]");
+      expect(execution?.transcriptCommandBody).not.toContain("starter");
+    },
+  );
 
   it.each([
     ["reused session", false, false, "unseen reply", "unseen reply"],

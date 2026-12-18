@@ -29,6 +29,7 @@ export type PreparedSlackMessage = {
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
+  readSupplementalContext?: GetReplyOptions["readSupplementalContext"];
   turn: {
     record: InboundReplyRecordOptions;
   };

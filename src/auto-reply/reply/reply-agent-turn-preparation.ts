@@ -37,6 +37,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { preparePendingInboundContext } from "./queue/ambient-context.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -426,7 +427,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           };
         }
         const refreshedInboundContext = refreshActiveGoalContext(
-          params.queued.currentInboundContext,
+          turn.queued.currentInboundContext,
           entry,
         );
         turn.sendPolicy = resolveTurnSendPolicy(entry, turn.queued);
@@ -464,6 +465,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
       let participation: Awaited<ReturnType<typeof prepareGroupParticipation>> = undefined;
       try {
         await prepareChildSessionPublication(turn.queued.run);
+        await preparePendingInboundContext(turn.queued, assertAdmissionCurrent);
+        assertAdmissionCurrent();
         await params.signalRunStart?.(turn);
         participation = await prepareGroupParticipation({
           run: turn.queued,

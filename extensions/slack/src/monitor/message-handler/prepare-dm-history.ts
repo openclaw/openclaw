@@ -8,12 +8,18 @@ import type { ResolvedSlackAccount } from "../../accounts.js";
 import { resolveSlackMessageText } from "../block-text.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
+import { isTransientSlackApiError } from "../transient-api-error.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 type SlackDmHistoryEntry = {
   sender: string;
   body: string;
   timestamp?: number;
+};
+
+type SlackDmHistoryContext = {
+  body: string | undefined;
+  inboundHistory: SlackDmHistoryEntry[] | undefined;
 };
 
 export function resolveSlackDmHistoryLimit(params: {
@@ -33,16 +39,19 @@ export async function resolveSlackDmHistoryContext(params: {
   currentMessageTs?: string;
   limit: number;
   eventScope?: SlackEventScope;
+  retainedContext?: SlackDmHistoryContext;
+  assertCurrent?: () => void;
   envelopeOptions: ReturnType<
     typeof import("openclaw/plugin-sdk/channel-inbound").resolveEnvelopeFormatOptions
   >;
-}): Promise<{ body: string | undefined; inboundHistory: SlackDmHistoryEntry[] | undefined }> {
+}): Promise<SlackDmHistoryContext> {
   const maxMessages = params.limit;
   if (maxMessages <= 0) {
     return { body: undefined, inboundHistory: undefined };
   }
 
   try {
+    params.assertCurrent?.();
     const response = await (
       params.eventScope?.client ?? params.ctx.app.client
     ).conversations.history({
@@ -51,6 +60,7 @@ export async function resolveSlackDmHistoryContext(params: {
       ...(params.currentMessageTs ? { latest: params.currentMessageTs, inclusive: true } : {}),
       limit: maxMessages + 1,
     });
+    params.assertCurrent?.();
 
     const messages = (response.messages ?? [])
       .flatMap((message) => {
@@ -80,16 +90,24 @@ export async function resolveSlackDmHistoryContext(params: {
     ];
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
+        params.assertCurrent?.();
         const user = await params.ctx.resolveUserName(userId, params.eventScope);
+        params.assertCurrent?.();
         return [userId, normalizeOptionalString(user.name) ?? userId] as const;
       }),
       limit: 4,
       errorMode: "stop",
     });
+    params.assertCurrent?.();
     if (users.hasError) {
-      throw users.firstError;
+      if (!params.retainedContext) {
+        throw users.firstError;
+      }
+      logVerbose(
+        `slack: failed to resolve DM history sender for channel ${params.channelId}: ${formatErrorMessage(users.firstError)}`,
+      );
     }
-    const userNames = new Map(users.results);
+    const userNames = new Map(users.results.filter(Boolean));
 
     const entries: SlackDmHistoryEntry[] = [];
     const formatted: string[] = [];
@@ -99,7 +117,7 @@ export async function resolveSlackDmHistoryContext(params: {
       const senderBase = currentBot
         ? "Assistant"
         : message.user
-          ? userNames.get(message.user)!
+          ? (userNames.get(message.user) ?? message.user)
           : (normalizeOptionalString(message.username) ?? (message.bot_id ? "Bot" : "Unknown"));
       const sender = `${senderBase} (${role})`;
       const timestamp = resolveSlackTimestampMs(message.ts);
@@ -121,9 +139,12 @@ export async function resolveSlackDmHistoryContext(params: {
       inboundHistory: entries,
     };
   } catch (err) {
+    params.assertCurrent?.();
     logVerbose(
       `slack: failed to fetch DM history for channel ${params.channelId}: ${formatErrorMessage(err)}`,
     );
-    return { body: undefined, inboundHistory: undefined };
+    return params.retainedContext && isTransientSlackApiError(err)
+      ? params.retainedContext
+      : { body: undefined, inboundHistory: undefined };
   }
 }

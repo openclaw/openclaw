@@ -71,6 +71,27 @@ quote text is preserved by default. Self-authored quote media is skipped by
 default; callers can explicitly set `suppressSelfQuoteBody: true` or
 `suppressSelfQuoteMedia: false` when resolving supplemental media.
 
+Mutable supplemental text can be supplied with
+`replyOptions.readSupplementalContext`. Core awaits this read at admitted turn
+preparation, including collected queued requests and steering submission, then
+renders the returned history, thread, or quote fields as conversation data. The
+reader receives the admitted run’s `config` and `assertCurrent` lifetime guard.
+Use that guard across awaited reads; source access loss and cancellation belong
+to the admitted owner. Keep transport installation checks, but do not extend an
+ingress-only config identity check or compare global channel/access-group maps
+in the deferred turn.
+Omitted fields keep their prepared value. Return an explicit `undefined` only
+when the context is definitively absent, deleted, or disallowed. A failed or
+unresolved required read must reject, not successfully omit the context. Preserve
+cancellation and authorization refusals from their owning lifecycle; use the
+existing `AgentHarnessPreflightError` facility when a curated failure notice is
+needed. Keep the original account, conversation, visibility policy, and selected
+history window in the reader. This does not change the request, its routing,
+media, or persisted user text. Readers can run
+again if steering falls back to a queued turn, so they must be read-only.
+Channels using `pendingGroupHistory` for retained rows keep that custody and
+edit/delete handling; the supplemental read does not replace it.
+
 Native command adapters must authorize the sender before preparing a configured
 binding. `resolveCommandAuthorization(...)` from
 `openclaw/plugin-sdk/command-auth-native` returns an optional `assertOwnerCurrent`
