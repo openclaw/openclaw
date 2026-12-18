@@ -273,7 +273,9 @@ function applyPageGatewayEvent(
     const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
-      retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
+      retainUntilConsumed: Boolean(
+        queued && queued !== "storage-failed" && requiresChatInputConsumption(queued),
+      ),
       routingSessionKey: terminalPayload.sessionKey,
     });
     const finish = (outcome: Awaited<typeof retirement>) => {

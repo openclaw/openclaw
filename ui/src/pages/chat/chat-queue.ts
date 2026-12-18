@@ -4,11 +4,8 @@ import type {
   ChatQueueDisplayItem,
   ChatQueueItem,
 } from "../../lib/chat/chat-types.ts";
-import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import {
-  type StoredChatOutboxScope,
-  storedChatOutboxScopeKey,
-} from "../../lib/chat/outbox-store-scope.ts";
+import { readStoredChatOutboxResult } from "../../lib/chat/outbox-store-projection.ts";
+import { type StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
@@ -157,6 +154,9 @@ export function removeDeliveredQueuedChatSendForRun(
   scope: StoredChatOutboxScope,
 ): "retired" | "stale" | "storage-failed" {
   const match = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  if (match === "storage-failed") {
+    return match;
+  }
   if (!match) {
     return "retired";
   }
@@ -177,15 +177,14 @@ export function readDeliveredQueuedChatSendForRun(
   host: ChatQueueScopedSessionHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-): ChatQueueItem | null {
+): ChatQueueItem | null | "storage-failed" {
   if (!runId) {
     return null;
   }
-  const scopeKey = storedChatOutboxScopeKey(scope);
-  const outbox = listStoredChatOutboxes(host).find(
-    (candidate) => storedChatOutboxScopeKey(candidate) === scopeKey,
-  );
-  return outbox?.queue.find((candidate) => candidate.sendRunId === runId) ?? null;
+  const result = readStoredChatOutboxResult(host, scope);
+  return result.status === "unavailable"
+    ? "storage-failed"
+    : (result.outbox?.queue.find((candidate) => candidate.sendRunId === runId) ?? null);
 }
 
 export function clearPendingQueueItemsForRun(

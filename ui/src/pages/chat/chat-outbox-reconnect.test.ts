@@ -1786,3 +1786,68 @@ it("reports an unverified payload-failure update during retirement", async () =>
     get.mockRestore();
   }
 });
+
+it.each(
+  ["remove", "update"].flatMap((operation) =>
+    [false, true].map((volatile) => ({ operation, volatile })),
+  ),
+)(
+  "keeps custody correct during owner $operation with unreadable storage (volatile: $volatile)",
+  ({ operation, volatile }) => {
+    const host = makeChatHost({
+      sessionKey: "agent:main:main",
+      chatQueue: volatile ? [] : [queued("retained-input", "Keep this input", 1, "waiting-idle")],
+      requestHandlers: {},
+    });
+    const owner = chatOutboxOwner(host);
+    if (volatile) {
+      keepVolatileQueuedMessage(
+        host,
+        host.sessionKey,
+        queued("retained-input", "Keep this input", 1, "waiting-idle"),
+        undefined,
+        { retryable: true },
+      );
+    } else {
+      admitHostQueueItems(host);
+    }
+    const stop = owner.subscribe(host);
+    const key = storageTargetForComposer(host).key;
+    const before = sessionStorage.getItem(key);
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (target === key) throw new Error("Storage unavailable");
+      return originalGet(target);
+    });
+    const event = new StorageEvent("storage", { key });
+    Object.defineProperty(event, "storageArea", { value: sessionStorage });
+    window.dispatchEvent(event);
+    const persisted = vi.fn();
+    try {
+      const result =
+        operation === "remove"
+          ? owner.remove(host, "retained-input", { onPersistence: persisted })
+          : owner.update(
+              host,
+              [{ id: "retained-input", update: (item) => ({ ...item, text: "Changed input" }) }],
+              persisted,
+            );
+      if (volatile) {
+        expect(result).not.toBeNull();
+        expect(owner.locate(host, "retained-input")?.item.text).toBe(
+          operation === "remove" ? undefined : "Changed input",
+        );
+      } else {
+        expect(result).toBeNull();
+        expect(persisted).toHaveBeenCalledExactlyOnceWith("failed");
+      }
+      get.mockRestore();
+      expect(sessionStorage.getItem(key)).toBe(before);
+      if (!volatile)
+        expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe("Keep this input");
+    } finally {
+      get.mockRestore();
+      stop();
+    }
+  },
+);

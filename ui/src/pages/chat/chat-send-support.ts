@@ -208,6 +208,9 @@ export function retireDeliveredQueuedUserTurn(
   const submissions = host.chatSubmissions;
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
   const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  if (stored === "storage-failed") {
+    return stored;
+  }
   const sessionKey =
     options?.routingSessionKey ??
     stored?.routingSessionKey ??
@@ -247,6 +250,9 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
@@ -273,6 +279,9 @@ export function retireDeliveredQueuedUserTurn(
     });
     preserveDeliveredUserTurn(host, submission);
     const beforeRemoval = currentItem();
+    if (beforeRemoval === "storage-failed") {
+      return beforeRemoval;
+    }
     if (!isCurrent() || !beforeRemoval || !sameQueuedDeliveryVersion(beforeRemoval, stored)) {
       return "stale";
     }
@@ -316,6 +325,9 @@ export function retireDeliveredQueuedUserTurn(
       }
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
     }

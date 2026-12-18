@@ -12,6 +12,8 @@ import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts"
 import {
   readStoredChatOutbox as read,
   listStoredChatOutboxes as listOutboxes,
+  type StoredChatOutbox,
+  listStoredChatOutboxesResult,
 } from "../../lib/chat/outbox-store-projection.ts";
 import {
   outboxPayloadMatchesOwner,
@@ -194,8 +196,20 @@ class ChatOutboxGatewayOwner {
   durable(host: Composer, id: string) {
     return listOutboxes(host).find(({ queue }) => queue.some((item) => item.id === id));
   }
-  locate(host: Host, id: string) {
-    const outbox = this.durable(host, id);
+  private locateResult(host: Host, id: string) {
+    const result = listStoredChatOutboxesResult(host);
+    if (result.status === "unavailable") {
+      // Explicit volatile custody can still change during a storage outage; a local
+      // projection alone cannot prove that no durable copy needs updating.
+      return this.volatile.has(id) ? this.locateFromOutbox(host, id) : ("storage-failed" as const);
+    }
+    return this.locateFromOutbox(
+      host,
+      id,
+      result.outboxes.find(({ queue }) => queue.some((item) => item.id === id)),
+    );
+  }
+  private locateFromOutbox(host: Host, id: string, outbox?: StoredChatOutbox) {
     const captured =
       outbox ?? this.volatile.get(id)?.scope ?? locateLocalOutboxItem(this.state(host), id)?.scope;
     if (!captured) {
@@ -204,6 +218,10 @@ class ChatOutboxGatewayOwner {
     const scope = { sessionKey: captured.sessionKey, agentId: captured.agentId };
     const item = this.snapshot(host, scope, outbox?.queue ?? []).find((row) => row.id === id);
     return item ? { item, scope, durable: outbox?.queue.find((row) => row.id === id) } : undefined;
+  }
+  locate(host: Host, id: string) {
+    const result = this.locateResult(host, id);
+    return result === "storage-failed" ? this.locateFromOutbox(host, id) : result;
   }
   private readLive(key: string, id: string, durable?: ChatQueueItem): LiveProjection | undefined {
     const entries = this.live.get(key);
@@ -566,7 +584,11 @@ class ChatOutboxGatewayOwner {
       next: ChatQueueItem;
     }> = [];
     for (const { id, update } of updates) {
-      const located = this.locate(host, id);
+      const located = this.locateResult(host, id);
+      if (located === "storage-failed") {
+        onPersistence?.("failed");
+        return null;
+      }
       if (!located) {
         return null;
       }
@@ -647,7 +669,11 @@ class ChatOutboxGatewayOwner {
     }
     const located = captured
       ? { scope: captured.entry.scope, item: captured.item, durable: undefined }
-      : this.locate(host, id);
+      : this.locateResult(host, id);
+    if (located === "storage-failed") {
+      options?.onPersistence?.("failed");
+      return null;
+    }
     const durable = located?.durable;
     const local = host.chatQueue.find((item) => item.id === id);
     const live = located && this.readLive(storedChatOutboxScopeKey(located.scope), id, durable);

@@ -228,6 +228,8 @@ const enChatSession = {
       earlier: "Show earlier unsent messages",
       latest: "Show latest unsent messages",
       dismiss: "Dismiss",
+      dismissStorageFailed:
+        "Dismissed on the Gateway, but a saved copy may remain in this browser. Reload, then review your saved messages.",
       dismissCancelled: "Dismiss unsent message: {preview}",
       untitledInput: "message without text",
     },

@@ -512,9 +512,9 @@ describe("terminal queued-turn ownership", () => {
 
 describe("terminal retirement commit", () => {
   useChatSendBrowserFixture();
-  it.each([false, true])(
-    "renders the terminal reply but only wakes queues after retirement commits (refused: %s)",
-    async (refuseWrite) => {
+  it.each(["none", "read", "write"])(
+    "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
+    async (failure) => {
       pendingImport.release();
       const [
         { makeChatHost },
@@ -562,12 +562,22 @@ describe("terminal retirement commit", () => {
       const original = sessionStorage.setItem.bind(sessionStorage);
       let refused = false;
       const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-        if (refuseWrite && !refused && target === key) {
+        if (failure === "write" && !refused && target === key) {
           refused = true;
           throw new DOMException("Storage unavailable", "QuotaExceededError");
         }
         original(target, value);
       });
+      const originalGet = sessionStorage.getItem.bind(sessionStorage);
+      const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+        if (failure === "read" && target === key) throw new Error("Storage unavailable");
+        return originalGet(target);
+      });
+      if (failure === "read") {
+        const event = new StorageEvent("storage", { key });
+        Object.defineProperty(event, "storageArea", { value: sessionStorage });
+        window.dispatchEvent(event);
+      }
       try {
         handleChatLiveEvent(state, {
           type: "event",
@@ -581,11 +591,12 @@ describe("terminal retirement commit", () => {
         });
         await vi.dynamicImportSettled();
         expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
-        expect(resume).toHaveBeenCalledTimes(refuseWrite ? 0 : 1);
-        if (refuseWrite) expect(state.chatError).toBe(chatOfflineQueueStorageError());
+        expect(resume).toHaveBeenCalledTimes(failure === "none" ? 1 : 0);
+        if (failure !== "none") expect(state.chatError).toBe(chatOfflineQueueStorageError());
       } finally {
         resume.mockRestore();
         writer.mockRestore();
+        reader.mockRestore();
       }
     },
   );

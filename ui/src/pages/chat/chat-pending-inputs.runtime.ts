@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
@@ -33,8 +34,10 @@ import {
   readDeliveredQueuedChatSendForRun,
   removeDeliveredQueuedChatSendForRun,
 } from "./chat-queue.ts";
-import { chatOfflineQueueStorageError, surfaceChatDeliveryFailure } from "./chat-send-support.ts";
+import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+
+registerChatSessionEnglish();
 
 export async function executePendingInputAction(
   {
@@ -133,16 +136,20 @@ export async function executePendingInputAction(
   if (connectionIsCurrent() && outboxOwnerKey(state) === ownerKey) {
     for (const runId of result.runIds) {
       const copy = readDeliveredQueuedChatSendForRun(state, runId, storedScope);
-      if (copy && (!copy.sessionId || copy.sessionId === sessionId)) {
-        if (removeDeliveredQueuedChatSendForRun(state, runId, storedScope) === "storage-failed") {
-          surfaceChatDeliveryFailure(
-            state,
-            storedScope.sessionKey,
-            storedScope.agentId,
-            chatOfflineQueueStorageError(),
-            { routingSessionKey: scope.sessionKey },
-          );
-        }
+      const outcome =
+        copy === "storage-failed"
+          ? copy
+          : copy && (!copy.sessionId || copy.sessionId === sessionId)
+            ? removeDeliveredQueuedChatSendForRun(state, runId, storedScope)
+            : "retired";
+      if (outcome === "storage-failed") {
+        surfaceChatDeliveryFailure(
+          state,
+          storedScope.sessionKey,
+          storedScope.agentId,
+          t("chat.pendingInputs.dismissStorageFailed"),
+          { routingSessionKey: scope.sessionKey },
+        );
       }
     }
   }
