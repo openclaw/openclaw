@@ -42,21 +42,21 @@ effective OpenClaw home.
 
 ## Create an archive
 
-| Option                                            | Meaning                                                                           |
-| ------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `--output <path>`                                 | Archive path or destination directory. With `--to`, also keep a local copy.       |
-| `--to <location>`                                 | Upload the verified archive to an [offsite location](#offsite-archives).          |
-| `--namespace <name>`                              | Offsite namespace. Default: sanitized hostname.                                   |
-| `--claim-namespace`                               | Deliberately take over the offsite namespace for this installation.               |
-| `--keep-daily`, `--keep-weekly`, `--keep-monthly` | Offsite [retention](#offsite-retention) counts.                                   |
+| Option                                            | Meaning                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `--output <path>`                                 | Archive path or destination directory. With `--to`, also keep a local copy.              |
+| `--to <location>`                                 | Upload the verified archive to an [offsite location](#offsite-archives).                 |
+| `--namespace <name>`                              | Offsite namespace. Default: sanitized hostname.                                          |
+| `--claim-namespace`                               | Deliberately take over the offsite namespace for this installation.                      |
+| `--keep-daily`, `--keep-weekly`, `--keep-monthly` | Offsite [retention](#offsite-retention) counts.                                          |
 | `--dry-run`                                       | Print the backup plan without writing the archive; reads shared-state metadata in place. |
-| `--verify`                                        | Verify the archive after writing it. Always on with `--to`.                       |
-| `--json`                                          | Output JSON. Progress goes to stderr.                                             |
-| `--no-include-workspace`                          | Omit workspace files; keep state, config, credentials, and agent databases.       |
-| `--only-config`                                   | Archive only the active JSON config file, **not** its `$include` files.           |
-| `--local-companion`                               | [Local restart checkpoint](#local-companion-checkpoints) without PostgreSQL rows. |
-| `--exclude-worktree-templates`                    | Omit registered, regenerable worktree templates; live checkouts stay.             |
-| `--exclude-migration-backups`                     | Omit Doctor's [pre-migration originals](#pre-migration-originals).                |
+| `--verify`                                        | Verify the archive after writing it. Always on with `--to`.                              |
+| `--json`                                          | Output JSON. Progress goes to stderr.                                                    |
+| `--no-include-workspace`                          | Omit workspace files; keep state, config, credentials, and agent databases.              |
+| `--only-config`                                   | Archive only the active JSON config file, **not** its `$include` files.                  |
+| `--local-companion`                               | [Local restart checkpoint](#local-companion-checkpoints) without PostgreSQL rows.        |
+| `--exclude-worktree-templates`                    | Omit registered, regenerable worktree templates; live checkouts stay.                    |
+| `--exclude-migration-backups`                     | Omit Doctor's [pre-migration originals](#pre-migration-originals).                       |
 
 - Default output is a timestamped `.tar.gz` (local time with UTC offset) in the
   current directory, or your home directory if the current directory is inside a
