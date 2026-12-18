@@ -952,6 +952,47 @@ describe("plugin publication artifact", () => {
     }
   });
 
+  it("keeps release completion required when observational archives allow active runs", async () => {
+    const fixture = createDownloadFixture();
+    Object.assign(fixture.workflowRun, {
+      status: "in_progress",
+      conclusion: null,
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    Object.assign(fixture.artifactMetadata, { created_at: "2026-01-01T00:01:00Z" });
+    await expect(downloadFixture(fixture)).rejects.toThrow("immutable publication tuple");
+    await expect(
+      downloadFixture(fixture, {
+        expected: { ...fixture.expected, runStatePolicy: "completed-success-or-failure" },
+      }),
+    ).rejects.toThrow("must be completed");
+    const expected = {
+      ...fixture.expected,
+      runStatePolicy: "completed-producer-before-cutoff",
+      producerJobId: 1000,
+      producerStepName: "Upload adaptive CI observations",
+    };
+    await expect(downloadFixture(fixture, { expected })).rejects.toThrow("publication cutoff");
+    fixture.bodies.set("/actions/jobs/1000", {
+      id: 1000,
+      run_id: RUN_ID,
+      run_attempt: RUN_ATTEMPT,
+      head_sha: WORKFLOW_SHA,
+      check_run_url: `https://api.github.com/repos/${REPOSITORY}/check-runs/1000`,
+      status: "completed",
+      conclusion: "failure",
+      started_at: "2026-01-01T00:00:00Z",
+      completed_at: "2026-01-01T00:01:02Z",
+      steps: [
+        { name: "Upload adaptive CI observations", status: "completed", conclusion: "success" },
+      ],
+    });
+    const result = await downloadFixture(fixture, {
+      expected: { ...expected, publishedBefore: "2026-01-01T00:02:00Z" },
+    });
+    expect(result.archiveBytes).toEqual(fixture.zip);
+  });
+
   it("reuses only an exact successful producer job from the current or a prior attempt", async () => {
     const producerJobName = "Pack immutable ClawHub bootstrap artifacts";
 

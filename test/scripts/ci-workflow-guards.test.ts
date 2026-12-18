@@ -569,6 +569,9 @@ describe("ci workflow guards", () => {
   it("limits observation uploads to the sampled current-target CI cohort", () => {
     const job = ci.jobs["checks-node-core-test-nondist-shard"];
     const upload = requiredWorkflowStep(job.steps, "Upload adaptive CI observations");
+    expect(upload.with.name).toBe(
+      "ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
+    );
     const run = requiredWorkflowStep(job.steps, "Run Node test shard");
     for (const [eventName, repository, frozen, runId, expected] of [
       ["schedule", "openclaw/openclaw", "false", 101, true],

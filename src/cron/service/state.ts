@@ -174,6 +174,7 @@ export type CronServiceDeps = {
       contextKey?: string;
       deliver?: false;
       skipRepairAfterPost?: true;
+      plainOnly?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;

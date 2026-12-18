@@ -13,9 +13,14 @@ import { onTimer } from "./service/timer.test-support.js";
 
 const { makeStorePath } = setupCronServiceSuite({ prefix: "cron-effect-replay-" });
 
-it.each([false, true])(
-  "does not repeat a synthetic write after overload (first attempt wrote: %s)",
-  async (firstAttemptWrote) => {
+it.each([
+  { firstAttemptWrote: false, paused: "no" },
+  { firstAttemptWrote: true, paused: "no" },
+  { firstAttemptWrote: true, paused: "due" },
+  { firstAttemptWrote: true, paused: "future" },
+] as const)(
+  "does not repeat a synthetic write after overload (first attempt wrote: $firstAttemptWrote, paused: $paused)",
+  async ({ firstAttemptWrote, paused }) => {
     const store = await makeStorePath();
     let now = Date.parse("2026-08-20T12:00:00.000Z");
     const clock = createGatewaySchedulerClock(now);
@@ -60,9 +65,18 @@ it.each([false, true])(
           failureAlert: false,
         }),
       );
-      now = due;
-      clock.setTime(now);
-      await onTimer(state);
+      if (paused !== "no") {
+        await cron.update(job.id, { enabled: false });
+      }
+      if (paused !== "future") {
+        now = due;
+        clock.setTime(now);
+      }
+      if (paused === "no") {
+        await onTimer(state);
+      } else {
+        await cron.run(job.id, "force");
+      }
       expect(runner).toHaveBeenCalledOnce();
       const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
       if (retryAt !== undefined) {
@@ -73,6 +87,24 @@ it.each([false, true])(
       }
       expect(writes).toBe(1);
       expect(runner).toHaveBeenCalledTimes(firstAttemptWrote ? 1 : 2);
+      if (firstAttemptWrote && paused !== "no") {
+        await cron.update(job.id, { enabled: true });
+        if (paused === "future") {
+          expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(due);
+          now = due;
+          clock.setTime(now);
+          await onTimer(state);
+        } else {
+          now += 60_000;
+          clock.setTime(now);
+          await onTimer(state);
+          expect(writes).toBe(1);
+          expect(runner).toHaveBeenCalledOnce();
+          await cron.run(job.id, "force");
+        }
+        expect(writes).toBe(2);
+        expect(runner).toHaveBeenCalledTimes(2);
+      }
     } finally {
       cron.stop();
       await cron.waitForIdle();
