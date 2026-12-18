@@ -1424,17 +1424,17 @@ install_node() {
       const sentinel = "operator/.openclaw/state/sentinel";
       mkdirSync(home);
       put(sentinel, "operator-owned");
-      const nodeDir = path.join(prefix, "tools", "node-v24.22.1");
-      link(testNodeExecPath, "private/tools/node-v24.22.1/bin/node");
+      const nodeDir = path.join(prefix, "tools", "node-v24.24.0");
+      link(testNodeExecPath, "private/tools/node-v24.24.0/bin/node");
       put(
-        "private/tools/node-v24.22.1/bin/npm",
+        "private/tools/node-v24.24.0/bin/npm",
         `#!/bin/bash
 case "$1" in
   --version) echo 11.15.0 ;;
   config) echo null ;;
   install)
-    mkdir -p "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist"
-    touch "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist/entry.js"
+    mkdir -p "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist"
+    touch "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist/entry.js"
     ;;
   *) exit 4 ;;
 esac

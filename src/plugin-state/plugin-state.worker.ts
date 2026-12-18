@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { requestSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
@@ -227,7 +228,7 @@ function operationHandlerKey(
 }
 
 export async function preparePluginStateOperation(input: PluginStateOperationInput): Promise<void> {
-  if ("deleteKeys" in input) {
+  if (!("module" in input)) {
     return;
   }
   const key = operationHandlerKey(input);
@@ -299,15 +300,31 @@ export function executePluginStateCommand(
     try {
       const operationInput = command.input;
       const handler: PluginStateOperationHandler<PluginStateOperationDefinitions> | undefined =
-        "deleteKeys" in operationInput
-          ? (_command, tx) => {
+        "module" in operationInput
+          ? operationHandlers.get(operationHandlerKey(operationInput))
+          : ({ type, input }, tx) => {
+              if (type === "patchEntries") {
+                if (!isRecord(input) || !Array.isArray(input.keys) || !isRecord(input.fields)) {
+                  throw new Error("Invalid plugin state patch");
+                }
+                for (const key of input.keys) {
+                  if (typeof key !== "string") {
+                    throw new Error("Invalid plugin state key");
+                  }
+                  const row = tx.lookup(0, key);
+                  if (!isRecord(row)) {
+                    throw new Error("Plugin state entry to patch is missing or is not an object");
+                  }
+                  tx.set(0, key, { ...row, ...input.fields });
+                }
+                return;
+              }
               for (const key of operationInput.deleteKeys) {
                 for (const index of operationInput.writeStores) {
                   tx.delete(index, key);
                 }
               }
-            }
-          : operationHandlers.get(operationHandlerKey(operationInput));
+            };
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }
@@ -396,7 +413,7 @@ export function executePluginStateCommand(
     );
   }
   try {
-    if (command.type === "pluginState.observe" && isPostgresSqlConnection(database.db)) {
+    if (command.type === "pluginState.observe") {
       admit("transaction");
       return ok(
         runSqliteReadSnapshotSync(database.db, () => {
@@ -429,12 +446,6 @@ export function executePluginStateCommand(
             switch (command.type) {
               case "pluginState.appendJournal":
                 return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
-              case "pluginState.observe":
-                return observePluginStateEntry(
-                  store,
-                  command.input,
-                  captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
-                );
               case "pluginState.compareUpdate":
               case "pluginState.compareDelete":
                 return compareAndApplyPluginStateEntry(

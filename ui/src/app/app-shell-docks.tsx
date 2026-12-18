@@ -1,8 +1,8 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { lazy } from "solid-js";
+import { lazy, onSettled } from "solid-js";
 import type { RouteId } from "../app-routes.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { ShellRequestedComponent } from "./app-shell-component-boundary.tsx";
+import { ShellLoadState, ShellRequestedComponent } from "./app-shell-component-boundary.tsx";
 import type { ShellComponentHost, ShellOwnedElements } from "./app-shell-components.ts";
 import type { ApplicationContext } from "./context.ts";
 import { resolveControlUiAuthToken } from "./control-ui-auth.ts";
@@ -25,6 +25,7 @@ const LinkReaderPanel = lazy(() => import("../components/link-reader-panel.tsx")
 
 type ShellDocksProps = {
   host: ShellComponentHost;
+  onBrowserError: () => void;
   elements: Pick<ShellOwnedElements, "browserPanel" | "desktopPanel" | "linkReaderPanel">;
   context: ApplicationContext;
   revision: number;
@@ -47,6 +48,12 @@ export function ShellDocks(props: ShellDocksProps): SolidJSX.Element {
         component="browser"
         revision={props.revision}
         label="browser panel"
+        renderLoadState={(state, retry, close) => {
+          if (state.status === "error") {
+            onSettled(props.onBrowserError);
+          }
+          return <ShellLoadState state={state} onRetry={retry} onClose={close} />;
+        }}
       >
         <BrowserPanel
           ref={(element) => {

@@ -3224,7 +3224,8 @@ not establish btrfs I/O behavior.
 
 For either account mode, add `--entry src/entry.ts --github-options-observe` to
 record handler, admission, shared identity, native token lookup, credential
-verification, target discovery, receipt-read, and response-serialization durations in
+verification, target discovery, receipt-read, receipt child-session listing
+(`receipt-children`), and response-serialization durations in
 `dashboardRpc.githubObservation.stages`. A benchmark-only loader wraps the source
 owners and refuses missing source shapes; production imports remain unchanged.
 The nested `session-preparation` stage covers options admission's session reader,
@@ -4372,7 +4373,7 @@ rerun without this flag for timing and allocation measurements.
 
 The driver preserves explicit synthetic agent and plugin entries in the fixture's
 `openclaw.json`, including plugin config payloads, while selecting the loopback
-model and disabling memory dreaming. Use the same generated fleet on both sides
+model. Use the same generated fleet on both sides
 and retain its plugin paths under the owned fixture. `configShape` records the
 effective agent count, plugin-entry count, and serialized config bytes. Never
 populate this fixture from operator config or credentials.

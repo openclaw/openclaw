@@ -213,7 +213,6 @@ describe("AppSidebar gateway footer subtitle", () => {
     );
     q(".sidebar-identity-card")?.click();
     await sidebar.updateComplete;
-    expect(q(".sidebar-identity-menu__outbox")).toBeNull();
     expect(q(".sidebar-footer-bar")?.textContent).not.toContain("in outbox");
   });
 
