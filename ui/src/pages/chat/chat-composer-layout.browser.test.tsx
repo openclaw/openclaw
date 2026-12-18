@@ -607,11 +607,11 @@ describe("composer layout", () => {
       await nextFrame();
       const root = container.closest<HTMLElement>(".chat")!;
       const column = root.querySelector<HTMLElement>(".chat-thread-inner")!;
-      expect(column.style.maxWidth).toBe("1001px");
+      expect(getComputedStyle(column).maxWidth).toBe("1001px");
       disposeComposer(container);
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
       flush();
-      expect(column.style.maxWidth).toBe("");
+      expect(getComputedStyle(column).maxWidth).toBe("1061px");
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1061px");
       expect(f.onWidthChange).toHaveBeenCalledTimes(1);
     });

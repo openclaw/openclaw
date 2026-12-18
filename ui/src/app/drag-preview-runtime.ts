@@ -1,21 +1,30 @@
 import type { DragPreview } from "./drag-preview.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 
-type Styles = Readonly<Record<string, string>> | undefined;
+type Declarations = Readonly<Record<string, string>> | undefined;
 type Dock = NonNullable<DragPreview["dock"]>;
-type Rule<T> = readonly [selector: string, style: (value: T) => Styles];
-
-type Channel<T> = {
-  rules: readonly Rule<T>[];
-  scope: (value: T) => ParentNode;
-  accepts?: (element: Element, value: T) => boolean;
-  targets?: Array<readonly [HTMLElement, Rule<T>[1]]>;
-  scoped?: ParentNode;
-  applied: Map<HTMLElement, Styles>;
-};
+type Thread = NonNullable<DragPreview["thread"]>;
 
 const SHELL_RESERVE_PREFIXES = ["terminal", "browser", "link-reader", "assistant"];
-const THREAD_ROOTS = ".chat, .new-session-page";
+const PANEL_RESERVES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  [".assistant-panel", ["terminal", "browser", "link-reader"]],
+  ["openclaw-browser-panel", ["terminal"]],
+  ["openclaw-desktop-panel", ["terminal", "browser"]],
+  ["openclaw-link-reader-panel", ["terminal", "browser", "desktop"]],
+];
+const THREAD_ROOT = "data-drag-preview-root";
+const THREAD_WIDTH_READERS =
+  ".chat-footer__context, .agent-chat__composer-shell, .chat-composer-neighbor-card, .chat-error, .creation-composer__loading, .new-session-page__draft";
+
+function rule(selector: string, declarations: Declarations) {
+  if (!declarations) {
+    return "";
+  }
+  const body = Object.entries(declarations)
+    .map(([property, value]) => `${property}: ${value} !important;`)
+    .join(" ");
+  return `${selector} { ${body} }`;
+}
 
 function shellReserve({ prefix, side, px }: Dock) {
   if (!SHELL_RESERVE_PREFIXES.includes(prefix)) {
@@ -27,129 +36,106 @@ function shellReserve({ prefix, side, px }: Dock) {
   return `calc(${terms.join(" + ")})`;
 }
 
-function rightShellReserve(property: string) {
-  return (dock: Dock): Styles => {
-    const total = shellReserve(dock);
-    return total && dock.side === "right" ? { [property]: total } : undefined;
-  };
-}
-
-function panelReserve(reads: readonly string[]) {
-  return ({ prefix, side, px }: Dock): Styles =>
-    reads.includes(prefix) ? { [`--oc-${prefix}-reserve-${side}`]: `${px}px` } : undefined;
-}
-
-const nav: Channel<number> = {
-  scope: () => document,
-  rules: [
-    [".shell", (px) => ({ "grid-template-columns": `${px}px minmax(0, 1fr)` })],
-    [".shell > .shell-nav", (px) => ({ width: `${px}px` })],
-    [".shell > .content", (px) => ({ "border-inline-start-width": `${px}px` })],
-    [
+function navRules(nav: number) {
+  const px = `${nav}px`;
+  return [
+    rule(".shell", { "grid-template-columns": `${px} minmax(0, 1fr)` }),
+    rule(".shell > .shell-nav", { width: px }),
+    rule(".shell > .content", { "border-inline-start-width": px }),
+    rule(
       "openclaw-toast-host, .refresh-notice, .assistant-panel, openclaw-browser-panel, openclaw-desktop-panel, openclaw-terminal-panel",
-      (px) => ({ "--shell-nav-width": `${px}px` }),
-    ],
-    [
+      { "--shell-nav-width": px },
+    ),
+    rule(
       "openclaw-macos-titlebar-controls",
-      (px) =>
-        isNativeMacWebChromeHost()
-          ? undefined
-          : {
-              "--shell-native-titlebar-controls-left": `calc(${px}px + var(--shell-content-leading-inset))`,
-            },
-    ],
-  ],
-  applied: new Map(),
-};
-
-const dock: Channel<Dock> = {
-  scope: () => document,
-  rules: [
-    [
-      ".shell > .content",
-      (value) => {
-        const total = shellReserve(value);
-        return total === undefined
-          ? undefined
-          : {
-              transition: "none",
-              [value.side === "bottom" ? "margin-bottom" : "margin-right"]: total,
-            };
-      },
-    ],
-    [".shell-config-read-only", rightShellReserve("margin-right")],
-    ["openclaw-toast-host, .refresh-notice", rightShellReserve("--shell-dock-reserve-right")],
-    [".assistant-panel", panelReserve(["terminal", "browser", "link-reader"])],
-    ["openclaw-browser-panel", panelReserve(["terminal"])],
-    ["openclaw-desktop-panel", panelReserve(["terminal", "browser"])],
-    ["openclaw-link-reader-panel", panelReserve(["terminal", "browser", "desktop"])],
-  ],
-  applied: new Map(),
-};
-
-const thread: Channel<NonNullable<DragPreview["thread"]>> = {
-  scope: ({ root }) => root,
-  accepts: (element, { root }) => element.closest(THREAD_ROOTS) === root,
-  rules: [
-    [
-      ".chat-footer__context, .agent-chat__composer-shell, .chat-composer-neighbor-card, .chat-error, .creation-composer__loading, .new-session-page__draft",
-      ({ width }) => ({ "--chat-thread-max-width": `${width}px` }),
-    ],
-    [".chat-thread-inner", ({ width }) => ({ "max-width": `${width}px` })],
-  ],
-  applied: new Map(),
-};
-
-function sync<T>(channel: Channel<T>, value: T | undefined) {
-  const next = new Map<HTMLElement, Styles>();
-  if (value === undefined) {
-    channel.targets = undefined;
-    channel.scoped = undefined;
-  } else {
-    const scope = channel.scope(value);
-    if (!channel.targets || channel.scoped !== scope) {
-      channel.scoped = scope;
-      channel.targets = channel.rules.flatMap(([selector, style]) =>
-        [...scope.querySelectorAll<HTMLElement>(selector)]
-          .filter((element) => channel.accepts?.(element, value) ?? true)
-          .map((element) => [element, style] as const),
-      );
-    }
-    for (const [element, style] of channel.targets) {
-      const styles = style(value);
-      if (styles) {
-        next.set(element, { ...next.get(element), ...styles });
-      }
-    }
-  }
-  for (const [element, previous] of channel.applied) {
-    for (const property of Object.keys(previous ?? {})) {
-      if (next.get(element)?.[property] === undefined) {
-        element.style.removeProperty(property);
-      }
-    }
-  }
-  for (const [element, styles] of next) {
-    for (const [property, entry] of Object.entries(styles ?? {})) {
-      element.style.setProperty(property, entry);
-    }
-  }
-  channel.applied = next;
+      isNativeMacWebChromeHost()
+        ? undefined
+        : {
+            "--shell-native-titlebar-controls-left": `calc(${px} + var(--shell-content-leading-inset))`,
+          },
+    ),
+  ];
 }
 
+function dockRules(dock: Dock) {
+  const total = shellReserve(dock);
+  const right = dock.side === "right" ? total : undefined;
+  return [
+    rule(
+      ".shell > .content",
+      total === undefined
+        ? undefined
+        : {
+            transition: "none",
+            [dock.side === "bottom" ? "margin-bottom" : "margin-right"]: total,
+          },
+    ),
+    rule(".shell-config-read-only", right === undefined ? undefined : { "margin-right": right }),
+    rule(
+      "openclaw-toast-host, .refresh-notice",
+      right === undefined ? undefined : { "--shell-dock-reserve-right": right },
+    ),
+    ...PANEL_RESERVES.map(([selector, reads]) =>
+      rule(
+        selector,
+        reads.includes(dock.prefix)
+          ? { [`--oc-${dock.prefix}-reserve-${dock.side}`]: `${dock.px}px` }
+          : undefined,
+      ),
+    ),
+  ];
+}
+
+function threadRules({ width }: Thread) {
+  const px = `${width}px`;
+  return [
+    rule(`[${THREAD_ROOT}] :is(${THREAD_WIDTH_READERS})`, { "--chat-thread-max-width": px }),
+    rule(`[${THREAD_ROOT}] .chat-thread-inner`, { "max-width": px }),
+  ];
+}
+
+const sheets = new Map<string, HTMLStyleElement>();
+
+function write(channel: string, rules: readonly string[]) {
+  const text = rules.filter(Boolean).join("\n");
+  const sheet = sheets.get(channel);
+  if (!text) {
+    sheet?.remove();
+    sheets.delete(channel);
+  } else if (!sheet) {
+    const created = document.createElement("style");
+    created.dataset.dragPreview = channel;
+    created.textContent = text;
+    document.head.append(created);
+    sheets.set(channel, created);
+  } else if (sheet.textContent !== text) {
+    sheet.textContent = text;
+  }
+}
+
+let threadRoot: Element | undefined;
 let frame = 0;
 
+function writeThread(thread: Thread | undefined) {
+  if (threadRoot !== thread?.root) {
+    threadRoot?.removeAttribute(THREAD_ROOT);
+    threadRoot = thread?.root;
+    threadRoot?.setAttribute(THREAD_ROOT, "");
+  }
+  write("thread", thread ? threadRules(thread) : []);
+}
+
 export function renderDragPreview(state: DragPreview): void {
-  sync(nav, state.nav);
-  sync(dock, state.dock);
+  write("nav", state.nav === undefined ? [] : navRules(state.nav));
+  write("dock", state.dock ? dockRules(state.dock) : []);
   if (!state.thread) {
     cancelAnimationFrame(frame);
     frame = 0;
-    sync(thread, undefined);
+    writeThread(undefined);
   } else {
     frame ||= requestAnimationFrame(() => {
       frame = 0;
-      sync(thread, state.thread);
+      writeThread(state.thread);
     });
   }
 }

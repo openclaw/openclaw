@@ -62,9 +62,11 @@ describe("sidebar preferences across tabs", () => {
       await settleShell(shell);
       const nav = frame!.querySelector<HTMLElement>(":scope > .shell-nav");
       const content = frame!.querySelector<HTMLElement>(":scope > .content");
-      expect(nav!.style.width).toBe(`${startWidth + 12}px`);
-      expect(content!.style.borderInlineStartWidth).toBe(`${startWidth + 12}px`);
-      expect(frame!.style.gridTemplateColumns).toBe(`${startWidth + 12}px minmax(0, 1fr)`);
+      expect(getComputedStyle(nav!).width).toBe(`${startWidth + 12}px`);
+      expect(getComputedStyle(content!).borderInlineStartWidth).toBe(`${startWidth + 12}px`);
+      expect(getComputedStyle(frame!).gridTemplateColumns).toBe(
+        `${startWidth + 12}px minmax(0, 1fr)`,
+      );
       expect(frame!.style.getPropertyValue("--shell-nav-expanded-width")).toBe(`${startWidth}px`);
       expect(divider!.getAttribute("aria-valuetext")).toBe(`${startWidth + 12} pixels`);
       expect(settingsWrites()).toHaveLength(0);
@@ -81,9 +83,9 @@ describe("sidebar preferences across tabs", () => {
       });
       expect(runtime.context.navigation.snapshot.pinnedAgentIds).toEqual(["research"]);
       expect(frame!.style.getPropertyValue("--shell-nav-expanded-width")).toBe(`${finalWidth}px`);
-      expect(nav!.style.width).toBe("");
-      expect(content!.style.borderInlineStartWidth).toBe("");
-      expect(frame!.style.gridTemplateColumns).toBe("");
+      expect(document.querySelector("style[data-drag-preview]")).toBeNull();
+      expect(getComputedStyle(nav!).width).not.toBe(`${startWidth + 12}px`);
+      expect(getComputedStyle(frame!).gridTemplateColumns).not.toContain(`${startWidth + 12}px`);
 
       divider!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", cancelable: true }));
       await settleShell(shell);

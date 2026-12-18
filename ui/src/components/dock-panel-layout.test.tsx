@@ -400,17 +400,16 @@ it("previews a drag on reservation readers and writes <html> once on release", a
   flush();
   expect(setRoot).not.toHaveBeenCalled();
   expect(reserve("terminal")).toBe("520px");
-  expect(content.style.marginRight).not.toBe("");
-  expect(browser.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
-  expect(assistant.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+  expect(getComputedStyle(content).marginRight).toContain("400px");
+  expect(getComputedStyle(browser).getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+  expect(getComputedStyle(assistant).getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
 
   separator.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
   expect(reserve("terminal")).toBe("400px");
   expect(setRoot).toHaveBeenCalledTimes(2);
   flush();
-  for (const element of [content, browser, assistant]) {
-    expect(element.getAttribute("style") ?? "").toBe("");
-  }
+  expect(document.querySelector("style[data-drag-preview]")).toBeNull();
+  expect(getComputedStyle(content).marginRight).not.toContain("400px");
   setRoot.mockRestore();
   home.dispose();
   controller.dispose();

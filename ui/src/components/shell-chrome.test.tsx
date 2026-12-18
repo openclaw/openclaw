@@ -247,6 +247,8 @@ describe("Solid shell chrome", () => {
     await loadDragPreview();
     previewDrag({ nav: 320 });
     const host = view.container.querySelector<HTMLElement>("openclaw-macos-titlebar-controls")!;
-    expect(host.style.getPropertyValue("--shell-native-titlebar-controls-left")).toBe(left);
+    expect(getComputedStyle(host).getPropertyValue("--shell-native-titlebar-controls-left")).toBe(
+      left,
+    );
   });
 });
