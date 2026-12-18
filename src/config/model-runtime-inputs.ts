@@ -177,7 +177,7 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
         }).map(({ resolved }) => resolved?.ref)
       : undefined,
     preparedFallbacks: resolveFallbackCandidatesUncached({ ...route, ...prepared }),
-    fallbacks: resolveFallbackCandidatesUncached(route),
+    fallbacks: resolveIndependentFallbackRoutes(route),
     utilityFallbacks: utilityRefs.length
       ? resolveFallbackCandidatesUncached({ ...route, fallbacksOverride: utilityRefs })
       : undefined,

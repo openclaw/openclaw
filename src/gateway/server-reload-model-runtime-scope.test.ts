@@ -258,29 +258,34 @@ it.each(["model", "imageModel"] as const)("compares the deduplicated %s fallback
   expect(prepareReload(after, config("none")).refreshContextWindows).toBe(true);
 });
 
-it("keeps a requester model from hiding a change to inherited child retries", () => {
-  const config = (first: boolean, clear = false): OpenClawConfig => ({
-    agents: {
-      entries: {
-        worker: {
-          model: { primary: "audit/main", fallbacks: ["audit/one", "audit/quick"] },
-          ...(clear ? { subagents: { model: { fallbacks: [] } } } : {}),
-          models: {
-            "audit/main": { alias: first ? "quick" : "left" },
-            "audit/one": { alias: first ? "right" : "quick" },
+it.each(["inherited", "direct chat", "cleared"] as const)(
+  "checks ordinary retries independently of the starting model for %s",
+  (mode) => {
+    const config = (first: boolean): OpenClawConfig => ({
+      agents: {
+        entries: {
+          worker: {
+            model: {
+              primary: "audit/main",
+              fallbacks: mode === "cleared" ? [] : ["audit/one", "audit/quick"],
+            },
+            ...(mode === "inherited" ? {} : { subagents: { model: { fallbacks: [] } } }),
+            models: {
+              "audit/main": { alias: first ? "quick" : "left" },
+              "audit/one": { alias: first ? "right" : "quick" },
+            },
           },
         },
       },
-    },
-  });
-  const before = config(true);
-  const after = config(false);
-  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
-    expect(reload.refreshContextWindows).toBe(true);
-    expect(reload.scope.preservePluginGenerations).not.toBe(true);
-  }
-  expect(prepareReload(config(true, true), config(false, true)).refreshContextWindows).toBe(false);
-});
+    });
+    const before = config(true);
+    const after = config(false);
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(mode !== "cleared");
+      expect(reload.scope.preservePluginGenerations === true).toBe(mode === "cleared");
+    }
+  },
+);
 
 it.each(["overridden", "providerless"] as const)(
   "refreshes changed retries with a %s image primary",
