@@ -5,6 +5,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -491,6 +492,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       defaultRuntime.error(summary);
       if (
         !followedActivation &&
+        record.reason !== "interrupted" &&
         !opts.yes &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
@@ -735,22 +737,25 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await installStatus()).status,
     }).channel;
-  const outcome = await prepareUpdate({
-    runId,
-    runningRoot: opts.runningRoot,
-    firstDevSwitch: opts.firstDevSwitch,
-    runningVersion: VERSION,
-    channel,
-    requestedChannel: opts.channel,
-    sha: opts.sha,
-    tag: opts.tag,
-    gitPin: pin
-      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-      : undefined,
-    timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-    acceptCapabilities: opts.acceptCapabilities,
-    forecastStateCheck: !opts.restart,
-  });
+  const outcome = await runWithSignalExitAbort({ hangup: true }, (signal) =>
+    prepareUpdate({
+      runId,
+      runningRoot: opts.runningRoot,
+      firstDevSwitch: opts.firstDevSwitch,
+      runningVersion: VERSION,
+      channel,
+      requestedChannel: opts.channel,
+      sha: opts.sha,
+      tag: opts.tag,
+      gitPin: pin
+        ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+        : undefined,
+      timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      acceptCapabilities: opts.acceptCapabilities,
+      forecastStateCheck: !opts.restart,
+      signal,
+    }),
+  );
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }

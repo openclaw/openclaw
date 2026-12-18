@@ -6,6 +6,9 @@ import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
+import * as terminal from "../cli/terminal-interactivity.js";
+import * as prompts from "../commands/configure.shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -19,6 +22,7 @@ import {
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
+import * as runWriter from "../infra/update-run-write.async.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
@@ -301,6 +305,134 @@ process.exit(result.status ?? 1);
       }
     },
   );
+
+  it("stops a local update interrupted during preparation without arming a trial", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", true);
+    let drained: Promise<void> | undefined;
+    const record = runWriter.recordUpdateRunPhaseAsync;
+    vi.spyOn(runWriter, "recordUpdateRunPhaseAsync").mockImplementation((...args) => {
+      if (args[1] === "validating") {
+        drained ??= waitForSignalExitBarriers();
+      }
+      return record(...args);
+    });
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const select = vi.spyOn(prompts, "select");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      await runReleaseUpdateCli({
+        json: false,
+        restart: false,
+        runningRoot: checkout,
+        storedChannel: "dev",
+      });
+      await drained;
+      const { lastRun } = await getUpdateRunStatusAsync();
+      expect(lastRun).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(lastRun?.steps.map(({ step }) => step)).not.toContain("activating");
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("reports an interrupt during validation before publishing, even when the check refuses", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", {
+      ok: false,
+      reason: "fixture release refusal",
+      surfaces: [],
+    });
+    const interrupt = new AbortController();
+    const record = runWriter.recordUpdateRunPhaseAsync;
+    vi.spyOn(runWriter, "recordUpdateRunPhaseAsync").mockImplementation((...args) => {
+      if (args[1] === "validating") {
+        interrupt.abort();
+      }
+      return record(...args);
+    });
+    const publish = vi.spyOn(fs, "rename");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: VERSION,
+        channel: "dev",
+        node,
+        signal: interrupt.signal,
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(
+        publish.mock.calls.filter(([from]) => path.basename(String(from)).startsWith(".staging-")),
+      ).toEqual([]);
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("fails an already-current update interrupted during plugin maintenance", async () => {
+    const { checkout, sha } = await repository();
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", sha);
+    const plugins = {
+      status: "ok",
+      changed: true,
+      warnings: [],
+      reloadTargets: [],
+      sync: { changed: true, switchedToBundled: [], switchedToNpm: [], warnings: [], errors: [] },
+      npm: { changed: false, outcomes: [] },
+      integrityDrifts: [],
+    };
+    await fs.writeFile(
+      path.join(checkout, "openclaw.mjs"),
+      `console.log(${JSON.stringify(JSON.stringify(plugins))});`,
+    );
+    const interrupt = new AbortController();
+    const record = runWriter.recordUpdateRunStepAsync;
+    vi.spyOn(runWriter, "recordUpdateRunStepAsync").mockImplementation((...args) => {
+      if (args[1].step === "plugins") {
+        interrupt.abort();
+      }
+      return record(...args);
+    });
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: "2026.11.21",
+        channel: "dev",
+        sha,
+        node,
+        signal: interrupt.signal,
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(await readTrial()).toBeNull();
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
 
   it("defers semver-lower candidate plugin maintenance with a newer schema before the trial", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

@@ -122,9 +122,11 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   forecastStateCheck?: boolean;
+  signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
+  let activationStarted = false;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
@@ -161,6 +163,7 @@ export async function prepareUpdate(params: {
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
+    params.signal?.throwIfAborted();
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged };
@@ -575,6 +578,7 @@ export async function prepareUpdate(params: {
           },
         });
       }
+      params.signal?.throwIfAborted();
       if (!verdict.ok) {
         return await fail(
           "release-check-failed",
@@ -583,6 +587,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
+      params.signal?.throwIfAborted();
       releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
@@ -640,6 +645,8 @@ export async function prepareUpdate(params: {
           });
         }
       }
+      params.signal?.throwIfAborted();
+      activationStarted = true;
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
@@ -677,6 +684,9 @@ export async function prepareUpdate(params: {
         ...(firstSwitch ? { record } : {}),
       };
     } catch (error) {
+      if (params.signal?.aborted && !activationStarted) {
+        return await fail("interrupted", "Update interrupted. The current version keeps running.");
+      }
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
