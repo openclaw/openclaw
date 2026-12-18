@@ -62,6 +62,7 @@ Example:
 - Scope group/channel replies for every account under `channels.msteams.teams`, or for one bot under `channels.msteams.accounts.<id>.teams`.
 - Use stable Teams conversation IDs from Teams links as keys, not mutable display names (see [Team and Channel IDs](#team-and-channel-ids-common-gotcha)).
 - When `groupPolicy="allowlist"` and a teams allowlist is present, only listed teams/channels are accepted (mention-gated).
+- To scope replies to a Graph one-to-one chat that delivers bot messages as group-chat activities, put its exact `19:<uuid>_<uuid>@unq.gbl.spaces` ID under `channels.msteams.teams["*"].channels`. The chat's `requireMention` setting and the group sender allowlist still apply.
 - `groupAllowFrom` authorizes group senders, not delegated Graph reads of other channels. If an existing configuration only sets `groupAllowFrom`, keep the default `groupPolicy: "allowlist"` and configure the target under `channels.msteams.teams.<team>.channels`.
 - Alternatively, deliberately set `groupPolicy: "open"` for broader delegated reads. This also admits **any group sender** (still mention-gated by default), so it is less restrictive than a scoped team/channel route.
 - Direct-operator reads and reads in the current conversation do not require an additional team/channel route.
