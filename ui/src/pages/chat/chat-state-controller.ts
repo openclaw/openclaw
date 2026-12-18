@@ -14,6 +14,7 @@ import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
+import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
@@ -41,9 +42,9 @@ import {
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
 
-const goalEditRecalls = new WeakMap<
+const goalEditDrafts = new WeakMap<
   ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -121,23 +122,30 @@ export function createChatState<TState extends ChatPageHost>(
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
         const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
-        if (recall) {
-          goalEditRecalls.set(edit, {
-            ...mode.previousDraft,
-            chatInputRecall: { ...recall, pending: undefined },
-          });
-        }
+        goalEditDrafts.set(edit, {
+          ...mode.previousDraft,
+          chatAttachments: snapshotChatAttachments(state.chatAttachments),
+          ...(recall ? { chatInputRecall: { ...recall, pending: undefined } } : {}),
+        });
         state.chatGoalDraftMode = edit;
         state.chatMentions = emptyMentions;
         state.chatInputRecall = undefined;
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
-          const recall = goalEditRecalls.get(current);
-          const draft = recall ?? current.previousDraft;
+          const snapshot = goalEditDrafts.get(current);
+          const draft = snapshot ?? current.previousDraft;
           state.chatMessage = draft.chatMessage;
           state.chatMentions = draft.chatMentions;
-          state.chatInputRecall = recall?.chatInputRecall;
+          state.chatInputRecall = snapshot?.chatInputRecall;
+          if (snapshot) {
+            const originalIds = new Set(snapshot.chatAttachments.map(({ id }) => id));
+            state.chatAttachments = [
+              ...snapshot.chatAttachments,
+              ...state.chatAttachments.filter(({ id }) => !originalIds.has(id)),
+            ];
+            goalEditDrafts.delete(current);
+          }
         }
       }
       composerPersistence.schedule();

@@ -62,7 +62,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -651,21 +653,27 @@ private suspend fun prepareMediaSource(
       PreparedMediaSource(
         uri = file.toURI().toString(),
         mimeType = loaded.mimeType,
-        headers = loaded.headers,
-        client = loaded.client,
+        dataSourceFactory = FileDataSource.Factory(),
         tempFile = file,
-        retryPreparingPlayback = false,
       )
     }
 
     is GatewayLoadedMedia.Streaming -> {
+      val client =
+        if (loaded.retryPreparingPlayback) {
+          loaded.client
+            .newBuilder()
+            .addInterceptor(GatewayPreparingPlaybackInterceptor())
+            .build()
+        } else {
+          loaded.client
+        }
+      val httpFactory = OkHttpDataSource.Factory(client).setDefaultRequestProperties(loaded.headers)
       PreparedMediaSource(
         uri = loaded.url,
         mimeType = loaded.mimeType,
-        headers = loaded.headers,
-        client = loaded.client,
+        dataSourceFactory = DefaultDataSource.Factory(context, httpFactory),
         tempFile = null,
-        retryPreparingPlayback = loaded.retryPreparingPlayback,
       )
     }
   }
@@ -695,21 +703,10 @@ private fun buildMediaPlayer(
   context: Context,
   source: PreparedMediaSource,
 ): ExoPlayer {
-  val client =
-    if (source.retryPreparingPlayback) {
-      source.client
-        .newBuilder()
-        .addInterceptor(GatewayPreparingPlaybackInterceptor())
-        .build()
-    } else {
-      source.client
-    }
-  val httpFactory = OkHttpDataSource.Factory(client).setDefaultRequestProperties(source.headers)
-  val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
   val player =
     ExoPlayer
       .Builder(context)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+      .setMediaSourceFactory(DefaultMediaSourceFactory(source.dataSourceFactory))
       .build()
   player.setAudioAttributes(
     AudioAttributes
@@ -733,10 +730,8 @@ private fun buildMediaPlayer(
 private data class PreparedMediaSource(
   val uri: String,
   val mimeType: String?,
-  val headers: Map<String, String>,
-  val client: okhttp3.OkHttpClient,
+  val dataSourceFactory: DataSource.Factory,
   val tempFile: File?,
-  val retryPreparingPlayback: Boolean,
 )
 
 internal fun ChatMessageContent.isVideoAttachment(): Boolean = type == "video" || mimeType?.startsWith("video/") == true
