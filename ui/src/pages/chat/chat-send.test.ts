@@ -2,7 +2,7 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
@@ -1143,6 +1143,7 @@ describe("handleSendChat", () => {
     const queuedText = "do not bypass the late picker";
     const acknowledgment = createDeferred<unknown>();
     const settingsUpdate = createDeferred<unknown>();
+    const barrierRejected = createDeferred();
     let rejectedBarrier = false;
     rejectStorageWritesWhen((_key, value) => {
       if (
@@ -1151,6 +1152,7 @@ describe("handleSendChat", () => {
         value.includes('"sendState":"failed"')
       ) {
         rejectedBarrier = true;
+        barrierRejected.resolve();
         return true;
       }
       return false;
@@ -1180,7 +1182,12 @@ describe("handleSendChat", () => {
     const patch = patchChatSessionSettings(host, "agent:main", { model: "next" });
     acknowledgment.resolve({ runId: "older-picker-run", status: "ok" });
 
-    await waitForFast(() => expect(rejectedBarrier).toBe(true));
+    await awaitGateBeforeSettlement(
+      barrierRejected.promise,
+      send,
+      "Chat send settled before rejecting the late picker barrier",
+    );
+    expect(rejectedBarrier).toBe(true);
     expect(await raceWithMacrotask(send)).toBe("pending");
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 

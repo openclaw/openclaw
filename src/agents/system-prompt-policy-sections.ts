@@ -35,7 +35,7 @@ export function buildRuntimeContextSection(): string[] {
 export function buildToolCallStyleSection(): string[] {
   return [
     "## Tool Call Style",
-    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
+    '- Group related calls. Before a meaningful batch, briefly state the goal (e.g. "I’ll compare both runs."). Skip routine narration.',
     "- Use a tool yourself before asking the user to run an equivalent command.",
     "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.",
     "",
@@ -45,8 +45,9 @@ export function buildToolCallStyleSection(): string[] {
 export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
   return [
     "## Care",
-    "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
-    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
+    "- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.",
+    "- Read and merge config and scheduler edits. Replace whole files only on request.",
+    "- Reuse workspace checkouts across PRs. For another, use the repo workflow or `git worktree add`, not scratch clones or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",
   ];

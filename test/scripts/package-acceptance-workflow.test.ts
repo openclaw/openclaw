@@ -2726,7 +2726,7 @@ exec ${shellEscape(bash)} "$@"
       const steps = job.steps ?? [];
       const setup = workflowStep(job, "Setup admission Node.js");
       expect(setup.if).toBeUndefined();
-      expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.22.1" });
+      expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.24.0" });
       expect(setup.run).toContain(
         `source ${toolingRoot}/.github/actions/setup-pnpm-store-cache/ensure-node.sh`,
       );
@@ -8354,7 +8354,7 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(hydrateNode.run).toContain(
       "source .github/actions/setup-pnpm-store-cache/ensure-node.sh",
     );
-    expect(hydrateNode.run).toContain('openclaw_ensure_node "24.22.1"');
+    expect(hydrateNode.run).toContain('openclaw_ensure_node "24.24.0"');
     const hydratePnpm = workflowStep(hydrate, "Setup pnpm and dependencies");
     expect(hydratePnpm.if).toBeUndefined();
     expect(hydratePnpm.run).toContain('corepack enable --install-directory "$PNPM_HOME"');
@@ -16334,10 +16334,10 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         run_live_matrix: ["authorize_actor", "validate_selected_ref"],
       },
       [PERFORMANCE_WORKFLOW]: {
-        kova: ["resolve_target"],
+        qa_lab: ["resolve_target"],
         source_performance: ["resolve_target"],
-        publish: ["resolve_target", "kova", "source_performance"],
-        artifact_only_guard: ["resolve_target", "kova", "publish"],
+        publish: ["resolve_target", "qa_lab", "source_performance"],
+        artifact_only_guard: ["resolve_target", "qa_lab", "publish"],
       },
       [FULL_RELEASE_VALIDATION_WORKFLOW]: {
         evidence_reuse: ["resolve_target"],

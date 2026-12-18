@@ -20,6 +20,7 @@ import {
   activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
+  withMissingActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -399,9 +400,10 @@ export function createSessionActivity(notify: () => void) {
     if (merged.sessions === kept) {
       runningExtras = new Set();
     } else {
-      const held = new Set(kept.map(activityRowIdentity));
+      // withActiveSessions preserves row references until reconciliation.
+      const held = new Set(kept);
       runningExtras = new Set(
-        merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+        merged.sessions.filter((row) => !held.has(row)).map(activityRowIdentity),
       );
     }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
@@ -614,7 +616,7 @@ export function createSessionActivity(notify: () => void) {
         }
         runningExtras = new Set(carried.map(activityRowIdentity));
         currentResult = reconcileSessionActivityRead(
-          withActiveSessions(result, { ...result, sessions: carried }),
+          withMissingActiveSessions(result, carried),
           currentResult,
           historyRows,
           readRevision,
