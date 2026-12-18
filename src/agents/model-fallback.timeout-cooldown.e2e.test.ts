@@ -205,11 +205,11 @@ it.each(["persistent", "brief"] as const)(
   },
 );
 
-it.each(["embedded", "cli"] as const)(
+it.each(["embedded", "cli", "cli-thinking", "cli-thinking-tokens"] as const)(
   "preserves recovery across fallback candidates after replay-safe work and resets next turn (%s)",
   async (source) => {
     await withModelFallbackWorkspace(async (workspace) => {
-      const primaryProvider = source === "cli" ? "claude-cli" : "openai";
+      const primaryProvider = source !== "embedded" ? "claude-cli" : "openai";
       const cfg = makeModelFallbackConfig(primaryProvider);
       cfg.agents!.defaults!.model = {
         primary: `${primaryProvider}/mock-1`,
@@ -234,7 +234,7 @@ it.each(["embedded", "cli"] as const)(
         primaryProvider,
         timeoutMs: 60_000,
       };
-      if (source === "cli") {
+      if (source !== "embedded") {
         supervisorSpawnMock.mockReset();
         options.runPrimary = async (candidate) => {
           expect(candidate.route).toEqual({ kind: "cli", backend: "claude-cli" });
@@ -278,7 +278,12 @@ it.each(["embedded", "cli"] as const)(
                     event: {
                       type: "content_block_delta",
                       index: 0,
-                      delta: { type: "text_delta", text: "Checking the request." },
+                      delta:
+                        source === "cli-thinking"
+                          ? { type: "thinking_delta", thinking: "Checking the request." }
+                          : source === "cli-thinking-tokens"
+                            ? { type: "thinking_delta", thinking: "", estimated_tokens: 1 }
+                            : { type: "text_delta", text: "Checking the request." },
                     },
                   }) + "\n"
                 : "",
@@ -325,11 +330,6 @@ it.each(["embedded", "cli"] as const)(
         });
       });
       const first = await runEntryGuard(workspace, "cross-candidate-work", options);
-      if (source === "cli") {
-        expect(cliPhases).toContain("model_call_started");
-        expect(cliPhases).toContain("assistant_output_started");
-        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
-      }
       expect(attempts).toEqual([
         [primaryProvider, "mock-1"],
         ["groq", "mock-2"],
@@ -338,13 +338,18 @@ it.each(["embedded", "cli"] as const)(
         ["groq", "mock-2"],
       ]);
       expect(first.result.payloads?.[0]?.text).toBe("Backup recovered");
+      if (source !== "embedded") {
+        expect(cliPhases).toContain("model_call_started");
+        expect(cliPhases).toContain("assistant_output_started");
+        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+      }
       priorWork = false;
       backupRequests = 0;
       runEmbeddedAttemptMock.mockClear();
       attempts.length = 0;
       cliPhases.length = 0;
       const next = await runEntryGuard(workspace, "cross-candidate-work", options);
-      if (source === "cli") {
+      if (source !== "embedded") {
         expect(cliPhases).toContain("model_call_started");
         expect(cliPhases).not.toContain("assistant_output_started");
         expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
