@@ -17,6 +17,8 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { resolveDecisionModelSetting } from "./decision-model-setting.js";
+import { resolveTieredModel } from "./embedded-agent-runner/model-resolution.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { buildAllowedModelSet } from "./model-selection.js";
 import {
   catalogInput,
@@ -396,5 +398,55 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
     const { entries: rows } = await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!();
     expect(rows.some((row) => row.id.startsWith(`proof-refresh-${before + 1}-`))).toBe(true);
     expect(listings()).toBe(before + 1);
+  });
+});
+
+it("keeps HF policy suffixes on the wire while using the router's base size", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0, {
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+  });
+  const provider = "huggingface";
+  const id = "test/chat";
+  await withEnvAsync(fixture.env, async () => {
+    for (const parameterCount of [4_000_000_000, 70_000_000_000, undefined]) {
+      const config: OpenClawConfig = {
+        plugins: {
+          allow: [provider],
+          entries: { huggingface: { enabled: true, config: { discovery: { enabled: false } } } },
+        },
+        models: {
+          providers: {
+            huggingface: {
+              auth: "none",
+              api: "openai-completions",
+              baseUrl: "https://router.huggingface.co/v1",
+              models: [modelDefinition(id, { contextWindow: 65536, parameterCount })],
+            },
+          },
+        },
+      };
+      const input = catalogInput({ ...fixture, config });
+      await publishPreparedModelRuntimeSnapshot(input, {
+        provenance: "configured",
+        catalogMode: "static",
+      });
+      await using lease = await acquireAgentRunPreparedModelRuntime(input);
+      await lease.run(async () => {
+        for (const suffix of ["fastest", "cheapest"]) {
+          const modelId = id + ":" + suffix;
+          const { resolution } = await resolveTieredModel({
+            provider,
+            modelId,
+            config,
+            agentDir: input.agentDir,
+            workspaceDir: fixture.workspaceDir,
+            preparedModelRuntime: lease.snapshot,
+          });
+          expect(resolution.modelRegistry.find(provider, id)?.parameterCount).toBe(parameterCount);
+          expect(resolution.model?.id).toBe(modelId);
+          expect(resolution.model?.parameterCount).toBe(parameterCount);
+        }
+      });
+    }
   });
 });
