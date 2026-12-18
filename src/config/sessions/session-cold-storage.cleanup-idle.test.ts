@@ -27,6 +27,7 @@ import {
 } from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
+  currentId,
   historicalId,
   maintenanceConfig,
   setTranscriptActivity,
@@ -70,6 +71,23 @@ async function createFixture(prefix: string) {
   expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
   return { ...fixture, maintain: () => runSessionColdStorageMaintenance({ config }) };
 }
+
+it("skips archive preparation for recent chats and picks up a newly eligible window", async () => {
+  const root = tempDirs.make("openclaw-cold-recent-");
+  const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  databasePaths.push(storePath);
+  const { options } = await createSessionColdStorageFixture(storePath);
+  const config = maintenanceConfig(storePath);
+  const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+  setTranscriptActivity(options, historicalId, Date.now());
+  setTranscriptActivity(options, currentId, Date.now());
+  await runSessionColdStorageMaintenance({ config });
+  expect(prepare).not.toHaveBeenCalled();
+  setTranscriptActivity(options, historicalId);
+  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+});
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 

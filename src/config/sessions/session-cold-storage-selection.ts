@@ -95,6 +95,50 @@ export function sessionDetachmentHasAdmission(
   return false;
 }
 
+function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: number) {
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      getNodeSqliteKysely<DB>(database.db)
+        .selectFrom("session_windows")
+        .select("session_id")
+        .where("updated_at", "<", beforeMs)
+        .where("transcript_updated_at", "<", beforeMs)
+        .limit(1),
+    ),
+  );
+}
+
+function readFreePages(database: Pick<OpenClawAgentDatabase, "db">) {
+  // sqlite-allow-raw -- Physical maintenance is needed only when SQLite owns free pages.
+  return Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0);
+}
+
+export function isColdStoreIdle(
+  options: SessionColdBatchInput["databaseOptions"],
+  beforeMs: number,
+) {
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync(
+        database.db,
+        () =>
+          !hasOldWindow(database, beforeMs) &&
+          !executeSqliteQueryTakeFirstSync(
+            database.db,
+            getNodeSqliteKysely<DB>(database.db)
+              .selectFrom("session_transcript_cold_archives")
+              .select("session_id")
+              .limit(1),
+          ) &&
+          readFreePages(database) === 0,
+        { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
+      ),
+    options,
+  );
+  return result.found && result.value;
+}
+
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
   input: SessionColdBatchInput,
@@ -103,18 +147,7 @@ function selectColdWindows(
   assertCurrent?: () => void,
 ) {
   const db = getNodeSqliteKysely<DB>(database.db);
-  if (
-    slots <= 0 ||
-    !executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("session_windows")
-        .select("session_id")
-        .where("updated_at", "<", input.beforeMs)
-        .where("transcript_updated_at", "<", input.beforeMs)
-        .limit(1),
-    ).rows.length
-  ) {
+  if (slots <= 0 || !hasOldWindow(database, input.beforeMs)) {
     return [];
   }
   const candidates: { session_id: string }[] = [];
@@ -298,10 +331,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             plans.length + externalizations.length === 0 &&
             !isPostgresSqlConnection(database.db)
           ) {
-            freePages = Number(
-              // sqlite-allow-raw -- Physical maintenance is needed only when SQLite owns free pages.
-              database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
-            );
+            freePages = readFreePages(database);
           }
           const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
           const cleanup: SessionColdCleanupSelection & { cleanupSkipped?: boolean } =
