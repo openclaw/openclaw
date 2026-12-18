@@ -200,9 +200,14 @@ describe("maybePruneSandboxes", () => {
     async (backendId) => {
       registryMocks.readRegistry.mockResolvedValue({
         entries: [
-          entry("legacy-expired", "main", { backendId, workspaceLayoutVersion: undefined }),
+          entry("legacy-expired", "main", {
+            backendId,
+            sessionKey: "shared",
+            workspaceLayoutVersion: undefined,
+          }),
           entry("legacy-idle", "main", {
             backendId,
+            sessionKey: "shared",
             workspaceLayoutVersion: undefined,
             lastUsedAtMs: Date.now() - 20 * 60 * 1000,
           }),
@@ -210,7 +215,11 @@ describe("maybePruneSandboxes", () => {
           entry("cutover-idle", "main", { lastUsedAtMs: Date.now() - 20 * 60 * 1000 }),
         ],
       });
-      const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+      const browser = {
+        ...browserEntry(),
+        sessionKey: "shared",
+        workspaceLayoutVersion: undefined,
+      };
       registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
       const cached = cacheBrowser();
       await maybePruneSandboxes(pruneConfig);
@@ -225,6 +234,50 @@ describe("maybePruneSandboxes", () => {
       expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("cutover-expired");
     },
   );
+
+  it("prunes ordinary legacy private runtimes while retaining unfinished recovery generations", async () => {
+    const expired = entry("legacy-private-expired", "main", { workspaceLayoutVersion: undefined });
+    const idle = entry("legacy-private-idle", "main", {
+      workspaceLayoutVersion: undefined,
+      lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+    });
+    const pending = entry("legacy-private-pending", "main", {
+      workspaceLayoutVersion: undefined,
+    });
+    const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+    registryMocks.readRegistry.mockResolvedValue({ entries: [expired, idle, pending] });
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+    registryMocks.readSharedWorkspaceMigrations.mockImplementation(
+      async (_root: unknown, retained: boolean) =>
+        retained
+          ? []
+          : [
+              {
+                kind: "container",
+                containerName: pending.containerName,
+                createdAtMs: pending.createdAtMs,
+                rootDir: "/unavailable-legacy-root",
+              },
+              {
+                kind: "browser",
+                containerName: browser.containerName,
+                createdAtMs: browser.createdAtMs - 1,
+                rootDir: "/unavailable-legacy-root",
+              },
+            ],
+    );
+    await maybePruneSandboxes(pruneConfig);
+    expect(
+      backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+    ).toEqual([expired.containerName, browser.containerName]);
+    expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual([
+      idle.containerName,
+    ]);
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(pending.containerName);
+    expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledExactlyOnceWith(
+      browser.containerName,
+    );
+  });
 
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",

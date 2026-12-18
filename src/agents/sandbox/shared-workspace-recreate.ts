@@ -120,7 +120,9 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   if (
     state.exists &&
     (state.sessionKey !== entry.sessionKey ||
-      (entry.configHash && state.configHash !== entry.configHash))
+      (entry.configHash &&
+        state.configHash !== entry.configHash &&
+        (runtime.kind !== "browser" || state.configHash !== null)))
   ) {
     throw new Error(
       "The selected legacy runtime does not match its registered owner; recovery retained",

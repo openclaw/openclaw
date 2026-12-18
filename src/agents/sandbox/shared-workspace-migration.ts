@@ -878,7 +878,7 @@ export async function assertLegacySharedWorkspaceRetired(
               isPathInside(comparisonSource, candidate) ||
               isPathInside(candidate, comparisonSource),
           );
-          if (!mountOverlaps && !runtime) {
+          if (!mountOverlaps && !runtime && (!namespaced || verifiedSource === undefined)) {
             throw new Error(
               `Cannot establish physical workspace separation for unregistered legacy sandbox ${id}. Preserve it and finish recovery through its original Gateway.`,
             );

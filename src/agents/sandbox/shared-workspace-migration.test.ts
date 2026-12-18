@@ -976,6 +976,35 @@ it("removes only the confirmed absent legacy registry generation", async () => {
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
 });
 
+it("offers named browser recovery when the legacy config-hash label is absent", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  await updateBrowserRegistry({
+    containerName: "legacy-shared",
+    sessionKey: "shared",
+    workspaceDir: root,
+    image: "test-image",
+    configHash: "recorded-browser-config",
+    cdpPort: 9222,
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+  });
+  const select = () =>
+    prepareLegacySharedWorkspaceRecreation({
+      containerName: "legacy-shared",
+      browser: true,
+      assertCurrent: owner.assertCurrent,
+    });
+  runtimeConfigHash = "different-browser-config";
+  await expect(select()).rejects.toThrow("does not match its registered owner");
+  runtimeConfigHash = undefined;
+  const recovery = await select();
+  expect(recovery).toMatchObject({ id: legacyId, containerName: "legacy-shared" });
+  expect(legacyExists).toBe(true);
+  await recovery!.run();
+  expect(legacyExists).toBe(false);
+  expect((await readBrowserRegistry()).entries).toEqual([]);
+});
+
 it.each([
   ["automatic", "caller"],
   ["automatic", "deadline"],
@@ -1974,6 +2003,19 @@ it.each(["docker", "podman"] as const)(
     );
   },
 );
+
+it("admits a workspace when the Gateway namespace proves a foreign legacy mount is disjoint", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await fs.mkdir(path.join(state.root, "foreign-workspace"));
+  mounts[0]!.Source = "/daemon-data/foreign-workspace";
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+  ]);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
 
 it("requires original-owner recovery for an unregistered daemon-side alias", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

@@ -111,6 +111,8 @@ owner.
 
 Retained runtimes are excluded from normal use. Once the replacement workspace is
 ready, the configured sandbox pruning policy governs their eventual removal.
+Ordinary private runtimes keep that pruning policy; an unfinished recovery keeps
+its original generation protected.
 Recover any container-only files you need before that cleanup; external Docker or
 Podman pruning can also remove stopped containers. Interrupted preparation resumes
 on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot
@@ -132,8 +134,8 @@ and session selectors show the individual recovery commands for legacy runtimes.
 Automatic discovery checks the configured sandbox backend and recorded legacy
 runtime targets, including browser runtimes. An unrelated unavailable engine or
 legacy record does not block another workspace. An unregistered legacy container
-on an inspected engine still needs its original owner to establish physical
-workspace separation or recover it. If an unrecorded older runtime
+whose mounts cannot be proven separate needs its original owner to establish
+physical workspace separation or recover it. If an unrecorded older runtime
 lives on another engine, select that original engine and remove its obsolete
 parent-workspace mount before using the new layout.
 
