@@ -564,6 +564,7 @@ async function beginPreparedReplyMessageInjectionTarget(
       mediaKind &&
       (resolved.reason === "tool_authority_mismatch" ||
         resolved.reason === "input_visibility_mismatch" ||
+        resolved.reason === "audio_input_unsupported" ||
         resolved.reason === "image_input_unsupported")
         ? resolved.cancelPendingUserInput
         : undefined;
