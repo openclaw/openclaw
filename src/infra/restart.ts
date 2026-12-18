@@ -10,7 +10,7 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { type GatewayRestartIntent, normalizeRestartIntentReason } from "./restart-intent.js";
-import { pendingGatewayRestart } from "./restart-pending.js";
+import { isUpdateRestartReason, pendingGatewayRestart } from "./restart-pending.js";
 import {
   GatewayRestartRequest,
   PendingGatewayRestart,
@@ -59,12 +59,10 @@ let pendingRestartSkipDeferral = false;
 let pendingRestartPreparing = false;
 let restartTransientGeneration = 0;
 
-// Longer update waits only delay abort-and-resume; markers already cover active work.
 const UPDATE_RESTART_DEFERRAL_TIMEOUT_MS = 60_000;
-const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
 
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
-  return isUpdateRestart(next) && !isUpdateRestart(current);
+  return isUpdateRestartReason(next) && !isUpdateRestartReason(current);
 }
 
 function coalesceUpdateRunId(
@@ -118,9 +116,10 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       deferGatewayRestartUntilIdle(
         {
           getPendingCount: pendingCheck,
-          maxWaitMs: isUpdateRestart(scheduledReason)
-            ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
-            : resolveGatewayRestartDeferralTimeoutMs(),
+          maxWaitMs:
+            scheduledReason === "update.run"
+              ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
+              : resolveGatewayRestartDeferralTimeoutMs(),
           reason: scheduledReason,
           timeoutIntent: { force: true, ...(scheduledReason ? { reason: scheduledReason } : {}) },
         },
@@ -132,7 +131,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
 }
 
 function clearActiveDeferralPolls(): void {
-  for (const poll of pendingGatewayRestart.deferralPolls) {
+  for (const poll of pendingGatewayRestart.deferralPolls.keys()) {
     clearInterval(poll);
   }
   pendingGatewayRestart.deferralPolls.clear();
@@ -756,7 +755,7 @@ export function deferGatewayRestartUntilIdle(
   };
   const pending = readPendingCount();
   poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
-  pendingGatewayRestart.deferralPolls.add(poll);
+  pendingGatewayRestart.deferralPolls.set(poll, opts.reason);
   if (pending !== undefined && pending <= 0) {
     attemptEmission(false);
   }

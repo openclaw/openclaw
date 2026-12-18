@@ -6,6 +6,10 @@ import {
   shellCallReceipt,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
+import {
+  deferGatewayRestartUntilIdle,
+  resetGatewayRestartStateForInProcessRestart,
+} from "../infra/restart.js";
 import type { ProcessSupervisor } from "../process/supervisor/index.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -117,6 +121,7 @@ describe("exec foreground failures", () => {
   });
 
   afterEach(() => {
+    resetGatewayRestartStateForInProcessRestart();
     vi.useRealTimers();
     envSnapshot?.restore();
     envSnapshot = undefined;
@@ -326,5 +331,37 @@ describe("exec foreground failures", () => {
     expect(result.details).toMatchObject({ status: "completed", cwd: srcDir });
     expect(validateWorkdir).toHaveBeenCalledWith("/remote/workspace/src");
     expectSpawn({ cwd: srcDir });
+  });
+
+  it("holds non-durable resumable exec during update deferral but skips non-resumable and durable", async () => {
+    const handle = deferGatewayRestartUntilIdle({ getPendingCount: () => 1, reason: "update.run" });
+    const admit = vi.fn(async (id: string) => shellCallReceipt("run", id));
+    const ac = new AbortController();
+    const pending = fullExec({ host: "gateway", admitShellCall: admit }).execute(
+      "hold-1",
+      { command: "echo skip" },
+      ac.signal,
+    );
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    expect(admit).not.toHaveBeenCalled();
+    ac.abort(new Error("restart"));
+    await expect(pending).rejects.toThrow();
+
+    mockSpawn();
+    const noAdmit = await fullExec({ host: "gateway" }).execute("hold-2", { command: "echo ok" });
+    expect(noAdmit.details).toMatchObject({ status: "completed", exitCode: 0 });
+
+    const admitDurable = vi.fn(async () => {
+      throw new Error("reached-admit");
+    });
+    await expect(
+      fullExec({ host: "gateway", allowBackground: true, admitShellCall: admitDurable }).execute(
+        "hold-3",
+        { command: "echo bg", background: true },
+      ),
+    ).rejects.toThrow("reached-admit");
+    handle.cancel();
   });
 });

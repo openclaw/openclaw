@@ -8,7 +8,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { captureFullEnv, withEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
-import { hasPendingGatewayRestart } from "./restart-pending.js";
+import { hasPendingGatewayRestart, isUpdateRestartDeferring } from "./restart-pending.js";
 
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -74,10 +74,12 @@ vi.mock("../config/paths.js", () => ({
 
 const {
   consumeGatewayRestartAuthorization,
+  deferGatewayRestartUntilIdle,
   normalizeGatewayRestartDelayMs,
   requestGatewayRestartWithSignalAdmission,
   resetGatewayRestartStateForInProcessRestart,
   scheduleGatewayRestart,
+  setPreRestartDeferralCheck,
   triggerOpenClawRestart,
 } = await import("./restart.js");
 
@@ -285,4 +287,44 @@ it("retires live recovery after a scheduled custom emission fails", async () => 
   expect(afterEmitFailed).toHaveBeenCalledOnce();
   expect(hasPendingGatewayRestart()).toBe(false);
   expect(isGatewayWorkAdmissionClosed()).toBe(false);
+});
+
+it("tracks active update restart deferrals separately from other reasons", () => {
+  vi.useFakeTimers();
+  expect(isUpdateRestartDeferring()).toBe(false);
+
+  const reload = deferGatewayRestartUntilIdle({
+    getPendingCount: () => 1,
+    reason: "config.reload",
+  });
+  expect(isUpdateRestartDeferring()).toBe(false);
+  reload.cancel();
+
+  for (const reason of ["update.run", "update.auto"] as const) {
+    const handle = deferGatewayRestartUntilIdle({ getPendingCount: () => 1, reason });
+    expect(isUpdateRestartDeferring()).toBe(true);
+    handle.cancel();
+    expect(isUpdateRestartDeferring()).toBe(false);
+  }
+});
+
+it.each([
+  { reason: "update.run", expectedMs: 60_000 },
+  { reason: "update.auto", expectedMs: 300_000 },
+])("defers $reason for $expectedMs ms while work stays pending", async ({ reason, expectedMs }) => {
+  vi.useFakeTimers();
+  const emitRestart = vi.fn(() => ({ status: "emitted" as const }));
+  setPreRestartDeferralCheck(() => 1);
+  try {
+    scheduleGatewayRestart({ delayMs: 0, reason, emitHooks: { emitRestart } });
+    await vi.advanceTimersByTimeAsync(expectedMs - 1);
+    expect(emitRestart).not.toHaveBeenCalled();
+    expect(isUpdateRestartDeferring()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(emitRestart).toHaveBeenCalledOnce();
+    expect(isUpdateRestartDeferring()).toBe(false);
+  } finally {
+    setPreRestartDeferralCheck(() => 0);
+  }
 });

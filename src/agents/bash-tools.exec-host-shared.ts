@@ -5,6 +5,7 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { buildExecApprovalUnavailableReplyPayload } from "../infra/exec-approval-reply.js";
 import {
@@ -23,7 +24,9 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { isUpdateRestartDeferring } from "../infra/restart-pending.js";
 import { logWarn } from "../logger.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { registerExecApprovalFollowupRuntimeHandoff } from "./bash-tools.exec-approval-followup-state.js";
 import {
   isExecApprovalRunAbortedError,
@@ -469,4 +472,13 @@ export function buildExecApprovalPendingToolResult(params: {
             warningText: params.warningText,
           } satisfies ExecToolDetails),
   };
+}
+
+const RESTART_HOLD_POLL_MS = 250;
+
+export async function waitWhileRestartHoldingExec(signal?: AbortSignal): Promise<void> {
+  while (isUpdateRestartDeferring() || isGatewayRestartDraining()) {
+    signal?.throwIfAborted();
+    await sleepWithAbort(RESTART_HOLD_POLL_MS, signal);
+  }
 }

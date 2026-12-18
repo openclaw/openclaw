@@ -637,6 +637,9 @@ export async function executeNodeHostCommand(
       inlineEvalHit === null,
   });
   params.signal?.throwIfAborted();
+  if (params.admitShellDispatch) {
+    await execHostShared.waitWhileRestartHoldingExec(params.signal);
+  }
   await params.admitShellDispatch?.();
   params.signal?.throwIfAborted();
   return dispatchNodeSystemRun({

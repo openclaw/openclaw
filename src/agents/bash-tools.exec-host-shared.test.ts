@@ -5,6 +5,14 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import {
+  deferGatewayRestartUntilIdle,
+  resetGatewayRestartStateForInProcessRestart,
+} from "../infra/restart.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
+import {
   claimExecApprovalFollowupRuntimeHandoff,
   finalizeExecApprovalFollowupRuntimeHandoff,
   registerExecApprovalFollowupRuntimeHandoff,
@@ -17,6 +25,7 @@ import {
   resolveExecApprovalWaitOutcome,
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
+  waitWhileRestartHoldingExec,
 } from "./bash-tools.exec-host-shared.js";
 
 const mocks = vi.hoisted(() => {
@@ -364,5 +373,55 @@ describe("buildExecApprovalPendingToolResult", () => {
     expect(text).toContain(
       "Inspect the node's effective exec policy with `openclaw approvals get --node node-mac-1`.",
     );
+  });
+});
+
+describe("waitWhileRestartHoldingExec", () => {
+  const defer = (reason: string) =>
+    deferGatewayRestartUntilIdle({ getPendingCount: () => 1, reason });
+
+  afterEach(() => {
+    resetGatewayRestartStateForInProcessRestart();
+    resetGatewayWorkAdmission();
+    vi.useRealTimers();
+  });
+
+  it("returns immediately when idle or during a non-update deferral", async () => {
+    await expect(waitWhileRestartHoldingExec()).resolves.toBeUndefined();
+    const reload = defer("config.reload");
+    await expect(waitWhileRestartHoldingExec()).resolves.toBeUndefined();
+    reload.cancel();
+  });
+
+  it("waits during update deferrals and drain fence until cleared or aborted", async () => {
+    vi.useFakeTimers();
+    for (const start of [
+      () => {
+        const h = defer("update.auto");
+        return () => h.cancel();
+      },
+      () => {
+        markGatewayRestartDraining("restart");
+        return () => resetGatewayWorkAdmission();
+      },
+    ]) {
+      const stop = start();
+      let resolved = false;
+      const waiting = waitWhileRestartHoldingExec().then(() => {
+        resolved = true;
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(resolved).toBe(false);
+      stop();
+      await vi.advanceTimersByTimeAsync(250);
+      await waiting;
+      expect(resolved).toBe(true);
+    }
+    const handle = defer("update.run");
+    const ac = new AbortController();
+    const aborted = waitWhileRestartHoldingExec(ac.signal);
+    ac.abort(new Error("restart"));
+    await expect(aborted).rejects.toThrow("aborted");
+    handle.cancel();
   });
 });
