@@ -52,12 +52,16 @@ beforeEach(async () => {
 async function compactWithSentTools(
   trigger: "manual" | "overflow",
   {
+    disableTools = false,
     disableAutomatic = false,
     supportsTools,
     bootstrapWorkspaceDir,
     failOver = false,
+    checkpoint = "current",
   }: {
+    checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
+    disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
     bootstrapWorkspaceDir?: string;
@@ -76,10 +80,12 @@ async function compactWithSentTools(
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
-  await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  if (checkpoint === "current") {
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  }
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
-  if (supportsTools !== false) {
+  if (supportsTools !== false && !disableTools) {
     createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
   }
   for (let turn = 0; turn < 8; turn++) {
@@ -109,13 +115,15 @@ async function compactWithSentTools(
   }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
-  vi.mocked(createAgentSession).mockImplementation(({ model: activeModel, customTools }) =>
-    createTestSession({
-      model: activeModel,
-      customTools,
-      sessionManager: manager,
-      settingsManager,
-    }),
+  vi.mocked(createAgentSession).mockImplementation(
+    ({ model: activeModel, customTools, callableToolNames }) =>
+      createTestSession({
+        model: activeModel,
+        customTools,
+        callableToolNames,
+        sessionManager: manager,
+        settingsManager,
+      }),
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
   const requests: Request[] = [];
@@ -145,10 +153,34 @@ async function compactWithSentTools(
     strategy: "session-custom",
   });
 
-  const history = structuredClone(manager.getEntries());
   const lastMessage = manager.buildSessionContext().messages.at(-1);
   const runtime = {};
   const primary = "gpt-5.4-pro";
+  if (checkpoint === "primary" || checkpoint === "routed") {
+    const prompt = await import("./session-prompt-state.js");
+    const { createStubTool } = await import("../test-helpers/agent-tool-stubs.js");
+    using lease = prompt.retainEmbeddedSessionPromptState(prepared.sessionId);
+    const routeKey = prompt.buildSystemPromptRouteKey({
+      provider: model.provider,
+      model: checkpoint === "primary" ? primary : model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    });
+    const scope = {
+      state: lease.state,
+      routeKey,
+      entries: manager.getBranch(),
+      toolPolicy: "fixture",
+    };
+    prompt.prepareSessionToolSurface({
+      ...scope,
+      tools: [createStubTool(checkpoint === "primary" ? "primary_only" : sent.name)],
+    });
+    prompt.prepareSessionSystemPrompt({ ...scope, systemPrompt: "Pinned" }).commit();
+    await prompt.persistSessionSystemPrompt(lease.state, (type, data) =>
+      manager.appendCustomEntryAsync(type, data),
+    );
+  }
   if (failOver) {
     // A failed primary leaves its foreground budget on the shared recovery context.
     const { attachCompactionAccountingRecorder } =
@@ -171,6 +203,7 @@ async function compactWithSentTools(
       }),
     });
   }
+  const history = structuredClone(manager.getEntries());
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -193,6 +226,7 @@ async function compactWithSentTools(
         }
       : {}),
     trigger,
+    disableTools,
     force: trigger === "manual",
     tokenBudget: 512,
   });
@@ -212,7 +246,9 @@ async function compactWithSentTools(
   }
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
   expect(body.tools).toEqual(
-    supportsTools === false ? [] : [expect.objectContaining({ name: sent.name })],
+    supportsTools === false || checkpoint === "primary" || checkpoint === "absent"
+      ? []
+      : [expect.objectContaining({ name: sent.name })],
   );
   expect(body).not.toHaveProperty("context_management");
   expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
@@ -271,6 +307,25 @@ it.each(["manual", "overflow"] as const)(
     await compactWithSentTools(trigger, { failOver: true });
   },
 );
+
+it("keeps the matching route's pinned schemas during recovery", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "routed" });
+});
+
+it("skips the primary's schemas and the deferred registry after a preparation failure", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "primary" });
+});
+
+it.each(["manual", "overflow"] as const)("omits unpinned schemas on %s", async (trigger) => {
+  await compactWithSentTools(trigger, { checkpoint: "absent" });
+});
+
+it("retains only the pinned prefix with tool choice disabled on a tool-free recovery", async () => {
+  await compactWithSentTools("overflow", { disableTools: true, checkpoint: "routed" });
+  expect(createOpenClawCodingToolsMock).not.toHaveBeenCalled();
+  const { createAgentSession } = await import("../sessions/sdk.js");
+  expect(vi.mocked(createAgentSession).mock.calls[0]?.[0]?.callableToolNames).toEqual(new Set());
+});
 
 it("omits pinned schemas when the current model cannot use tools", async () => {
   await compactWithSentTools("manual", { supportsTools: false });

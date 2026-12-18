@@ -206,7 +206,7 @@ dispatch, seal, and provenance integrity remain
 mandatory. Publication still requires a successful FRV parent under its admitted
 Q/P tuple; a publisher cannot add grants or swap Q after qualification.
 
-Kova grants cover approved thresholds only—not crashes, correctness, isolation, data
+QA Lab grants cover approved thresholds only—not crashes, correctness, isolation, data
 integrity, install/update failures. Separate `qualificationExemption` means
 **waived-not-run**, not failed-job grant or reused measurement. Require:
 

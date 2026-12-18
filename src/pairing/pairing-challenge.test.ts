@@ -8,7 +8,7 @@ import { issuePairingChallenge } from "./pairing-challenge.js";
 
 async function issue(
   code: string,
-  overrides: Partial<Parameters<typeof issuePairingChallenge>[0]> = {},
+  overrides: Partial<Parameters<typeof issuePairingChallenge>[0]>,
   created = true,
 ) {
   const result = await issuePairingChallenge({

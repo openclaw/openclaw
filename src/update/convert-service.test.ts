@@ -10,6 +10,9 @@ import type * as ServiceReconciliation from "../daemon/service-reconciliation.js
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import type * as Service from "../daemon/service.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import * as systemd from "../daemon/systemd-scope.js";
+import { writePackageRoot } from "../infra/package-update-steps.test-support.js";
+import * as globalInstall from "../infra/update-global.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => ({
@@ -47,10 +50,16 @@ vi.mock("../daemon/service-reconciliation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ServiceReconciliation>()),
   reconcileGatewayServiceDefinition: mocks.reconcile,
 }));
+import { attachLauncher } from "./attach-launcher.js";
 import { stageReleaseService } from "./convert-service.js";
+import { resolveInstalledPackageFrontend } from "./installation-identity.js";
+import { resolvePrefix, switchLink } from "./store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const command: GatewayServiceCommandConfig = {
   programArguments: [
@@ -104,6 +113,38 @@ it("stages the launcher through the backup owner without restarting, preserving 
     }),
   );
 });
+
+it.each(["npm", "pnpm"] as const)(
+  "keeps the named service on its selected release with %s",
+  async (manager) => {
+    mockProcessPlatform("linux");
+    const home = dirs.make("openclaw-profile-forwarding-");
+    vi.stubEnv("OPENCLAW_PROFILE", "x");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-x"));
+    const prefix = resolvePrefix();
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    const root = path.join(home, "node_modules/openclaw");
+    await writePackageRoot(root, "2026.11.8");
+    vi.spyOn(systemd, "readSystemdUserGatewayCommand").mockResolvedValue({
+      unitName: "openclaw-x.service",
+      command: { programArguments: ["/runtime/node", launcher, "gateway"] },
+    });
+    await attachLauncher({ runningRoot: root, prefix, env: process.env, convertService: false });
+    await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const selected = path.join(prefix, "releases", "selected", "openclaw");
+    const version = manager === "npm" ? "2026.11.7" : "2026.11.9";
+    await writePackageRoot(selected, version);
+    await switchLink(selected, prefix);
+    vi.spyOn(globalInstall, "detectGlobalInstallManagerForRoot").mockResolvedValue(manager);
+    await expect(resolveInstalledPackageFrontend(root)).resolves.toMatchObject({
+      selectedVersion: version,
+      installedTarget: undefined,
+    });
+  },
+);
 
 it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
   mocks.readCommand.mockResolvedValue({

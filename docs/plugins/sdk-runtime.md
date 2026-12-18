@@ -313,7 +313,7 @@ const result = await api.runtime.system.postSessionNotice({
 
 - `captureSessionGeneration` returns plain data `{ agentId, storePath, sessionKey, sessionId, lifecycleRevision }`, or `undefined` when the session has no active conversation.
 - If the session was reset or replaced since capture, the result is `{ status: "skipped", reason: "session-changed" }`.
-- Otherwise the host appends a transcript-only row marked `{ kind: "plugin-notice", pluginId, type, data }` that the model never sees. `systemEvent` is optional context for the next turn.
+- Otherwise the host appends a transcript-only row marked `{ kind: "plugin-notice", pluginId, type, data }` that the model never sees. `systemEvent` is optional context for the next turn. Exception: the scheduler's own `system-notice` rows (see [scheduler notices in model context](/automation/cron-jobs/delivery#scheduler-notices-in-model-context)).
 - `deliver` also sends the text and `presentation` to the session's channel; `deliver.skipChannels` excludes channels.
 - The result is `{ status: "posted", delivered }` or `{ status: "failed", stage: "delivery" | "transcript", error }`. A failed send writes no row; retry with the same `idempotencyKey`.
 - The call throws if the plugin unloads. A send queued across a Gateway restart goes out only if the plugin is still enabled.
