@@ -194,7 +194,7 @@ it.each(["anchor", "tail", "offset"] as const)(
   },
 );
 
-it("keeps silent turn activity hidden when the ending falls on the next page", async () => {
+it("distinguishes silent and delivered activity across history pages", async () => {
   await withHistoryState(async () => {
     const run = { __openclaw: { runId: "background" } };
     const other = { __openclaw: { runId: "other" } };
@@ -202,14 +202,14 @@ it("keeps silent turn activity hidden when the ending falls on the next page", a
       ...Array.from({ length: 99 }, () =>
         makeMessage("Checking another feed.", { ...other, stopReason: "toolUse" }),
       ),
-      makeMessage("Other feed checked.", { ...other, stopReason: "stop" }),
+      makeMessage("NO_REPLY", { ...other, stopReason: "stop" }),
     ];
     const { read } = await seedHistory([
       makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
       makeMessage("New reply", { __openclaw: { runId: "reply" }, stopReason: "stop" }),
       ...intervening,
       makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
-      makeMessage("New post"),
+      makeMessage("New post", { ...other, provider: "openclaw", model: "delivery-mirror" }),
     ]);
     for (const selector of [{ offset: intervening.length + 2 }, { messageId: "message-0" }]) {
       const page = await read({ ...selector, limit: 2 });
@@ -217,6 +217,14 @@ it("keeps silent turn activity hidden when the ending falls on the next page", a
         { __openclaw: { id: "message-0", silentTurnActivity: true } },
         { content: "New reply" },
       ]);
+    }
+    for (const params of [
+      { offset: 2, limit: 2 },
+      { messageId: "message-2", limit: 1 },
+    ]) {
+      const page = await read(params);
+      expect(page.messages).toHaveProperty("0.content", "Checking another feed.");
+      expect(page.messages).not.toHaveProperty("0.__openclaw.silentTurnActivity");
     }
   });
 });

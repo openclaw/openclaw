@@ -266,8 +266,9 @@ export async function readChatHistoryRecoveryContext(params: {
       turns.observe(runId, message);
     }
   }
-  const pendingRuns = [...activityRuns].filter((runId) => !turns.outcome(runId));
-  if (!params.assistantErrorPending && pendingRuns.length === 0) {
+  const runs = [...activityRuns];
+  const allVisible = () => runs.every((runId) => turns.outcome(runId) === "visible");
+  if (!params.assistantErrorPending && allVisible()) {
     return [];
   }
   const context: unknown[] = [];
@@ -306,7 +307,7 @@ export async function readChatHistoryRecoveryContext(params: {
         continue;
       }
       context.push(message);
-      if (pendingRuns.length) {
+      if (runs.length) {
         turns.observeRun(message);
       }
       if (isNewHistoryTurn(message)) {
@@ -319,7 +320,7 @@ export async function readChatHistoryRecoveryContext(params: {
     }
     recovery ??= params.createRecovery(params.messages);
     recovery.append(context.slice(previousContextLength));
-    if (!recovery.pending && pendingRuns.every((runId) => turns.outcome(runId))) {
+    if (!recovery.pending && allVisible()) {
       break;
     }
   }
