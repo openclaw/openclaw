@@ -34,10 +34,25 @@ function noticeKey(accountId: string, chatId: string, operatorId: string) {
   return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
 }
 
+function resolveEnabledThreadParent(params: Omit<Parameters<PrepareListing>[0], "agentId">) {
+  const { cfg, accountId, parent, inputError } = params;
+  const chatId = telegramThreadParent(parent, inputError);
+  const config = resolveTelegramDirectoryConfig(cfg, accountId);
+  if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
+    throw inputError(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
+  }
+  return { chatId, config };
+}
+
 export const acknowledgeTelegramThreadNotice: NonNullable<
   ChannelDirectoryAdapter["acknowledgeThreadNotice"]
-> = async ({ accountId, parent, operatorId, assertCurrent, inputError }) => {
-  const key = noticeKey(accountId, telegramThreadParent(parent, inputError), operatorId);
+> = async (params) => {
+  // A chat can be disabled between displaying the notice and acknowledging it.
+  const { chatId } = resolveEnabledThreadParent(params);
+  const { accountId, operatorId, assertCurrent } = params;
+  const key = noticeKey(accountId, chatId, operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
   if (pending && pending !== true && "displayUntil" in pending) {
@@ -45,22 +60,10 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   }
 };
 
-export const prepareTelegramThreadListing: PrepareListing = async ({
-  cfg,
-  agentId,
-  accountId,
-  parent,
-  assertCurrent,
-  inputError,
-}) => {
-  const chatId = telegramThreadParent(parent, inputError);
+export const prepareTelegramThreadListing: PrepareListing = async (params) => {
+  const { chatId, config } = resolveEnabledThreadParent(params);
+  const { cfg, agentId, accountId, assertCurrent, inputError } = params;
   const direct = !chatId.startsWith("-");
-  const config = resolveTelegramDirectoryConfig(cfg, accountId);
-  if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw inputError(
-      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
-    );
-  }
   const ownerAgentId = resolveTelegramAccountOwnerAgentId({
     cfg,
     accountId,

@@ -125,12 +125,12 @@ const topic = { ...group, messageThreadId: 10, isTopicMessage: true, isForum: tr
 
 it("separates replies from native and adopted topics in a shared delivery backlog", async () => {
   const reply = messageUpdate({ text: "reply", messageThreadId: 77 });
-  const topic = messageUpdate({ text: "topic", messageThreadId: 77, isTopicMessage: true });
+  const dmTopic = messageUpdate({ text: "topic", messageThreadId: 77, isTopicMessage: true });
   const saved = messageUpdate({ text: "adopted before spooling" });
   const adopted = record("3", saved);
   const rows = [
     record("1", reply),
-    record("2", topic),
+    record("2", dmTopic),
     { ...adopted, payload: { ...adopted.payload, adoptedDmThreadId: 77 } },
   ];
   const { value: participant } = await runWithTelegramSpooledReplayUpdate(
@@ -146,8 +146,8 @@ it("separates replies from native and adopted topics in a shared delivery backlo
   );
   try {
     expect(await participant.readLaneBacklogMessages(reply.message)).toEqual([reply.message]);
-    expect(await participant.readLaneBacklogMessages(topic.message)).toEqual([
-      topic.message,
+    expect(await participant.readLaneBacklogMessages(dmTopic.message)).toEqual([
+      dmTopic.message,
       saved.message,
     ]);
   } finally {
