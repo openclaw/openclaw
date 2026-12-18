@@ -686,6 +686,7 @@ export async function handleSendChat(
     }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
+    host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     const sendResult = await withChatSubmitHandoff(
       host,

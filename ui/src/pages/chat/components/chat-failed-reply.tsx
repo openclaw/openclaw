@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createEffect, createMemo, Show } from "solid-js";
 import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
@@ -194,7 +194,7 @@ function RunFailure(props: ChatNoticeProps) {
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
           title: retryDate(),
-          run: () => timer.schedule(initialRunId, deadline, retry),
+          run: () => timer.prepare(initialRunId, deadline, retry)?.(),
         });
       } else {
         admitted.push({ id: "retry", run: retry });
@@ -202,6 +202,22 @@ function RunFailure(props: ChatNoticeProps) {
     }
     return admitted;
   });
+  createEffect(
+    () => {
+      const { runId, cause } = failure();
+      const recovery = activeRecovery();
+      const deadline = cause?.rateLimitResetAt;
+      const retry = recovery?.onRetryRun;
+      return cause?.failoverReason === "rate_limit" &&
+        deadline !== undefined &&
+        recovery?.retryTimer &&
+        retry &&
+        actions().some((action) => action.id === "schedule_retry")
+        ? recovery.retryTimer.prepare(runId, deadline, () => retry(runId), true)
+        : undefined;
+    },
+    (arm) => arm?.(),
+  );
   const description = () => {
     const presentation = resolvedPresentation();
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;

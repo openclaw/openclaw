@@ -31,6 +31,19 @@ function history(text: string) {
   return { messages: [nativeHistoryMessage(1, text)], sessionId: "current-session" };
 }
 
+it("does not restore an automatic retry when a retained chat fails while hidden", () => {
+  const { pane, state } = heldTranscriptPane();
+  const runId = "pending-reply";
+  pane.active = true;
+  state.autoRetryRunId = runId;
+  pane.presented = false;
+  expect(state.autoRetryRunId).toBeUndefined();
+  state.chatRunError = { runId, summary: "Rate limit reached" };
+  pane.presented = true;
+  expect(state.chatRunError?.runId).toBe(runId);
+  expect(state.autoRetryRunId).toBeUndefined();
+});
+
 it("retires hidden startup and resumes authoritative admission without losing draft or viewport intent", async () => {
   const { pane, state, reads } = heldTranscriptPane();
   state.chatMessage = "Unsent draft";

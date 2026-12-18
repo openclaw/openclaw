@@ -477,7 +477,7 @@ suite.define(() => {
     }
   });
 
-  it("restores a known rate limit with an explicit scheduled retry, not an armed timer", async () => {
+  it("automatically waits for a live rate limit but never schedules from restored history", async () => {
     providerFailure = { status: 429, message: "Rate limit exceeded", retryAfter: "3600" };
     try {
       await suite.withPage(
@@ -496,16 +496,14 @@ suite.define(() => {
           const title = row.locator(".chat-run-failure__title");
           const description = row.locator(".chat-run-failure__description");
           const originalDescription = await description.textContent();
-          expect(await title.textContent()).toBe("Rate limit reached");
+          await row.getByText(/^Trying again at /).waitFor();
           expect(await description.isVisible()).toBe(true);
           expect(originalDescription).toMatch(descriptionPattern);
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
           const offer = row.getByRole("button", { name: /^Try at / });
-          await offer.waitFor();
+          await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+          expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
-          expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
-          await offer.click();
-          await row.getByText(/^Trying again at /).waitFor();
           await openPrivateChatDocument(page, entryUrl);
           await row.waitFor({ timeout: 30_000 });
           expect(await title.textContent()).toBe("Rate limit reached");
