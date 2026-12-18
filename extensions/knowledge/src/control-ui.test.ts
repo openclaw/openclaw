@@ -73,6 +73,7 @@ function mount(
   );
   const registerAction = vi.fn<UI.ControlUiHost["ui"]["registerAction"]>(() => () => {});
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
+  const subscribe = vi.fn<UI.ControlUiHost["subscribe"]>(() => () => {});
   const controller = new AbortController();
   const host = {
     pluginId: "knowledge",
@@ -86,7 +87,7 @@ function mount(
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
-    subscribe: () => () => {},
+    subscribe,
     sessions: {
       get rows() {
         return roster();
@@ -119,7 +120,8 @@ function mount(
     document.body.replaceChildren();
   });
   const release = (name: string) => gates.get(name)?.resolve();
-  return { calls, release, gates, request, roster, host, registerAction };
+  const notify = () => subscribe.mock.calls.forEach(([listener]) => listener());
+  return { calls, release, gates, request, roster, host, registerAction, notify };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -134,13 +136,14 @@ const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
 
 it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
-  const { request, calls } = mount(
+  const agents: UI.ControlUiAgent[] = [{ id: "main" }];
+  const { request, calls, notify } = mount(
     [],
     [],
     {},
     {
       admin: true,
-      agents: [{ id: "main" }],
+      agents,
       actions: {
         stores_snapshot: {
           defaultAgent: "main",
@@ -178,6 +181,14 @@ it("schedules only weekly consolidation for a new writable store without running
     }),
   );
   expect(calls.filter((name) => name.startsWith("cron."))).toEqual(["cron.add"]);
+  agents.splice(0, 1, { id: "main", name: "Agent" });
+  notify();
+  await vi.waitFor(() =>
+    expect($(".knowledge-agent-select option")).toMatchObject({
+      textContent: "Agent",
+      value: "main",
+    }),
+  );
 });
 
 it.each([

@@ -377,7 +377,7 @@ export default defineControlUiPlugin({
           const signature = JSON.stringify([
             s.storesSnapshot,
             viewedAgent(),
-            s.storesSnapshot?.agents.map((agent) => displayName(agent.id)),
+            s.storesSnapshot?.agents.map((agent) => agentLabel(agent.id)),
           ]);
           if (signature !== s.storeContextSignature) {
             s.storeContextSignature = signature;
@@ -638,7 +638,7 @@ export default defineControlUiPlugin({
             namesChanged = names !== nextNames;
           names = nextNames;
           if (namesChanged) {
-            renderAgentCopy();
+            renderStoreContext();
           }
           if (namesChanged && s.viewReady && connected) {
             root.querySelector(".knowledge-chat-handoff")?.remove();
