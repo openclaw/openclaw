@@ -132,6 +132,17 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "OPENAI_AZURE_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/azure-realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-azure-realtime-conversation",
+      mode: "conversation",
+      inputTranscriptionModel: true,
+    },
+  ],
+  [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
     {

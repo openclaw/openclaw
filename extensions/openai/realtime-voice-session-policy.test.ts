@@ -310,6 +310,9 @@ describe("OpenAI conversation input defaults", () => {
 
   beforeAll(async () => {
     vi.resetModules();
+    vi.doMock("./model-profiles/azure-realtime-conversation.generated.js", () => ({
+      OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: { inputTranscriptionModel: "azure-transcribe" },
+    }));
     vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
       const actual =
         await importOriginal<
@@ -328,6 +331,7 @@ describe("OpenAI conversation input defaults", () => {
     buildProvider = (await import("./realtime-voice-provider.js")).buildOpenAIRealtimeVoiceProvider;
   });
   afterAll(() => {
+    vi.doUnmock("./model-profiles/azure-realtime-conversation.generated.js");
     vi.doUnmock("./model-profiles/realtime-conversation.generated.js");
     vi.resetModules();
   });
@@ -338,8 +342,10 @@ describe("OpenAI conversation input defaults", () => {
     ["profile", {}, undefined, "fixture-transcribe", false],
     ["automatic", { inputTranscriptionModel: " " }, true, "fixture-transcribe", true],
     ["configured", configured, false, "custom", true],
-    ["Azure GA", { azureEndpoint }, undefined, "whisper-1", false],
-    ["Azure preview", azurePreview, undefined, "whisper-1", false],
+    ["Azure GA", { azureEndpoint }, undefined, "azure-transcribe", false],
+    ["Azure preview", azurePreview, undefined, "azure-transcribe", false],
+    ["configured Azure GA", { azureEndpoint, ...configured }, false, "custom", true],
+    ["configured Azure preview", { ...azurePreview, ...configured }, false, "custom", true],
   ] as const)("honors %s input policy", async (_, config, auto, model, interrupt) => {
     const onClearAudio = vi.fn();
     const bridge = buildProvider().createBridge({
