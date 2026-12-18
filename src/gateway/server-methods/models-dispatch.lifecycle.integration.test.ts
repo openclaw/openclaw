@@ -3,6 +3,7 @@ import { text as readText } from "node:stream/consumers";
 import { expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
@@ -57,6 +58,7 @@ async function withDispatchLifecycle(
     advertised: Map<string, string[]>;
     setDiscoveryAvailable: (available: boolean) => void;
     holdDiscovery: () => { started: Promise<void>; release: () => void };
+    checkReplacementRun: () => Promise<void>;
     saveAccount: (key: string) => Promise<void>;
     restart: () => Promise<void>;
     list: (refresh?: boolean, view?: "all" | "default") => Promise<ModelsListResult>;
@@ -215,6 +217,19 @@ async function withDispatchLifecycle(
             held.release.resolve();
           },
         };
+      },
+      checkReplacementRun: async () => {
+        // A new workspace builds its own run registry from the configured agent's inventory.
+        await using lease = await acquireAgentRunPreparedModelRuntime({
+          agentId: "main",
+          agentDir: state.agentDir(),
+          config: cfg,
+          workspaceDir: `${state.workspaceDir}/replacement`,
+          loadRuntimePlugins: true,
+        });
+        expect(
+          lease.snapshot.createStores().modelRegistry.find("opencode", "account-a-only"),
+        ).toBeUndefined();
       },
       saveAccount,
       restart: async () => {
@@ -376,6 +391,7 @@ it("models.authRefresh revokes old executable rows before discovery and config.p
       expect((await fixture.list()).models).not.toContainEqual(
         expect.objectContaining({ provider: "opencode", id: "account-a-only" }),
       );
+      await fixture.checkReplacementRun();
       await fixture.send("account-a-only", "during-replacement", true);
       expect(fixture.requests).toHaveLength(1);
     } finally {
