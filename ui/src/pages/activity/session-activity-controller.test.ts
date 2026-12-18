@@ -364,6 +364,23 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reads a new recap revision only when recording its queued attempt", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const next = row("agent:main:next");
+    await startBackfill([...first, next], updating(next));
+
+    const readRevision = vi.fn(() => 1);
+    Object.defineProperty(controller.result!.sessions[20]!.activitySummary!, "updatedAt", {
+      get: readRevision,
+    });
+    held.resolve(updating(...first));
+    await waitForSummary(20, "updating");
+
+    expect(readRevision).toHaveBeenCalledTimes(1);
+    expectEnsure(next);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
     const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
     const target = row("shared");
@@ -378,15 +395,22 @@ describe("Activity recap generation", () => {
     const { agentId } = unrelated;
     const readAgent = vi.fn(() => agentId);
     Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    const stringify = vi.spyOn(JSON, "stringify");
     let readsAtDispatch = -1;
+    let targetKeys = -1;
     request.mockImplementationOnce(async () => {
       readsAtDispatch = readAgent.mock.calls.length;
+      targetKeys = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value[0] === target.agentId && value[1] === target.key,
+      ).length;
+      stringify.mockRestore();
       return updating(target);
     });
     held.resolve({ sessions: [] });
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
+    expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
   });

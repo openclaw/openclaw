@@ -82,12 +82,13 @@ export function gatewayClientSenderFields(client: GatewayClient | null): {
   }
   const profile = client?.authenticatedUserProfile;
   if (profile) {
+    const profileSender =
+      !client?.internal?.syntheticClient ||
+      client.internal.agentToolCaller?.workerMessageOwner === profile.profileId;
     return {
       sender: {
         id: profile.profileId,
-        ...(!client?.internal?.syntheticClient
-          ? { identity: { type: "profile" as const, id: profile.profileId } }
-          : {}),
+        ...(profileSender ? { identity: { type: "profile" as const, id: profile.profileId } } : {}),
         ...(profile.displayName ? { name: profile.displayName } : {}),
       },
     };
