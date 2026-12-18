@@ -4,7 +4,6 @@ import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-re
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
-  hasVisibleNonFinalSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
@@ -193,11 +192,6 @@ export async function prepareReplyAgentPayloads(state: {
     messagingToolSentMediaUrls: runResult.messagingToolSentMediaUrls,
     messagingToolSentTargets: runResult.messagingToolSentTargets,
   });
-  const deliveredNonFinalSourceReply =
-    successfulTerminal &&
-    runResult.sourceReplyDeliveryState === undefined &&
-    followupRun.run.sourceReplyDeliveryMode !== "message_tool_only" &&
-    hasVisibleNonFinalSourceReplyDeliveryEvidence(runResult);
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
   const canCompleteFromMessagingToolDuplicate =
     runResult.sourceReplyDeliveryState === undefined &&
@@ -230,9 +224,7 @@ export async function prepareReplyAgentPayloads(state: {
             ? "silent"
             : pendingContinuation
               ? "pending"
-              : deliveredNonFinalSourceReply
-                ? "delivered"
-                : "empty",
+              : "empty",
   );
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {

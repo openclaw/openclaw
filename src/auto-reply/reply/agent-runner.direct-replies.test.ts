@@ -1,14 +1,28 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
+import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
+import { createCliToolTracking } from "../../agents/cli-runner/execute-tool-tracking.js";
+import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import {
+  expectComplete,
+  resolveSourceSendTurn,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import {
   rootDir,
+  runCliAgentMock,
   runEmbeddedAgentMock,
   setupAgentRunnerTestHooks,
 } from "./agent-runner.misc.runreplyagent.test-support.js";
 import { createBaseRun } from "./agent-runner.runreplyagent.test-support.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 
 await vi.hoisted(async () => {
   await import("./agent-runner.misc.runreplyagent.test-support.js");
@@ -21,31 +35,43 @@ async function runEmptyDirectReply({
   error,
   agentEvents = [],
   config = {},
-  extras = {},
+  runResult,
+  cliRunResult,
+  runState = {},
   ...opts
 }: {
   payloads?: ReplyPayload[];
   error?: { kind: "tool_result_mismatch"; message: string };
   agentEvents?: Parameters<NonNullable<RunEmbeddedAgentInternalParams["onAgentEvent"]>>[0][];
   config?: OpenClawConfig;
-  extras?: Record<string, unknown>;
+  /** A result produced by the real embedded runner, returned as is. */
+  runResult?: EmbeddedAgentRunResult;
+  /** A result produced by the real CLI settlement; runs the turn on a CLI backend. */
+  cliRunResult?: EmbeddedAgentRunResult;
+  runState?: ReplyOperationRunState;
   onBlockReply?: (payload: unknown) => Promise<void> | void;
   onAgentRunTerminalOutcome?: (outcome: "completed" | "failed" | "aborted") => void;
 }) {
   const sessionEntry = { sessionId: "session", updatedAt: Date.now(), totalTokens: 50_000 };
+  // Run on the model that produced the supplied result so no fallback notice is added.
+  const agentMeta = (runResult ?? cliRunResult)?.meta.agentMeta;
+  if (cliRunResult) {
+    runCliAgentMock.mockResolvedValueOnce(cliRunResult);
+  }
   runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
     for (const event of agentEvents) {
       await params.onAgentEvent?.(event);
     }
-    return {
-      payloads,
-      ...extras,
-      meta: {
-        agentMeta: { provider: "anthropic", model: "claude" },
-        finalAssistantVisibleText: "",
-        ...(error ? { error } : {}),
-      },
-    };
+    return (
+      runResult ?? {
+        payloads,
+        meta: {
+          agentMeta: { provider: "anthropic", model: "claude" },
+          finalAssistantVisibleText: "",
+          ...(error ? { error } : {}),
+        },
+      }
+    );
   });
 
   return createBaseRun({
@@ -54,14 +80,75 @@ async function runEmptyDirectReply({
       agentDir: path.join(rootDir, "agent"),
       config,
       reasoningLevel: "on",
+      ...(agentMeta ? { provider: agentMeta.provider, model: agentMeta.model } : {}),
     },
     reply: {
-      opts,
+      opts: { ...opts, [REPLY_OPERATION_RUN_STATE]: runState },
       sessionEntry,
       sessionStore: { main: sessionEntry },
       sessionKey: "main",
+      ...(agentMeta ? { defaultModel: `${agentMeta.provider}/${agentMeta.model}` } : {}),
     },
   }).run();
+}
+
+/**
+ * The CLI result for a turn whose only source send was "Working on it." with final=false.
+ * The resuming already_pending yield that follows interrupts the CLI turn with empty output.
+ */
+function cliProgressOnlyResult() {
+  const context = buildPreparedCliRunContext({ provider: "claude-cli" });
+  Object.assign(context.params, {
+    messageChannel: "whatsapp",
+    messageProvider: "whatsapp",
+    currentChannelId: "group:123",
+    sourceReplyDeliveryMode: "automatic",
+    terminalReplyExpectation: "required",
+  });
+  const tracking = createCliToolTracking(context);
+  const name = "mcp__openclaw__message";
+  tracking.handleCliToolUseStart({
+    toolCallId: "send-1",
+    name,
+    kind: "mcp_tool_use",
+    args: {
+      action: "send",
+      channel: "whatsapp",
+      target: "group:123",
+      message: "Working on it.",
+      final: false,
+    },
+  });
+  tracking.handleCliToolResult({
+    toolCallId: "send-1",
+    name,
+    isError: false,
+    result: {
+      details: {
+        deliveryStatus: "sent",
+        sourceReply: { text: "Working on it." },
+        messageDelivery: {
+          status: "settled",
+          partialDelivery: false,
+          createdThreadIds: [],
+          sourceReplyDelivered: true,
+        },
+      },
+    },
+  });
+  const output = tracking.withExecutionEvidence({ text: "" });
+  expect(output.messagingToolSentTargets).toEqual([
+    expect.objectContaining({ to: "group:123", sourceReplyFinal: false }),
+  ]);
+  return buildCliRunResult({
+    context,
+    output,
+    preparedReply: prepareCliRunTerminalReply(context, output),
+    usedHistoryPrompt: false,
+    userTurnHandled: true,
+    sessionBindingDisabled: true,
+    preparedContextAgentMeta: {},
+  });
 }
 
 it.each<ReplyPayload | undefined>([
@@ -87,68 +174,57 @@ it.each<ReplyPayload | undefined>([
   expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
 });
 
-it("stays quiet when a substantive answer was already delivered in-turn", async () => {
+it.each(["The release is 8f3c2a1 on pre-prod; details follow.", "Working on it."])(
+  "leaves the reply pending on the armed child wake after a non-final send (%s)",
+  async (text) => {
+    const onAgentRunTerminalOutcome = vi.fn();
+    const runState: ReplyOperationRunState = {};
+    const resolved = await resolveSourceSendTurn(text);
+    expectComplete(resolved);
+    const result = await runEmptyDirectReply({
+      runResult: resolved.result,
+      runState,
+      onAgentRunTerminalOutcome,
+    });
+    expect(result).toBeUndefined();
+    expect(runState.replyCompletion?.outcome).toBe("pending");
+    expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("completed");
+  },
+);
+
+it.each([
+  ["no armed wake ended the turn", { wakeArmed: false }, "No answer was returned."],
+  [
+    "a failure ended the turn",
+    { failure: new Error("session store write failed") },
+    "couldn't finish this request",
+  ],
+] as const)("keeps the notice after a non-final send when %s", async (_case, turn, notice) => {
   const onAgentRunTerminalOutcome = vi.fn();
-  const delivered = "The release revision is 8f3c2a1 on pre-prod.";
+  const resolved = await resolveSourceSendTurn("Working on it.", turn);
+  expectComplete(resolved);
   const result = await runEmptyDirectReply({
-    extras: {
-      messagingToolSentTexts: [delivered],
-      messagingToolSentTargets: [
-        {
-          tool: "message",
-          provider: "whatsapp",
-          to: "whatsapp:group:123",
-          text: delivered,
-          sourceReplyFinal: false,
-        },
-      ],
-    },
+    runResult: resolved.result,
     onAgentRunTerminalOutcome,
   });
-  expect(result).toBeUndefined();
-  expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
-  expect(onAgentRunTerminalOutcome).toHaveBeenCalledWith("completed");
+  expect(result).toMatchObject({ isError: true, text: expect.stringContaining(notice) });
+  expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
 });
 
-it("keeps the missing-answer notice when the in-turn send went to another conversation", async () => {
+it("keeps the CLI notice after a progress-only send", async () => {
   const onAgentRunTerminalOutcome = vi.fn();
-  const forwarded = "Forwarded the release notes to the ops group.";
+  const runState: ReplyOperationRunState = {};
   const result = await runEmptyDirectReply({
-    extras: {
-      messagingToolSentTexts: [forwarded],
-      messagingToolSentTargets: [
-        { tool: "message", provider: "whatsapp", to: "whatsapp:group:456", text: forwarded },
-      ],
-    },
+    cliRunResult: cliProgressOnlyResult(),
+    runState,
     onAgentRunTerminalOutcome,
   });
+  expect(runCliAgentMock).toHaveBeenCalledOnce();
   expect(result).toMatchObject({
     isError: true,
     text: "No answer was returned. Ask again if you still need one.",
   });
-  expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
-});
-
-it("surfaces a terminal failure after a non-final send to the source", async () => {
-  const onAgentRunTerminalOutcome = vi.fn();
-  const progress = "Checking the release revision now.";
-  const result = await runEmptyDirectReply({
-    error: { kind: "tool_result_mismatch", message: "terminal failure after progress" },
-    extras: {
-      messagingToolSentTexts: [progress],
-      messagingToolSentTargets: [
-        {
-          tool: "message",
-          provider: "whatsapp",
-          to: "whatsapp:group:123",
-          text: progress,
-          sourceReplyFinal: false,
-        },
-      ],
-    },
-    onAgentRunTerminalOutcome,
-  });
-  expect(result).toMatchObject({ isError: true });
+  expect(runState.replyCompletion?.outcome).toBe("missing");
   expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
 });
 
