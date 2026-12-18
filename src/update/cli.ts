@@ -696,6 +696,7 @@ async function followRun(
           params,
           signal: AbortSignal.any([interrupt.signal, poll.signal]),
           onResponse: async (request, signal, first) => {
+            // SAFETY: onResponse receives the update.runs.get reply from this authenticated call.
             let response = first as { run: UpdateRunRecord | null };
             for (;;) {
               clearTimeout(timer);
