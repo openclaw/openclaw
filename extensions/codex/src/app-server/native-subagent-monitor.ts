@@ -1506,7 +1506,7 @@ class Monitor {
       return;
     }
     childState.settledWithoutCompletion = true;
-    this.submissions.releaseChildInput(state, childState);
+    this.submissions.settleChildInput(state, childState);
     releaseCompletionCustody(childState);
     childState.emitEvent = undefined;
     childState.fallbackCompletion = undefined;
@@ -1870,9 +1870,13 @@ class Monitor {
       childState.completionCustody = custody?.retain();
     }
     const acceptedCompletion = resolveNativeModelCompletion(childState, completion);
+    this.submissions.settleChildInput(
+      state,
+      childState,
+      completion === childState.fallbackCompletion ? undefined : acceptedCompletion,
+    );
     releaseNativeModelExecution(childState);
     childState.terminal = true;
-    this.submissions.releaseChildInput(state, childState);
     const known = this.knownChildren.get(childState.childThreadId);
     if (known?.assignment.runId === childState.runId) {
       known.assignment.terminal = true;

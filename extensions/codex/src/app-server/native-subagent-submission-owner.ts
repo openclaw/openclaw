@@ -30,7 +30,10 @@ import type {
   NativeModelSourceRequest,
   NativeModelSourceCapture,
 } from "./native-subagent-monitor-types.js";
-import { isNoFinalCompletion } from "./native-subagent-notification.js";
+import {
+  isNoFinalCompletion,
+  type CodexNativeSubagentCompletion,
+} from "./native-subagent-notification.js";
 import {
   DEFAULT_RECOVERY_POLL_DELAYS_MS,
   logRecoveryFailure,
@@ -794,35 +797,40 @@ export class CodexNativeSubagentSubmissionOwner {
       const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
       const completion = observed && resolveNativeModelCompletion(pending, observed);
       if (completion && !isNoFinalCompletion(completion)) {
-        const state = known.parent;
-        const custody = this.queuedCustody(state, submission);
-        const parentThreadId = this.nativeParentThreadId(state, submission.childThreadId);
-        const save = (hold = custody?.completionCustody) => {
-          const write = this.dependencies.recordPendingAssignment(
-            state,
-            submission,
-            parentThreadId,
-            { completion, custody: hold },
-          );
-          if (!write || !custody) {
-            return;
-          }
-          custody.retryCompletionWrite = undefined;
-          void write.catch(() => {
-            if (custody.phase === "settled" || !this.isCurrent(state)) {
-              return;
-            }
-            custody.retryCompletionWrite = save;
-            if (custody.phase === "promoting") {
-              this.scheduleRetry(state, custody);
-            }
-          });
-        };
-        save(pending.completionCustody);
+        this.persistCompletion(known.parent, submission, completion, pending.completionCustody);
       }
     }
   }
 
+  private persistCompletion(
+    state: ParentState,
+    submission: CodexNativeSubagentSubmission,
+    completion: CodexNativeSubagentCompletion,
+    hold?: AgentHarnessCompletionCustody,
+  ): void {
+    const custody = this.queuedCustody(state, submission);
+    const parentThreadId = this.nativeParentThreadId(state, submission.childThreadId);
+    const save = (current = custody?.completionCustody) => {
+      const write = this.dependencies.recordPendingAssignment(state, submission, parentThreadId, {
+        completion,
+        custody: current,
+      });
+      if (!write || !custody) {
+        return;
+      }
+      custody.retryCompletionWrite = undefined;
+      void write.catch(() => {
+        if (custody.phase === "settled" || !this.isCurrent(state)) {
+          return;
+        }
+        custody.retryCompletionWrite = save;
+        if (custody.phase === "promoting") {
+          this.scheduleRetry(state, custody);
+        }
+      });
+    };
+    save(hold);
+  }
   settleQueuedExecution(known: KnownChild, pending: KnownChild["pendingTurns"][number]): void {
     this.persistQueuedCompletion(known, pending);
     const submission = pending.admittedSubmission;
@@ -958,8 +966,20 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  releaseChildInput(state: ParentState, child: ChildState): void {
-    for (const { receipt } of this.childSubmissions(state, child)) {
+  settleChildInput(
+    state: ParentState,
+    child: ChildState,
+    completion?: CodexNativeSubagentCompletion,
+  ): void {
+    for (const { receipt, phase } of this.childSubmissions(state, child)) {
+      if (
+        completion &&
+        phase === "promoting" &&
+        receipt.submissionId === child.nativeTurnId &&
+        this.isCurrent(state)
+      ) {
+        this.persistCompletion(state, receipt, completion, child.completionCustody);
+      }
       this.dependencies.admissionCustody.submissionInteraction(state, receipt)?.release();
     }
   }

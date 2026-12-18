@@ -3583,8 +3583,71 @@ describe("native pending assignment inventory through registered monitor admissi
     await client.startTurn("followup-turn");
     return { f, client, parent, first };
   }
+  it("recovers the only queued answer after restoring a receipt without its assignment", async () => {
+    let refused = false;
+    const { f, client, parent, first } = await startQueuedTurns(false, (inv) =>
+      interceptMutation(inv, async (mut, commit) => {
+        if (
+          !refused &&
+          mut.kind === "record-native-subagent-assignment" &&
+          mut.assignment.nativeTurnId === "third-turn"
+        ) {
+          refused = true;
+          return false;
+        }
+        return commit();
+      }),
+    );
+    client.close();
+    parent.closeCaller();
+    expect(refused).toBe(true);
+    expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+    expect((await f.assignments())?.map((row) => row.nativeTurnId)).toEqual(["followup-turn"]);
+    const restored = createClient();
+    const active = prependHistory(
+      threadRead({ turnId: "followup-turn", status: "inProgress", threadStatus: "active" }),
+      first,
+    );
+    restored.setThreadRead("child-thread", active);
+    const wake = await f.settle(restored);
+    try {
+      restored.setThreadRead("child-thread", new Error("Worker unloaded"));
+      await restored.startTurn("third-turn");
+      await completeChild(restored, "Only answer", "third-turn");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.deliver).not.toHaveBeenCalled();
+      await vi.waitFor(async () =>
+        expect(
+          (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+            ?.recordedCompletion?.result,
+        ).toBe("Only answer"),
+      );
+    } finally {
+      restored.close();
+      wake.closeCaller();
+    }
+    const peer = createClient();
+    onTestFinished(() => peer.close());
+    const second = prependHistory(finalHistory("followup-turn", "Earlier answer"), first);
+    peer.setThreadRead(
+      "child-thread",
+      prependHistory(threadRead({ turnId: "third-turn" }), second),
+    );
+    const next = await f.settle(peer);
+    onTestFinished(() => next.closeCaller());
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Earlier answer"],
+        ["codex-thread:child-thread:turn:third-turn", "Only answer"],
+      ]),
+    );
+    expect(await f.assignments()).toEqual([]);
+    expect(storedReceipts(f)).toEqual([]);
+  });
   it.each([
     ["assignment", 1],
+    ["promoted", 1],
+    ["promoted refusal", 2],
     ["before", 2],
     ["during", 2],
     ["twice", 3],
@@ -3607,7 +3670,7 @@ describe("native pending assignment inventory through registered monitor admissi
               return false;
             }
             if (saving.length === 1) {
-              if (mode === "before") {
+              if (mode === "before" || mode === "promoted refusal") {
                 return false;
               }
               if (mode === "during") {
@@ -3633,10 +3696,14 @@ describe("native pending assignment inventory through registered monitor admissi
       await release.promise;
       return { delivered: true, path: "direct" };
     });
+    let later: Promise<void> | undefined;
+    const promoted = mode === "promoted" || mode === "promoted refusal";
     let first: Promise<void> | undefined;
     try {
-      await completeChild(client, "Third reply", "third-turn");
-      await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      if (!promoted) {
+        await completeChild(client, "Third reply", "third-turn");
+        await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      }
       expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
       if (mode === "assignment") {
         expect(initial).toBe(true);
@@ -3647,18 +3714,27 @@ describe("native pending assignment inventory through registered monitor admissi
       expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ result: "Second reply" }),
       );
+      if (promoted) {
+        later = completeChild(client, "Third reply", "third-turn");
+        await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      }
       blocked.resolve();
       if (mode === "twice") {
         await vi.waitFor(() => expect(saving).toHaveLength(2));
       }
-      if (mode === "during" || mode === "twice") {
+      if (mode === "during" || mode === "twice" || mode === "promoted refusal") {
         await vi.advanceTimersByTimeAsync(5000);
       }
+      const reopened = f.newBindingStore();
       await vi.waitFor(async () =>
         expect(
-          (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
-            ?.recordedCompletion?.result,
-        ).toBe("Third reply"),
+          (await reopened.readNativeSubagentAssignments?.(f.identity, f.historyOwner()))?.find(
+            (row) => row.nativeTurnId === "third-turn",
+          ),
+        ).toMatchObject({
+          submission: { submissionId: "third-turn" },
+          recordedCompletion: { result: "Third reply" },
+        }),
       );
       expect(saving).toHaveLength(attempts);
       expect(new Set(saving)).toEqual(new Set(["Third reply"]));
@@ -3666,7 +3742,7 @@ describe("native pending assignment inventory through registered monitor admissi
     } finally {
       blocked.resolve();
       release.resolve();
-      await first;
+      await Promise.all([first, later]);
     }
     await vi.waitFor(() =>
       expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([

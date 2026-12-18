@@ -297,7 +297,7 @@ export class CodexNativeSubagentAssignmentInventory {
     ChildState | CodexNativeSubagentSubmission,
     { key: string; assignment: Pending }
   >();
-  private readonly failedAdmissions = new WeakSet<CodexNativeSubagentSubmission>();
+  private readonly savedAdmissions = new WeakSet<CodexNativeSubagentSubmission>();
   private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
@@ -437,17 +437,14 @@ export class CodexNativeSubagentAssignmentInventory {
         const saved = answer
           ? await state.assignmentStore?.record(assignment, assertCurrent, {
               mode: "complete",
-              ...(this.failedAdmissions.has(submission) && { recoverAdmission: true as const }),
+              ...(!this.savedAdmissions.has(submission) && { recoverAdmission: true as const }),
             })
           : await state.assignmentStore?.record(assignment, assertCurrent);
         if (!saved) {
           throw new Error("Native submission inventory binding changed before persistence.");
         }
-        this.failedAdmissions.delete(submission);
+        this.savedAdmissions.add(submission);
       } catch (error) {
-        if (!answer) {
-          this.failedAdmissions.add(submission);
-        }
         if (this.snapshots.get(submission)?.assignment === assignment) {
           this.snapshots.delete(submission);
         }
