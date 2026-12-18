@@ -489,6 +489,62 @@ it.each([false, true])(
   },
 );
 
+it("preserves live goal-edit files after a legacy attachment-version conflict", async () => {
+  installOutboxBrowserStorage();
+  const read = draftRead().mockResolvedValue(
+    foundDraft("Ordinary draft", {
+      attachmentVersion: "legacy-active-version",
+      attachments: [{ draftId: "original", blob: new Blob(["local"]), mimeType: "text/plain" }],
+    }),
+  );
+  const state = createState();
+  const persistence = persistenceFor(state);
+  await settleStorage();
+  await persistence.restoring;
+  state.chatGoalDraftMode = {
+    action: "edit",
+    goalId: "goal",
+    previousDraft: {
+      chatMessage: state.chatMessage,
+      chatAttachments: [...state.chatAttachments!],
+      attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments ?? []),
+    },
+  };
+  state.chatMessage = "Local objective";
+  persistence.schedule();
+  read.mockResolvedValue(
+    foundDraft("Peer draft", {
+      revision: 2,
+      attachmentVersion: "peer-active-version",
+      attachments: [
+        { draftId: "original", blob: new Blob(["older peer bytes"]), mimeType: "text/plain" },
+        { draftId: "peer-only", blob: new Blob(["peer"]), mimeType: "text/plain" },
+      ],
+    }),
+  );
+  vi.mocked(write)
+    .mockResolvedValueOnce({ status: "conflict" })
+    .mockResolvedValue({ status: "persisted" });
+  persistence.persistNow();
+  await settleStorage();
+  await persistence.restoring;
+  await settleStorage();
+  expect(state.chatMessage).toBe("Local objective");
+  expect(state.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual([
+    "data:text/plain;base64,bG9jYWw=",
+  ]);
+  const saved = vi.mocked(write).mock.calls.at(-1)!;
+  expect(saved[1]).toMatchObject({
+    text: "Local objective",
+    attachments: [{ draftId: "original" }],
+    goalPreviousAttachments: [0],
+  });
+  expect(
+    await attachmentStorage.attachmentBlob(saved[1].attachments[0]!.blob, "text/plain").text(),
+  ).toBe("local");
+  expect(saved[2].expectedRevision).toBe(2);
+});
+
 it("retries an intentional clear against the durable revision found after a conflict", async () => {
   const state = createState();
   const { pending, read, persistence } = pendingRestore(state);
@@ -703,8 +759,10 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   expect(await attachments[0]!.blob.text()).toBe("a");
   expect(updated[2]).toMatchObject({ expectedRevision: 7 });
   persistence.stop();
+  const { goalPreviousAttachments, ...savedDraft } = updated[1];
+  expect(goalPreviousAttachments).toBeUndefined();
   read.mockResolvedValue(
-    foundDraft("Updated Matrix draft", { ...updated[1], attachments, writeId: "replayed" }),
+    foundDraft("Updated Matrix draft", { ...savedDraft, attachments, writeId: "replayed" }),
   );
   const reloaded = createState({ sessionKey });
   const replay = new ChatComposerPersistence(() => reloaded);

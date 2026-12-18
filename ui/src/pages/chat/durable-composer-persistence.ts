@@ -311,15 +311,9 @@ export class DurableChatComposerPersistence {
         goalMode?.action === "edit"
           ? readChatAttachmentSelection(goalMode.previousDraft.attachmentSignature)
           : undefined;
-      const sameOriginals =
-        goalMode?.action === "edit" &&
-        draft?.goalMode?.action === "edit" &&
-        goalMode.previousDraft.attachmentSignature !== undefined &&
-        goalMode.previousDraft.attachmentSignature ===
-          draft.goalMode.previousDraft.attachmentSignature;
       if (
         revision === undefined ||
-        (newerTab && !activeSelection && !originalSelection && !sameAttachments && !sameOriginals)
+        (newerTab && !activeSelection && !originalSelection && !sameAttachments)
       ) {
         if (isCurrent()) {
           onCurrentWins(revision ?? 0);
@@ -359,10 +353,10 @@ export class DurableChatComposerPersistence {
             ? select(activeSelection)
             : !newerTab || sameAttachments
               ? stored
-              : [];
+              : localActive;
           const previous = originalSelection
             ? select(originalSelection)
-            : !newerTab || sameOriginals
+            : !newerTab
               ? originals
               : sameAttachments && draft?.goalMode?.action !== "edit"
                 ? active

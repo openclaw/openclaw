@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
+import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -424,6 +425,148 @@ it.each(["Cancel goal entry", "Save goal"])(
       ...originals,
       file("keep").dataUrl,
     ]);
+  },
+);
+
+it.each(["local", "peer", "replacement"])(
+  "settles a pending goal Save after attachment conflict recovery (%s wins)",
+  async (winner) => {
+    installOutboxBrowserStorage();
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const result = createDeferred<boolean>();
+    onTestFinished(() => result.resolve(false));
+    const submit = vi.fn(() => result.promise);
+    const goal = createSessionGoalFixture("goal", "Local objective");
+    const { state, owner, view } = mountOwnedComposer({
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onGoalAction: vi.fn(),
+      onGoalSubmit: submit,
+    });
+    state.connected = true;
+    view.update(owner.attachmentInputProps(state));
+    const persistence = owner.composerPersistence;
+    persistence.restore();
+    persistence.start();
+    await persistence.restoring;
+    const draft = "Ask @Alex tomorrow";
+    const mentions = [{ profileId: "alex", start: 4, end: 9 }];
+    state.chatAttachments = [
+      {
+        id: "original",
+        fileName: "original.txt",
+        mimeType: "text/plain",
+        dataUrl: "data:text/plain;base64,b3JpZ2luYWw=",
+      },
+    ];
+    state.handleChatDraftChange(draft, mentions);
+    persistence.persistNow();
+    const scope = persistence.durableScope!;
+    await vi.waitFor(async () => {
+      expect(await draftStore.readDurableComposerDraft(scope)).toMatchObject({
+        status: "found",
+        draft: { text: draft },
+      });
+    });
+    const ordinaryRevision = persistence.draftRevision;
+    const resumeWrites = createDeferred();
+    onTestFinished(() => resumeWrites.resolve());
+    const write = draftStore.writeDurableComposerDraft;
+    const delayedWrites = vi
+      .spyOn(draftStore, "writeDurableComposerDraft")
+      .mockImplementation(async (...args) => {
+        await resumeWrites.promise;
+        return write(...args);
+      });
+    const savePeer = async () => {
+      expect(
+        await write(
+          scope,
+          {
+            revision: nextDraftRevision(persistence.draftRevision),
+            text: "Peer objective",
+            attachmentVersion: 'attachments:["peer-file"]',
+            attachments: [
+              { draftId: "peer-file", blob: new Blob(["peer"]), mimeType: "text/plain" },
+            ],
+            goalMode: {
+              action: "edit",
+              goalId: goal.id,
+              previousDraft: { chatMessage: "Peer draft" },
+            },
+          },
+          { expectedRevision: ordinaryRevision, writeId: "peer-write" },
+        ),
+      ).toMatchObject({
+        status: "persisted",
+      });
+    };
+    if (winner !== "peer") {
+      await savePeer();
+    }
+    state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    expect(
+      await state.handleChatInputHistoryKey({
+        key: "ArrowUp",
+        selectionStart: 0,
+        selectionEnd: 0,
+      }),
+    ).toBe(true);
+    await waitForSolid(() =>
+      expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
+    );
+    findComposerButton(view.container, "Edit goal").click();
+    await waitForSolid(() => expect(view.textarea().value).toBe(goal.objective));
+    findComposerButton(view.container, "Remove original.txt").click();
+    findComposerButton(view.container, "Save goal").click();
+    await waitForSolid(() => expect(submit).toHaveBeenCalledOnce());
+    if (winner === "peer") {
+      await savePeer();
+    }
+    persistence.persistNow();
+    resumeWrites.resolve();
+    expect(await delayedWrites.mock.results[0]?.value).toMatchObject({ status: "conflict" });
+    await vi.waitFor(async () => {
+      expect(await draftStore.readDurableComposerDraft(scope)).toMatchObject({
+        status: "found",
+        draft: { text: winner === "peer" ? "Peer objective" : goal.objective },
+      });
+    });
+    await persistence.restoring;
+    if (winner === "replacement") {
+      owner.setGoalDraftMode({
+        action: "edit",
+        goalId: goal.id,
+        previousDraft: { chatMessage: "Replacement draft" },
+      });
+      state.handleChatDraftChange("Replacement objective");
+    }
+    result.resolve(true);
+    await result.promise;
+    flush();
+    if (winner === "local") {
+      expect(view.goal()).toBeNull();
+      expect(view.textarea().value).toBe("Earlier prompt");
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        "data:text/plain;base64,b3JpZ2luYWw=",
+      ]);
+      expect(
+        await state.handleChatInputHistoryKey({
+          key: "ArrowDown",
+          selectionStart: 0,
+          selectionEnd: 0,
+        }),
+      ).toBe(true);
+      flush();
+      expect(view.textarea().value).toBe(draft);
+      expect(state.chatMentions).toEqual(mentions);
+    } else {
+      expect(view.goal()).not.toBeNull();
+      expect(view.textarea().value).toBe(
+        winner === "peer" ? "Peer objective" : "Replacement objective",
+      );
+      expect(state.chatGoalDraftMode).toMatchObject({ action: "edit", goalId: goal.id });
+    }
   },
 );
 

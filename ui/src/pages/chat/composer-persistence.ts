@@ -708,7 +708,16 @@ export class ChatComposerPersistence {
           }
           state.chatReplyTarget = draft.replyTarget ?? null;
         }
-        state.chatGoalDraftMode = draft.goalMode ?? null;
+        if (
+          newerCaption &&
+          state.chatGoalDraftMode?.action === "edit" &&
+          draft.goalMode?.action === "edit"
+        ) {
+          state.chatGoalDraftMode.previousDraft.chatAttachments =
+            draft.goalMode.previousDraft.chatAttachments;
+        } else {
+          state.chatGoalDraftMode = draft.goalMode ?? null;
+        }
         state.chatAttachments = draft.attachments;
         releaseChatAttachmentPayloads(displaced);
         const latest = Math.max(this.#latestDraftRevision, draft.revision);

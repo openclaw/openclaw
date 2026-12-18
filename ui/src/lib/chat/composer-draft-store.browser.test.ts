@@ -208,12 +208,13 @@ it.each(["existing", "entry", "start-entry"])(
                 goalId: "goal",
                 previousDraft: {
                   chatMessage: "Ordinary draft",
-                  attachmentSignature: "original-files",
+                  attachmentSignature: 'attachments:["saved","removed-original"]',
                 },
               },
               goalPreviousAttachments: [
                 1,
                 {
+                  draftId: "removed-original",
                   blob: new Blob(["removed original"]),
                   mimeType: "text/plain",
                   fileName: "original.txt",
@@ -225,7 +226,12 @@ it.each(["existing", "entry", "start-entry"])(
             : {}),
         attachments: [
           invalidContext,
-          { blob: new Blob(["saved bytes"]), mimeType: "text/plain", fileName: "saved.txt" },
+          {
+            ...(scenario === "existing" ? { draftId: "saved" } : {}),
+            blob: new Blob(["saved bytes"]),
+            mimeType: "text/plain",
+            fileName: "saved.txt",
+          },
         ],
       },
       { expectedRevision: 0, writeId: "saved" },
@@ -278,7 +284,7 @@ it.each(["existing", "entry", "start-entry"])(
         goalId: "goal",
         previousDraft: {
           chatMessage: first.state.chatMessage,
-          attachmentSignature: "original-files",
+          attachmentSignature: chatAttachmentPayloadSignature(first.state.chatAttachments ?? []),
           chatAttachments: first.state.chatAttachments?.map((attachment) => ({ ...attachment })),
         },
       };
@@ -346,7 +352,7 @@ it.each(["existing", "entry", "start-entry"])(
         goalId: "goal",
         previousDraft: {
           chatMessage: "Another draft",
-          attachmentSignature: "replacement",
+          attachmentSignature: chatAttachmentPayloadSignature([]),
           chatAttachments: [],
         },
       };
@@ -360,7 +366,7 @@ it.each(["existing", "entry", "start-entry"])(
       await replacement.persistence.restoring;
       expect(replacement.state.chatGoalDraftMode).toMatchObject({
         action: "edit",
-        previousDraft: { chatMessage: "Another draft", attachmentSignature: "replacement" },
+        previousDraft: { chatMessage: "Another draft", attachmentSignature: "attachments:[]" },
       });
       if (replacement.state.chatGoalDraftMode?.action === "edit") {
         expect(replacement.state.chatGoalDraftMode.previousDraft.chatAttachments ?? []).toEqual([]);
