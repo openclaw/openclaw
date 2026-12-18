@@ -482,7 +482,7 @@ describe("ChatSessionRailElement", () => {
         connected: true,
         gatewayAvailable: true,
         loading: false,
-        modelCatalog: [{ id: "model-a", name: "Model A", provider: "test" }],
+        modelCatalog: [{ id: "model-a", name: "Model A", provider: "test", reasoning: true }],
         modelCatalogState: { status: "ready", hasSnapshot: true, initialized: true },
         modelOverrides: { "side-chat:agent:main:run": null },
         modelSwitching: false,
@@ -498,6 +498,8 @@ describe("ChatSessionRailElement", () => {
       ".agent-chat__composer-trail [data-chat-model-select]",
     );
     expect(picker?.textContent).toContain("Model A");
+    // Effort and speed follow the session, so Side chat offers no picker for them.
+    expect(element.querySelector(".chat-controls__effort-picker")).toBeNull();
   });
 
   it("commits active dictation before a keyboard submit sends the question", async () => {
