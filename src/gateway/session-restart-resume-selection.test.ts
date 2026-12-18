@@ -31,70 +31,63 @@ import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.j
 import * as restartSelection from "./session-restart-resume-selection.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
 
-it.for([
-  { stopReason: "stop", status: "done" },
-  { stopReason: "error", status: "failed" },
-  { stopReason: "timeout", status: "timeout" },
-] as const)(
-  "does not mark a $status helper that finishes after restart selection",
-  ({ stopReason, status }) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:subagent:finishing-helper",
-        sessionId: "finishing-helper",
-      };
-      const runId = "finishing-helper-run";
-      const startedAt = Date.now();
-      replaceSessionEntrySync(target, {
-        sessionId: target.sessionId,
-        updatedAt: startedAt,
-        startedAt,
-        lifecycleRunId: runId,
-        activeWriterRunId: runId,
-      });
-      subagentRuns.set(
+it("does not mark a helper that finishes after restart selection", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:finishing-helper",
+      sessionId: "finishing-helper",
+    };
+    const runId = "finishing-helper-run";
+    const startedAt = Date.now();
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: startedAt,
+      startedAt,
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+    });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
         runId,
-        createSubagentRunRecord({
-          runId,
-          childSessionKey: target.sessionKey,
-          childAgentId: target.agentId,
-          childSessionIdentity: { sessionId: target.sessionId },
-        }),
-      );
-      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
-      const select = restartSelection.selectLiveRestartResumeSessions;
-      using _ = vi
-        .spyOn(restartSelection, "selectLiveRestartResumeSessions")
-        .mockImplementationOnce(async (...args) => {
-          const selected = await select(...args);
-          await persistGatewaySessionLifecycleEvent({
-            sessionKey: target.sessionKey,
-            agentId: target.agentId,
-            event: {
-              runId,
-              sessionId: target.sessionId,
-              lifecycleGeneration: getAgentEventLifecycleGeneration(),
-              ts: startedAt + 1,
-              data: { phase: "end", startedAt, endedAt: startedAt + 1, stopReason },
-            },
-          });
-          return selected;
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+      }),
+    );
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    const select = restartSelection.selectLiveRestartResumeSessions;
+    using _ = vi
+      .spyOn(restartSelection, "selectLiveRestartResumeSessions")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await select(...args);
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          agentId: target.agentId,
+          event: {
+            runId,
+            sessionId: target.sessionId,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            ts: startedAt + 1,
+            data: { phase: "end", startedAt, endedAt: startedAt + 1, stopReason: "stop" },
+          },
         });
-      try {
-        markGatewayRestartDraining();
-        await persistRunningSessionsForRestart({ cfg: {} });
-        const entry = loadExactSessionEntry(target)?.entry;
-        expect(entry).toMatchObject({ status, lastRunId: runId });
-        expect(entry?.resumeAfterRestart).toBeUndefined();
-      } finally {
-        releaseAgentRunContext(runId, claim);
-        subagentRuns.delete(runId);
-        resetGatewayWorkAdmission();
-      }
-    }),
-);
+        return selected;
+      });
+    try {
+      markGatewayRestartDraining();
+      await persistRunningSessionsForRestart({ cfg: {} });
+      const entry = loadExactSessionEntry(target)?.entry;
+      expect(entry).toMatchObject({ status: "done", lastRunId: runId });
+      expect(entry?.resumeAfterRestart).toBeUndefined();
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      subagentRuns.delete(runId);
+      resetGatewayWorkAdmission();
+    }
+  }));
 
 it("preserves accepted user work while an automation backend is detached between attempts", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

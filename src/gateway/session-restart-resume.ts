@@ -221,9 +221,7 @@ async function persistRunningSessions(
               isCompletedRequesterSettleTurn(entry);
             const completedSelectedRun =
               session.sourceRunId &&
-              (entry.status === "done" ||
-                entry.status === "failed" ||
-                entry.status === "timeout") &&
+              entry.status === "done" &&
               entry.lastRunId === session.sourceRunId &&
               !entry.lifecycleRunId &&
               (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
