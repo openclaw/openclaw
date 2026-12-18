@@ -1,7 +1,6 @@
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { gitReadOnlyEnvironment } from "../../infra/git-exec.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
@@ -16,6 +15,21 @@ import { workspaceInventoryError } from "./workspace-inventory-error.js";
 
 const STDERR_LIMIT = 4_096;
 const COMMAND_KILL_GRACE_MS = 300;
+
+// git echoes raw path bytes (e.g. latin1 filenames) into stderr; decode strictly and
+// escape non-UTF-8 bytes instead of letting lossy decoding rewrite them to U+FFFD.
+function formatStderrDetail(stderr: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(stderr).trim();
+  } catch {
+    let detail = "";
+    for (const byte of stderr) {
+      detail +=
+        byte >= 0x80 ? `\\x${byte.toString(16).padStart(2, "0")}` : String.fromCharCode(byte);
+    }
+    return detail.trim();
+  }
+}
 
 export async function readWorkspaceStagedInputDirectories(rootDir: string): Promise<string[]> {
   return await runGitWorkerOperation(
@@ -92,7 +106,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
     throw new Error("Worker workspace command requires an executable");
   }
   let input: FileHandle | undefined;
-  let stderr = "";
+  let stderr = Buffer.alloc(0);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let terminationTimer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
@@ -176,9 +190,16 @@ export async function runWorkspaceInventoryCommandToFile(params: {
       };
       child.once("spawn", () => {
         const childStderr = child.stderr!;
-        childStderr.setEncoding("utf8");
-        childStderr.on("data", (chunk: string) => {
-          stderr = sliceUtf16Safe(`${stderr}${chunk}`, -STDERR_LIMIT);
+        childStderr.on("data", (chunk: Buffer) => {
+          stderr = Buffer.concat([stderr, chunk]);
+          if (stderr.length > STDERR_LIMIT) {
+            let start = stderr.length - STDERR_LIMIT;
+            // Drop orphaned continuation bytes so the tail starts on a character boundary.
+            while (start < stderr.length && (stderr[start]! & 0xc0) === 0x80) {
+              start += 1;
+            }
+            stderr = stderr.subarray(start);
+          }
         });
         if (input) {
           const source = input.createReadStream({ autoClose: false });
@@ -221,7 +242,9 @@ export async function runWorkspaceInventoryCommandToFile(params: {
       params.signal.throwIfAborted();
     }
     if (result.code !== 0 || timedOut) {
-      const detail = timedOut ? `timed out after ${params.timeoutMs}ms` : stderr.trim();
+      const detail = timedOut
+        ? `timed out after ${params.timeoutMs}ms`
+        : formatStderrDetail(stderr);
       throw new Error(
         detail
           ? `Worker workspace file enumeration failed: ${detail}`

@@ -375,7 +375,7 @@ describe("runWorkspaceInventoryCommandToFile", () => {
         "child.unref();",
         'child.once("message", () => process.stderr.write("fixture ready\\n", () => {',
         mode === "ordinary-exit"
-          ? 'process.stderr.write("ordinary inventory failure\\n", () => process.exit(7));'
+          ? 'process.stderr.write(Buffer.from("ordinary inventory failure: repo-caf\\xe9\\n", "latin1"), () => process.exit(7));'
           : "setInterval(() => {}, 1000);",
         "}));",
       ].join("");
@@ -406,9 +406,9 @@ describe("runWorkspaceInventoryCommandToFile", () => {
         expect(await exited.promise, observed.stderr()).toEqual({ code: exitCode, signal: null });
         expect(closed).toHaveBeenCalledOnce();
         if (mode === "ordinary-exit") {
-          expect(error).toMatchObject({
-            message: expect.stringContaining("ordinary inventory failure"),
-          });
+          const message = (error as Error).message;
+          expect(message).toContain("ordinary inventory failure: repo-caf\\xe9");
+          expect(message).not.toContain("\uFFFD");
         } else if (timeout) {
           expect(error).toMatchObject({
             message: expect.stringContaining("file enumeration failed: timed out after 10000ms"),
