@@ -113,6 +113,7 @@ export async function resolveGatewayScopedTools(
     agentThreadId?: string;
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
+    cronRequesterGrantAvailable?: true;
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
     sessionEventSteerEligible?: true;
     sessionEventSteerNarrowed?: true;
