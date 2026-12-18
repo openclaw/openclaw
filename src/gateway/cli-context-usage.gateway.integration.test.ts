@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
@@ -9,9 +9,11 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import type { CliBackendExecute, CliBackendExecuteV2 } from "../plugins/cli-backend.types.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
+import * as projections from "./session-row-projection.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
@@ -24,13 +26,22 @@ afterEach(() => {
 it(
   "publishes measured CLI context to subscribers before the result arrives",
   { timeout: 120_000 },
-  async () => {
+  async ({ signal }) => {
     await withOpenClawTestState(
       { label: "cli-context", env: createAuthorityGatewayTestEnv() },
       async (state) => {
         const key = "agent:main:cli-context";
         const model = "anthropic/claude-sonnet-4-6";
         const token = "synthetic-cli-context-token";
+        let projection: projections.SessionRowProjection | undefined;
+        const createProjection = projections.createSessionRowProjection;
+        using projectionObserver = vi
+          .spyOn(projections, "createSessionRowProjection")
+          .mockImplementation(async (params) => {
+            const created = await createProjection(params);
+            projection = created;
+            return created;
+          });
         let publishedTokens: number | undefined;
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         const gateway = await startGatewayWithClient({
@@ -68,6 +79,11 @@ it(
         });
         try {
           await gateway.server.startupSettled;
+          const sessionProjection = projection;
+          if (!sessionProjection) {
+            throw new Error("Gateway session projection was not created");
+          }
+          const query = { agentId: "main", key };
           const row = async () =>
             (
               await gateway.client.request<SessionsListResult>("sessions.list", {
@@ -162,8 +178,39 @@ it(
                 cache_read_input_tokens: cacheRead + turnOffset,
                 output_tokens: 4,
               };
+              const observeMetadata = turnOffset === 0 && index === 0;
+              const before = observeMetadata ? sessionProjection.sharingTarget(query) : undefined;
+              const metadata = observeMetadata
+                ? createDeferredCore<ReturnType<typeof sessionProjection.sharingTargetState>>()
+                : undefined;
+              using observation = new DisposableStack();
+              if (metadata) {
+                expect(before).toBeTruthy();
+                observation.defer(
+                  onSessionLifecycleEvent((event) => {
+                    if (
+                      event.agentId === query.agentId &&
+                      event.sessionKey === key &&
+                      event.reason === "metadata"
+                    ) {
+                      metadata.resolve(sessionProjection.sharingTargetState(query));
+                    }
+                  }),
+                );
+              }
               yield claudeStreamEvent({ type: "message_start", message: { id, usage } });
               yield claudeTextDelta("Progress " + index);
+              if (metadata) {
+                expect(await withinTest(metadata.promise, signal)).toMatchObject({
+                  status: "ready",
+                  target: {
+                    canonicalKey: key,
+                    storePath: before?.storePath,
+                    generation: before?.generation,
+                    entry: { sessionId: before?.entry.sessionId },
+                  },
+                });
+              }
               await expect
                 .poll(() => publishedTokens, { timeout: 3_000 })
                 .toBe(14 + cacheRead + turnOffset);

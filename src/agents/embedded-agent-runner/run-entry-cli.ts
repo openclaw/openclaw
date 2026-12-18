@@ -85,7 +85,7 @@ export function withAdmittedCliCandidate(
                     agentId: target.agentId,
                     sessionKey: target.sessionKey,
                     reason: "metadata",
-                    scope: "session-entry",
+                    scope: "runtime",
                   }),
                 )
             : undefined,
