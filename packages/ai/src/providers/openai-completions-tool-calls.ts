@@ -43,6 +43,7 @@ export function createOpenAIEncryptedToolCallReasoningTracker() {
       const pendingDetail = pendingDetails.get(id);
       firstBlocks.set(id, { block, signature: pendingDetail });
       if (pendingDetail) {
+        delete block.thoughtSignatureFormat;
         block.thoughtSignature = pendingDetail;
         pendingDetails.delete(id);
       }
@@ -66,6 +67,7 @@ export function createOpenAIEncryptedToolCallReasoningTracker() {
         const matchingBlock = firstBlocks.get(detail.id);
         if (matchingBlock) {
           matchingBlock.signature = serializedDetail;
+          delete matchingBlock.block.thoughtSignatureFormat;
           matchingBlock.block.thoughtSignature = serializedDetail;
         } else {
           pendingDetails.set(detail.id, serializedDetail);

@@ -181,6 +181,7 @@ export interface ToolCall {
   partialJson?: string;
   argumentsSignature?: { value: string; raw: string };
   thoughtSignature?: string;
+  thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
 }
 
