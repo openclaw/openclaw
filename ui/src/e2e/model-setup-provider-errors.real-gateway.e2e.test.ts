@@ -62,12 +62,11 @@ suite.define(() => {
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
         await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
-        const setupUrl = new URL("model-setup", page.url()).href;
         expect(inferenceRequests).toBe(1);
         inferenceRequests = 0;
         const dialog = page.getByRole("dialog", { name: "Set up a model" });
         const startCheck = async () => {
-          await page.goto(setupUrl);
+          await page.goto(await open("settings/model-setup"));
           await openModelSetup(page);
           const test = page.getByRole("button", {
             name: "Test & use for this agent",
@@ -94,16 +93,12 @@ suite.define(() => {
 
         upstreamMode = "reason";
         await startCheck();
-        await dialog.waitFor();
-        const failure = dialog.getByText(/Your sign-in is saved/);
-        await expect
-          .poll(async () => (await failure.isVisible()) || !(await dialog.isVisible()), {
-            timeout: 30_000,
-          })
-          .toBe(true);
-        expect(await failure.isVisible()).toBe(false);
+        const success = page.getByRole("dialog", { name: "Model verified", exact: true });
+        await success.waitFor({ timeout: 30_000 });
+        await success.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
+        expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
-        expect(cli.mock.calls.filter(([args]) => args[0] === "dashboard")).toHaveLength(1);
+        expect(cli.mock.calls.filter(([args]) => args[0] === "dashboard")).toHaveLength(4);
       },
     );
   }, 180_000);
