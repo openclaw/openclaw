@@ -382,6 +382,27 @@ it("normalizes isolated legacy jobs without mutating runtime code paths", () => 
   expect("isolation" in expectDefined(job, "job test invariant")).toBe(false);
 });
 
+it("preserves saved cron windows when Doctor repairs another job", () => {
+  const schedules = [
+    cron("00 * * * *"),
+    cron("00 00 */2 * * *"),
+    cron("0 00 * * * *"),
+    cron("00 0 * * * *"),
+    { ...cron("00 * * * *"), staggerMs: 0 },
+    { ...cron("00 00 */2 * * *"), staggerMs: 30_000 },
+  ];
+  const jobs = schedules.map((schedule, index) =>
+    makeLegacyJob({ id: `saved-${index}`, schedule: { ...schedule } }),
+  );
+  jobs.push(makeLegacyJob({ delivery: { mode: "deliver" } }));
+
+  const result = normalizeStoredCronJobs(jobs);
+
+  expect(result.issues.legacyDeliveryMode).toBe(1);
+  expect(jobs.slice(0, -1).map((job) => job.schedule)).toStrictEqual(schedules);
+  expect(normalizeStoredCronJobs(jobs).mutated).toBe(false);
+});
+
 const at = "2026-04-01T10:00:00.000Z";
 it.each([
   { at: "2026-04-01T12:00:00+02:00" },

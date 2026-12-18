@@ -436,7 +436,7 @@ export function normalizeStoredCronJobs(
       }
       if (sched.kind === "cron" && normalizedExpr) {
         const explicitStaggerMs = normalizeCronStaggerMs(sched.staggerMs);
-        const defaultStaggerMs = resolveDefaultCronStaggerMs(normalizedExpr);
+        const defaultStaggerMs = resolveDefaultCronStaggerMs(normalizedExpr, "stored");
         const targetStaggerMs = explicitStaggerMs ?? defaultStaggerMs;
         if (targetStaggerMs === undefined) {
           if ("staggerMs" in sched) {

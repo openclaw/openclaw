@@ -1,1 +1,4 @@
-export function resolveDefaultCronStaggerMs(expr: string): number | undefined;
+export function resolveDefaultCronStaggerMs(
+  expr: string,
+  source?: "new" | "stored",
+): number | undefined;
