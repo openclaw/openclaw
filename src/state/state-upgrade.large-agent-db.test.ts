@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { sha256File } from "../infra/crypto-digest.js";
@@ -17,13 +17,8 @@ import {
   readSqliteDatabaseIntegrityVerification,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
-import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import {
-  autoMigrateLegacyState,
-  detectLegacyStateMigrations,
-} from "../infra/state-migrations.doctor.js";
-import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
+import { detectLegacyStateMigrations } from "../infra/state-migrations.doctor.js";
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
@@ -31,51 +26,44 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
-import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
-import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import {
+  seedCurrentAgentDatabase,
+  snapshotLogical,
+  upgradeEnvironment,
+} from "./state-upgrade-database.test-support.js";
+import { withUpgradeLock } from "./state-upgrade-lock.test-support.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
-const dirs: string[] = [];
 const locks: Array<GatewayLockHandle | null> = [];
-afterEach(async () => {
-  for (const lock of locks.splice(0)) {
-    await lock?.release();
-  }
-  await closeOpenClawAgentDatabasesAsync();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  for (const dir of dirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    for (const lock of locks.splice(0)) {
+      await lock?.release();
+    }
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    vi.restoreAllMocks();
+    cleanup();
+  }),
+);
 
 describe("startup canonical ownership", () => {
   it("leaves large current registered agent databases in place while migrating shared state", async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-registry-"));
-    dirs.push(stateDir);
-    const env = {
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-    };
+    const stateDir = dirs.make("openclaw-upgrade-registry-", os.tmpdir());
+    const env = upgradeEnvironment(stateDir);
     openClientCredentialCustody(env, { createIfMissing: true })?.close();
     const agentPath = path.join(stateDir, "agents/main/agent/openclaw-agent.sqlite");
     fs.mkdirSync(path.dirname(agentPath), { recursive: true });
     {
-      const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-current-agent-"));
-      dirs.push(seedDir);
-      const seedPath = path.join(seedDir, "agents", "main", "agent", "openclaw-agent.sqlite");
-      openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: seedDir } });
-      fs.mkdirSync(path.dirname(seedPath), { recursive: true });
-      {
-        using agent = new DatabaseSync(seedPath);
-        agent.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+      const seedDir = dirs.make("openclaw-current-agent-", os.tmpdir());
+      await seedCurrentAgentDatabase(seedDir, agentPath, (agent) => {
         agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
         agent
           .prepare("INSERT INTO schema_meta VALUES ('primary', 'agent', ?, 'main', 'test', 1, 1)")
@@ -83,26 +71,7 @@ describe("startup canonical ownership", () => {
         agent.exec(`INSERT INTO session_nodes
           (session_key, current_session_id, entry_json, updated_at)
           VALUES ('agent:main:main', 'retained-session', '{"sessionId":"retained-session"}', 1)`);
-      }
-      const prepared = await autoMigrateLegacyState({
-        cfg: {},
-        env: { OPENCLAW_STATE_DIR: seedDir },
-        doctorOnlyStateMigrations: true,
       });
-      throwIfDoctorStateMigrationRefused(prepared.stepReceipts);
-      await noteSessionTranscriptHealth({
-        cfg: {},
-        env: { OPENCLAW_STATE_DIR: seedDir },
-        shouldRepair: true,
-        ...(prepared.postSessionPluginMigration
-          ? { postSessionPluginMigration: prepared.postSessionPluginMigration }
-          : {}),
-        postSessionPluginMigrationPlanBound: true,
-        onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
-      });
-      await closeOpenClawAgentDatabasesAsync();
-      await closeOpenClawStateDatabaseAsync();
-      fs.renameSync(seedPath, agentPath);
     }
     fs.truncateSync(agentPath, 64 * 1024 * 1024 + 4096);
     const statePath = path.join(stateDir, "state/openclaw.sqlite");
@@ -136,39 +105,6 @@ describe("startup canonical ownership", () => {
     };
     const registrations = readRegistry();
     const agentIdentity = fs.statSync(agentPath);
-    const snapshotLogical = (file: string) => {
-      using database = new DatabaseSync(file, { readOnly: true });
-      const schema = database
-        .prepare(
-          `SELECT type, name, tbl_name, sql FROM sqlite_schema
-           WHERE name NOT IN ('sqlite_stat1', 'sqlite_stat2', 'sqlite_stat3', 'sqlite_stat4')
-           ORDER BY type, name`,
-        )
-        .all();
-      return {
-        userVersion: database.prepare("PRAGMA user_version").get(),
-        applicationId: database.prepare("PRAGMA application_id").get(),
-        schema,
-        tables: schema
-          .filter((entry) => entry.type === "table")
-          .map((entry) => {
-            const name = String(entry.name);
-            const withoutRowid =
-              database
-                .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
-                .get(name)?.wr === 1;
-            const sql = `SELECT ${withoutRowid ? "" : "rowid, "}* FROM ${quoteSqliteIdentifier(name)}`;
-            const order = database
-              .prepare(sql)
-              .columns()
-              .map((_, index) => index + 1)
-              .join(", ");
-            const rows = database.prepare(`${sql} ORDER BY ${order}`);
-            rows.setReadBigInts(true);
-            return { name, rows: rows.all() };
-          }),
-      };
-    };
     const originalAgent = snapshotLogical(agentPath);
     const stateIdentity = fs.statSync(statePath);
     const log = { info: vi.fn(), warn: vi.fn() };
@@ -252,12 +188,8 @@ describe("startup canonical ownership", () => {
   it.each(["sealed", "unsealed", "policy-changed", "wal", "expired"] as const)(
     "carries only a sealed source's full verification across an in-place agent version step (%s)",
     async (source) => {
-      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-seal-"));
-      dirs.push(stateDir);
-      const env = {
-        OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-      };
+      const stateDir = dirs.make("openclaw-upgrade-seal-", os.tmpdir());
+      const env = upgradeEnvironment(stateDir);
       fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
       const options = { agentId: "main", env };
       const agentPath = openOpenClawAgentDatabase(options).path;
@@ -298,18 +230,11 @@ describe("startup canonical ownership", () => {
         fs.unlinkSync(`${agentPath}.seal`);
       }
       const log = { info: vi.fn(), warn: vi.fn() };
-      const lock = await acquireGatewayLock({
-        env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        await expect(lock!.run(() => upgradeStateDirectory({ env, log }))).resolves.toEqual({
+      await withUpgradeLock(env, async (lock) => {
+        await expect(lock.run(() => upgradeStateDirectory({ env, log }))).resolves.toEqual({
           status: "upgraded",
         });
-      } finally {
-        await lock?.release();
-      }
+      });
       const expected = source === "sealed" ? { verifiedAt: seal.verifiedAt } : undefined;
       openOpenClawAgentDatabase(options);
       expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
