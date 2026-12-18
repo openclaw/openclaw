@@ -684,20 +684,27 @@ struct PostUpdateBundledRuntimeTests {
             retained, runtime: BundledRuntime(root: state.appendingPathComponent("runtime/next")), stateDirectory: state)
         #expect(resume.selectsRelease)
         #expect(resume.sourcePrefix == source)
-        for owned in [true, false] {
+        let cases: [(Bool, Bool, PostUpdateGatewayAction)] = [
+            (true, false, .prepareBundledRuntime),
+            (false, false, .none),
+            (true, true, .notify),
+        ]
+        for (owned, resumed, expected) in cases {
             let resolution = await PostUpdateController.resolveGatewayAction(
                 context: PostUpdateRuntimeContext(
                     bundledApp: true,
                     usesSeededGateway: usesSeed(),
-                    hasService: false,
+                    hasService: resumed,
                     installedCLI: retained,
-                    ownsManagedRuntime: owned),
+                    ownsManagedRuntime: owned,
+                    localCompanionVerified: resumed),
                 receipt: PostAppUpdateReceipt(
-                    fromVersion: "2026.12.13", toVersion: "2026.12.14", recordedAt: .distantPast))
+                    fromVersion: "2026.12.13", toVersion: "2026.12.14", recordedAt: .distantPast,
+                    gatewayUpdateIncomplete: resumed))
             {
                 .incompatible(location: package.path, found: "2026.12.13", required: "2026.12.14")
             }
-            #expect(resolution.action == (owned ? .prepareBundledRuntime : .none))
+            #expect(resolution.action == expected)
         }
     }
 

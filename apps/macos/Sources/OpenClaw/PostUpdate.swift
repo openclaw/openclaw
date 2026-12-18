@@ -976,8 +976,7 @@ extension PostUpdateController {
         {
             usesSeededGateway = CLIInstaller.managedSetupPolicyAllowsUpdate(cli: local)
         }
-        let companionVerified = manager.nodeMigrationCompleted || Self
-            .currentBundledRuntimeIsReady()
+        let companionVerified = manager.nodeMigrationCompleted || Self.currentBundledRuntimeIsReady()
         let prepareCompanion = !repairingNodeMigration && connectionMode == .remote && bundled && usesSeededGateway &&
             !companionVerified
         var context: PostUpdateRuntimeContext
@@ -996,6 +995,12 @@ extension PostUpdateController {
                 serviceInstalled: true)
         }
         context.localCompanionVerified = companionVerified
+        if companionVerified, context.connectionMode == .local, context.installedCLI?.selectsRelease == true {
+            let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
+            let listener = await PortGuardian.shared.describe(port: GatewayEnvironment.gatewayPort())
+            context.localCompanionVerified = GatewayProcessManager.serviceOwnsListener(
+                listenerPID: listener?.pid, managedServicePID: servicePID)
+        }
         return await Self.resolveGatewayAction(
             context: context, receipt: receipt, reconciliationOnly: self.migrationOnlyLaunchCheck)
         {
@@ -1084,9 +1089,13 @@ extension PostUpdateController {
         } else if !remote, context.bundledApp, context.usesSeededGateway,
                   context.ownsManagedRuntime || (!context.hasService && context.installedCLI == nil)
         {
+            let launcherOwnsActivation = context.installedCLI?.selectsRelease == true &&
+                !receipt.coreUpdatePending && !receipt.setupRecovery
             if context.localCompanionVerified, reconciliationOnly {
                 action = .none
-            } else if context.localCompanionVerified, receipt.needsOnlyNotificationForVerifiedBundle {
+            } else if context.localCompanionVerified,
+                      launcherOwnsActivation || receipt.needsOnlyNotificationForVerifiedBundle
+            {
                 action = .notify
             } else {
                 action = .prepareBundledRuntime

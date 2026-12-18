@@ -35,7 +35,8 @@ extension GatewayProcessManager {
 
     func clearCompletedServiceResumeCommand(pid: Int32?, generation: UInt64) async {
         guard self.isCurrentGatewayStart(generation),
-              self.retainedServiceCLI != nil, self.installation == .managed,
+              AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil,
+              self.installation == .managed,
               let pid,
               pid != self.childSupervisor.processIdentifier,
               let snapshot = GatewayLaunchAgentManager.launchdConfigSnapshot()
@@ -45,10 +46,12 @@ extension GatewayProcessManager {
             directory: state.appendingPathComponent("service-env"), profile: .current)
         guard let cli = GatewayLaunchAgentManager.installedServiceCLI(
             snapshot: snapshot, environmentFile: artifacts.environment, environmentWrapper: artifacts.wrapper),
+            self.retainedServiceCLI != nil || cli.selectsRelease,
             GatewayLaunchAgentManager.bundledRuntimeReplacementError(
                 appManaged: true, installedRuntimePath: cli.prefix.first, stateDirectory: state) == nil
         else { return }
-        guard await GatewayLaunchAgentManager.runningGatewayPID() == pid,
+        let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
+        guard Self.serviceOwnsListener(listenerPID: pid, managedServicePID: servicePID),
               self.isCurrentGatewayStart(generation),
               GatewayLaunchAgentManager.launchdConfigSnapshot() == snapshot
         else { return }

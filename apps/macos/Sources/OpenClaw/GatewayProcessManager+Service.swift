@@ -178,6 +178,7 @@ extension GatewayProcessManager {
         if GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true {
             return try self.serviceCLIForResume()
         }
+        if GatewayLaunchAgentManager.installedServiceCLI()?.selectsRelease == true { return nil }
         return try self.retainedServiceIntent()
     }
 
