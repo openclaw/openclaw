@@ -384,6 +384,87 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("checks a manual update to the installed tarball without requiring a launcher trial", () => {
+    withTempDirSync({ prefix: "qa-same-package-" }, (root) => {
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      const trial = join(root, ".trial");
+      const tag = join(root, "installed.tgz");
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      writeJson(candidate, build);
+      const install = { name: "package-install", exitCode: 0 };
+      const advice = {
+        name: "advisory:node-restart",
+        command: "describe node package activation",
+        cwd: root,
+        durationMs: 0,
+        exitCode: 0,
+        stdoutTail:
+          "Node-only hosts: this package update does not restart a retained node runtime.",
+      };
+      const projected = { step: advice.name, status: "completed", exitCode: 0 };
+      const skipped = { step: "restart", status: "skipped" };
+      const run = {
+        ...lifecycle,
+        trigger: "cli",
+        target: { kind: "package", tag, version: build.version },
+        before: build,
+        after: build,
+        steps: [{ step: install.name, status: "completed", exitCode: 0 }, projected, skipped],
+      };
+      const verify = (patch = {}, installed = tag, server = build) => {
+        writeJson(receipt, {
+          status: "ok",
+          mode: "npm",
+          runId: run.runId,
+          run,
+          before: build,
+          after: build,
+          steps: [install, advice],
+          postUpdate: { plugins: { status: "warning", changed: true } },
+          ...patch,
+        });
+        return runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server } },
+          candidate,
+          trial,
+          receipt,
+          installed,
+        );
+      };
+      const result = verify();
+      expect(result.status, result.stderr).toBe(0);
+      expect(verify({ steps: [install], run: { ...run, steps: [skipped] } }).status).toBe(0);
+      expect(verify({}, "").status).toBe(1);
+      expect(verify({}, join(root, "other.tgz")).status).toBe(1);
+      expect(verify({}, tag, { ...build, buildId: "old" }).status).toBe(1);
+      for (const patch of [
+        { before: { ...build, buildId: "old" } },
+        { run: { ...run, status: "failed" } },
+        { run: { ...run, steps: [] } },
+        { run: { ...run, steps: [...run.steps, { step: "restart", status: "completed" }] } },
+        { steps: [install] },
+        { steps: [install, advice, advice] },
+        { run: { ...run, steps: [skipped] } },
+        { run: { ...run, steps: [...run.steps, projected] } },
+        { run: { ...run, steps: [skipped, { ...projected, exitCode: 1 }] } },
+        { steps: [install, advice, { name: "gateway-restart", exitCode: 0 }] },
+        { steps: [install, { ...advice, command: "openclaw node restart" }] },
+        { steps: [install, { name: advice.name, exitCode: 0 }] },
+        { run: { ...run, origin: { packageRelease: {} } } },
+        { rollbackOutcome: { status: "succeeded" } },
+        { run: { ...run, steps: [...run.steps, ...lifecycle.steps] } },
+        { run: { ...run, verification: { booted: true } } },
+        { steps: [{ name: "package-install", exitCode: 1 }] },
+        { postUpdate: { plugins: { status: "error" } } },
+      ]) {
+        expect(verify(patch).status, JSON.stringify(patch)).toBe(1);
+      }
+      writeJson(trial, { runId: run.runId, phase: "failed" });
+      expect(verify().status).toBe(1);
+    });
+  });
   it("accepts already-current but not a claimed activation without a trial", () => {
     withTempDirSync({ prefix: "qa-update-status-" }, (root) => {
       const build = { version: lifecycle.after.version, buildId: "selected" };

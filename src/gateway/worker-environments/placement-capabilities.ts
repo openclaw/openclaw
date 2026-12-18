@@ -38,7 +38,12 @@ export function resolveWorkerPlacementCapabilities(runtime: string): {
   if (!requirement) {
     return { executionMode: placement.mode };
   }
-  const requiredNodeCommands = [...new Set(requirement.requiredNodeCommands)].toSorted();
+  // Index reads stay plain data reads on the plugin view; iterating would call plugin code,
+  // which a serial plugin replacement refuses while the previous generation is still listed.
+  const declared = requirement.requiredNodeCommands;
+  const requiredNodeCommands = [
+    ...new Set(Array.from({ length: declared.length }, (_, index) => declared[index]!)),
+  ].toSorted();
   if (
     requiredNodeCommands.length > 32 ||
     requiredNodeCommands.some(
