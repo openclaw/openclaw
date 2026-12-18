@@ -4168,6 +4168,22 @@ jobs:
           fi
           time -p "${prefix[@]}" node --import tsx "$runner"
 
+      - name: Evaluate adaptive CI observations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        env:
+          OBSERVATION_ROOT: ${{ runner.temp }}/ci-test-observations
+        shell: bash
+        run: |
+          shopt -s nullglob
+          evaluation_status=0
+          for capture in "$OBSERVATION_ROOT"/*/observations.json; do
+            if ! node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "${capture%/*}/evaluation.json"; then
+              evaluation_status=1
+            fi
+          done
+          exit "$evaluation_status"
+
       - name: Upload adaptive CI observations
         if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
         continue-on-error: true
@@ -4177,6 +4193,16 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-test-observations/*/observations.json
             ${{ runner.temp }}/ci-test-observations/*/launch.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload adaptive CI evaluations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        uses: *upload_artifact_v7
+        with:
+          name: ci-adaptive-evaluations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/ci-test-observations/*/evaluation.json
           if-no-files-found: ignore
           retention-days: 7
 
