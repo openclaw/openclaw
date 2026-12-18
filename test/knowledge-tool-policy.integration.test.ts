@@ -307,8 +307,11 @@ async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handov
       knowledge_scribe: { kind: "memory", sources },
       knowledge_memory_import_progress: work.observe,
     });
-    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
-      work.observe({ completed: [], readPage: page }),
+    return wrapReadSourceCapture(
+      createReadTool(workspace),
+      workspace,
+      (page) => work.observe({ completed: [], readPage: page }),
+      { workspaceDir: workspace, sources },
     );
   };
   const submit = async (

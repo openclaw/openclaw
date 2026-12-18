@@ -431,6 +431,18 @@ export function createKnowledgeService(
               finishing && typeof observe === "function"
                 ? await observe({ completed: [], requireSource: finishing.file })
                 : undefined;
+            const explicitFiles = finishing ? [finishing.file] : requestedFiles;
+            const sources =
+              checkedSource === true && finishing
+                ? [finishing.file.path]
+                : !hasMemorySourceSelection(selection) && explicitFiles !== undefined
+                  ? undefined
+                  : await listSources();
+            assertMemoryImportPathsSelected(
+              selection,
+              finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+              sources,
+            );
             if (finishing && typeof observe === "function" && checkedSource !== true) {
               if (finishing.operation === "complete") {
                 return {
@@ -447,18 +459,6 @@ export function createKnowledgeService(
                   : "Check the selected memory file before saving its facts.",
               );
             }
-            const explicitFiles = finishing ? [finishing.file] : requestedFiles;
-            const sources =
-              checkedSource === true && finishing
-                ? [finishing.file.path]
-                : !hasMemorySourceSelection(selection) && explicitFiles !== undefined
-                  ? undefined
-                  : await listSources();
-            assertMemoryImportPathsSelected(
-              selection,
-              finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
-              sources,
-            );
             if (finishing && sources && !sources.includes(finishing.file.path)) {
               throw new Error(
                 "The selected memory file is no longer available. Check the source files before continuing.",
