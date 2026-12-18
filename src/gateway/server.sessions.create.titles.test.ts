@@ -51,7 +51,10 @@ afterEach(async () => {
 const readEntry = (storePath: string, sessionKey: string) =>
   loadSessionEntry({ agentId: "main", sessionKey, storePath });
 const adminClient = {
-  client: { connId: "title-operator", connect: gatewayConnect(["operator.admin"]) },
+  client: {
+    connId: "title-operator",
+    connect: gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" }),
+  },
 };
 
 test("keeps an automatic title through seven follow-ups and accepts an explicit rename", async () => {

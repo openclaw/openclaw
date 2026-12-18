@@ -69,6 +69,8 @@ it(
           worktreeAcceleration: false,
         },
         configPath: state.configPath,
+        clientName: "gateway-client",
+        mode: "backend",
         scopes: ["operator.admin"],
         token,
       });
@@ -112,6 +114,7 @@ it.for(["default", "shared"] as const)(
         profileId: ensureProfileForEmail("checkout@example.test").id,
         context: createContext([], () => cfg),
         config: cfg,
+        sourceIngress: "internal",
         device: pairedOperator(),
         parentSessionKey: null,
         sessionKey: "agent:main:dashboard:restart-setup",

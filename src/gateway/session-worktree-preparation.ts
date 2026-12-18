@@ -5,6 +5,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   type ErrorShape,
@@ -142,6 +146,14 @@ function requiresSessionSandbox(cfg: OpenClawConfig, target: WorktreeTarget) {
   );
 }
 
+function isDirectSetupClient(client: GatewayClient) {
+  const info = client.connect.client;
+  return (
+    (info?.id === GATEWAY_CLIENT_NAMES.CLI && info.mode === GATEWAY_CLIENT_MODES.CLI) ||
+    (info?.id === GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT && info.mode === GATEWAY_CLIENT_MODES.BACKEND)
+  );
+}
+
 export function sessionWorktreeSetupRequest(params: {
   runId: string | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
@@ -154,6 +166,7 @@ export function sessionWorktreeSetupRequest(params: {
     (client !== undefined &&
       (!client?.connId ||
         client.connect.role !== "operator" ||
+        !isDirectSetupClient(client) ||
         client.internal?.remoteIngressPrincipal ||
         client.internal?.sessionCreation?.requesterSessionKey ||
         isSyntheticGatewayCaller(client)))
@@ -169,6 +182,9 @@ export function sessionWorktreeSetupRequest(params: {
     return false;
   }
   const recovered = captureQueuedOperatorRecoverySource(authority);
+  if (recovered?.kind === "gateway" && recovered.snapshot.sourceIngress !== "internal") {
+    return false;
+  }
   const source = recovered?.kind === "gateway" ? recovered : client?.connId;
   if (!source) {
     return false;

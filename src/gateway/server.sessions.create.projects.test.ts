@@ -244,7 +244,8 @@ test.for([
           pendingProjectGitUrl: "https://github.com/openclaw/openclaw.git",
           ...(worktree ? { pendingWorktree: { baseRef } } : {}),
         });
-        await vi.waitFor(() => expect(projectCloneMocks.materialize).toHaveBeenCalledOnce());
+        await withinTest(materializationStarted.promise, testSignal);
+        expect(projectCloneMocks.materialize).toHaveBeenCalledOnce();
         expect(events).toContainEqual(
           expect.objectContaining({
             runId,
@@ -316,7 +317,8 @@ test.for([
         await removeWorktree(prepared!.worktree!.id);
       } else if (mode === "abort") {
         expect(created?.runStarted).toBe(true);
-        await vi.waitFor(() => expect(projectCloneMocks.materialize).toHaveBeenCalledOnce());
+        await withinTest(materializationStarted.promise, testSignal);
+        expect(projectCloneMocks.materialize).toHaveBeenCalledOnce();
         const signal = rpcSourceTesting.get(runId)?.input.abortSignal;
         expect(signal).toBeInstanceOf(AbortSignal);
         expect(projectCloneMocks.materialize).toHaveBeenCalledWith(
@@ -522,7 +524,10 @@ test.for([false, true])(
       dedupe: new Map(),
     };
     const options = {
-      client: { connId: "concurrent-operator", connect: gatewayConnect(["operator.admin"]) },
+      client: {
+        connId: "concurrent-operator",
+        connect: gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" }),
+      },
       context,
     };
     mockDispatch();
@@ -859,7 +864,7 @@ test.each([false, true])(
         await fs.mkdir(workspace);
         testState.agentConfig = { workspace };
         const { storePath } = await createSessionStoreDir();
-        const connect = gatewayConnect(["operator.admin"]);
+        const connect = gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" });
         const parentKey = "agent:main:dashboard:repository-parent";
         const parent = await createSession(
           {

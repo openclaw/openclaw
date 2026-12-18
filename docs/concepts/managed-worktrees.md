@@ -226,7 +226,7 @@ Removal snapshots skip provisioned files inside `node_modules`; reinstall depend
 
 ## Run repository setup
 
-Directly connected administrators (`operator.admin`) can request host setup for trusted repositories by passing `worktree: true` to `sessions.create`. Selecting a project or Git URL alone skips setup, as do sandboxed sessions and required cloud profiles.
+Directly connected administrators (`operator.admin`) can request host setup for trusted repositories with `openclaw gateway call sessions.create --admin --params '{"worktree":true}'` or `worktree: true` via `@openclaw/gateway-client`. Selecting a project or `projectGitUrl` alone skips setup, as do sandboxed sessions and required cloud profiles.
 
 OpenClaw rechecks permission before setup. Only the original request can resume setup after restart for that session and repository. Later messages can retry checkout only.
 
@@ -265,6 +265,8 @@ For **New workspace** on paired devices or cloud, `sessions.create` uses `worktr
 ### Start from the apps
 
 In **New session > Place**, choose a Gateway folder, then **Worktree**. Only Git checkouts with commits qualify. Other folders run directly. Optionally name the worktree and enter any branch or commit. Suggestions include up to 100 local and 100 remote refs. **Projects** needs [`operator.write`](/gateway/operator-scopes). Arbitrary folders require `operator.admin`. Use Chat actions on iOS or look beside New Chat on Android.
+
+Control UI chats skip [host setup](#run-repository-setup) for selected, remembered and automatic worktrees. Project moves and suggested tasks also skip it.
 
 Devices and cloud profiles keep Gateway mirrors. [Repository cloud sessions](/gateway/cloud-workers/dispatching-a-session) skip the mirror.
 

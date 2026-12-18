@@ -116,7 +116,7 @@ it("retries only the same pending preparation under the original operator", asyn
   const target = { ...session.target, agentId: "main" };
   const request = (connId: string) =>
     sessionWorktreeSetupRequest({
-      client: { connId, connect: gatewayConnect(["operator.admin"]) },
+      client: { connId, connect: gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" }) },
       runId: "run-pending-retry",
       authority: undefined,
       getCurrentConfig: () => cfg,

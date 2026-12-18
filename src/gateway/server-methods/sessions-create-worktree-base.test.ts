@@ -59,7 +59,10 @@ const gitUrl = "https://github.com/openclaw/openclaw.git";
 const projectCloneMocks = vi.hoisted(() => ({ materialize: vi.fn() }));
 
 function operatorClient(scopes = ["operator.admin"]): GatewayClient {
-  return { connId: "worktree-operator", connect: gatewayConnect(scopes) };
+  return {
+    connId: "worktree-operator",
+    connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+  };
 }
 
 async function observeSetup(workspace: string) {
@@ -132,9 +135,38 @@ test.each([
 );
 
 test.each([
+  { id: "openclaw-control-ui", mode: "webchat" },
+  { id: "openclaw-linux", mode: "ui" },
+  { id: "openclaw-browser-copilot", mode: "webchat" },
+  { id: "test", mode: "test" },
+] as const)("keeps $id worktree placement without requesting setup", async (info) => {
+  const { workspace, storePath } = await workspaceFixture("placed-worktree");
+  const key = "agent:main:dashboard:placed-worktree";
+  using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+  try {
+    await createRun(
+      { key, worktreeName: "placed", worktreeBaseRef: "main" },
+      { client: { connId: "placed-operator", connect: gatewayConnect(["operator.admin"], info) } },
+    );
+    const owned = await managedWorktrees.findLiveByOwner("session", key);
+    expect(owned?.branch).toContain("placed");
+    expect(readSession(storePath, key)?.spawnedCwd).toBe(owned?.path);
+    expect(checkout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        checkoutCommit: (await git(workspace, "rev-parse", "main")).stdout.trim(),
+        runSetupScript: false,
+      }),
+    );
+  } finally {
+    await removeOwnedSessionWorktree(key);
+  }
+});
+
+test.each([
   { selector: "project", worktree: undefined },
   { selector: "project", worktree: false },
   { selector: "folder", worktree: undefined },
+  { selector: "folder", worktree: true },
 ] as const)(
   "sessions.create isolates a cloned project selected by $selector with worktree=$worktree",
   async ({ selector, worktree }) => {
@@ -156,7 +188,11 @@ test.each([
           ...(selector === "folder" ? { cwd: projectRoot } : { projectId: project.id }),
           worktree,
         },
-        { client: operatorClient() },
+        {
+          client: worktree
+            ? { connId: "restored-clone", connect: gatewayConnect(["operator.admin"]) }
+            : operatorClient(),
+        },
       );
       expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
       const entry = readSession(storePath, key);

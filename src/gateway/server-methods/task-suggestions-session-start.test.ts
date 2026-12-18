@@ -75,6 +75,9 @@ it("isolates a cloud suggestion without requesting repository setup", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ root }) => {
     const cwd = await initializeRepository(root, "cloud-project");
     const { taskId, context } = await sourceSuggestion(cwd, "Review the service", true);
+    const operator = operatorClient();
+    operator.connect.client.id = "cli";
+    operator.connect.client.mode = "cli";
     using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     using dispatch = vi
       .spyOn(sessionDispatchHandlers, "sessions.dispatch")
@@ -86,7 +89,7 @@ it("isolates a cloud suggestion without requesting repository setup", () =>
       { taskId, mode: "cloud", cloudProfileId: "primary" },
       vi.fn(),
       {
-        client: { ...operatorClient(), connId: "cloud-operator" },
+        client: { ...operator, connId: "cloud-operator" },
         context: { ...context, ...configuredCloudContext() },
       },
     );
