@@ -243,7 +243,7 @@ Standalone voice requires Gateway-controlled WebRTC Talk, `operator.admin` on iP
 4. Tap **Start**. Choose an agent if prompted, allow microphone access, and keep OpenClaw onscreen until **Connected**.
 5. Use **Mute**, **Unmute**, or **End**.
 
-After setup, add **Talk on Watch** to a circular complication slot. Tap it to start Talk directly, without tapping **Start** again.
+After setup, choose **OpenClaw → Lobster** for a circular complication slot. Tap the complication to start **Talk on Watch** without tapping **Start** again.
 
 The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.
 

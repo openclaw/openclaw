@@ -17,7 +17,7 @@ struct WatchTalkWidget: Widget {
             .accessibilityLabel(Text("Talk on Watch"))
             .containerBackground(for: .widget) { Color.clear }
         }
-        .configurationDisplayName(Text("Talk on Watch"))
+        .configurationDisplayName(Text(verbatim: "Lobster"))
         .supportedFamilies([.accessoryCircular])
     }
 
