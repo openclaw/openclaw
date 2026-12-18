@@ -1,6 +1,5 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isTranscriptArtifactText } from "../media-understanding/transcription-text.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkAdmission,
@@ -13,7 +12,7 @@ import { TranscriptsSummaryChangedError } from "./store-errors.js";
 import type { TranscriptSummarySnapshot, TranscriptsStore } from "./store.js";
 import { summarizeTranscriptsWithModel } from "./summary-model.js";
 import { runSummaryWork } from "./summary-work.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscriptTurns } from "./summary.js";
 import type { TranscriptSessionDescriptor } from "./types.js";
 
 type SummaryParams = {
@@ -40,7 +39,6 @@ type SummaryLane = {
 const lanes = new Map<string, SummaryLane>();
 const LIVE_SUMMARY_INTERVAL_MS = 5 * 60_000;
 
-/** Read source-owned capture facts; timer and inference state do not imply liveness. */
 export function readSummaryCaptureLiveness() {
   return [...lanes.values()].flatMap(({ live }) => {
     if (!live?.capture?.isActive()) {
@@ -109,12 +107,14 @@ async function readTranscriptSummary(
   params: SummaryParams & { snapshot: TranscriptSummarySnapshot; abortSignal?: AbortSignal },
 ) {
   params.abortSignal?.throwIfAborted();
-  const utterances = params.snapshot.utterances;
+  const base = summarizeTranscriptTurns(
+    params.session,
+    params.snapshot.turns,
+    params.snapshot.utteranceCount,
+  );
   const agentId = params.session.metadata?.agentId;
   try {
     if (params.cfg && !isGatewayRestartDraining()) {
-      // Final notes still persist during shutdown, but optional inference must not
-      // load a new agent runtime after an in-place update replaced its chunks.
       assertTranscriptCaptureEnabled({ config: params.cfg, stateDir: params.stateDir });
       const modeled = await summarizeTranscriptsWithModel({
         cfg: params.cfg,
@@ -123,7 +123,8 @@ async function readTranscriptSummary(
             ? agentId
             : resolveDefaultAgentId(params.cfg),
         session: params.session,
-        utterances,
+        base,
+        hasSpeakerAliases: params.snapshot.hasSpeakerAliases,
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
       });
@@ -134,9 +135,8 @@ async function readTranscriptSummary(
     }
   } catch {
     params.abortSignal?.throwIfAborted();
-    // Historical captures may have no resolvable agent; they still get notes.
   }
-  return summarizeTranscripts({ session: params.session, utterances });
+  return base;
 }
 
 async function persistSnapshot(
@@ -198,7 +198,6 @@ export function persistTranscriptSummary(params: SummaryParams) {
   );
 }
 
-/** Missing-note requests share the capture lane and never replace saved notes. */
 export function ensureTranscriptSummary(params: SummaryParams) {
   return enqueueSummary(params, async (lane, owned) => {
     owned.assertCurrent?.();
@@ -208,13 +207,12 @@ export function ensureTranscriptSummary(params: SummaryParams) {
       return;
     }
     const snapshot = await readCurrentSnapshot(owned);
-    if (snapshot.utterances.some((utterance) => !isTranscriptArtifactText(utterance.text))) {
+    if (snapshot.turns.length) {
       await persistSnapshot(owned, lane, snapshot);
     }
   });
 }
 
-/** Capture lifecycles start and retire this owner; reads never generate notes. */
 export async function createTranscriptSummaryUpdates(
   params: SummaryParams & {
     logger: { warn(message: string): void };
@@ -222,7 +220,6 @@ export async function createTranscriptSummaryUpdates(
   },
 ) {
   const { key, lane } = laneFor(params);
-  // Reserve the lane across startup reads and the previous owner's retirement.
   lane.pending++;
   try {
     await lane.live?.stop();
@@ -242,7 +239,6 @@ export async function createTranscriptSummaryUpdates(
       }
     };
     const owner = {
-      // Stored notes have no coverage watermark; resumed captures need one fresh pass.
       lastSequence: 0,
       capture: params.isCaptureActive
         ? { session: params.session, isActive: params.isCaptureActive }
@@ -294,8 +290,9 @@ export async function createTranscriptSummaryUpdates(
           const snapshot = await params.store.readSummarySnapshot(
             params.session,
             params.config.maxUtterances,
+            owner.lastSequence + 1,
           );
-          if (!snapshot || snapshot.nextSequence <= owner.lastSequence) {
+          if (!snapshot) {
             return;
           }
           attemptedSequence = snapshot.nextSequence;
@@ -306,7 +303,6 @@ export async function createTranscriptSummaryUpdates(
           throw error;
         }
         if (!stopped && attemptedSequence !== undefined) {
-          // A superseding write settles this prefix; later speech still gets new notes.
           owner.lastSequence = Math.max(owner.lastSequence, attemptedSequence);
         }
         try {

@@ -16,7 +16,6 @@ import {
 import { reduceAuthProfileFailure } from "./usage-reduction.js";
 import { resetAuthProfileFailureState } from "./usage-state.js";
 
-/** Reduce the authoritative health row without rewriting credential bytes. */
 export function recordAuthProfileUsageInDatabase(
   database: EngineConnection,
   databasePath: string,
@@ -66,7 +65,9 @@ export function recordAuthProfileUsageInDatabase(
             previous ?? {},
             {
               lastProbeAt: now,
-              ...(input.inherited ? {} : { lastUsed: reduction.lastUsed }),
+              ...(input.inherited
+                ? { lastInheritedUse: reduction.lastUsed }
+                : { lastUsed: reduction.lastUsed }),
             },
             reduction.modelId,
           )

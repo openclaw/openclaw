@@ -11,10 +11,17 @@ export function buildCronPayload(
   source: CronPayload | null,
   isUpdate: boolean,
 ) {
-  // Clones carry public restrictions, not the source's capture markers or authority.
-  // Updates must omit caps so the Gateway retains that job's existing authority.
   const toolsAllow = !isUpdate && source && "toolsAllow" in source ? source.toolsAllow : undefined;
   const restrictions = toolsAllow ? { toolsAllow: [...toolsAllow] } : {};
+  if (!isUpdate && form.payloadKind === "script" && source?.kind === "script") {
+    return {
+      kind: source.kind,
+      script: source.script,
+      timeoutSeconds: source.timeoutSeconds,
+      toolBudget: source.toolBudget,
+      ...restrictions,
+    };
+  }
   if (form.payloadKind === "systemEvent") {
     const text = form.payloadText.trim();
     if (!text) {
@@ -31,7 +38,6 @@ export function buildCronPayload(
   }
   const original = source?.kind === "agentTurn" ? source : undefined;
   const cloned = isUpdate ? undefined : original;
-  // Blank stored overrides clear on update; a new job leaves them inherited.
   const model =
     form.payloadModel.trim() || (isUpdate && original?.model !== undefined ? null : undefined);
   const thinking =

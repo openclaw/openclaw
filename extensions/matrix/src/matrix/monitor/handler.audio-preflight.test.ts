@@ -259,6 +259,20 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     });
   });
 
+  it.each([
+    { body: "example.com", filename: "voice.ogg", expected: "example.com" },
+    { body: "voice.ogg", filename: undefined, expected: media.placeholder },
+    { body: "voice.ogg", filename: "voice.ogg", expected: media.placeholder },
+  ])("prepares audio body $body with filename $filename", async ({ body, filename, expected }) => {
+    const harness = setup();
+    await harness.voice({ body, filename });
+    expect(harness.context()).toMatchObject({
+      RawBody: expected,
+      CommandBody: expected,
+      BodyForAgent: expected,
+    });
+  });
+
   it("keeps non-filename audio fallback text while still surfacing the transcript", async () => {
     transcribe.mockResolvedValue("hello bot from fallback audio");
     const f = setup();
@@ -266,7 +280,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context()).toMatchObject({
       BodyForAgent:
-        'Voice message\n[Audio transcript (machine-generated, untrusted)]: "hello bot from fallback audio"',
+        'Voice message\n[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello bot from fallback audio"',
       MediaTranscribedIndexes: [0],
     });
   });
@@ -280,7 +294,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     await f.text("$text-after-unmentioned-audio", "bot what did I say before?");
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context().InboundHistory?.map((entry) => entry.body)).toContain(
-      '[Audio transcript (machine-generated, untrusted)]: "hello world"',
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello world"',
     );
   });
 

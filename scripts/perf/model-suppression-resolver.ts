@@ -1,12 +1,5 @@
-// Run unchanged on each revision, alternating base/candidate:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-suppression-resolver.ts
-// --iterations 5000 --warmup 500; add --allocations for a separate allocation pass.
-// Forty plugins, twenty suppression rules, forty configured providers, one stable
-// config/snapshot and an already-materialized matching route. No model/network I/O.
-// Compare untraced main-thread CPU/work and sampled bytes/work; traced timings are
-// diagnostic only. This isolates the owner path, not whole-Gateway throughput.
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -14,6 +7,7 @@ import { materializePreparedRuntimeModel } from "../../src/agents/runtime-plan/m
 import type { AgentRuntimeAuthPlan } from "../../src/agents/runtime-plan/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -115,9 +109,6 @@ async function run(count: number) {
   }
   assert.equal(matches, count);
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 try {
   await run(warmup);
@@ -125,12 +116,7 @@ try {
   await nextTurn();
   const hostLoadStart = loadavg();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   const started = performance.now();
@@ -149,7 +135,9 @@ try {
       suppressionCount: 20,
       elapsedMs,
       mainThreadCpuUsPerOperation: (cpu.user + cpu.system) / iterations,
-      allocatedBytesPerOperation: profile ? allocated(profile.head) / iterations : undefined,
+      allocatedBytesPerOperation: profile
+        ? sumSampledHeapBytes(profile.head) / iterations
+        : undefined,
       hostLoadStart,
       hostLoadEnd: loadavg(),
       ...process.memoryUsage(),

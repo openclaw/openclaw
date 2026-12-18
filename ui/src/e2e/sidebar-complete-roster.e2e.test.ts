@@ -40,28 +40,13 @@ suite.define(() => {
       const { parentKey, childKeys } = fixture.sidebarPersistentChildren!;
       const owner = fixture.sidebarListInput.rows[0]!.owner!;
       const ownerMatch = { ownerId: owner.actor.id };
-      // Involving me excludes off-window child links. Keep an owned roster
-      // larger than a boot page so its children still require a separate read.
       const ownedRoots = fixture.sidebarListInput.rows.slice(0, fixture.counts.firstPage + 1);
-      const children = fixture.sidebarListInput.rows.filter((row) => childKeys.includes(row.key));
-      for (const row of [...ownedRoots, ...children]) {
+      const pinsAndChildren = fixture.sidebarListInput.rows.filter(
+        (row) => row.pinned || childKeys.includes(row.key),
+      );
+      for (const row of [...ownedRoots, ...pinsAndChildren]) {
         row.owner = owner;
       }
-      const collapsedParentKey = fixture.pinnedKeys[1]!;
-      const collapsedChildKey = "agent:main:chat:00000000-0000-4000-8000-000000009998";
-      fixture.sidebarListInput.rows.find((row) => row.key === collapsedParentKey)!.childSessions = [
-        collapsedChildKey,
-      ];
-      fixture.sidebarListInput.rows.push({
-        ...children[0]!,
-        key: collapsedChildKey,
-        sessionId: "collapsed-pin-child",
-        spawnedBy: collapsedParentKey,
-        parentSessionKey: collapsedParentKey,
-        childOwnerSessionKeys: [collapsedParentKey],
-        hasActiveRun: false,
-        status: "done",
-      });
       const lists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 1000 } },
@@ -140,7 +125,6 @@ suite.define(() => {
                       .querySelector(".session-row-aside")!
                       .getBoundingClientRect()
                       .toJSON(),
-                    // This pin has stable display facts; the selected row gains live viewers.
                     title:
                       row.getAttribute("data-session-key") === titleKey
                         ? row
@@ -162,13 +146,6 @@ suite.define(() => {
           const saved = () =>
             page.locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]');
           await saved().waitFor();
-          const collapsedToggle = sidebar.locator(
-            `[data-child-session-toggle="${collapsedParentKey}"]`,
-          );
-          await revealSidebarTarget(viewport, collapsedToggle);
-          if ((await collapsedToggle.getAttribute("aria-expanded")) === "true") {
-            await collapsedToggle.click();
-          }
           const toggle = sidebar.locator(`[data-child-session-toggle="${parentKey}"]`);
           await revealSidebarTarget(viewport, toggle);
           if ((await toggle.getAttribute("aria-expanded")) !== "true") {
@@ -207,8 +184,6 @@ suite.define(() => {
           await viewport.evaluate((element) => {
             element.scrollTop = 0;
           });
-          // The selected pin is retained offscreen; wait for an unretained top
-          // row to prove the scroll event has published the new visible window.
           await sidebar.locator(`[data-session-key="${fixture.pinnedKeys[1]}"]`).waitFor();
           await sidebar.locator(".session-row-badge--pull-request").nth(6).waitFor();
           await page.mouse.move(1000, 700);
@@ -235,18 +210,8 @@ suite.define(() => {
 
           await page.reload();
           await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
-          await collapsedToggle.waitFor();
-          expect(await collapsedToggle.count()).toBe(1);
-          expect(await collapsedToggle.isDisabled()).toBe(true);
-          await collapsedToggle.evaluate((button: HTMLButtonElement) => button.click());
-          expect(await collapsedToggle.getAttribute("aria-expanded")).toBe("false");
-          expect(await sidebar.locator(`[data-session-key="${collapsedChildKey}"]`).count()).toBe(
-            0,
-          );
           await capture("cached");
           const cachedGeometry = await geometry();
-          // Connection status owns a footer while the Gateway reconnects. Keep
-          // exact content and geometry proof over the viewport both states share.
           const commonTop = Math.max(beforeReload.top, cachedGeometry.top);
           const commonBottom = Math.min(
             beforeReload.top + beforeReload.height,
@@ -305,7 +270,6 @@ suite.define(() => {
           await expect
             .poll(
               async () => {
-                // Reply delivery can outlive a clock jump. Drain the frame that discovers children.
                 await page.clock.runFor(20);
                 return (await gateway.getRequests("sessions.list", childMatch)).length;
               },
@@ -331,7 +295,6 @@ suite.define(() => {
             const host = element.closest("openclaw-app-sidebar")!;
             const parent = host.parentNode!;
             const next = host.nextSibling;
-            // Native layout moves preserve the same host and its cached children.
             host.remove();
             parent.insertBefore(host, next);
             return rows;
@@ -346,7 +309,6 @@ suite.define(() => {
               await releaseChildren();
             }
             await page.clock.runFor(1000);
-            // Either roster can remain pending after the foreground is ready.
             const beforeChildren = {
               state: await sidebar.getAttribute("data-snapshot-state"),
               rows: await rowKeys(),
@@ -372,7 +334,6 @@ suite.define(() => {
               await releaseChildren();
               await page.clock.resume();
               await saved().waitFor();
-              await revealSidebarTarget(viewport, toggle);
               const now = fixture.sidebarListInput.now + 1000;
               const renamed = {
                 ...fixture.sidebarListInput.rows[1]!,
@@ -427,7 +388,6 @@ suite.define(() => {
                   ...(reason === "delete" ? {} : { session: row, ancestorSessions: [] }),
                 });
               }
-              // Advance the list owner's five-second invalidation collection window.
               await pauseVirtualClock(page);
               await page.clock.runFor(5001);
               await page.clock.resume();

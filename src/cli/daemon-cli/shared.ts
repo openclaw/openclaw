@@ -42,22 +42,23 @@ export function createDaemonInstallActionContext(
   };
 }
 
-/** Resolve installation refusal before service or state inspection. */
 export function resolveDaemonInstallBlockMessage(
   service: "gateway" | "node",
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
 ): string | undefined {
   if (resolveIsNixMode(env)) {
     return "Nix mode detected; service install is disabled.";
   }
-  // Node installation shares the Nix gate, not Gateway ownership policy.
   if (service === "node") {
     return undefined;
   }
   const mutationError = resolveGatewayServiceMutationError(
     "install or rewrite the gateway service",
     env,
+    checkDeadline,
   );
+  checkDeadline?.();
   if (mutationError) {
     return `Gateway install blocked: ${String(mutationError)}`;
   }
@@ -74,7 +75,6 @@ export function resolveDaemonInstallBlockMessage(
   return undefined;
 }
 
-/** Service-policy refusals carry their own remedy; show it instead of the generic CLI failure. */
 export function assertGatewayServiceActionAllowed(
   label: "start" | "stop" | "uninstall" | "restart",
   action: string,
@@ -101,12 +101,17 @@ export function formatDaemonServiceInstallCommand(env: NodeJS.ProcessEnv, port?:
 export function resolveDaemonServiceInstallGuidance(
   targetRole?: "target" | "diagnostic-only",
   env: NodeJS.ProcessEnv = process.env,
-  service?: { stopped?: boolean; port?: number; command?: GatewayServiceCommandConfig | null },
+  service?: {
+    stopped?: boolean;
+    port?: number;
+    command?: GatewayServiceCommandConfig | null;
+    checkDeadline?: () => void;
+  },
 ): string | undefined {
   if (targetRole === "diagnostic-only") {
     return undefined;
   }
-  const block = resolveDaemonInstallBlockMessage("gateway", env);
+  const block = resolveDaemonInstallBlockMessage("gateway", env, service?.checkDeadline);
   if (block) {
     return block;
   }
@@ -125,8 +130,8 @@ export function formatGatewayServiceInstallationDrift(
     stopped?: boolean;
     port?: number;
     command?: GatewayServiceCommandConfig | null;
-    /** A verified next step for this state; replaces the generic reinstall guidance. */
     nextStep?: string;
+    checkDeadline?: () => void;
   },
 ): string {
   const { serviceRoot, serviceVersion, activeRoot, activeVersion } = drift;
@@ -142,7 +147,6 @@ export function formatGatewayServiceInstallationDrift(
   return guidance ? `${facts} ${recovery} ${guidance}` : `${facts} ${recovery}`;
 }
 
-/** Shared by update progress and JSON/text dry-run notes. */
 export function formatGatewayServiceRootRedirect(redirect: {
   root: string;
   previousRoot: string;
@@ -226,7 +230,6 @@ export function projectDaemonServiceForJson<
   };
   delete publicCommand.managedDefinition;
   delete publicCommand.managedOverrides;
-  // Node status retains definition paths in its shipped JSON contract.
   if (!includeDefinitionPaths) {
     delete publicCommand.definitionPaths;
   }
@@ -271,6 +274,19 @@ export function renderGatewayServiceStartHints(env: NodeJS.ProcessEnv = process.
     systemdServiceName: resolveGatewaySystemdServiceName(profile),
     windowsTaskName: resolveGatewayWindowsTaskName(profile),
   });
+}
+
+export function renderGatewayServiceStopHints(): string[] {
+  return [
+    `Run ${formatCliCommand("openclaw gateway status --deep")} to inspect the service, then retry.`,
+  ];
+}
+
+export function renderGatewayServiceUninstallHints(): string[] {
+  return [
+    ...renderGatewayServiceStopHints(),
+    "To remove the service manually, see https://docs.openclaw.ai/install/uninstall#manual-service-removal-cli-not-installed",
+  ];
 }
 
 export function filterContainerGenericHints(

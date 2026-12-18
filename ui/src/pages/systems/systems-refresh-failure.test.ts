@@ -67,9 +67,6 @@ it.each(["system.info", "node.list"])(
       if (called === "system.info") {
         return { ...systemInfo, osLabel: "macOS 27.0.0" };
       }
-      if (called === "backup.status") {
-        return { targets: [], schedules: [], locations: [] };
-      }
       throw new Error(`Unexpected request: ${called}`);
     });
     const { gateway } = createApplicationGateway(
@@ -143,9 +140,6 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
     if (method === "node.list") {
       return { nodes: [] };
     }
-    if (method === "backup.status") {
-      return { targets: [], schedules: [], locations: [] };
-    }
     throw new Error("Unexpected request: " + method);
   });
   const gateway = createGatewayHarness(client);
@@ -171,10 +165,9 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
       sidebar,
     ]);
     const page = mounted.container.querySelector<HTMLElement>("openclaw-systems-page")!;
-    const state = () => page.querySelector<HTMLElement>(".systems-desktop .systems-state")!;
-    const heading = () => page.querySelector<HTMLElement>(".systems-heading")!;
-    await waitForSolid(() => expect(state()).not.toBeNull());
-    expect(state().style.visibility).toBe("hidden");
+    const skeleton = () => page.querySelector('.systems-fleet[aria-busy="true"]');
+    await waitForSolid(() => expect(skeleton()).not.toBeNull());
+    expect(page.querySelector(".systems-card:not(.skeleton)")).toBeNull();
     firstRead.reject(new Error("Device inventory unavailable"));
     await waitForSolid(() =>
       expect(page.querySelector(".systems-callout--error")?.textContent).toContain(
@@ -182,14 +175,18 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
       ),
     );
     expect.soft(sidebar.querySelector(".systems-sidebar__empty")).toBeNull();
-    expect.soft(state().style.visibility).toBe("hidden");
-    expect.soft(heading().style.visibility).toBe("hidden");
+    expect.soft(sidebar.querySelector(".systems-machine--overview")).toBeNull();
+    expect.soft(skeleton()).not.toBeNull();
     controller.updatePresentation({ query: "fleet" });
     flush();
     expect.soft(sidebar.querySelector(".systems-sidebar__empty")).toBeNull();
     gateway.publish({ phase: "reconnecting" });
-    await waitForSolid(() => expect(state().style.visibility).not.toBe("hidden"));
-    expect(state().textContent).toContain("Reconnect to refresh devices or open a desktop.");
+    await waitForSolid(() =>
+      expect(page.querySelector(".systems-state")?.textContent).toContain(
+        "Devices can refresh once the Gateway reconnects.",
+      ),
+    );
+    expect(skeleton()).toBeNull();
     inventory = async () => [
       { id: "gateway", type: "local", label: "Gateway", status: "available" },
     ];
@@ -200,7 +197,7 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
         "No devices match your search.",
       ),
     );
-    expect(heading().style.visibility).not.toBe("hidden");
+    expect(page.querySelector("h1")?.textContent).toBe("Command center");
     controller.updatePresentation({ query: "" });
     await waitForSolid(() => expect(sidebar.querySelector(".systems-sidebar__empty")).toBeNull());
     expect(sidebar.textContent).toContain("Gateway");

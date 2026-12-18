@@ -173,6 +173,21 @@ describe("healthCommand", () => {
     );
   });
 
+  it("requests and prints session maintenance warnings even while health is pending", async () => {
+    const warning = "main: 7 unarchived sessions / cap 5 (2 over).";
+    const output = await renderHealth(
+      createHealthSummary({ ts: 0, sessionMaintenanceWarnings: [warning] }),
+    );
+    expect(rpc.callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "health",
+        params: { includeSessionMaintenanceWarnings: true },
+      }),
+    );
+    expect(output).toContain("Session maintenance: " + warning);
+    expect(output).toContain("Gateway health diagnostics are still pending.");
+  });
+
   it("preserves configured duration precision in heartbeat", async () => {
     const everyMs = 691_265_001;
     const snapshot = createHealthSummary();
@@ -474,6 +489,30 @@ describe("healthCommand", () => {
       }
     },
   );
+
+  it("reports a connected scope denial without calling it startup or timeout", async () => {
+    const warning =
+      "Gateway connected, but this CLI lacks operator.read. Reconnect with credentials granted operator.read, then run openclaw gateway status --deep.";
+    vi.mocked(waitForGatewayDiagnosticReadiness).mockResolvedValueOnce({
+      healthy: false,
+      waitOutcome: "connected-no-operator-scope",
+      operatorScopeWarning: warning,
+      runtime: { status: "running", pid: 42 },
+      portUsage: { port: 18789, status: "busy", listeners: [{ pid: 42 }], hints: [] },
+      staleGatewayPids: [],
+    });
+    await expect(runHealth()).rejects.toMatchObject({
+      gatewayCode: "FORBIDDEN",
+      message: warning,
+      details: {
+        code: "MISSING_SCOPE",
+        missingScope: "operator.read",
+        requiredScopes: ["operator.read"],
+      },
+    });
+    expect(rpc.callGateway).not.toHaveBeenCalled();
+    expect(runtime.log).not.toHaveBeenCalled();
+  });
 
   it("keeps readiness exhaustion machine-readable without a second network probe", async () => {
     vi.mocked(waitForGatewayDiagnosticReadiness).mockResolvedValueOnce({

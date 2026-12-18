@@ -1,18 +1,12 @@
-/**
- * Below-threshold overhead of deletion's scoped native-statement timing.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-delete-diagnostics-measure.ts
- * A/A and five counterbalanced pairs use identical 16-statement native transactions;
- * only the operation label selects timing. No Gateway/large-DB latency claim.
- * Timing and sampled allocations run separately. All SQL and data are synthetic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { observeConnection } from "../../src/infra/database-engine/observation.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 assert(globalThis.gc, "Run with --expose-gc");
 const db = observeConnection(new DatabaseSync(":memory:"));
@@ -57,24 +51,21 @@ function timing(label: string, enabled: boolean) {
     load: loadavg(),
   });
 }
-function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + sampledBytes(child), 0);
-}
 async function allocation(label: string, enabled: boolean) {
   globalThis.gc!();
   const inspector = new Session();
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
   for (let index = 0; index < iterations; index++) {
     run(enabled);
   }
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   inspector.disconnect();
-  rows.push({ label, enabled, iterations, sampledAllocatedBytes: sampledBytes(profile.head) });
+  rows.push({
+    label,
+    enabled,
+    iterations,
+    sampledAllocatedBytes: sumSampledHeapBytes(profile.head),
+  });
 }
 try {
   for (let index = 0; index < 10_000; index++) {

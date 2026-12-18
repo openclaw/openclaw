@@ -157,7 +157,6 @@ it("restricts invited members to their own approvals across generic lookup, reso
             operatorRunAuthority: createTestOperatorAuthority({
               profileId: profiles[name]!,
               scopes: ["operator.approvals"],
-              assertCurrent() {},
               readCurrentRoleFacts: () => ({
                 assignedRole: "invited",
                 policy: cfg.gateway!.roles!.definitions.invited,
@@ -218,7 +217,6 @@ it("restricts invited members to their own approvals across generic lookup, reso
               body: { id: approval.record.id, decision: "deny" },
               client: reviewer,
               context,
-              transport: "websocket",
             }).invoke();
             expect(outcome).toMatchObject({ ok: true });
             expect(await approval.decision).toBe("deny");
@@ -300,9 +298,9 @@ it("preserves legacy unprofiled, admin and internal-runtime approval readers", a
       ...createPluginApprovalHandlers(managers.plugin),
     };
     const readers = [
-      { client: createClient({ deviceId: "requester-device" }), allowed: true },
-      { client: createClient({ scopes: ["operator.admin"] }), allowed: true },
-      { client: createClient({ internal: true }), allowed: true },
+      { client: createClient({ deviceId: "requester-device" }) },
+      { client: createClient({ scopes: ["operator.admin"] }) },
+      { client: createClient({ internal: true }) },
     ];
     const request = async (method: string, client: GatewayClient | null, id?: string) => {
       const respond = vi.fn();
@@ -327,41 +325,32 @@ it("preserves legacy unprofiled, admin and internal-runtime approval readers", a
         reviewerDeviceIds: [],
       });
       const plugin = await registerPlugin(managers.plugin, { id: "plugin:legacy-device" });
-      for (const { client, allowed } of readers) {
+      for (const { client } of readers) {
         for (const [kind, ids] of [
           ["exec", [bound.record.id, unbound.record.id]],
           ["plugin", [plugin.record.id]],
         ] as const) {
           const [ok, result] = await request(`${kind}.approval.list`, client);
           expect.soft(ok).toBe(true);
-          expect
-            .soft(result)
-            .toEqual(allowed ? ids.map((id) => expect.objectContaining({ id })) : []);
+          expect.soft(result).toEqual(ids.map((id) => expect.objectContaining({ id })));
         }
         for (const { record } of [bound, unbound]) {
-          const [ok, , error] = await request("exec.approval.get", client, record.id);
-          expect.soft(ok).toBe(allowed);
-          if (!allowed) {
-            expect.soft(error).toMatchObject({ details: { reason: "APPROVAL_NOT_FOUND" } });
-          }
+          const [ok] = await request("exec.approval.get", client, record.id);
+          expect.soft(ok).toBe(true);
         }
       }
       await managers.exec.resolve(bound.record.id, "deny");
       await managers.exec.resolve(unbound.record.id, "deny");
       await managers.plugin.resolve(plugin.record.id, "deny");
-      for (const { client, allowed } of readers) {
+      for (const { client } of readers) {
         for (const [kind, id] of [
           ["exec", bound.record.id],
           ["exec", unbound.record.id],
           ["plugin", plugin.record.id],
         ] as const) {
-          const [ok, result, error] = await request(`${kind}.approval.waitDecision`, client, id);
-          expect.soft(ok).toBe(allowed);
-          expect
-            .soft(allowed ? result : error)
-            .toMatchObject(
-              allowed ? { id, decision: "deny" } : { message: "approval expired or not found" },
-            );
+          const [ok, result] = await request(`${kind}.approval.waitDecision`, client, id);
+          expect.soft(ok).toBe(true);
+          expect.soft(result).toMatchObject({ id, decision: "deny" });
         }
       }
     } finally {

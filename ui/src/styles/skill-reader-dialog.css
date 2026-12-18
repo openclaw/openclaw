@@ -1,3 +1,8 @@
+.skill-library-dialog .oc-dialog__body > .field {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .skill-library-dialog__source {
   min-width: 0;
   max-width: 100%;

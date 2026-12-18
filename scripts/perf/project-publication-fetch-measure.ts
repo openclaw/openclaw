@@ -1,20 +1,3 @@
-/**
- * Synthetic partial-clone publication fetch benchmark (macOS and Linux).
- * Usage: node --import ./scripts/tsx.mjs scripts/perf/project-publication-fetch-measure.ts
- *   --mode prepare --fixture .local/fetch-repro/fixture [--packs 256 --blobs 2048 --refs 15000]
- *   --mode measure --fixture .local/fetch-repro/fixture --output .local/fetch-repro/base
- *   [--samples 5 --revision /path/to/checkout]
- *   --mode connectivity --fixture .local/fetch-repro/fixture --output .local/fetch-repro/connectivity
- *   --trace .local/fetch-repro/base/command-0.trace.jsonl
- * Run measure on base, then candidate, against the same prepared fixture. The real
- * publication owner uses a local synthetic remote; Git cannot access the network.
- * No maintenance or other command touches an operator repository. Preparation is
- * sequential and caps synthetic blob payload at 128 MiB. Hundreds of promisor packs
- * coexist with an already-present non-promisor commit and 15,000 remote refs.
- * Each owner Git command is timed; RSS is largest-process rusage, not summed RSS.
- * A separate replay of Git's traced connectivity argv measures that child directly.
- * This targeted owner proof supplements the canonical Team-shaped Gateway stress.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -127,8 +110,6 @@ if (values.mode === "prepare") {
   for (const name of names.filter((entry) => entry.endsWith(".pack"))) {
     await fs.writeFile(path.join(packDirectory, name.replace(/\.pack$/, ".promisor")), "");
   }
-  // This physically local commit is not promised. Fetch's connectivity fast path
-  // therefore falls back to excluding every promised object from a full walk.
   const targetText = commitText
     .replace(`tree ${emptyTree}\n`, `tree ${emptyTree}\nparent ${initial}\n`)
     .replace("Synthetic\n", "Existing local commit\n");

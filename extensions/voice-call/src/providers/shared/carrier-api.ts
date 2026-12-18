@@ -3,7 +3,6 @@ import { guardedJsonApiRequest } from "./guarded-json-api.js";
 
 type ApiRequest = Parameters<typeof guardedJsonApiRequest>[0];
 
-/** Keep call controls and recovery probes on the same carrier endpoint and credentials. */
 export function createCarrierApi(
   name: "Twilio" | "Telnyx" | "Plivo",
   baseUrl: string,
@@ -19,11 +18,12 @@ export function createCarrierApi(
   const request = <T = unknown>(
     endpoint: string,
     body: ApiRequest["body"],
-    params?: Partial<Pick<ApiRequest, "method" | "allowNotFound">>,
+    params?: Partial<Pick<ApiRequest, "method" | "allowNotFound" | "timeoutMs">>,
   ): Promise<T> =>
     guardedJsonApiRequest<T>({
       method: params?.method ?? "POST",
       allowNotFound: params?.allowNotFound,
+      timeoutMs: params?.timeoutMs,
       body,
       url: `${baseUrl}${endpoint}`,
       headers: { ...headers, "Content-Type": options.contentType ?? "application/json" },
@@ -54,7 +54,6 @@ export function createCarrierApi(
         });
         return data ? describe(data) : { status: "not-found", isTerminal: true };
       } catch {
-        // Transient carrier failures must not discard a persisted call during recovery.
         return { status: "error", isTerminal: false, isUnknown: true };
       }
     },

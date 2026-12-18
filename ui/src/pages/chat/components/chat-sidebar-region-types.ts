@@ -23,8 +23,8 @@ export type SidebarPanelDefinition = {
   shortcut?: KeyboardShortcutCombo;
   available: boolean;
   unavailableReason?: string;
+  prepare?: () => void;
   content: JSX.Element;
-  /** Explicit host for caller-owned panel content. */
   panelHost?: SidebarPanelHost;
   view?: SidebarPanelData;
   loading: Parameters<typeof PanelLoadingSkeleton>[0];
@@ -37,7 +37,6 @@ export type SidebarPanelDefinition = {
 };
 
 export type SidebarRegionCallbacks = {
-  /** Launcher capability; omitted by hosts without provisional tabs. */
   newTab?: {
     open: (options?: { returnPanelId?: string }) => void;
     close: () => void;
@@ -45,7 +44,6 @@ export type SidebarRegionCallbacks = {
     finishCloseAll: () => boolean;
   };
   activatePanel: (panelId: string) => void;
-  /** Provided by hosts that can promote a side panel into the main region. */
   promotePanel?: (panelId: string) => void;
   togglePanelExpanded: (panelId?: string) => void;
   setDock: (dock: SidebarDock) => void;
@@ -66,7 +64,6 @@ export type RegionProps = {
   } | null;
   mobileHost?: ChatMobileHost;
   onScrollPortRef?: SidebarPanelDefinitionParams["onScrollPortRef"];
-  /** Native shell presentation; absence preserves existing consumers until their cutover. */
   presentation?: "desktop" | "mobile";
   panelIdPrefix: string;
   conversationTab?: Pick<SidebarPanelDefinition, "label"> & {
@@ -81,7 +78,6 @@ export type RegionProps = {
   sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;
   availableWidth: number;
-  /** A lazy recipient has mounted; the pane can deliver its queued commands. */
   onPanelReady?: () => void;
 };
 export type RegionMethods = {
@@ -104,7 +100,6 @@ export type SidebarRegionParams = {
   ) => void | (() => void);
   presentationId: string;
   presentation?: "desktop" | "mobile";
-  /** The composition owner moves the header toggle into the outer desktop row. */
   externalPanelsToggle?: boolean;
   conversationTab?: RegionProps["conversationTab"];
   fetchFavicon?: LinkFaviconFetcher;
@@ -114,7 +109,6 @@ export type SidebarRegionParams = {
   narrow: boolean;
   mobileHost?: ChatMobileHost;
   mobileScrollFades?: MobileSheetScrollFades;
-  /** A narrow pane's presentation can differ from the saved layout. */
   sideFocusLocked?: boolean;
   sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;

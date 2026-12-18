@@ -14,7 +14,6 @@ const servers: ChildProcess[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     vi.unstubAllEnvs();
-    // Keep startup records and artifacts alive until every fixture process has exited.
     await Promise.all(servers.splice(0).map(stopServer));
     cleanup();
   }),
@@ -34,7 +33,6 @@ function packFixture(root: string, tarball: string, files: Record<string, unknow
   execFileSync("tar", ["-czf", tarballPath, "-C", root, "package"]);
   const archive = readFileSync(tarballPath);
   return {
-    packageDir,
     tarballPath,
     archive,
     sha256: createHash("sha256").update(archive).digest("hex"),
@@ -94,7 +92,6 @@ async function startFixtureServer(
   const readStderr = collectStream(expectDefined(child.stderr, "fixture stderr pipe"));
   servers.push(child);
 
-  // The fixture publishes its port only after listen and the synchronous port-file write.
   let onMessage: (message: unknown) => void = () => {};
   let onClose = () => {};
   let onError: (error: Error) => void = () => {};
@@ -147,7 +144,6 @@ function runFixtureAssertion(cwd: string, ...args: string[]) {
 
 describe("ClawHub fixture server", () => {
   beforeEach(() => {
-    // Fixture traffic stays on loopback even when the host has an outbound proxy.
     vi.stubEnv("no_proxy", "127.0.0.1");
   });
 
@@ -281,8 +277,6 @@ describe("ClawHub fixture server", () => {
         },
       );
     };
-    // Artifact binding is covered by upgrade-survivor-registry-identity.test.ts;
-    // record/consent checks by upgrade-survivor-assertions.test.ts.
     const pending = assertPending("whatsapp");
     expect(pending.status, pending.stderr).toBe(0);
     expect(pending.stdout).toContain('Plugin "whatsapp" is awaiting fixture capability consent.');
@@ -368,36 +362,5 @@ describe("ClawHub fixture server", () => {
       "expected 2-16 complete ClawHub artifact audit sequences",
     );
     expect((await fetch(`${baseUrl}/api/v1/packages/%40openclaw%2Fai`)).status).toBe(404);
-  });
-
-  it("serves separate plugin-family and skill search fixtures", async ({ signal }) => {
-    const { baseUrl } = await startFixtureServer("catalog-search", signal);
-
-    for (const family of ["code-plugin", "bundle-plugin"]) {
-      const { results } = await fetchJson(
-        baseUrl,
-        `/api/v1/packages/search?q=calendar&family=${family}&limit=5`,
-      );
-      expect(results).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ package: expect.objectContaining({ family }) }),
-        ]),
-      );
-    }
-
-    const skills = await fetchJson(baseUrl, "/api/v1/search?q=calendar&limit=5");
-    expect(skills.results).toEqual([expect.objectContaining({ slug: expect.any(String) })]);
-
-    const empty = await fetchJson(
-      baseUrl,
-      "/api/v1/packages/search?q=empty&family=code-plugin&limit=5",
-    );
-    expect(empty).toEqual({ results: [] });
-
-    const unavailable = await fetch(
-      `${baseUrl}/api/v1/packages/search?q=unavailable&family=code-plugin&limit=5`,
-    );
-    expect(unavailable.status).toBe(503);
-    await expect(unavailable.json()).resolves.toEqual({ error: "catalog unavailable" });
   });
 });

@@ -12,6 +12,7 @@ export const SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS = [
   "providerOverride",
   "modelOverride",
   "agentRuntimeOverride",
+  "agentRuntimeOverrideSource",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",
@@ -54,7 +55,6 @@ function anySessionFieldChanged(
   return fields.some((field) => !isDeepStrictEqual(before[field], after[field]));
 }
 
-/** Projects run-local snapshot changes without restoring concurrently changed fields. */
 export function projectSessionSnapshotChanges(
   params: SessionSnapshotChanges & {
     reassertLiveModelSwitchPending?: boolean;
@@ -87,14 +87,10 @@ export function projectSessionSnapshotChanges(
     SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS,
   );
   if (modelOverrideChanged && !modelOverrideChangedConcurrently) {
-    // Model, provenance, and auth overrides form one selection transaction.
-    // Project the whole family or none of it so concurrent switches cannot hybridize rows.
     for (const field of SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS) {
       patchRecord[field] = Object.hasOwn(params.next, field) ? next[field] : undefined;
     }
     if (modelRouteOverrideChanged) {
-      // A winning route switch invalidates any runtime facts written for the
-      // old model, including facts that appeared after this snapshot began.
       for (const field of MODEL_OVERRIDE_RUNTIME_FIELDS) {
         patchRecord[field] = Object.hasOwn(params.next, field) ? next[field] : undefined;
       }
@@ -108,8 +104,6 @@ export function projectSessionSnapshotChanges(
       }
     }
     if (params.reassertLiveModelSwitchPending) {
-      // A second explicit switch can inherit true from the first snapshot while
-      // the active runner concurrently clears it. Re-arm the winning transaction.
       patch.liveModelSwitchPending = true;
     }
   }
@@ -126,8 +120,6 @@ export function projectSessionSnapshotChanges(
     !modelOverrideChanged &&
     !modelOverrideChangedConcurrently
   ) {
-    // Runtime model metadata is one pair. A model-only patch intentionally
-    // clears provider state, so snapshot projection must emit both fields.
     patch.model = params.next.model;
     patch.modelProvider = params.next.modelProvider;
   }
@@ -155,8 +147,6 @@ export function projectSessionSnapshotChanges(
     ) {
       continue;
     }
-    // The latest row wins conflicts. This prevents a stale run snapshot from
-    // reviving policy or privacy fields cleared while the run was active.
     if (!isDeepStrictEqual(current[field], initial[field])) {
       continue;
     }
@@ -165,7 +155,6 @@ export function projectSessionSnapshotChanges(
   return patch;
 }
 
-/** Reports whether every caller-owned snapshot delta is present in the current row. */
 export function sessionSnapshotChangesApplied(
   params: SessionSnapshotChanges & {
     touchedFields?: ReadonlyArray<keyof SessionEntry>;
@@ -193,7 +182,6 @@ export function sessionSnapshotChangesApplied(
   return true;
 }
 
-/** Reports an explicit grouped-write conflict before any snapshot fields are committed. */
 export function sessionSnapshotTouchedFieldsConflict(
   params: SessionSnapshotChanges & {
     touchedFields?: ReadonlyArray<keyof SessionEntry>;
@@ -218,7 +206,6 @@ export function sessionSnapshotTouchedFieldsConflict(
   );
 }
 
-/** Replaces a caller-held snapshot with the latest persisted row in place. */
 export function adoptPersistedSessionSnapshot(target: SessionEntry, current: SessionEntry): void {
   const targetRecord: SessionEntryRecord = target;
   for (const field of Object.keys(target) as Array<keyof SessionEntry>) {
@@ -231,7 +218,6 @@ export function adoptPersistedSessionSnapshot(target: SessionEntry, current: Ses
   }
 }
 
-/** Reports whether a model/auth selection transaction is the persisted winner. */
 export function sessionModelOverrideChangesApplied(
   params: SessionSnapshotChanges & {
     reassertLiveModelSwitchPending?: boolean;
@@ -260,7 +246,6 @@ export function sessionModelOverrideChangesApplied(
   return !params.reassertLiveModelSwitchPending || params.current.liveModelSwitchPending === true;
 }
 
-/** Merges run-local snapshot changes into the latest persisted session row. */
 export function mergeSessionSnapshotChanges(
   params: Parameters<typeof projectSessionSnapshotChanges>[0],
 ): SessionEntry {

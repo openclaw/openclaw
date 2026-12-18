@@ -90,7 +90,6 @@ async function runTemplateCommand<Key extends TemplateOperation>(
   } catch (error) {
     outcome = { error };
   }
-  // Result delivery can succeed even when the worker cannot confirm native cleanup.
   const settlement = await settled;
   if (settlement?.kind === "unknown") {
     const error = new SqliteWorkerError(
@@ -201,13 +200,19 @@ export function reserveTemplateAsync(
   );
 }
 
-type TemplateManifest = { rawManifest: string; manifestRef: string };
+export type TemplateManifest = {
+  rawManifest: string;
+  manifestRef: string;
+  projectionFingerprints?: Buffer | null;
+};
 const compressManifest = promisify(zstdCompress);
 const decompressManifest = promisify(zstdDecompress);
-const templateManifests = new LruCache<{ compressed: Buffer; manifestRef: string; bytes: number }>(
-  1024,
-  { maxBytes: 64 * 1024 * 1024, sizeOf: (entry) => entry.bytes },
-);
+const templateManifests = new LruCache<{
+  compressed: Buffer;
+  manifestRef: string;
+  projectionFingerprints?: Buffer | null;
+  bytes: number;
+}>(1024, { maxBytes: 64 * 1024 * 1024, sizeOf: (entry) => entry.bytes });
 const pendingManifests = new Map<string, Promise<TemplateManifest>>();
 const templateManifestKey = (record: WorktreeTemplateRecord, policyKey: string) =>
   `${JSON.stringify(record.id)}:${JSON.stringify([record.path, record.createdAt, record.sourceCommit, policyKey])}`;
@@ -227,11 +232,11 @@ export async function readTemplateManifest(record: WorktreeTemplateRecord, polic
     cached && {
       rawManifest: (await decompressManifest(cached.compressed)).toString("utf8"),
       manifestRef: cached.manifestRef,
+      projectionFingerprints: cached.projectionFingerprints,
     }
   );
 }
 
-/** Callers retain the immutable generation until capture settles, excluding retirement. */
 export async function prepareTemplateManifest(
   record: WorktreeTemplateRecord,
   policyKey: string,
@@ -247,7 +252,6 @@ export async function prepareTemplateManifest(
     try {
       return await racePromiseWithAbortSignal(pending, signal);
     } catch {
-      // Another caller can cancel its capture. Active waiters retry under their own custody.
       signal?.throwIfAborted();
     }
   }
@@ -260,8 +264,13 @@ export async function prepareTemplateManifest(
     }
     const manifest = await capture();
     const compressed = await compressManifest(Buffer.from(manifest.rawManifest));
-    const bytes = compressed.byteLength + 2 * (key.length + manifest.manifestRef.length) + 256;
-    templateManifests.set(key, { compressed, manifestRef: manifest.manifestRef, bytes });
+    const { manifestRef, projectionFingerprints } = manifest;
+    const bytes =
+      compressed.byteLength +
+      (projectionFingerprints?.byteLength ?? 0) +
+      2 * (key.length + manifestRef.length) +
+      256;
+    templateManifests.set(key, { compressed, manifestRef, projectionFingerprints, bytes });
     return manifest;
   })().finally(() => pendingManifests.delete(key));
   pendingManifests.set(key, prepared);
@@ -275,10 +284,11 @@ export async function markTemplateReadyAsync(
   commitGuard: () => void,
   publication?: OpenClawStateWorkerOperations["worktrees.templates.ready"]["input"]["publication"],
   workerAuthority?: WorktreeWorkerAuthority,
+  advance?: OpenClawStateWorkerOperations["worktrees.templates.ready"]["input"]["advance"],
 ): Promise<boolean> {
   const ready = await runTemplateCommand(
     env,
-    { type: "worktrees.templates.ready", input: { id, now, publication } },
+    { type: "worktrees.templates.ready", input: { id, now, publication, advance } },
     commitGuard,
     workerAuthority,
   );

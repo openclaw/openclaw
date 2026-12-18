@@ -1,10 +1,23 @@
-import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as gatewayService from "../daemon/service.js";
+import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
+import { assertStateDatabaseAccessAllowed } from "./gateway-state-owner.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import {
   createUpdateRunAsync,
@@ -37,6 +50,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     admissionClock.delayCommit = false;
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await closeOpenClawStateDatabaseAsync();
     cleanup();
   }),
@@ -67,6 +81,83 @@ async function fixture(trigger: "cli" | "api" = "cli") {
     ) => recordUpdateRunDiagnosticsAsync(runId, value, warn, options),
   };
 }
+
+function predecessor() {
+  const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("update-cold-state-") } };
+  const databasePath = resolveOpenClawStateSqlitePath(options.env);
+  mkdirSync(path.dirname(databasePath), { recursive: true });
+  using db = new DatabaseSync(databasePath);
+  db.exec(getOpenClawStatePredecessorSchema(41));
+  db.exec(`
+    PRAGMA user_version = 41;
+    INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+      VALUES ('primary', 'global', 41, 1, 1);
+    INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+      VALUES ('state.schema.contentVersion', '41', 1);
+    INSERT INTO state_leases (scope, lease_key, owner, created_at, updated_at)
+      VALUES ('fixture', 'retained', 'original-owner', 1, 1);
+  `);
+  return { options, databasePath };
+}
+
+it("creates an update from a cold worker without migrating the serving database", async () => {
+  const { options, databasePath } = predecessor();
+  const run = await createUpdateRunAsync({ trigger: "cli" }, options);
+  await recordUpdateRunPhaseAsync(run.runId, "staging", {}, options);
+  await finishUpdateRunAsync(run.runId, { status: "failed", reason: "fixture" }, options);
+  await closeOpenClawStateDatabaseAsync();
+
+  using db = new DatabaseSync(databasePath, { readOnly: true });
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
+  expect(
+    db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
+  ).toEqual({
+    schema_version: 41,
+  });
+  expect(
+    db
+      .prepare(
+        "SELECT value_json FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+      )
+      .get(),
+  ).toEqual({ value_json: "41" });
+  expect(db.prepare("SELECT owner FROM state_leases WHERE lease_key = 'retained'").get()).toEqual({
+    owner: "original-owner",
+  });
+  expect(db.prepare("PRAGMA table_info(worker_session_placements)").all()).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ name: "confirmed_loss_recovery_json" })]),
+  );
+  expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({
+    status: "failed",
+    reason: "fixture",
+  });
+});
+
+it.each(["missing", "replacement"] as const)(
+  "does not bootstrap over a captured existing database that becomes %s",
+  async (state) => {
+    const { options, databasePath } = predecessor();
+    const context = captureOpenClawStateWorkerContext(options);
+    renameSync(databasePath, `${databasePath}.retained`);
+    if (state === "replacement") {
+      new DatabaseSync(databasePath).close();
+    }
+
+    await expect(
+      createUpdateRunAsync({ trigger: "cli" }, { ...options, context }),
+    ).rejects.toThrow();
+    if (state === "missing") {
+      expect(existsSync(databasePath)).toBe(false);
+    } else {
+      using replacement = new DatabaseSync(databasePath, { readOnly: true });
+      expect(
+        replacement.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all(),
+      ).toEqual([]);
+    }
+    using original = new DatabaseSync(`${databasePath}.retained`, { readOnly: true });
+    expect(original.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
+  },
+);
 
 it("warns when the real broker refuses optional progress but preserves required receipts", async () => {
   const run = await fixture();
@@ -194,3 +285,130 @@ it("records Gateway update history off-thread and publishes merged writes to war
   }
   expect(nativeCalls).toBe(0);
 });
+
+it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
+  "records update progress only after the selected startup owner releases (%s)",
+  async (ownership) => {
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "openclaw-ledger-startup.service");
+    const controller = new AbortController();
+    const cancellation = new Error("Startup update cancelled");
+    const options = {
+      env: { OPENCLAW_STATE_DIR: tempDirs.make("update-service-startup-") },
+      signal: controller.signal,
+    };
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" }, options);
+    await closeOpenClawStateDatabaseAsync();
+    const executable = resolveTestNodeExecPath();
+    const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+    const holders: Array<{ child: ReturnType<typeof spawn>; exited: Promise<unknown> }> = [];
+    const startHolder = async () => {
+      const child = spawn(
+        executable,
+        [
+          ...resolveRuntimeWorkerArgv(ownerUrl, executable).slice(0, -1),
+          "--input-type=module",
+          "-e",
+          `import { acquireGatewayStateOwner } from ${JSON.stringify(ownerUrl.href)};
+       const owner = acquireGatewayStateOwner({
+         databasePath: ${JSON.stringify(resolveOpenClawStateSqlitePath(options.env))},
+         payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
+       });
+       process.on("message", () => { owner.release(); process.send("released"); });
+       process.send("ready");`,
+        ],
+        { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+      );
+      holders.push({ child, exited: once(child, "exit") });
+      expect((await once(child, "message"))[0]).toBe("ready");
+      return child;
+    };
+    const release = async (child: ReturnType<typeof spawn>) => {
+      const response = once(child, "message");
+      child.send("release");
+      expect((await response)[0]).toBe("released");
+    };
+    try {
+      const holder = await startHolder();
+      const polled = createDeferred();
+      const service = gatewayService.resolveGatewayService();
+      vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
+        ...service,
+        readRuntime: async (env) => {
+          if (
+            env.OPENCLAW_SYSTEMD_UNIT !== "openclaw-ledger-startup.service" ||
+            ownership === "unrelated"
+          ) {
+            return { status: "running", pid: process.pid };
+          }
+          if (ownership === "cancelled") {
+            controller.abort(cancellation);
+            return { status: "running", pid: holder.pid };
+          }
+          if (ownership === "selected") {
+            const owners = await import("./gateway-state-owner.js");
+            const assertAccess = owners.assertStateDatabaseAccessAllowed;
+            vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockImplementation((...args) => {
+              try {
+                assertAccess(...args);
+              } catch (error) {
+                if (
+                  error instanceof StateDatabaseOfflineMaintenanceError &&
+                  error.holderPid === holder.pid
+                ) {
+                  polled.resolve();
+                }
+                throw error;
+              }
+            });
+          } else {
+            await release(holder);
+            if (ownership === "replaced") {
+              await startHolder();
+            }
+          }
+          return { status: "running", pid: holder.pid };
+        },
+      });
+      const recorded = recordUpdateRunStepAsync(
+        runId,
+        { step: "prepare:install", status: "in_progress" },
+        options,
+      );
+      const settled = vi.fn();
+      void recorded.then(settled, settled);
+      if (ownership === "selected") {
+        await Promise.race([polled.promise, recorded]);
+        expect(settled).not.toHaveBeenCalled();
+        await release(holder);
+        await recorded;
+        await closeOpenClawStateDatabaseAsync();
+      } else if (ownership === "cancelled") {
+        await expect(recorded).rejects.toBe(cancellation);
+        expect(() =>
+          assertStateDatabaseAccessAllowed(resolveOpenClawStateSqlitePath(options.env)),
+        ).toThrow(StateDatabaseOfflineMaintenanceError);
+        await release(holder);
+      } else {
+        const failure = await recorded.catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
+        expect(failure).toMatchObject({ holderPid: holders.at(-1)!.child.pid });
+        await release(holders.at(-1)!.child);
+      }
+      const saved = await getUpdateRunAsync(runId, options);
+      if (ownership === "selected") {
+        expect(saved?.steps).toContainEqual(
+          expect.objectContaining({ step: "prepare:install", status: "in_progress" }),
+        );
+      } else {
+        expect(saved?.steps).not.toContainEqual(
+          expect.objectContaining({ step: "prepare:install" }),
+        );
+      }
+    } finally {
+      for (const { child } of holders) {
+        child.kill();
+      }
+      await Promise.all(holders.map(({ exited }) => exited));
+    }
+  },
+);

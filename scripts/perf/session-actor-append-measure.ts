@@ -1,19 +1,6 @@
-/**
- * Host actor admission microbenchmark: 64 actors, assistant/tool message appends,
- * with and without a retained phase. The synthetic memory sink isolates capture,
- * admission, phase bookkeeping and receipt delivery; it does not measure SQLite,
- * source-authority preparation, provider execution, or whole-Gateway performance.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-append-measure.ts
- * Add --owner-file src/config/sessions/.session-actor-executor.base.ts for a saved
- * sibling module; --events 10000 controls appends per workload. Run --allocation
- * separately (1 KiB sampling, including collected objects). Alternate base/head
- * timing and allocation passes; require equal counters/digests and report spread.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -28,6 +15,7 @@ import type {
 } from "../../src/config/sessions/session-actor-contract.js";
 import { createSessionActorMemoryState } from "../../src/config/sessions/session-actor-memory-state.js";
 import { createSessionActorCommittedOutcome } from "../../src/config/sessions/session-actor-receipt.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -127,7 +115,6 @@ async function workload(phased: boolean, count: number, measure: boolean) {
           current.authorize("commit", hot);
           const before = hot;
           hot = { ...hot, version: { ...hot.version, sequence: hot.version.sequence + 1 } };
-          // Synthetic acceptance receipt only: this sink does not persist or project history.
           const outcome = createSessionActorCommittedOutcome({
             phase,
             command: input,
@@ -143,7 +130,6 @@ async function workload(phased: boolean, count: number, measure: boolean) {
             sequence: outcome.receipt.afterVersion.sequence,
             messageJson: input.append.input.messageJson,
           };
-          // This sink accepts only appendTranscriptEvent, whose result includes projection facts.
           return outcome as SessionActorOutcome<SessionActorPhaseResults[typeof phase]>;
         },
       }),
@@ -165,12 +151,7 @@ async function workload(phased: boolean, count: number, measure: boolean) {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = new Session();
   if (measure && values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const memoryBefore = process.memoryUsage(),
     hostLoadBefore = loadavg();
@@ -195,9 +176,7 @@ async function workload(phased: boolean, count: number, measure: boolean) {
   let sampledBytes: number | undefined;
   if (measure && values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   await setImmediate();

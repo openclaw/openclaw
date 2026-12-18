@@ -193,15 +193,8 @@ configuration takes precedence; use the matching plan and regional key.
 
 </Tabs>
 
-## Retired Qwen Portal authentication
-
-The `qwen-oauth` Portal provider and its legacy OAuth flow have been removed.
-Portal tokens are not interchangeable with Qwen Cloud or DashScope API keys.
-Using the current Qwen plugin requires fresh API-key authentication for the
-chosen endpoint and updated model configuration. Follow
-[Install plugin](/providers/qwen#install-plugin) and
-[Getting started](/providers/qwen#getting-started); existing Portal credentials
-are not converted automatically.
+Qwen Portal (`qwen-oauth`) tokens do not work as Qwen Cloud or DashScope API
+keys and are not converted; create a new API key and follow the steps above.
 
 ## Plan types and endpoints
 
@@ -279,6 +272,12 @@ included here because they use different APIs.
 
 Agent runs and standalone completions use the same model-specific thinking
 controls, including Token Plan tool-choice and reasoning-replay requirements.
+
+`qwen4-max` supports `off`, `low`, `high`, and `xhigh`, with `high` as
+the default. `minimal` maps to `low`, `medium` to `high`, and `max` to
+`xhigh`. Standard and Token Plan requests preserve the selected effort in
+`reasoning_effort`; `off` disables thinking and omits effort. See the
+[Qwen4-Max API reference](https://help.aliyun.com/zh/model-studio/qwen4-max).
 
 `qwen3.8-max` and `qwen3.8-flash` support `off`, `low`, `medium`, and `xhigh`
 thinking, with `xhigh` as the default. `minimal` maps to `low`; `high` and `max`

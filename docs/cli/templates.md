@@ -89,6 +89,10 @@ does not install it. The exact archive bytes bind the review to installation
 through the existing live Add owner; no publication or restart is needed. The
 origin and ClawHub scan status of a local file are unverified. Current operator-admin authority is required. Canceling,
 leaving the page, or changing the connection drops the browser's pending archive.
+After a successful import, the Control UI opens the new agent's chat.
+If the first reply takes longer than expected, OpenClaw finishes installing
+the items you approved. Choose **Open chat** to see the reply when it arrives.
+If the chat fails to open, choose **Retry opening chat** without reinstalling.
 After an uncertain installation result, inspect the agent before uploading again.
 
 For API clients, the same `templates.add.plan` and `templates.add.apply` methods
@@ -102,20 +106,17 @@ investigating an unsuccessful import.
 
 ## Create with an agent
 
-Ask the agent, “create a new template from this agent.” The bundled
-`create-template` skill prepares a request-specific private draft and opens
-review in that same conversation. No sidebar setup or special command is
-required. The agent proposes portable behavior with an input, job, output, and
-authority boundary; it does not publish, return a review link, or create or
-fork a session. Review requires Templates availability, an active administrator
-Control UI connection, and a workspace on the Gateway host. If review is unavailable,
-the proposal stays private.
+Choose **Create template** from an agent’s sidebar menu, or ask the agent to save itself as a template. OpenClaw prepares a private draft in the same conversation. Review requires an administrator connection and a workspace on the Gateway host.
 
-The agent tells you when it starts, then checks its instructions, avatar, skills,
-plugins, and active scheduled automations together. Paused routines stay on the source agent. You'll see short messages as it
-chooses which skills and plugins to include and which routines belong in the
-Template. It writes the instructions a new owner needs, then opens the private
-review card. Nothing is published unless you choose **Publish**.
+The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files. Public templates list scripts separately under **Optional scripts**. Recipients review and turn on each script in Agent Files. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
+
+Portable MCP connections keep their endpoint or command, arguments, tool filters and timeouts. Templates include only the names of environment variables and HTTP headers. Recipients supply the values. OpenClaw warns when it skips unsupported names or arguments, local scripts, packages without exact versions or remote HTTP connections. Use standalone commands, exact package versions and HTTPS for remote connections.
+
+**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it leaves out delivery or can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check, a per-job tool limit or a custom delay.
+
+Templates use five-field cron schedules. A leading seconds field of `0` can be removed without changing the clock time. The draft records the schedule’s time zone, falling back to the source host’s zone. **Add** uses the adding device’s time zone when available. A 9 a.m. routine runs at 9 a.m. there.
+
+For an allowlist of `*` or a Coding, Messaging or Full profile without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps denials and workspace-only file access. It includes extra tools when the agent specifies a profile. If the agent inherits its profile, the copy omits the extra tools and warns you. The receiving host still applies its own tool policy.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short
@@ -130,10 +131,6 @@ adds it, such as a repository or their time zone, are asked by its first-run
 [`BOOTSTRAP.md`](/cli/templates#author-locally), which updates the declared automation and
 enables it after they agree.
 
-The optional **Create Template** action in the agent's left-sidebar row menu
-still invokes the same skill in that agent's existing main chat. Pinned agents
-keep this action in a focused row menu.
-
 The draft appears as a compact card in chat. Select **Preview** to inspect the
 exact archive files and declared skill, plugin, MCP, and automation requirements
 in the same review dialog used for imports. Open an item to inspect it, or use
@@ -141,14 +138,11 @@ in the same review dialog used for imports. Open an item to inspect it, or use
 description, file, or requirement, ask the agent to revise its private proposal
 in the same conversation, then inspect the fresh review. The agent's display
 name, ClawHub package slug, and authenticated publisher are separate identities.
-The package includes only newly authored proposal contents; it does not copy the
-source workspace, memories, or raw conversations. Known private paths and
+A described Template includes the files authored for that proposal. Known private paths and
 credential-like text are rejected. Review the remaining text for personal facts
 and private context.
 
-The agent's avatar is the one exception to authored text. A proposal may name a
-single image in the agent's workspace, and review then shows that image on the
-card in place of the generic artwork. The image file itself is not copied.
+Review shows the agent’s local or embedded portrait on the card. OpenClaw never fetches a remote portrait. The original image stays on the source computer.
 OpenClaw decodes it and writes a new PNG, at most 512 pixels on its longer side
 and 512 KiB, so metadata stored in the original file is not published. That PNG
 is the package's `assets/icon.png`, which ClawHub uses as the Template's listing
@@ -163,14 +157,20 @@ instead of falling back to the generic artwork. To publish without an avatar,
 ask the agent to remove it from the proposal. Changing the image after review
 requires a fresh review before **Publish**.
 
-Sign in with `clawhub login` on the Gateway host. Select **Publish** on the card
-or in the preview dialog to upload the exact reviewed artifact using that
-account. Opening the preview is optional. An agent turn cannot authorize publication.
+If you are signed out of ClawHub, select **Sign in** on the private draft card.
+When the code appears, select **Copy & open ClawHub**, paste the code, and
+approve. The same conversation shows the unpublished draft when it is ready.
+Cancelling or letting sign-in expire leaves the draft private.
+
+**Preview** lets you inspect the reviewed artifact without uploading it. Select
+**Publish** on the card or in the preview dialog to upload that exact artifact.
+Neither signing in nor an agent turn authorizes publication.
+
 The card stays in the conversation and shows **Pending** while ClawHub checks
-the submission; **View submission** opens its ClawHub page. While pending,
-the open card checks again 30 seconds after each response. Checks stop after
+the submission. Select **View submission** to follow its progress on ClawHub.
+While pending, the open card checks again 30 seconds after each response. Checks stop after
 ClawHub confirms publication or failure. On success, the card shows
-**Published** and offers **Copy link**.
+**Published** and offers **Copy link** for the public listing.
 Others can then discover the Template and Add it as an ordinary agent.
 
 ## Add through the setup helper
@@ -320,6 +320,23 @@ automations:
     message: Summarize active incidents.
 ```
 
+### Optional scripts in public Templates
+
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
+
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
 native skill identity. Supporting files are included automatically, including
@@ -350,18 +367,16 @@ apply `delivery`. To post a summary to a channel, configure delivery in the
 automation's settings after Add. Previously added jobs keep their saved session
 target; change those in the automation's settings if needed.
 
-Environment values remain unresolved references; never package credentials.
+Use environment references such as `API_KEY: "${API_KEY}"`. For remote MCP servers, list required headers with `headerInputs: [Authorization]`. Older strict readers reject this optional field. Add leaves new headers blank. Fill them in under **Settings → MCP**.
 Shared plugins and MCP servers must match existing declarations exactly or Add
 reports the conflict without replacing them. An MCP server's `timeout` and
 `connectTimeout` are in seconds; Add stores and compares them as
 `requestTimeoutMs` and `connectionTimeoutMs` in milliseconds. Plugin and skill
 trust warnings require explicit consent. Automations are assigned to the new agent.
-If a declared plugin still needs setup, a referenced environment variable is
-missing, or an OAuth MCP server is not authorized, Add creates the declared
-automations disabled. Their schedules, prompts, and imported scratch stay intact.
-Connect the requirement through its ordinary plugin or MCP controls, then enable
-the jobs through the agent's automation controls; Add does not create substitute
-routines or automatically enable disabled jobs later.
+Automations start paused if a plugin needs setup or a required environment
+variable, HTTP header or MCP OAuth authorization is missing. Add preserves
+schedules, prompts and imported scratch without creating substitute routines.
+After setup, enable the jobs yourself in the agent's automation controls.
 
 A package may declare `agent.heartbeat` in `CLAW.md` or include
 `HEARTBEAT.md`. Add converts those inputs into ordinary interval automations
@@ -385,7 +400,8 @@ Check their scratch and enabled state before retrying; Add does not overwrite
 concurrent edits to make the import succeed.
 
 Native settings under `agent` include `groupChat`, `sandbox`, `tools`,
-`memory`, `heartbeat`, and `humanDelay`. The native `tools.profile` field
+`memory`, `heartbeat`, and `humanDelay`. Omit `agent.tools` to inherit the
+host's tool settings. The native `tools.profile` field
 selects a built-in tool policy; its grants are bounded and frozen when Add
 creates the agent. Host policy still constrains every grant. A Template cannot
 configure a provider, credentials, or named delegate agents.
@@ -409,10 +425,6 @@ Template-managed model selection; users can change the agent's model normally.
 ```yaml
 agent:
   id: incident-triage
-  tools:
-    profile: coding
-    allow: [read, write]
-    fs: { workspaceOnly: true }
   sandbox: { mode: all, workspaceAccess: ro }
   memory: { search: { enabled: false } }
 ```
@@ -502,17 +514,31 @@ local path takes precedence over a registry name; use `./name` to make a local
 source explicit.
 
 Registry previews require network access but do not create an agent, workspace,
-installed dependency, or retained Template source. Review the exact version,
+installed dependency, or retained Template source. A `templates.add.plan` request
+from a client without `operator.admin` checks bundled plugins without installing
+their npm dependencies, so dependency install-policy warnings appear only in the
+review of a client that can add the Template. Review the exact version,
 digest, requirements, and trust warnings in `--dry-run --json` output. A warned
 Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust
 acknowledgments and `--accept-capabilities` checks still apply independently.
 
-Each Add chooses an unused agent ID. The CLI reports that ID so you can open
+Each Add chooses an unused agent ID. Like `openclaw agents add`, Add rejects
+reserved system agent IDs such as `openclaw`; choose another ID with
+`--agent-id` or in the Template manifest. The CLI reports the chosen ID so you can open
 or configure the agent afterward. The first assistant response is a normal
 personality/SOUL greeting, not a saved canned greeting or a message sent on your
 behalf. Later setup failure retains the exposed agent and conversation;
 completion does not replace an existing draft.
+
+Offline CLI Add checks model and sign-in availability before its optional greeting.
+If no usable model is available, it skips the greeting and prints a short note to
+stderr, including with `--json`. Dependency installation, automations, and
+first-run instruction files still finish normally; a successful Add exits `0`.
+Configure a model in **Settings → Models**, then open the new agent's chat.
+When a model is available, Add still runs the greeting. A failed model turn or
+failed setup step still reports `partial` and exits `1`; it is not treated as a
+skipped greeting.
 
 During a CLI Add, the installer shows a card for each newly installed plugin and
 an automation-created notice as each routine is added. Disabled routines remain
@@ -565,18 +591,35 @@ stops agent creation. You choose installation or enabling afterwards.
 This path creates declared `automations` (`cronJobs` in older manifests); it
 does not convert legacy `agent.heartbeat` settings into a heartbeat automation.
 
-Intermediate text and card sends are non-final; the final reply closes setup.
+Intermediate text and card sends are non-final. A final reply alone does not
+finish setup: the Gateway checks that every declared automation exists under
+its declaration key and belongs to the new agent's conversation. It includes
+paused jobs and does not rewrite jobs you have already edited or enabled.
+If any are missing, **Retry setup** remains available in the same chat.
 Sending becomes available when setup finishes; a message typed earlier stays in
 the composer.
 
 If that first turn fails or is interrupted, **Retry setup** runs only that turn
 with a fresh run ID in the existing chat. It does not re-create the agent,
 rewrite its files, fetch the Template again, or reinstall dependencies. The
-ordinary session retains the creation report until the turn completes; a retry
+exception is a pending setup from an older Gateway that did not record the
+declared automation IDs: it reverifies the exact release once to recover them.
+The ordinary session retains the creation report until the turn completes; a retry
 cannot start a second setup while the first still owns the agent's setup lease.
-Retry explicitly targets the admitted agent. If setup completed while the client
-was disconnected, Retry reconciles that existing chat without adding another copy.
+After a disconnect, the Control UI checks the original Add request for the agent
+the Gateway admitted. It follows setup to completion in that chat without adding
+another copy or starting another turn. If the Gateway no longer has the result,
+**Check setup status** only checks again; it does not retry setup. **Retry setup**
+is for a confirmed failure and targets the same agent.
 The CLI Add flow and its no-tools opening are unchanged.
+
+For chat-mode API clients, `templates.add.status({ requestId, agentId })` is a
+read-only `operator.admin` method. Use the original apply frame ID and the
+agent ID from admission, not the requested name. The same Gateway and operator
+recovery scope can observe `running`, `settled` with the original Add result
+(including partial results), or `rejected` with the original RPC error. The
+receipt is temporary: a restart, expiry, or missing match returns `unknown`,
+not permission to repeat Add.
 
 If the Gateway cannot fetch the Template or write its workspace files, it removes
 the new agent and chat, and the catalog shows the error on that Template's card.
@@ -593,14 +636,21 @@ A Template release that ClawHub flagged for review still needs your confirmation
 The catalog shows the ClawHub warning with **Add anyway** before any agent is kept.
 
 `--dry-run --json` remains available for automation or local-source inspection.
-`--agent-id` selects an unused ID, or names an agent that a failed Gateway Add
-kept so Add continues its setup. `--workspace` selects a new path for local
-preview or offline Add. Ordinary Add binds its review internally and does not
+`--agent-id` selects an unused, non-reserved ID, or names an agent that a failed
+Gateway Add kept so Add continues its setup. `--workspace` selects a new path for
+local preview or offline Add. Ordinary Add binds its review internally and does not
 require a separate plan token. Trust warnings and plugin capabilities still
 require their separate explicit acknowledgements.
 
 For `add` and `dev`, an explicitly empty `--agent-id` is invalid. Omit the option
 to use the default unused ID.
+
+For a new cron automation, Gateway Add uses the time zone reported by the device
+that adds the Template. For example, a 9 AM schedule added from Los Angeles
+runs at 9 AM Los Angeles time, even if the Gateway is in London. If the client
+does not report a valid time zone, Add uses the zone declared in the Template.
+Viewing the Template or retrying setup from another device does not move an
+existing job. Interval automations are unchanged.
 
 Gateway Add review responses describe schedules as either `{ cron, timezone }`
 or `{ everyMs }`, where `everyMs` is a positive integer in milliseconds. Delivery

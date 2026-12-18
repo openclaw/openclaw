@@ -9,8 +9,6 @@ const manifest = JSON.parse(fs.readFileSync(path.join(fsSafeRoot, "package.json"
   optionalDependencies: Record<string, string>;
 };
 
-// Nest platform packages under their declared owner so a hoisted development
-// install cannot hide a bundled loader that resolves from the wrong package.
 export function copyFsSafePackageFixture(packageRoot: string) {
   const dependencyRoot = path.join(packageRoot, "node_modules/@openclaw/fs-safe");
   fs.cpSync(fsSafeRoot, dependencyRoot, { recursive: true });
@@ -35,15 +33,12 @@ export function copyFsSafePackageFixture(packageRoot: string) {
   return { dependencyRoot, nativePackages };
 }
 
-/** Keep the real emitted SDK closure and the complete native-package composition. */
 export async function copyCompiledFsSafeRuntimeFixture(generation: string, packageRoot: string) {
   const { collectRuntimeImportClosure } =
     await import("../../scripts/lib/runtime-import-closure.mts");
   const repoRoot = process.cwd();
   const entry = path.join(generation, "dist/plugin-sdk/file-access-runtime.js");
   const closure = collectRuntimeImportClosure(repoRoot, [entry], { includeDynamicImports: true });
-  // This emitted entry has only local module edges; dynamic native assets stay
-  // with the complete installed package and optional dependencies below.
   for (const file of closure) {
     const source = path.resolve(repoRoot, file);
     const relative = path.relative(generation, source);

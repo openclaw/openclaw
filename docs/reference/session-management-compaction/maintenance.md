@@ -10,31 +10,39 @@ title: "Store maintenance and retention"
 
 `session.maintenance` controls automatic maintenance for SQLite session rows, SQLite transcript rows, archive artifacts, and trajectory sidecars:
 
-| Key                     | Default               | Notes                                                                                             |
-| ----------------------- | --------------------- | ------------------------------------------------------------------------------------------------- |
-| `mode`                  | `"enforce"`           | or `"warn"` (report age, count, and disk-budget policies without applying them)                   |
-| `pruneAfter`            | `"30d"`               | stale-entry age cutoff                                                                            |
-| `archiveDashboardAfter` | `"7d"`                | dashboard archiving cutoff; `false` or `0` disables only this trigger                             |
-| `maxEntries`            | `5000`                | cap on unarchived session rows when protection permits                                            |
-| `preserveRecent`        | disabled              | inactivity window protecting interactive sessions and their history generations; `false` disables |
-| `resetArchiveRetention` | keep (no age cutoff)  | age cutoff for `*.reset.*`/`*.deleted.*` transcript archives; a duration opts into deletion       |
-| `maxDiskBytes`          | `10gb`                | per-agent sessions disk budget; `false`, `0`, or `"0"` disables                                   |
-| `highWaterBytes`        | 80% of `maxDiskBytes` | target after cleanup; zero-resolving values use the default, and negatives are invalid            |
-| `coldStorage.enabled`   | `true`                | move eligible inactive transcript payloads to compressed JSONL files in a background worker       |
-| `coldStorage.afterDays` | `30`                  | positive integer inactivity cutoff in days for cold storage                                       |
+| Key                      | Default               | Notes                                                                                             |
+| ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------- |
+| `mode`                   | `"enforce"`           | or `"warn"` (report age, count, and disk-budget policies without applying them)                   |
+| `pruneAfter`             | `"30d"`               | stale-entry age cutoff                                                                            |
+| `archiveDashboardAfter`  | `"7d"`                | dashboard archiving cutoff; `false` or `0` disables only this trigger                             |
+| `maxEntries`             | `5000`                | cap on unarchived session rows when protection permits                                            |
+| `preserveRecent`         | disabled              | inactivity window protecting interactive sessions and their history generations; `false` disables |
+| `resetArchiveRetention`  | keep (no age cutoff)  | age cutoff for `*.reset.*`/`*.deleted.*` transcript archives; a duration opts into deletion       |
+| `maxDiskBytes`           | `10gb`                | per-agent sessions disk budget; `false`, `0`, or `"0"` disables                                   |
+| `highWaterBytes`         | 80% of `maxDiskBytes` | target after cleanup; zero-resolving values use the default, and negatives are invalid            |
+| `trajectoryArchiveGuard` | `false`               | preserve unacknowledged SQLite trajectory archives under age, size, and rolling-window pressure   |
+| `trajectoryMaxBytes`     | 512 MiB               | per-agent budget for logical, uncompressed trajectory event bytes                                 |
+| `coldStorage.enabled`    | `true`                | move eligible inactive transcript payloads to compressed JSONL files in a background worker       |
+| `coldStorage.afterDays`  | `30`                  | positive integer inactivity cutoff in days for cold storage                                       |
 
 The Gateway applies configured reset/deletion archive expiry at startup and once
 per minute, independently of cron and cold storage. `mode: "warn"` and disabled
 archive retention preserve these archives from age-based deletion. Live references
 and pending publication protect both the canonical archive and its derived file.
 
-Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion of a transcript that is not already in a cold file is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+
+For a transcript already stored in a cold file, explicit deletion removes the
+SQLite session and transcript rows without reading the cold file or producing a
+separate deletion archive. The original cold files remain under the owning
+store's reset custody; ordinary archive expiry and disk-budget pruning do not
+remove them.
 
 If an archive file export fails after deletion commits, its stored archive
-remains in SQLite for retry. Creating an unrelated new session does not retry
-that export or fail because of it. Retry the deletion after resolving the file
-error to publish the retained archive, even if the deleted session is already
-absent.
+remains in SQLite for retry. Starting a new session or continuing an existing
+conversation does not retry another session's failed export. After resolving
+the file error, retry the deletion to publish the retained archive, even if
+the deleted session is already absent.
 
 Archive admission allows at most 128 outstanding claims. Archive and transcript
 reconciliation tasks request retirement after three minutes. Their FIFO slots,
@@ -61,7 +69,7 @@ archive deletion.
 
 Gateway model-run check sessions (keys matching `agent:*:explicit:model-run-<uuid>`) get a separate, fixed `24h` retention. This pruning is pressure-gated: it only runs when session-entry maintenance/cap pressure is reached, and only before the global stale-entry cleanup/cap step. Other explicit sessions do not use this retention.
 
-When combined physical usage exceeds `maxDiskBytes`, `mode: "enforce"` first reclaims checkpointable database space, then removes the oldest retained reset/delete archives. If usage is still above `highWaterBytes`, it walks historical SQLite sessions by `sessions.updated_at`, oldest first. Historical means the session id is not referenced by a live session entry, a route target, or an admitted/in-flight run. For each victim, cleanup stores the compressed archive in the same write transaction that removes the session row and its transcript, trajectory, active, index, and FTS projections. It publishes, syncs, and reads back the derived file after commit. This includes sessions that contain trajectory events but no transcript events. If those tiers are insufficient, cleanup permanently deletes the oldest sessions whose recorded archive reason is `active-session-cap`. Manual, legacy, age-retention, stale-dashboard, and recovery archives protect every history generation. Cleanup rechecks entry identity and admission references at deletion time, remeasures physical usage after each victim, and stops at `highWaterBytes`.
+When combined physical usage exceeds `maxDiskBytes`, `mode: "enforce"` first reclaims checkpointable database space, then removes the oldest retained reset/delete archives. If usage is still above `highWaterBytes`, it walks historical SQLite sessions by `sessions.updated_at`, oldest first. Current, previous, checkpoint, route, and admitted-run references protect history. A cron job’s accounting links alone do not protect its own older generations; references from other sessions still do. Cleanup transactionally archives each victim and removes its transcript, trajectory, and search rows, then publishes and verifies the archive file. Trajectory-only history also qualifies. If those tiers are insufficient, cleanup permanently deletes the oldest sessions whose recorded archive reason is `active-session-cap`. Manual, legacy, age-retention, stale-dashboard, and recovery archives protect every history generation. Cleanup rechecks entry identity and admission references at deletion time, remeasures physical usage after each victim, and stops at `highWaterBytes`.
 
 Committed writes and deletion first land in the WAL. Cleanup tries to truncate it without waiting for readers. If truncation is blocked, cleanup can proceed after a PASSIVE checkpoint copies every observed WAL frame to the main database; a partial checkpoint still defers cleanup. Incremental vacuum returns eligible free tail pages from the main file. Retained WAL bytes and pages that are not yet reclaimable remain counted on the next physical measurement. `mode: "warn"` reports the current physical overage without checkpointing, writing an archive, or deleting rows.
 
@@ -122,6 +130,20 @@ current references, the selected entries, transcript snapshots, and live lifecyc
 authority after archive preparation. Updates need no migration for this planning
 change; retention and archive durability are unchanged.
 
+### Trajectory retention
+
+Set `session.maintenance.trajectoryMaxBytes` to a positive byte count or a size
+string such as `"2gb"`. The budget counts logical, uncompressed trajectory event
+bytes, not physical SQLite or WAL usage. It applies separately to durable and
+incognito trajectory storage, independently of `maxDiskBytes` and the session
+maintenance `mode`. The 14-day trajectory age limit is unchanged.
+
+When retention runs, it removes older eligible runs first and protects the
+session being written. This is a cleanup target, not a hard ceiling. Durable
+cleanup runs in the background on the existing sweep cadence; incognito cleanup
+runs on append. Newly created recorders use the updated value after the Gateway
+applies the config change; existing recorders keep their captured value.
+
 ### Cold transcript storage
 
 Cold storage is enabled by default after 30 inactive days. It keeps older
@@ -143,20 +165,27 @@ is older than `afterDays`. Recent activity or a running status on the logical
 session protects its current window; historical windows use their own activity
 and running status. Recovery ownership, actual run admissions, and explicit
 history references such as checkpoints continue to protect the required
-windows. Pinning or archiving a session does not count as ongoing activity and
-does not by itself keep its
-payload in SQLite. The Gateway checks at startup and once a minute, running
+windows. Archiving, pinning, or unpinning a session by itself preserves its last
+activity time. Restoring the session to the active list refreshes that time.
+The Gateway checks at startup and once a minute, running
 background batches with work budgets of 128 transcripts and 64 MiB without
 requiring a new message. Changes to these settings apply to future work without
 restarting the Gateway; turning the feature off does not discard or strand
 existing cold history.
 
+When the Gateway stops or restarts, cold storage cancels pending preparation
+and stops starting new archive transactions. A transaction already authorized
+to commit finishes before the database closes. When the Gateway has a spawn
+broker, it starts SQLite preparation children through the broker so that
+starting a child does not block the Gateway main thread.
+
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and
 disk-budget cleanup. Disable `coldStorage.enabled` to stop future extraction.
 
-Opening chat, requesting history, and channel writes restore cold history
-asynchronously before use. Bulk `sessions.preview` requests keep payloads archived
+Bounded chat history pages and initial message subscriptions use navigation rows
+in SQLite to read the selected archive chunks. Older archives awaiting navigation
+backfill still restore on these reads. Bulk `sessions.preview` requests keep payloads archived
 and return an explicit `cold` status so menu prewarming cannot refill the database.
 Session lists also keep cold payloads archived. When transcript title fields are
 not already cached, lists use session metadata and omit last-message previews
@@ -167,14 +196,17 @@ asynchronous restoration first. Storage and usage inventory can count cold
 transcripts without restoring them. Usage refreshes and exact-range reports read
 verified archive chunks directly when existing rollups cannot answer the request;
 they keep transcript payloads cold and store results in the existing usage cache.
-Full raw-transcript reads, exact event matching, message-presence checks, and
-latest-assistant text reads also consume verified archive chunks without restoring
-payloads. Matching preserves newest-first selection and active-branch membership;
-a stale active projection still uses restoration and reconciliation. These reads
-verify the entire archive before returning a result, so corruption cannot look
-like missing history. Repeated reads decompress the archive again rather than
-keeping its payload resident. Conversation writes, indexed chat pages, model-context
-reads, and activity-summary generation retain their existing restoration path.
+Full raw-transcript reads, restore, and explicit integrity verification read and
+verify every archive chunk. Exact event matching and latest-assistant reads scan
+newest-first; message-presence reads do the same. Each selective read verifies
+the chunk manifest and fully verifies every chunk it visits, then stops when its
+match is established. It may return without checking older chunks; a selective
+hit does not certify the untouched archive. Active matching uses the retained
+SQLite index and active projections when present. Legacy archives without the hot
+projection validate their archived index and active records, scanning all chunks;
+stale or unclassified projections still use restoration and reconciliation. Repeated
+reads decompress only visited chunks rather than keeping their payloads resident.
+Conversation writes, model-context reads, and activity-summary generation can restore the transcript.
 Archive/unarchive notifications check recap freshness before loading a transcript;
 a current recap does not trigger restoration. New activity and terminal runs still
 request recap work.
@@ -223,26 +255,32 @@ the worker checks the stored byte counts again without unpacking known-oversized
 events. An event whose encoded envelope and restore metadata cannot fit one chunk
 also stays in SQLite. Existing single-file archives remain readable unchanged.
 
-The worker writes, syncs, and verifies an immutable archive before a guarded
-transaction records its location. Readers then use the complete archive while
+The worker encodes and compresses chunks inside a read snapshot. It buffers up
+to 64 MiB of compressed chunks and closes the snapshot before verifying and
+publishing them. If a window exceeds that buffer, the worker publishes the
+buffered chunks and each remaining chunk in order inside the snapshot. A
+guarded writer transaction revalidates the session before recording its archive
+location. Readers then use the complete archive while
 background cleanup clears the retained navigation rows' payloads and search index.
 The archive preserves the original serialized events and their restore
 metadata. A failed or interrupted preparation leaves the SQLite transcript
 intact. A file published before an uncommitted transaction may remain as an
 unreferenced archive.
 
-Cold archives live under the agent's session artifact directory in `cold/`.
-They are authoritative history, not disposable caches. Reset/deletion archive
-retention and ordinary disk-budget pruning do not delete them. Files remain
-after a transcript is restored so an in-progress backup can still capture its
-original snapshot. Consequently, cold storage reduces the working database;
-it does not guarantee that total disk usage shrinks on every pass. Background
-maintenance checkpoints SQLite and reclaims free pages in bounded worker
-passes, including later passes with no new archive candidates. Physical
-database size therefore shrinks gradually; readers can delay reclamation.
-Archive-pruning free-page passes wait for queued foreground writes before
-reserving the writer. A pass that has already started finishes before the next
-write; slow storage commits and checkpoints can still delay that write.
+Cold archives in the agent's `cold/` session artifact directory are authoritative
+history. Reset and deletion retention rules and ordinary disk-budget pruning
+leave them intact. Files remain after restore so a backup can finish capturing
+its original snapshot. Total disk use may grow even as the working database shrinks.
+
+Cold maintenance reclaims free SQLite pages even when no transcripts need archiving.
+When the host reports I/O pressure, a scheduled sweep leaves otherwise idle stores'
+free pages for a later sweep. On Linux, this includes high Btrfs metadata
+reservations on the volume that holds the state directory. A new manual run
+still attempts reclamation.
+After one second per store it stops starting new reclamation units. Later sweeps
+resume the work. Queued foreground writes take priority between units. A commit
+or checkpoint already in progress can still delay a write, and readers can delay
+reclamation.
 Use Doctor's offline `compact` operation when a full rewrite is needed.
 
 If any archive chunk is missing or its recorded size or hash does not match, reading
@@ -272,6 +310,28 @@ transcript or archive rows. PostgreSQL agent stores use the same chunk contract.
 Use the supported update path and a verified pre-upgrade backup. An older
 build must not open a database after cold payloads have moved out of its event
 table, so lowering the schema marker is not a downgrade procedure.
+
+### Detach archived chats
+
+`session.maintenance.coldStorage.detachArchivedAfterDays` is unset by default. Set
+it to a positive integer to remove old archived chats from the online session
+catalog in both `warn` and `enforce` mode, while keeping their compressed
+transcripts on disk. Only chats with every owned transcript window already
+file-backed qualify. The clock starts at the newest of the archive timestamp,
+last session or window activity, and original cold-archive creation across all
+owned windows. Moving an embedded archive to a file does not restart the age
+threshold. Active,
+pinned, or referenced sessions stay online. Storage status reports a SQL-only
+eligibility preview for a bounded batch. It does not verify on-disk files,
+count every candidate, or guarantee detachment.
+
+OpenClaw verifies the transcript files and writes a detached-session manifest
+next to them in `cold/` before removing the database rows. Detached chats no
+longer appear in lists, history, or search and cannot be restored online. This
+reduces the live database footprint, not the space used by transcript files.
+A full-state backup preserves detached manifests and chunks inside its state
+roots. Database-only SQLite snapshots and Git backups omit them because they
+are no longer referenced by the database.
 
 ### Downgrading After The SQLite Flip
 

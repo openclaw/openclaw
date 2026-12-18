@@ -38,6 +38,10 @@ skipped so an older compatible commit can still be selected. Local rebases and
 reference build inputs can change the manifest; their resulting Node requirements
 are checked before installation and building.
 
+When Bun runs a Git update, the updater selects a compatible Node for pnpm and
+build scripts. If the first Node on the updater's `PATH` is incompatible, it
+checks later entries and system installations. This leaves the Gateway on Bun.
+
 Git `--dry-run` reports the selected target's Node requirement when its manifest
 is available locally, or explains why compatibility could not be checked. It does
 not fetch missing objects or predict the result of local rebases and build-tested
@@ -103,18 +107,30 @@ updaters cannot add the new warning to their update reports.
 If the resolved registry package version equals the installed version without changing the selected channel or installation method, or the Git release is already current and its runtime passes artifact verification, plugin convergence still runs; if plugins and runtime artifacts remain unchanged, the run finishes `skipped` with reason `already-current`. Git currentness checks compare the selected source with the running release, not just the checkout's `HEAD`.
 Runtime maintenance can therefore succeed without changing the Git revision.
 A same-version explicit `--channel` or installation-method change finishes successfully.
-Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart.
+Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart. Plugin record rewrites that change only resolution, installation, or capability acceptance timestamps are not plugin changes: they do not reload plugins or restart the Gateway.
 
 If a Git runtime has missing or unverified artifacts, matching source alone does not make it current.
 Verification checks the build commit, both build stamps, runtime entry, Control UI assets, version, and build identity.
 OpenClaw builds and validates a separate release without replacing the checkout's runtime.
 The running Gateway keeps its release. The next start uses the release selected by the launcher.
 With `--no-restart`, the new release stays pending until the next service start.
-If the managed service still starts the checkout, OpenClaw stages its release-launcher
-definition without starting or restarting the Gateway. Linux reloads systemd's unit
-metadata without restarting the unit; macOS reloads the staged plist on the next
-OpenClaw restart or login; Windows runs the updated task script on its next start.
-If staging fails, update history records the service-definition refresh as owed.
+The update does not rewrite a managed service that still starts the checkout's
+`dist/index.js` or `openclaw.mjs`. It leaves a forwarding marker in the checkout
+(`.git/openclaw-launcher`, or `.openclaw-launcher` in a linked worktree), so that
+entry starts the release launcher. `openclaw gateway status`, `openclaw doctor --fix`
+and `openclaw update repair` treat that service as this installation's, serving the
+release the launcher selects, and leave its definition unchanged.
+A package install's managed service that still starts the old package is staged
+onto the release launcher without starting or restarting the Gateway. Linux reloads
+systemd's unit metadata without restarting the unit; macOS reloads the staged plist
+on the next OpenClaw restart or login; Windows runs the updated task script on its
+next start. On Linux, if the main user unit has a description or directives OpenClaw does
+not manage, staging changes only `ExecStart` and keeps every other setting; the update
+warning lists them, including any directive it does not recognize. If staging fails, update history records the service-definition refresh
+as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
+unit, or one that was not staged) starts the release launcher through the package's
+`.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
+as running the release the launcher selects, not the old package version.
 
 Stopping another Gateway that shares this installation protects its running
 code; it does not migrate that Gateway's separate state. If its older state
@@ -167,13 +183,18 @@ the owned service PID. Listener ownership, the lock, and native service identity
 are rechecked before stopping. Missing listener attribution or an unrelated
 connection error keeps the normal drain path.
 
-When the service's Node fails the Gateway's runtime check, OpenClaw reruns the
-Gateway under a compatible Node it finds, such as its private runtime in
-`~/.openclaw/tools/cli-node`. The service's main process is then that
-launcher, and its direct child serves the Gateway. Maintenance drain accepts the
-child as the service's Gateway only when every listener on the Gateway port is
-that process and its parent is the service's main process; stopping the service
-stops both.
+Two layouts run the Gateway as the direct child of a launcher that is the
+service's main process: a release install, whose service runs
+`~/.openclaw/git-install/openclaw-launcher.mjs`, and a service whose Node fails
+the Gateway's runtime check, which OpenClaw reruns under a compatible Node it
+finds, such as its private runtime in `~/.openclaw/tools/cli-node`. Maintenance
+drain, which Doctor and `openclaw update repair` also use, accepts the child as
+the service's Gateway only when every listener on the Gateway port is that
+process and its parent is the service's main process. When no listener names
+its process, for example on a Linux host without `lsof` or `ss` or when `ss`
+cannot see the owner, the drain instead requires the kernel parent of the
+process the Gateway reports to be the service's main process. Stopping the
+service stops both.
 
 With `--no-restart`, the package is replaced under a running Gateway, and that
 Gateway restarts itself when its installation check sees the new files. On a
@@ -518,7 +539,10 @@ temporary-copy removal (`candidate-state-cleanup`), including Git updates. Activ
 also records `post-stop-checks` (the schema, artifact, and configuration checks after the
 Gateway stops). Each Doctor the updater launches adds one
 `Doctor sections: …` diagnostic with its database preflight, configuration, and
-contribution times, plus the slowest contributions. Run history keeps these rows when
+contribution times, plus the slowest contributions. When the installed candidate launches
+its own Doctor, recording these timings does not run extra checks that predict whether
+each repair has work. An explicit startup trace still runs them. Drivers launching an
+unknown or older Doctor keep using its full trace. Run history keeps these rows when
 older diagnostics are trimmed. The updater that is already installed records these
 steps, so they first appear on the update after the one that installs this version.
 
@@ -550,7 +574,7 @@ there.
 
 Offline Doctor cron inspection reuses its admitted maintenance reader after the
 backup boundary instead of creating another disposable SQLite snapshot. If optional
-memory dreaming cron ownership inspection is unavailable, Doctor retains existing
+retired memory job inspection is unavailable, Doctor retains existing
 rows and the pending plugin repair, records a warning, and continues core recovery.
 Run `openclaw doctor --fix` to retry that inspection. Cron rewrite and required
 state migration failures retain their existing safety checks.
@@ -943,6 +967,18 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+Plugin convergence also runs each updated plugin's settings migration. A plugin
+whose migration fails keeps its settings and gets a warning; run
+`openclaw doctor --fix` to retry.
+
+When plugin convergence newly installs a plugin that the config activates but
+whose required settings are missing, it records the plugin disabled, as
+`openclaw plugins install` does, so the restarted Gateway still accepts the
+config. If `plugins.allow` has entries, the plugin is added there so it can be
+enabled later. Set `plugins.entries.<id>.config`, then run
+`openclaw plugins enable <id>`. Settings that are present but invalid are left
+for `openclaw doctor --fix`.
+
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
 
@@ -1015,9 +1051,10 @@ installed updater whenever that updater runs the pass itself.
 
 Package updates capture verified SQLite backups before live Doctor migrations.
 The shared database and every discovered agent database are saved beside the
-retained package in `<package-backup>.databases`. Snapshot names use the backup
-archive's source-path layout so their original destinations remain identifiable
-after detailed run history is compacted. The report retains the directory location;
+retained package in `<package-backup>.databases`. To identify a copy after detailed
+run history is compacted, look up its relative filename (for example, `payload/0.sqlite`)
+in that directory's `sources.json`. The value is the original absolute database path.
+Older backups encode that path in the snapshot's directory names. The report retains the directory location;
 per-file paths, schema versions, and digests appear in bounded diagnostics. Committed WAL data is included in each
 standalone snapshot. The snapshot needs what it writes: the total SQLite family
 bytes, plus the larger of one family of private staging during capture and, on
@@ -1255,9 +1292,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-With `OPENCLAW_NO_RESPAWN` enabled, a foreground Gateway refuses `update.run`
+Outside the resident launcher, a Gateway with `OPENCLAW_NO_RESPAWN` enabled
+refuses `update.run` and scheduled automatic updates with `restart-unavailable`
 before starting the updater. Stop the Gateway, run `openclaw update`, and start
-it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow Gateway updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
@@ -1545,7 +1583,7 @@ the sentinel.
 
   </Step>
   <Step id="build-a-candidate" title="Build the update">
-    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases the candidate first so local commits are preserved in the release. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
+    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases linear local commits onto the candidate. If local `main` contains a merge that the candidate does not, dev merges local `main` into the detached candidate instead. This preserves edits recorded only in the original merge. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
 
     Dev skips local commit replay with a warning when shallow boundaries or unrelated history hide a shared ancestor with the target. Optional local checkout and rebase each have a ten-minute deadline, shortened by an explicit `--timeout`. If replay times out, that candidate is validated without local replay; conflicts retain the existing walk back through older candidates, and interruption stops the attempt.
 
@@ -1555,7 +1593,7 @@ the sentinel.
 
     On Windows, the release link is an NTFS junction, which needs no administrator rights.
 
-    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
+    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds, including each prepared Git release, build runtime JavaScript, plugin assets, and the Control UI but skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
 
     The installed updater owns this flow. Installing candidate code cannot change an older updater's staging or activation behavior on that first update.
 
@@ -1580,9 +1618,11 @@ the sentinel.
 
   </Step>
   <Step title="Sync plugins">
-    Against the installed target, syncs plugins to the active channel before restarting the managed service. Dev uses bundled plugins; stable and beta use npm or ClawHub while preserving recorded source choices. A changed plugin snapshot, pending plugin data/settings upgrade, or deferred model retirement recorded by this update runs fresh Doctor repairs. Unchanged plugins with no pending repair do not run another full Doctor pass. The updater then revalidates the service owner, starts the Gateway, and verifies the final snapshot.
+    Syncs plugins to the active channel: on a normal update from the new release after the restarted Gateway is ready, reloading changed plugins without a restart when possible; on a schema-compatible downgrade from the prepared release before the restart; and when `already-current` from the serving release, restarting if plugins changed unless `--no-restart` is set.
 
-    If plugin data/settings upgrades remain pending after Doctor, the update records a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`. Doctor-only and after-session repairs keep their existing offline ownership requirements; pending work does not by itself fail the core update. Skipped plugin updates also print the plugin name and skip reason alongside the summary counts.
+    Dev uses bundled plugins; stable and beta use npm or ClawHub and keep recorded source choices. Fresh Doctor repairs run only when this update changed the plugin snapshot, left a plugin data/settings upgrade pending, or deferred a model retirement.
+
+    Plugin data/settings upgrades still pending after Doctor record a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`, without failing the core update. Doctor-only and after-session repairs keep their offline ownership requirements. Skipped plugin updates print the plugin name and skip reason with the summary counts.
 
     The updater performing plugin convergence owns this deferred-repair decision. Package updates that delegate this work to the new version can use its repair immediately. If an older updater leaves model retirement deferred, run the newly installed `openclaw doctor --fix` once to finish it. Later updates use their own run history to complete the follow-up; they do not use another update's pending marker.
 
@@ -1606,7 +1646,9 @@ the new release stays pending and the next Gateway run selects it. A service tha
 source checkout (the first update to releases) gets a definition that starts the launcher, written
 without starting or restarting the Gateway, so its next start selects the release too. Only if that
 write fails does the update record an owed `service-definition` step. The trial ends once the
-Gateway on the new release is ready.
+Gateway on the new release is ready. If an update is killed while it prepares a release, its
+`.staging-*` directory stays under `releases/`. On an install that already runs from a release, the
+first Gateway start after 24 hours removes it.
 
 The launcher knows only its own state directory. A Gateway run for another profile started
 through the same `openclaw` on PATH (`openclaw --profile work gateway`) also counts as a start of
@@ -1691,9 +1733,9 @@ release as the serving one.
 On stable updates, a configured OpenClaw-owned official plugin with no install
 record is repaired from the selected core release cohort. This also applies to
 `doctor --fix` after an earlier upgrade lost a formerly bundled plugin. Post-core
-reconciliation attempts installation before restart; an unavailable target remains
-a named warning while the core update continues. Existing records keep their
-registry and source choices. Verified official packages use the existing
+reconciliation attempts installation during plugin maintenance; an unavailable
+target remains a named warning while the core update continues. Existing records
+keep their registry and source choices. Verified official packages use the existing
 [capability-consent exemption](/plugins/manage-plugins#capability-consent).
 
 Eligible managed release pins for npm and trusted official ClawHub installs of
@@ -1715,12 +1757,11 @@ installation attempt, avoiding a second lookup before download. Compatibility,
 integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
-ClawHub plugins on the beta channel try their own `@beta` tag. If that release
-is unavailable, OpenClaw falls back to the default/latest spec and reports a
-warning naming the requested and used targets.
-Integrity, compatibility, trust, install-policy, and capability-consent failures
-do not trigger fallback. Availability fallback warnings do not fail the core
-update. Pins outside the managed release-pin recovery described above, ranges,
+ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw
+tries the default/latest release without a warning. Integrity, compatibility,
+trust, install-policy, and capability-consent failures do not trigger fallback.
+Pins outside the managed release-pin recovery described above, ranges,
 and explicit tags other than `beta` retain their selector.
 Doctor can refresh a stale official runtime plugin that is bound to the current
 OpenClaw release cohort. That repair stays on the recorded registry and verifies
@@ -1779,21 +1820,21 @@ plugin transaction and records a warning with `openclaw plugins doctor` and
 update or prevent Gateway recovery. The candidate must contain this repair;
 older candidates retain their previous finalization behavior.
 
-After installing the core and before restarting the managed Gateway,
-`openclaw update` runs mandatory **post-core convergence**: it repairs missing
-configured plugin payloads, validates each _active_ tracked install record on disk,
-and statically verifies its `package.json` contains a JSON object and its declared
-`openclaw.extensions` entries are loadable. When a package does not declare
-OpenClaw extensions, the check instead verifies any explicitly declared npm
-`main`. Invalid package manifests and missing or unloadable plugin payloads add
-per-plugin warnings while validation of the remaining plugins and the core update
-continue. An invalid config snapshot still returns
-`postUpdate.plugins.status: "error"`, makes the top-level update `status`
-`"error"`, and exits nonzero. Invalid state, ownership errors, failed required
-Doctor or readiness checks also remain errors. Disabled plugins are skipped unless their records are trusted official
-sync targets. A changed plugin snapshot attempts fresh Doctor and, when restart
-is requested, the Gateway restart and core runtime verification described above
-before the run succeeds.
+During plugin maintenance, `openclaw update` runs mandatory **post-core
+convergence**: it repairs missing configured plugin payloads, validates each
+_active_ tracked install record on disk, and statically verifies its
+`package.json` contains a JSON object and its declared `openclaw.extensions`
+entries are loadable. When a package does not declare OpenClaw extensions, the
+check instead verifies any explicitly declared npm `main`. Invalid package
+manifests and missing or unloadable plugin payloads add per-plugin warnings while
+validation of the remaining plugins and the core update continue. An invalid
+config snapshot returns `postUpdate.plugins.status: "error"`. In-place updates
+then report a top-level `"error"` and exit nonzero; the release updater records
+the failure on the run's `plugins` step and keeps the core result. Invalid
+state, ownership errors, failed required Doctor or readiness checks also remain
+errors. Disabled plugins are skipped unless their records are trusted official
+sync targets. A changed plugin snapshot attempts fresh Doctor, then reloads or
+restarts per **Sync plugins**.
 
 Post-plugin Doctor execution failures retain their exit reason and available
 plugin diagnostics as warnings in the run record and `openclaw update status`.
@@ -1836,6 +1877,15 @@ attempt tries to remove only its own staging prefix; leftover cleanup does not
 reclaim these stages. If an interrupted update leaves one behind, confirm that
 no updater is still using it before removing that exact directory. This separation
 does not make simultaneous package swaps safe.
+
+When the updater builds a separate release, it runs an interrupted npm download
+once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, the
+updater clears the partial install and runs the same npm command for the same
+version, within the original update deadline. npm reuses the downloads it already
+finished. Other npm failures, such as a missing package or a failed integrity check,
+are not repeated. This covers the OpenClaw package from the npm registry and the
+dependencies npm installs, not a package given by URL or dependencies installed by
+Bun. The current version keeps running throughout.
 
 ### Replacing the package directory
 
@@ -1883,7 +1933,14 @@ when nothing needs an operator:
   that store, the update instead checks the boot each of that update's
   processes recorded. If every one ran on this same Linux or macOS machine in an
   earlier boot, none of them can still be running, and the update claims the
-  installation as usual before it settles anything.
+  installation as usual before it settles anything. When the store exists but no
+  longer holds that lease, the update settles the recovery only if that update
+  recorded its candidate verified serving and that same version and build is
+  still installed. An updater releases its lease only after its own processes
+  have ended, and any command that claimed the installation since then proved the
+  same. This is how 2026.11.10 ends an update after it loses its plugin lifecycle
+  lease: the new version is installed and serving, but the run stays recorded as
+  running with its recovery reserved.
 
 It settles the plugin and configuration changes the way repair does. When the
 version from before that update is still installed they are rolled back, and
@@ -1940,10 +1997,11 @@ repair can settle the recovery, the message adds the reason and the command:
 - **An update is still recorded as running** and its process is not known to
   have exited, or another updater holds the installation. Wait for it; run
   `openclaw update repair` if it has stopped.
-- **The update lease store no longer holds the killed update's lease.** The
-  store was removed or replaced, or another command already claimed the
-  installation. That includes an earlier `openclaw update` that claimed it and
-  then refused for one of the reasons above, so a second attempt reports this
+- **The update lease store no longer holds the killed update's lease**, and
+  the store itself is missing or the version and build that update verified
+  serving is not the one installed. The store was removed or replaced, or
+  another command already claimed the installation. That includes an earlier
+  `openclaw update` that claimed it and then refused for one of the reasons above, so a second attempt reports this
   reason. After a restart the update also refuses this way when the boot record
   cannot show the killed update's processes gone: the killed update ran an
   older version that did not record its boot, the machine has no stable
@@ -1955,11 +2013,34 @@ repair can settle the recovery, the message adds the reason and the command:
   build.** The message names the reason: no recorded activation, a commit or
   build that differs from it, or local changes. Run `openclaw update repair`.
 - **The recovery belongs to another installation.** Run `openclaw update repair`
-  from that installation.
+  from that installation. A pnpm install whose package directory was replaced is the exception below.
 - **A dry run** changes nothing. Run `openclaw update`.
 
 Recovery that `openclaw update repair` cannot settle either keeps the plain
 refusal without a command.
+
+pnpm gives each OpenClaw version its own package directory, and activation
+moves the previous one away. Plugin recovery left by an update that died after
+activating therefore names a directory that no longer exists. Both
+`openclaw update repair` and the next `openclaw update` settle it from the
+installation that replaced it when all of these hold:
+
+- the directory that update recorded no longer exists;
+- that update ran from this installation's path, which now resolves here;
+- every process that update recorded has exited;
+- that update recorded its candidate version serving.
+
+The plugin and configuration changes are then settled as for any verified
+candidate: usually kept, but a rollback that had already restored something is
+finished instead. A commit that update had already begun is finished even when
+a later build is installed, but not when the version from before that update
+was installed again. That update's run records a
+`warning:plugin-cohort:replaced-installation` entry naming both directories.
+The next update still needs the lease proof above. An updater that exited on its
+own, rather than being killed, released its lease, so that update stops and
+names `openclaw update repair`; run it once, then update again. When any of the
+four facts is missing, both commands refuse and say which one; while that
+update's process may still be running they say to wait for it.
 
 The updater does not settle the leftover when another updater still holds the
 installation, when the lease store is missing or was replaced, when the
@@ -2198,4 +2279,4 @@ installation.
 
 This behavior belongs to the updater already running. Back up local edits before
 the first upgrade from an older updater that does not include it. Git checkouts
-continue to use the existing clean-worktree and Git update rules.
+follow the [Git checkout flow](#git-checkout-flow) instead.

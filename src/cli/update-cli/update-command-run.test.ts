@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import * as crypto from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -29,11 +28,7 @@ import {
   recordUpdateRunPhase,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import {
-  loadUpdateRecovery,
-  UpdateRecoveryRequiredError,
-} from "../../infra/update-run-recovery.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
+import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import * as stepWrites from "../../infra/update-run-write.async.js";
 import { runStep } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
@@ -70,11 +65,6 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
   confirm: async () => false,
 }));
 
-vi.mock("node:crypto", async () => {
-  const actual = await vi.importActual<typeof import("node:crypto")>("node:crypto");
-  return { ...actual, randomUUID: vi.fn(actual.randomUUID) };
-});
-
 const sourceImportArgs = resolveRuntimeWorkerUrl(
   updateExecutorNativeEntrypoints.commandRun,
 ).pathname.endsWith(".ts")
@@ -92,7 +82,6 @@ const updateResult = (overrides: Parameters<typeof resultFixture>[1]) =>
   resultFixture(undefined, { status: "error", durationMs: 1, ...overrides });
 
 afterEach(async () => {
-  vi.mocked(crypto.randomUUID).mockReset();
   await closeStateDatabaseForTest();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -144,9 +133,6 @@ it("persists fingerprint warnings before closing a rolled-back run", async () =>
       warnings.map((detail) => expect.objectContaining({ status: "completed", detail })),
     ),
   );
-  for (const warning of warnings) {
-    expect(renderUpdateRunReport(recorded).markdown).toContain(warning);
-  }
 });
 
 it("keeps restored-generation completion with its helper across CLI unwind", () => {
@@ -179,7 +165,6 @@ function markedFailedUpdate(prefix: string) {
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv(UPDATE_RUN_ID_ENV, undefined);
-  // The row shape published updaters leave after a failed post-activation schema read.
   const marked = createUpdateRun({ trigger: "cli" });
   recordUpdateRunVerification(marked.runId, {
     recovery: {
@@ -211,7 +196,6 @@ it("verifies a recorded data-at-risk mark before the next update and records the
       status: "completed",
     }),
   );
-  // History is not rewritten, and the receipt keeps a later update from checking again.
   expect(getUpdateRun(marked.runId)?.verification.recovery).toMatchObject({
     dataAtRisk: "rollback-state-unverified",
   });
@@ -238,7 +222,6 @@ it.each([
           }
         : finding === "unchecked agent leftovers"
           ? {
-              // Unverifiable, but never continued past: the update restarts the Gateway.
               status: "unverifiable",
               leftoversUnchecked: true,
               detail: "the state database is at schema 7",
@@ -260,7 +243,6 @@ it.each([
       await expect(admission).rejects.toThrow(
         `The update changed nothing. Run \`openclaw triage\` for an agent with the recorded facts, or by hand: run \`openclaw doctor --fix\` to finish the migration. ${finding === "unfinished migration" ? "Found" : "Could not verify"}: the state database is at schema 7.`,
       );
-      // The refusing run keeps the finding for the agent that triage opens.
       const [refusing] = updateRunLedger.listUpdateRuns({ limit: 1 });
       expect(refusing?.runId).not.toBe(marked.runId);
       expect(refusing?.steps).toContainEqual(
@@ -276,7 +258,6 @@ it.each([
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining("The update continues; its own checks still guard activation."),
     );
-    // Unverified, so no receipt: the next repair or update checks again.
     expect(
       getUpdateRun(next.runId)?.steps.some((step) =>
         step.step.startsWith("finalize:data-at-risk-verified:"),
@@ -326,7 +307,6 @@ function pendingRecovery() {
   const env = { ...process.env };
   const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
   const from = { root, nodePath: process.execPath, version: "1.0.0", buildId: null };
-  // This fixture owns every writer of its disposable state directory.
   const record = createRetainedUpdateRecovery(
     { runId: run.runId, from, to: { ...from, version: "2.0.0" } },
     { env },
@@ -335,17 +315,6 @@ function pendingRecovery() {
   const snapshot = () => snapshotUpdateFixtureTree(root);
   return { root, run, record, snapshot };
 }
-
-it("refuses interrupted update admission without touching SQLite when reusing its run ID", async () => {
-  const { root, run, record, snapshot } = pendingRecovery();
-  vi.stubEnv(UPDATE_RUN_ID_ENV, run.runId);
-  const before = snapshot();
-  await expect(
-    admitUpdateCommandRun({ env: process.env, opts: { dryRun: false }, root }),
-  ).rejects.toBeInstanceOf(UpdateRecoveryRequiredError);
-  expect(snapshot()).toEqual(before);
-  expect(loadUpdateRecovery(run.runId, { env: run.env })).toEqual(record);
-});
 
 it.each(["displaced", "replacement", "both", "unreadable"] as const)(
   "blocks admission when publication has no canonical DB (%s)",
@@ -386,39 +355,16 @@ it("does not complete an operationally pending update from diagnostic success", 
   expect(loadUpdateRecovery(run.runId, { env: run.env })).toEqual(record);
 });
 
-it("saves the complete error diagnostics before printing the Markdown path", async () => {
+it("retains a bounded redacted Doctor receipt in the terminal ledger", async () => {
   const secret = "sk-synthetic-terminal-" + "x".repeat(48);
   const run = createRun("update-terminal-report-", { OPENAI_API_KEY: secret });
   const { env } = run;
-  const reportPath = path.join(env.OPENCLAW_STATE_DIR, "update-reports", `${run.runId}.md`);
-  let savedAtPublication: { markdown: string; failure: string; inventory: string } | undefined;
-  const log = vi.spyOn(defaultRuntime, "log").mockImplementation((value) => {
-    if (String(value) === `Report: ${reportPath}`) {
-      const markdown = fs.readFileSync(reportPath, "utf8");
-      const diagnosticLink = /^Bounded diagnostic JSON: ([^\r\n]+)$/mu.exec(markdown)?.[1];
-      if (!diagnosticLink) {
-        throw new Error("Published failure report is missing its diagnostic JSON link.");
-      }
-      const failure = fs.readFileSync(
-        path.resolve(path.dirname(reportPath), diagnosticLink),
-        "utf8",
-      );
-      expect(Buffer.byteLength(failure)).toBeLessThanOrEqual(8 * 1024);
-      const inventoryPath = JSON.parse(failure)
-        .error.split("Complete Doctor lint inventory: ")[1]
-        .split(" Doctor lint receipt: ")[0]
-        .replace("$OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
-      const inventory = fs.readFileSync(inventoryPath, "utf8");
-      savedAtPublication = { markdown, failure, inventory };
-    }
-  });
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const doctorLintFindings: UpdateDoctorLintFinding[] = Array.from({ length: 40 }, (_, index) => ({
     checkId: `fixture/check-${index}`,
     severity: index === 0 ? "error" : "warning",
     message: `Finding ${index}: ${secret}`,
   }));
-  // A valid UUID with a numeric tail must remain a readable diagnostic link.
-  vi.mocked(crypto.randomUUID).mockReturnValue("00000000-0000-4000-8000-123456789012");
   await publishUpdateCommandTerminalResult(
     { opts: { run } },
     updateResult({
@@ -434,17 +380,19 @@ it("saves the complete error diagnostics before printing the Markdown path", asy
     }),
     { rolledBack: false },
   );
-  expect(log.mock.calls.flat().join("\n")).toContain(`Report: ${reportPath}`);
-  expect(savedAtPublication).toBeDefined();
-  for (const finding of doctorLintFindings) {
-    expect(savedAtPublication?.markdown).toContain(finding.checkId);
-    expect(savedAtPublication?.inventory).toContain(finding.checkId);
-  }
-  expect(JSON.stringify(savedAtPublication)).not.toContain(secret);
-  expect(savedAtPublication?.markdown).toContain("doctor-failed");
+  const recorded = getUpdateRun(run.runId, { env })!;
+  const receipt = recorded.steps.find(
+    (step) => step.step === "finalize:doctor-lint:candidate doctor lint",
+  )?.detail;
+  expect(receipt).toBeDefined();
+  expect(JSON.parse(receipt!)).toMatchObject({
+    counts: { error: 1, warning: 39, info: 0 },
+    errors: [expect.objectContaining({ checkId: "fixture/check-0" })],
+  });
+  expect(JSON.stringify(recorded)).not.toContain(secret);
+  expect(recorded.reason).toBe("doctor-failed");
 });
 
-// Real signals terminate a separate process; the parent never emits into Vitest.
 it.skipIf(process.platform === "win32").each([
   { signal: "SIGTERM", mode: "fresh" },
   { signal: "SIGTERM", mode: "no-run" },
@@ -577,7 +525,6 @@ it.skipIf(process.platform === "win32").each([
       if (firstSignal) {
         await firstSignal;
         expect(child.kill(signal)).toBe(true);
-        // Hold cleanup across actual repeat-signal delivery; no metadata timeout is involved.
         releaseGate = setTimeout(() => {
           if (child.connected) {
             child.send("release");

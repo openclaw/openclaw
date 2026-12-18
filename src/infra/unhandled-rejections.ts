@@ -1,7 +1,7 @@
-import process from "node:process";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { installProcessFailureListener } from "../cli/failure-context.js";
 import { exitAfterSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { restoreRuntimeTerminalState } from "../runtime.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -22,9 +22,6 @@ export { isTransientNetworkError } from "./retryable-network-errors.js";
 
 type ErrorHandler = (error: unknown) => boolean;
 
-// Plugins resolve `openclaw/plugin-sdk/runtime` through their own staged
-// `node_modules`, which loads a separate copy of this module. To keep registry
-// state shared across instances, anchor the handlers Set on globalThis.
 const HANDLERS_GLOBAL_KEY = Symbol.for("openclaw.unhandledRejection.handlers");
 const EXCEPTION_HANDLERS_GLOBAL_KEY = Symbol.for("openclaw.uncaughtException.handlers");
 function createErrorHandlerRegistry(globalKey: symbol, failureMessage: string) {
@@ -172,7 +169,6 @@ export function isTransientSqliteError(err: unknown): boolean {
   return false;
 }
 
-/** Requires watcher evidence so ordinary ENOSPC storage failures remain fatal. */
 function isTransientFileWatchError(err: unknown): boolean {
   if (!err) {
     return false;
@@ -199,8 +195,6 @@ function isTransientFileWatchError(err: unknown): boolean {
     const code = extractErrorCodeOrErrno(candidate);
     const message = normalizeLowercaseStringOrEmpty(record.message);
 
-    // ENOSPC requires both the code AND a watch/inotify message indicator
-    // to avoid misclassifying general disk-full errors as transient watcher errors.
     if (code === "ENOSPC") {
       if (hasFileWatchSignal(message)) {
         return true;
@@ -208,8 +202,6 @@ function isTransientFileWatchError(err: unknown): boolean {
       continue;
     }
 
-    // Without an ENOSPC code, only classify explicit watcher resource exhaustion.
-    // Generic "file watcher failed" labels can wrap permission/config/runtime failures.
     if (
       (message.includes("no space left on device") && hasFileWatchSignal(message)) ||
       hasFileWatchExhaustionSignal(message)
@@ -229,8 +221,6 @@ export function isTransientUnhandledRejectionError(err: unknown): boolean {
 
 export function isBenignUncaughtExceptionError(err: unknown): boolean {
   for (const candidate of collectNestedErrorCandidates(err)) {
-    // Undici emits this bare TypeError when a response body aborts after request start.
-    // Keep the shape exact so unrelated "terminated" errors still take the fatal path.
     if (
       candidate instanceof TypeError &&
       normalizeLowercaseStringOrEmpty(candidate.message) === UNDICI_TERMINATED_TYPE_ERROR_MESSAGE
@@ -247,8 +237,6 @@ export function isBenignUncaughtExceptionError(err: unknown): boolean {
       return true;
     }
     const message = normalizeLowercaseStringOrEmpty(asOptionalObjectRecord(candidate)?.message);
-    // `ws` emits this exact Error when close()/terminate() aborts a CONNECTING socket.
-    // Keep exact matching so arbitrary WebSocket errors still take the fatal path.
     if (
       BENIGN_UNCAUGHT_EXCEPTION_NETWORK_MESSAGE_CODE_RE.test(message) ||
       message === WS_PRE_HANDSHAKE_CLOSE_MESSAGE
@@ -271,54 +259,55 @@ export function isUncaughtExceptionHandled(error: unknown): boolean {
   return exceptionRegistry.isHandled(error);
 }
 
+const exitWithTerminalRestore = (
+  reason: string,
+  error: unknown,
+  hookReason: string,
+  exitCode = 1,
+) => {
+  for (const message of runFatalErrorHooks({ reason: hookReason, error })) {
+    console.error("[openclaw]", message);
+  }
+  restoreRuntimeTerminalState(reason, { resumeStdinIfPaused: false });
+  exitAfterSignalExitBarriers(exitCode, reason);
+};
+
+function handleUnhandledRejection(reason: unknown): void {
+  if (rejectionRegistry.isHandled(reason)) {
+    return;
+  }
+
+  if (isAbortError(reason)) {
+    console.warn("[openclaw] Suppressed AbortError:", formatUncaughtError(reason));
+    return;
+  }
+
+  const code = extractErrorCodeWithCause(reason);
+  if (code !== undefined && FATAL_ERROR_CODES.has(code)) {
+    console.error("[openclaw] FATAL unhandled rejection:", formatUncaughtError(reason));
+    exitWithTerminalRestore("fatal unhandled rejection", reason, "fatal_unhandled_rejection");
+    return;
+  }
+
+  if (code !== undefined && CONFIG_ERROR_CODES.has(code)) {
+    console.error("[openclaw] CONFIGURATION ERROR - requires fix:", formatUncaughtError(reason));
+    const exitCode = code === INVALID_CONFIG_ERROR_CODE ? EXIT_CONFIG_ERROR : 1;
+    exitWithTerminalRestore("configuration error", reason, "configuration_error", exitCode);
+    return;
+  }
+
+  if (isTransientUnhandledRejectionError(reason)) {
+    console.warn(
+      "[openclaw] Non-fatal unhandled rejection (continuing):",
+      formatUncaughtError(reason),
+    );
+    return;
+  }
+
+  console.error("[openclaw] Unhandled promise rejection:", formatUncaughtError(reason));
+  exitWithTerminalRestore("unhandled rejection", reason, "unhandled_rejection");
+}
+
 export function installUnhandledRejectionHandler(): void {
-  const exitWithTerminalRestore = (
-    reason: string,
-    error: unknown,
-    hookReason: string,
-    exitCode = 1,
-  ) => {
-    for (const message of runFatalErrorHooks({ reason: hookReason, error })) {
-      console.error("[openclaw]", message);
-    }
-    restoreRuntimeTerminalState(reason, { resumeStdinIfPaused: false });
-    exitAfterSignalExitBarriers(exitCode, reason);
-  };
-
-  process.on("unhandledRejection", (reason, _promise) => {
-    if (rejectionRegistry.isHandled(reason)) {
-      return;
-    }
-
-    // Cancellation during shutdown is expected.
-    if (isAbortError(reason)) {
-      console.warn("[openclaw] Suppressed AbortError:", formatUncaughtError(reason));
-      return;
-    }
-
-    const code = extractErrorCodeWithCause(reason);
-    if (code !== undefined && FATAL_ERROR_CODES.has(code)) {
-      console.error("[openclaw] FATAL unhandled rejection:", formatUncaughtError(reason));
-      exitWithTerminalRestore("fatal unhandled rejection", reason, "fatal_unhandled_rejection");
-      return;
-    }
-
-    if (code !== undefined && CONFIG_ERROR_CODES.has(code)) {
-      console.error("[openclaw] CONFIGURATION ERROR - requires fix:", formatUncaughtError(reason));
-      const exitCode = code === INVALID_CONFIG_ERROR_CODE ? EXIT_CONFIG_ERROR : 1;
-      exitWithTerminalRestore("configuration error", reason, "configuration_error", exitCode);
-      return;
-    }
-
-    if (isTransientUnhandledRejectionError(reason)) {
-      console.warn(
-        "[openclaw] Non-fatal unhandled rejection (continuing):",
-        formatUncaughtError(reason),
-      );
-      return;
-    }
-
-    console.error("[openclaw] Unhandled promise rejection:", formatUncaughtError(reason));
-    exitWithTerminalRestore("unhandled rejection", reason, "unhandled_rejection");
-  });
+  installProcessFailureListener("unhandledRejection", handleUnhandledRejection);
 }

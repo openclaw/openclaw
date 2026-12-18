@@ -1,19 +1,30 @@
 /* @vitest-environment jsdom */
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import { browserFaviconScript } from "./browser-favicon-script.ts";
 
-function readFavicon(fetch: ReturnType<typeof vi.fn>): Promise<string | null> {
-  return runInNewContext(`(${browserFaviconScript})(1, 10_000)`, {
-    document,
-    location,
-    URL,
-    fetch,
-    FileReader,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-  });
+function readFavicon(
+  fetch: ReturnType<typeof vi.fn>,
+  colorScheme?: "light" | "dark",
+  matchMedia: (query: string) => EventTarget & { matches: boolean } = () =>
+    Object.assign(new EventTarget(), { matches: false }),
+  page: object = {},
+): Promise<string | null> {
+  const context = createContext(
+    Object.assign(page, {
+      document,
+      location,
+      URL,
+      fetch,
+      FileReader,
+      AbortController,
+      matchMedia,
+      colorScheme,
+      setTimeout,
+      clearTimeout,
+    }),
+  );
+  return runInContext(`(${browserFaviconScript})(1, 10_000, colorScheme)`, context);
 }
 
 function iconResponse(type = "image/png", content = "x") {
@@ -23,6 +34,45 @@ function iconResponse(type = "image/png", content = "x") {
 afterEach(() => {
   document.head.replaceChildren();
   vi.useRealTimers();
+});
+
+it("waits until the page sees an appearance that WebKit already applied before reading its icon", async () => {
+  const icon = document.createElement("link");
+  icon.rel = "icon";
+  icon.href = "/dark.png";
+  document.head.append(icon);
+  const dark = Object.assign(new EventTarget(), { matches: true });
+  const light = Object.assign(new EventTarget(), { matches: false });
+  const media = (query: string) => (query === "(prefers-color-scheme: dark)" ? dark : light);
+  const page = {};
+  const fetchIcon = vi.fn().mockResolvedValue(iconResponse());
+  expect(await readFavicon(fetchIcon, "dark", media, page)).toBe("data:image/png;base64,eA==");
+
+  dark.matches = false;
+  light.matches = true;
+  const result = readFavicon(fetchIcon, "light", media, page);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(fetchIcon).toHaveBeenCalledOnce();
+
+  dark.dispatchEvent(new Event("change"));
+  icon.href = "/light.png";
+  expect(await result).toBe("data:image/png;base64,eA==");
+  expect(fetchIcon.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    "/dark.png",
+    "/light.png",
+  ]);
+});
+
+it("uses the matching media-qualified icon instead of the first equally sized link", async () => {
+  document.head.innerHTML = `<link rel="icon" sizes="32x32" media="(prefers-color-scheme: dark)" href="/dark.png">
+    <link rel="icon" sizes="32x32" media="(prefers-color-scheme: light)" href="/light.png">`;
+  const fetchIcon = vi.fn().mockResolvedValue(iconResponse());
+  const media = (query: string) =>
+    Object.assign(new EventTarget(), { matches: query === "(prefers-color-scheme: light)" });
+  expect(await readFavicon(fetchIcon, "light", media)).toBe("data:image/png;base64,eA==");
+  expect(fetchIcon.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(["/light.png"]);
 });
 
 it("reads the preferred 32x32 icon once as a bounded image data URL", async () => {

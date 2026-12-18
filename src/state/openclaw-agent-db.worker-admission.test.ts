@@ -273,7 +273,6 @@ it("admits cold storage in its worker and lends facts to every later native hand
   expect(freshValidation.schema?.facts?.textEncoding).toBe("UTF-8");
   expect(Atomics.load(new Int32Array(freshValidation.canonicalReady), 0)).toBe(1);
 
-  // Native handles share the worker's physical admission across orderly close.
   expectAdmittedSchemaObjects(openAgent(options).db);
   expect(inspections).toEqual([]);
   await closeAgent(pathname);
@@ -364,7 +363,7 @@ it.each([
       await writeAgent({ ...options, agentId: "sibling" }, () => undefined);
       if (change === "idle-revoked") {
         expect(revokedProof).toBeDefined();
-        invalidateValidation(database.path);
+        invalidateValidation(database.path, "a maintenance write");
         expect(getValidation(database)).toBeUndefined();
       }
       retainedExecution = captureExecution(options);
@@ -477,7 +476,6 @@ it.each([
         await retainedExecution?.release();
         retainedExecution = undefined;
         await closeOpenClawAgentDatabasesAsync();
-        // Immutable ownership is checked on the replacement's first admission.
         replaceFile(pathname);
       }
       if (change === "replacement") {
@@ -542,8 +540,7 @@ it.each(["before-entry", "source-revoked", "after-entry"] as const)(
     observePublications((pathname, publish) => {
       publications += 1;
       if (failure !== "after-entry") {
-        // Revoke actual captured proof at the worker-to-host publication boundary.
-        invalidateValidation(pathname);
+        invalidateValidation(pathname, "a maintenance write");
         if (failure === "source-revoked") {
           current = false;
         }
@@ -646,7 +643,6 @@ it("retains accepted work across borrower release and refuses late registration 
     expect(isAuthorityCurrent(captured)).toBe(false);
     await closing;
 
-    // Delivery after retirement must read the original cells, even on a fresh service.
     const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     connection.port.postMessage(
       {

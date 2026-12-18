@@ -5,6 +5,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
+  composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
@@ -54,10 +55,7 @@ import {
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-} from "./gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
@@ -74,8 +72,6 @@ const MEDIA_GENERATION_COMPLETION_HANDOFF_TIMEOUT_MS = 120_000;
 
 export type MediaGenerateBackgroundScheduler = (work: () => Promise<void>) => void;
 
-// A cron run is already background work and delivers its own output, so it
-// waits for its media inline instead of resuming after the run has ended.
 function shouldDetachMediaGenerationTask(sessionKey: string | undefined): boolean {
   const normalizedSessionKey = sessionKey?.trim();
   return Boolean(normalizedSessionKey && !parseCronRunScopeSuffix(normalizedSessionKey).runId);
@@ -140,8 +136,6 @@ async function wakeMediaGenerationTaskCompletionWithRetry(params: {
     if (!queueOwnsCompletion && remainingMs <= 0) {
       throw new Error("media completion did not settle before the handoff deadline");
     }
-    // The deadline bounds unconfirmed handoff, not work the queue already owns.
-    // Keep observing its receipt so real delivery failures still retain the media.
     const delayMs = computeBackoffSchedule(
       MEDIA_GENERATION_COMPLETION_HANDOFF_RETRY_DELAYS_MS,
       retryIndex + 1,
@@ -171,15 +165,13 @@ function touchMediaGenerationTaskRunContext(handle: MediaGenerationTaskHandle) {
   });
 }
 
-/** Preserve all launch authority across both requester lookup and its caller's return await. */
 export function captureMediaGenerationAdmission(
   assertSourceCurrent?: SessionSourceAssertion,
 ): SessionSourceAssertion {
   const generation = getAgentRunLifecycleGeneration();
   const env = captureSessionTranscriptStorageEnvironment(process.env);
-  const assertGatewayCallerCurrent = captureGatewayToolCallerAssertion();
   return composeSessionSourceAssertion(
-    [assertGatewayCallerCurrent, assertSourceCurrent],
+    [composePreparedOnlySessionSource(getGatewayToolCallerIdentity()), assertSourceCurrent],
     (assertSource) => {
       assertSource();
       if (
@@ -208,7 +200,6 @@ async function createMediaGenerationTaskRun(
   }
   const requesterRunSessionKey = params.requesterRunSessionKey?.trim() || sessionKey;
   const runId = `tool:${params.toolName}:${crypto.randomUUID()}`;
-  // Detached completion retains its Gateway instance, never the originating request.
   const gatewayScope = getPluginRuntimeGatewayRequestScope();
   const resolveGatewayContext = captureGatewayContextResolver(
     getGatewayToolCallerIdentity()?.gatewayContextResolver ??
@@ -219,8 +210,6 @@ async function createMediaGenerationTaskRun(
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   assertCurrent();
   try {
-    // Pin the complete requester route when detached work starts. Completion-time
-    // session state can move to another peer while generation is still running.
     const cfg = getRuntimeConfig();
     const agentId = tryResolveSubagentRequesterAgentId(
       cfg,
@@ -253,8 +242,6 @@ async function createMediaGenerationTaskRun(
           )
         : undefined;
     assertCurrent();
-    // Interactive WebChat media returns to its session. Internal wakes can use
-    // the same channel sentinel and still need their saved external route.
     const internalOrigin =
       normalizeMessageChannel(params.requesterOrigin?.channel) === INTERNAL_MESSAGE_CHANNEL;
     const requesterOrigin =
@@ -314,10 +301,6 @@ async function createMediaGenerationTaskRun(
       deliveryQueueContext,
       acceptedOperation: task,
       requesterTranscript,
-      // Snapshot only the work that owns the requester now: the originating turn
-      // may still own terminal persistence when the media is ready, but later
-      // turns must not hold its delivery. Nothing survives a restart, so a
-      // recovered completion is not held.
       requesterSettlement:
         detach && requesterTranscript
           ? captureSessionControllerSettlement({
@@ -335,7 +318,6 @@ async function createMediaGenerationTaskRun(
     touchMediaGenerationTaskRunContext(handle);
     return handle;
   } catch (error) {
-    // A stale admission owner cannot become an untracked foreground provider call.
     assertCurrent();
     log.warn("Failed to admit media generation", {
       sessionKey,
@@ -471,8 +453,6 @@ export function scheduleMediaGenerationTaskCompletion(params: {
             attachments: executed.attachments,
             mediaUrls: executed.mediaUrls,
           }),
-        // Keep the native operation and process-local activity fresh
-        // while an exact cron continuation is still owned by its original run.
         beforeRetry: recordCompletionDeliveryProgress,
       });
       if (wakeOutcome.status !== "delivered") {
@@ -509,7 +489,6 @@ export function scheduleMediaGenerationTaskCompletion(params: {
       });
     }
   };
-  // Detached completion needs its own transcript lock after the parent attempt exits.
   params.scheduleBackgroundWork(() => runWithoutOwnedSessionTranscriptWrites(runBackgroundWork));
 }
 

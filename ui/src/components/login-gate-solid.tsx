@@ -36,7 +36,6 @@ import {
   type LoginFailureStep,
   resolveLoginFailureFeedback,
 } from "./login-gate-feedback.ts";
-import { ReportIssueLink } from "./report-issue-link.tsx";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
@@ -49,11 +48,6 @@ const LoginGateBrowserPairCard = lazy(() => import("./login-gate-browser-pair.ts
   export: "LoginGateBrowserPairCard",
 });
 
-/**
- * Whether the selected Gateway is the one serving this page's pairing route. Pairing
- * posts to the page's origin and base path while the token is used on the selected URL,
- * so another scheme (its default port differs too) or mount path is another Gateway.
- */
 export function canPairBrowserWithGateway(gatewayUrl: string, basePath: string): boolean {
   if (isRemoteControlUiIngress() || hasEmbedderTransport()) {
     return false;
@@ -76,7 +70,6 @@ export type LoginGateProps = LoginFailureFeedbackParams & {
   showGatewaySecret: boolean;
   onGatewayUrlChange: (value: string) => void;
   onSecretChange: (value: string) => void;
-  /** Connect to the issuing Gateway with the device token pairing stored for it. */
   onBrowserPaired: (gatewayUrl: string) => void;
   onToggleGatewaySecret: () => void;
   onConnect: () => void;
@@ -161,7 +154,6 @@ function FailureFooter(props: { feedback: LoginFailureFeedback }) {
       >
         {t("common.learnMore")}
       </a>
-      <ReportIssueLink />
     </footer>
   );
 }
@@ -256,7 +248,6 @@ function LoginForm(
   );
 }
 
-/** Card 1 offers pairing as a second way in without crowding the sign-in form. */
 function BrowserPairSlot(props: ViewProps) {
   return (
     <Show when={canPairBrowserWithGateway(props.model.gatewayUrl, props.model.resourceBasePath)}>
@@ -451,7 +442,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
       ] as const,
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
   );
-  // A committed identity change retires feedback; unrelated renders preserve a pending attempt.
   const [refreshCompletion, setRefreshCompletion] = createSignal<
     { result: Promise<void> } | undefined
   >(() => {
@@ -508,7 +498,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
   onSettled(() => {
     const stopDisconnect = listen(host, "login-gate-disconnect", cancelRefresh);
     const stopChange = listen(host, "login-gate-props-change", () => {
-      // Release the action before Solid commits the replacement connection props.
       if (refreshAttempt && !ownsRefresh(refreshAttempt)) {
         retireRefresh();
       }
@@ -567,7 +556,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
     });
     const completion = presentRefresh(attempt, pending);
     setRefreshCompletion({ result: completion });
-    // Retired views still consume their admitted operation's rejection.
     await completion.catch(() => undefined);
   };
   const branding = () => model().branding ?? currentThemeBranding();
@@ -586,14 +574,23 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
       <div class="login-gate__card" data-mode={feedback()?.placement ?? "form"}>
         <header class="login-gate__brand">
           {brandIcon() === "claw" ? (
-            <img
-              class="login-gate__logo"
-              src={controlUiPublicAssetPath(
-                "favicon.svg",
-                normalizeBasePath(model().resourceBasePath),
-              )}
-              alt=""
-            />
+            <picture>
+              <source
+                media="(prefers-reduced-motion: reduce)"
+                srcset={controlUiPublicAssetPath(
+                  "favicon-still.svg",
+                  normalizeBasePath(model().resourceBasePath),
+                )}
+              />
+              <img
+                class="login-gate__logo"
+                src={controlUiPublicAssetPath(
+                  "favicon.svg",
+                  normalizeBasePath(model().resourceBasePath),
+                )}
+                alt=""
+              />
+            </picture>
           ) : (
             <span class="login-gate__logo login-gate__logo--neutral" aria-hidden="true">
               {branding().brandIcon !== "claw" && branding().brandIcon !== "mark" ? (
@@ -652,7 +649,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
                 basePath={normalizeBasePath(model().resourceBasePath)}
                 gatewayUrl={model().gatewayUrl}
                 onPaired={(gatewayUrl) => {
-                  // Connection progress and errors belong to the sign-in card.
                   setPairCardOpen(false);
                   model().onBrowserPaired(gatewayUrl);
                 }}

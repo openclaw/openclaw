@@ -35,7 +35,6 @@ it("bounds blocked private-input construction through the shipped CLI command", 
   const pidPath = path.join(root, "command.pid");
   const configPath = path.join(root, "openclaw.json");
   const createSecretData = vi.fn(() => Buffer.alloc(8 * 1024 * 1024, 97));
-  // An unread secret pipe blocks construction through the real supervisor route.
   vi.spyOn(cliBackends, "resolveRuntimeCliBackends").mockReturnValue([
     {
       id: "construction-cli",
@@ -56,7 +55,6 @@ setInterval(() => {}, 1000);`,
       },
       prepareExecution: () => ({
         beforeExecution: async () => {
-          // Freeze after cold preparation; wait for readiness before advancing time.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         },
         secretInput: {
@@ -76,7 +74,6 @@ setInterval(() => {}, 1000);`,
 
   vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
   vi.stubEnv("OPENCLAW_SERVICE_MARKER", "openclaw");
-  // Keep expected POSIX cleanup uncertainty out of the shared supervisor.
   const supervisor = createProcessSupervisor();
   vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
   const spawn = supervisor.spawn.bind(supervisor);
@@ -104,7 +101,6 @@ setInterval(() => {}, 1000);`,
       ]),
       signal,
     );
-    // The PID precedes its receipt, so it decides readiness after result settlement.
     const requirePid = async (error: unknown = new Error(`No PID: ${pidPath}`)) => {
       const pid = await fs.readFile(pidPath, "utf8").catch((readError: unknown) => {
         if (!hasErrnoCode(readError, "ENOENT")) {
@@ -129,14 +125,12 @@ setInterval(() => {}, 1000);`,
     await vi.advanceTimersByTimeAsync(remainingMs - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    // Let the deferred construction deadline decide before awaiting startup settlement.
     await vi.advanceTimersToNextTimerAsync();
     const managedRun = await processRun;
     vi.useRealTimers();
     const completed = await result;
     await waitForDead(commandPid, signal);
     expect(completed).toMatchObject({ exitCode: 2, envelope: { ok: false, status: "timeout" } });
-    // Windows uses a direct child; only POSIX loses the relay's cleanup authority.
     if (process.platform !== "win32") {
       await expect(managedRun.waitForExtinction!()).rejects.toThrow(
         "service child cleanup identity lost",

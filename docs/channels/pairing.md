@@ -21,18 +21,42 @@ DM pairing applies to channels that implement OpenClaw's pairing API. With DM
 policy `pairing`, unknown senders get a short code and their message is **not
 processed** until you approve.
 
-Default DM policies are documented in: [Security](/gateway/security)
+### DM policies
 
-`dmPolicy: "open"` is public only when the effective DM allowlist includes `"*"`.
-Setup and validation require that wildcard for public-open configs. If existing
-state contains `open` with concrete `allowFrom` entries, runtime still admits
-only those senders, and pairing-store approvals do not widen `open` access.
+This page owns the DM access rules shared by every DM-capable channel. Each
+channel page documents only its sender ID format, its config path, and its
+exceptions. Group access is separate; see [Groups](/channels/groups).
+
+Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
+`channels.<channel>.allowFrom` is the DM allowlist.
+
+| `dmPolicy`          | Behavior                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
+| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
+| `disabled`          | Inbound DMs are ignored.                                                                                         |
+
+Shared rules:
+
+- `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
+  for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
+  handles, or display names, which can change.
+- Setup and validation require the `"*"` wildcard for public `open` configs. If
+  existing state contains `open` with concrete `allowFrom` entries, runtime admits
+  only those senders, and pairing-store approvals do not widen `open` access.
+- For a one-owner bot, prefer `allowlist` with your own ID over relying on an
+  earlier pairing approval.
+- Pairing approval grants DM access only. It does not authorize group senders.
+  Command ownership is a separate opt-in (see [Approve from the CLI](#approve-from-the-cli)).
+- Policy changes apply to new messages. A turn that is already admitted keeps the
+  settings it was admitted with.
 
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot only sends the pairing message when a new request is created (roughly once per hour per sender).
-- Pending DM pairing requests are capped at **3 per channel account**; additional requests are ignored until one expires or is approved.
+- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
+- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, the standard pairing reply asks new senders to try again later, without a code. OpenClaw logs a warning with the `queue-full` reason. Requests can resume after one expires, is approved, or is dismissed.
 
 ### Approve from the Control UI
 
@@ -47,10 +71,19 @@ approval dialog also offers these explicit options when supported:
 - **Notify the requester after approval**
 - **Also make this sender the first command owner**, shown only when no command
   owner exists and you have admin access
+- **Link to person**, shown when you have admin access: choose **This is me** to
+  link the sender to your own profile, or pick another existing person. The
+  sender proved they control the account by messaging the bot; the link records
+  your attestation of who they are. See
+  [Channel identity links](/concepts/user-model#channel-identity-links).
 
 After approval, **DM access approved** confirms access even if notifying the
-requester or setting the command owner fails. Do not approve the request again.
-If the command owner could not be set, ask an admin to set one.
+requester, setting the command owner, or linking the sender fails. Do not
+approve the request again. If the command owner could not be set, ask an admin
+to set one. A sender already linked to another person keeps that link; unlink it
+from that person first. The shared **Owner** profile cannot be linked.
+
+Approving from the CLI never links the sender to a person.
 
 Choose **Dismiss** to remove a pending request without approving it. Dismissal is
 not a permanent block; the sender can request access again later.
@@ -65,11 +98,15 @@ openclaw pairing approve telegram <CODE>
 Add `--notify` to tell the requester on the same channel. Multi-account channels
 take `--account <id>`.
 
-Unlike the Control UI's explicit checkbox, the CLI automatically bootstraps
-`commands.ownerAllowFrom` when no command owner is configured, using an entry
-such as `telegram:123456789`. This gives first-time setups an explicit owner for
-privileged commands and exec approval prompts. After an owner exists, later
-pairing approvals only grant DM access; they do not add more owners.
+CLI approval grants DM access only, matching the Control UI default. Add
+`--owner` to also make the approved sender the first command owner when
+`commands.ownerAllowFrom` has no owner configured. This grants owner-only
+commands and exec approval prompts, using an entry such as
+`telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
+that the sender is not a command owner. After an owner exists, pairing approvals
+never replace or add owners, even with `--owner`. In that case, `--owner`
+prints the exact configuration command for the operator to run if they want
+to add the approved sender as an owner.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact
@@ -82,6 +119,15 @@ exists, the wizard offers **Set up my operator account** separately from chat
 access. Enter your personal user ID and confirm the exact account that may
 administer this installation. **Skip for now** leaves ownership unchanged.
 
+When you run channel setup from the Control UI signed in with your own
+administrator profile, the wizard then asks whether to also link that account to
+your profile. Linking happens after the channel config is saved, and the wizard
+reports whether it succeeded. The link uses the personal ID exactly as entered,
+so enter it in the form the channel reports for incoming messages (for example,
+Signal UUID senders appear as `uuid:<UUID>`). Setup from the CLI, or signed in as the shared
+**Owner**, does not offer the link. The DM allowlist step never links anyone: an
+allowlist decides who may message the bot, not who they are.
+
 This also works for Discord servers and other group channels with DMs disabled.
 An owner can use `/update`, restart the Gateway, change configuration, and approve
 commands. Ownership does not grant chat access: existing channel and group access
@@ -93,7 +139,7 @@ WhatsApp's login QR links a WhatsApp account to OpenClaw. DM access requests
 approve people who message that account. These are separate flows.
 </Note>
 
-Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `synology-chat`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
+Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
 
 Installed external plugins can also support DM pairing if they implement
 OpenClaw's pairing API. Check the plugin's documentation for version-specific
@@ -197,6 +243,11 @@ If you use the `device-pair` plugin, you can do first-time device pairing entire
 5. The official mobile app connects automatically. If `/pair pending` shows a
    request, review its role and scopes before approving it.
 
+A verified channel command owner can create setup codes. On Gateway-backed
+surfaces, `/pair` and `/pair qr` require `operator.admin`. Callers with
+`operator.pairing` keep their existing access to pending requests, permitted
+manual approvals, and setup-code cleanup.
+
 The setup code is a base64-encoded JSON payload that contains:
 
 - `url`: the Gateway WebSocket URL (`ws://...` or `wss://...`)
@@ -211,8 +262,8 @@ That bootstrap token carries the built-in pairing bootstrap profile:
   native-mobile `operator` access
 - the handed-off `node` token stays `scopes: []`
 - the default handed-off `operator` token includes `operator.admin`,
-  `operator.approvals`, `operator.read`, `operator.talk.secrets`, and
-  `operator.write`
+  `operator.approvals`, `operator.questions`, `operator.read`,
+  `operator.talk.secrets`, and `operator.write`
 - Control UI **Limited access** and `openclaw qr --limited` omit
   `operator.admin` while keeping the other operator scopes
 - plaintext LAN `ws://` setup automatically uses the same limited profile;

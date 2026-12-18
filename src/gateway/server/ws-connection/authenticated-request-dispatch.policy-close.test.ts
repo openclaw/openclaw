@@ -1,9 +1,16 @@
+import { EventEmitter } from "node:events";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { approveDevicePairing } from "../../../infra/device-pairing-approval.js";
 import * as deviceTokens from "../../../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../../../infra/device-pairing.js";
+import { resetGatewaySuspendCoordinatorForLifecycleRestart } from "../../../infra/gateway-suspend-coordinator.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import {
+  getGatewaySuspendAdmissionPhase,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import * as profileAuthority from "../../../state/user-channel-identity-operations.js";
 import { linkEmail } from "../../../state/user-profile-writes.worker.js";
@@ -14,6 +21,7 @@ import { createDirectChatContext } from "../../server-chat.agent-events.test-hel
 import { deviceHandlers } from "../../server-methods/devices.js";
 import { createSecretsHandlers } from "../../server-methods/secrets.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
+import { createContext } from "../../server-plugin-in-process-dispatch.test-support.js";
 import { disconnectStaleSharedGatewayAuthClients } from "../../server-shared-auth-generation.js";
 import { dispatchProfile } from "../client-fixtures.test-support.js";
 import { holdGatewayPolicyResponse } from "../ws-policy-close.js";
@@ -65,6 +73,82 @@ describe("policy writer response ownership", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it.each(["settled", "pending"] as const)(
+    "cancels suspend preparation closed during profile binding with %s connect work",
+    async (connectWork) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const profile = ensureProfileForEmail("suspend-controller@example.test");
+        const socket = Object.assign(new EventEmitter(), { readyState: 1 });
+        const client = createOperatorWsClient({ socket });
+        client.authenticatedUserProfile = profileBinding(profile);
+        const profileGate = createRequestGate();
+        const pairingGate = createRequestGate();
+        const context = createContext();
+        const pauseScheduling = vi.fn();
+        Object.assign(context, {
+          cron: {
+            pauseScheduling,
+            resumeScheduling: vi.fn(),
+            getSuspensionBlockerCount: () => 0,
+          },
+        });
+        let closed = false;
+        const harness = createDispatchTestHarness({
+          buildRequestContext: () => context,
+          isClosed: () => closed,
+          waitForConnectWork: async (signal) => {
+            if (connectWork === "pending") {
+              await racePromiseWithAbortSignal(pairingGate.wait(), signal);
+            }
+          },
+        });
+        harness.clients.add(client);
+        socket.on("close", () => {
+          closed = true;
+          socket.readyState = 3;
+          harness.clients.delete(client);
+        });
+        const createBinding = expectedProfile.createExpectedProfileBinding;
+        vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(
+          async (...args) => {
+            await profileGate.wait();
+            const binding = await createBinding(...args);
+            binding?.assertCurrent();
+            return binding;
+          },
+        );
+        const { handleGatewayRequest } = await loadRouter();
+        runtime.handler.mockImplementation(handleGatewayRequest);
+        const request = harness.dispatcher.dispatch(
+          {
+            ...requestFrame("closed-prepare", "gateway.suspend.prepare", {
+              requestId: "closed-during-profile",
+            }),
+            expectedProfileId: profile.id,
+          },
+          client,
+        );
+        try {
+          await profileGate.entered;
+          socket.emit("close");
+          expect([...harness.clients.authorityClients]).toContain(client);
+          profileGate.release();
+          await Promise.race([request, pairingGate.entered]);
+          expect.soft(runtime.handler).not.toHaveBeenCalled();
+          expect.soft(pauseScheduling).not.toHaveBeenCalled();
+          expect.soft(getGatewaySuspendAdmissionPhase()).toBe("accepting");
+          expect([...harness.clients.authorityClients]).not.toContain(client);
+        } finally {
+          profileGate.release();
+          pairingGate.release();
+          await request;
+          resetGatewaySuspendCoordinatorForLifecycleRestart();
+          resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
   it("keeps a later revoke final across failed profile preparation", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const profile = ensureProfileForEmail("credential-admin@example.test");
@@ -96,8 +180,6 @@ describe("policy writer response ownership", () => {
       const credentialExecutions: Promise<void>[] = [];
       runtime.handler.mockImplementation(async (options) => {
         if (options.req.method === "test.credential-checkpoint") {
-          // Starts are FIFO across dispatchers. Join earlier mutations that reached
-          // the router, without waiting for the held connection's mutation barrier.
           await Promise.all(credentialExecutions);
           options.respond(true, {});
           return;
@@ -192,7 +274,6 @@ describe("policy writer response ownership", () => {
         const request = fixture.dispatch("bound-writer", "config.patch", source.id);
         await gate.during(request, () => {
           linkEmail("policy-source@example.test", target.id);
-          // The accepted policy writer may bypass transport invalidation, never profile binding.
           fixture.invalidate();
         });
         expect(await fixture.harness.awaitResponseFrame("bound-writer")).toEqual({
@@ -337,8 +418,6 @@ describe("policy writer response ownership", () => {
     });
     const dispatch = fixture.dispatch("writer", "device.token.rotate");
     await gate.during(dispatch, async () => {
-      // Invalidation is the authority fence; defer transport close so the test
-      // detects an illicit held response even when the socket could still send.
       fixture.client.invalidated = true;
       fixture.client.invalidatedReason = "device-token-revoked";
       gate.release();

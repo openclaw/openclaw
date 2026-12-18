@@ -35,7 +35,6 @@ const attempt = {
   admission: { entry: { sessionId: "child-session", updatedAt: 1 }, storePath: STORE_PATH },
 };
 
-// A spawned child whose receipt names its parent's incarnation at spawn time.
 function spawnedChildAttempt(kind: "stale" | "unverified") {
   mocks.native = true;
   const parent = { ...entry(), chatType: "direct" as const };
@@ -50,7 +49,7 @@ function spawnedChildAttempt(kind: "stale" | "unverified") {
   fakeSessionOwner.rows.set(ROOT_KEY, parent);
   fakeSessionOwner.rows.set(CHILD_KEY, child);
   if (kind === "stale") {
-    fakeSessionOwner.rows.set(ROOT_KEY, { ...parent, lifecycleRevision: randomUUID() });
+    fakeSessionOwner.rows.delete(ROOT_KEY);
   } else {
     fakeSessionOwner.pendingKeys.add(ROOT_KEY);
   }
@@ -78,7 +77,7 @@ it.each(["legacy", "stale", "unverified"] as const)(
     if (kind === "stale") {
       const [message] = mocks.warn.mock.calls[0] as [string];
       expect(message).toContain(`session ${CHILD_KEY} has stale lineage`);
-      expect(message).toContain("Respawn or recreate it from a current session");
+      expect(message).toContain("Respawn it from a current session");
     }
     if (kind === "legacy") {
       expect(fakeSessionOwner.workerReads).toEqual([]);
@@ -94,3 +93,55 @@ it.each(["legacy", "stale", "unverified"] as const)(
     }
   },
 );
+
+it("takes the canonical requester from admitted run authority, not the session owner", async () => {
+  const {
+    createAdmittedRunOperatorAuthority,
+    prepareAgentRunAdmission,
+    createOperationalRunInstanceRef,
+  } = await import("../../admitted-run-context.js");
+  const { decideTurnGrant } = await import("../../../gateway/operator-admission.js");
+  const { assertMemoryAudienceCurrent } = await import("../../../plugins/memory-audience.js");
+  mocks.native = true;
+  let current = true;
+  const runId = randomUUID();
+  const prepared = prepareAgentRunAdmission({
+    cfg: {},
+    facts: {
+      runId,
+      agentId: "main",
+      ingress: { kind: "system", boundary: "test", state: "present" },
+    },
+    operationalRunInstance: createOperationalRunInstanceRef(runId),
+    operatorAuthority: createAdmittedRunOperatorAuthority({
+      profileId: "canonical-person",
+      requesterBound: true,
+      scopes: ["operator.write"],
+      canonicalIdentity: { profileId: "canonical-person" },
+      grant: decideTurnGrant(["operator.write"]),
+    }),
+  });
+  const row = { ...entry(), chatType: "direct" as const };
+  fakeSessionOwner.rows.set(ROOT_KEY, row);
+  const admittedRunContext = await prepared.admit("embedded");
+  try {
+    const resolved = await resolveEmbeddedAttemptMemoryAudience({
+      agentId: "main",
+      assertCallerCurrent() {
+        if (!current) {
+          throw new Error("profile revoked");
+        }
+      },
+      sessionKey: ROOT_KEY,
+      sessionId: row.sessionId,
+      admission: { entry: row, storePath: STORE_PATH },
+      run: { senderIsOwner: false, admittedRunContext },
+    });
+    expect(resolved.memoryAudience?.requesterProfileId).toBe("canonical-person");
+    current = false;
+    expect(() => assertMemoryAudienceCurrent(resolved.memoryAudience!)).toThrow("profile revoked");
+    resolved.release();
+  } finally {
+    prepared.close();
+  }
+});

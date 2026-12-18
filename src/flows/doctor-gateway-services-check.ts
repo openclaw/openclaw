@@ -50,17 +50,23 @@ export const gatewayServicesExtraCheck: HealthCheck = {
   },
   async repair(ctx: HealthRepairContext & GatewayServicesContext) {
     const { services } = await inspectGatewayServices(ctx);
-    const { darwinUserServices, linuxUserServices } = classifyLegacyServices(
-      services.filter((service) => service.legacy === true),
-    );
-    const effects: HealthRepairEffect[] = [...darwinUserServices, ...linuxUserServices].map(
-      (service) => ({
-        kind: "service",
-        action: "would-remove-legacy-gateway-service",
-        target: service.label,
+    const { names, unitFiles, backups } = await classifyLegacyServices(services);
+    const effects: HealthRepairEffect[] = names.map((target) => ({
+      kind: "service",
+      action: "would-remove-legacy-gateway-service",
+      target,
+      dryRunSafe: false,
+    }));
+    for (const target of [...unitFiles, ...backups]) {
+      effects.push({
+        kind: "file",
+        action: target.endsWith(".bak")
+          ? "would-remove-legacy-gateway-backup"
+          : "would-remove-legacy-gateway-service-file",
+        target,
         dryRunSafe: false,
-      }),
-    );
+      });
+    }
     return ctx.dryRun === true
       ? { status: "repaired", changes: [], effects }
       : {

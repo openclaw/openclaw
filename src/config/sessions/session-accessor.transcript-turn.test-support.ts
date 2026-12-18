@@ -25,7 +25,6 @@ export async function createLegacyUnsequencedTurnFixture(storePath: string) {
     ],
     updateMode: "none",
   });
-  // Keep the legacy projection dirty until the turn captures its committed cursors.
   let projectionNeedsReconcile = false;
   expect(
     appendTranscriptEventSnapshotSync(

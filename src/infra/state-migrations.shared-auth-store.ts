@@ -1,4 +1,3 @@
-/** Doctor-owned staged relocation of legacy shared auth rows into shared SQLite state. */
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -7,10 +6,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import {
-  inspectSharedAuthStoreOwnership,
   noteCommittedSharedAuthStoreOwnership,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "../agents/auth-profiles/path-resolve.js";
-import { prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.native.js";
+import {
+  inspectSharedAuthStoreOwnership,
+  prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership,
+} from "../agents/auth-profiles/path-resolve.native.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
 import {
   hasPendingSharedAuthCleanup,
@@ -22,7 +24,6 @@ import {
   type SharedAuthLegacyStateRow as StateRow,
   type SharedAuthLegacyStoreRow as StoreRow,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/sqlite-json.js";
 import {
   closeAuthProfileReadPool,
   resolveAuthProfileDatabaseOwnerId,
@@ -30,6 +31,7 @@ import {
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -67,6 +69,7 @@ const MIGRATION_KIND = "shared-auth-store-state-db";
 const AUTH_JSON_MIGRATION_KIND = "auth-profile-json-to-sqlite-v2";
 const SOURCE_STORE_KEY = "primary";
 const TARGET_STORE_KEY = "shared";
+const SOURCE_AUTH_TABLES = ["auth_profile_store", "auth_profile_state"] as const;
 
 type SourceAuthDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -115,7 +118,10 @@ async function readSourceSnapshot(params: {
       },
       {
         operationLabel: "state-migration.shared-auth-source-read",
-        repairAdmission: { integrityCheck: params.integrityCheck ?? "quick", integrityTables: [] },
+        repairAdmission: {
+          integrityCheck: params.integrityCheck,
+          integrityTables: SOURCE_AUTH_TABLES,
+        },
       },
     );
     closeAuthProfileReadPool({ kind: "database", databasePath: params.sourcePath });
@@ -137,7 +143,6 @@ function readTargetRows(database: EngineConnection): AuthRows {
   ).rows;
   const store = cells.find((cell) => cell.state_key === "authProfiles.store");
   const state = cells.find((cell) => cell.state_key === "authProfiles.state");
-  // Preserve historical row shapes: persisted receipt digests include these field names.
   return {
     store: store ? { store_json: store.value_json, updated_at: store.updated_at_ms } : null,
     state: state ? { state_json: state.value_json, updated_at: state.updated_at_ms } : null,
@@ -162,8 +167,6 @@ function storeConflicts(sourceRow: StoreRow, targetRow: StoreRow): string[] {
   ) {
     return ["invalid credential payload"];
   }
-  // Compare raw records: runtime coercion could discard the only remaining credential.
-  // Diagnostics expose IDs and categories only, never credential or metadata values.
   const conflicts = isDeepStrictEqual({ ...source, profiles: target.profiles }, target)
     ? []
     : ["store metadata differs"];
@@ -206,8 +209,6 @@ function recordMigrationLedger(
     },
   ].map((entry) => {
     const sourceKey = sourceMigrationKey(params.sourcePath, entry.sourceTable);
-    // A crash after source cleanup leaves only the receipt as source evidence.
-    // Never replace that evidence with a digest of the richer destination.
     const pending = entry.row
       ? undefined
       : executeSqliteQueryTakeFirstSync(
@@ -459,8 +460,8 @@ async function cleanupSourceRows(params: {
       {
         operationLabel: "state-migration.shared-auth-cleanup",
         repairAdmission: {
-          integrityCheck: params.integrityCheck ?? "quick",
-          integrityTables: ["auth_profile_store", "auth_profile_state"],
+          integrityCheck: params.integrityCheck,
+          integrityTables: SOURCE_AUTH_TABLES,
         },
       },
     );
@@ -472,7 +473,6 @@ async function cleanupSourceRows(params: {
   }
 }
 
-/** Include every source Doctor may inspect so copied plans can enforce their snapshot boundary. */
 export function resolveSharedAuthMigrationSources(
   config: OpenClawConfig | undefined,
   env: NodeJS.ProcessEnv,
@@ -503,7 +503,6 @@ function rowsHaveCredentials({ store }: AuthRows): boolean {
     return false;
   }
   const profiles = safeParseJsonRecord(store.store_json)?.profiles;
-  // Malformed rows may still contain the only credential; never discard them as empty.
   return !isRecord(profiles) || Object.keys(profiles).length > 0;
 }
 
@@ -528,7 +527,6 @@ async function retainedSource(source: SharedAuthStoreMigrationDetection, env: No
       { env, signal },
     ),
   );
-  // Snapshot cleanup can yield too; retain source custody through the guard's publication.
   signal?.throwIfAborted();
   const current = authority.current();
   current.maintenanceScope?.assertAdmission();
@@ -545,13 +543,13 @@ function skipSharedAuthMigration(warning: string): MigrationMessages {
   };
 }
 
-/** Detect relocation or unfinished cleanup only in the explicit Doctor repair path. */
 export async function detectSharedAuthStoreMigration(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   config?: OpenClawConfig;
   doctorOnlyStateMigrations?: boolean;
   artifactPreservingReadOnly?: boolean;
+  skipCorruptAgentStores?: boolean;
 }): Promise<SharedAuthStoreMigrationDetection> {
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const [main, owner] = resolveSharedAuthMigrationSources(params.config, env);
@@ -559,6 +557,11 @@ export async function detectSharedAuthStoreMigration(params: {
   if (params.doctorOnlyStateMigrations !== true) {
     return source;
   }
+  const readRows = (sourcePath: string, agentId = "main") =>
+    inspectSharedAuthLegacyRowsReadOnlyAsync(
+      sourcePath,
+      params.skipCorruptAgentStores ? { ...params, agentId } : params,
+    );
   const inspect = () =>
     withOpenClawStateDatabaseReadSnapshot(
       async () => {
@@ -571,16 +574,12 @@ export async function detectSharedAuthStoreMigration(params: {
           !isSameOpenClawAgentDatabasePath(owner.sourcePath, source.sourcePath) &&
           (hasPendingSharedAuthCleanup(env, owner.sourcePath, params) ||
             (ownership.location === "legacy-main" &&
-              rowsHaveCredentials(
-                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath, params),
-              )))
+              rowsHaveCredentials(await readRows(owner.sourcePath, owner.ownerId))))
         ) {
           source = { ...owner, hasLegacy: false };
           if (
             ownership.location === "legacy-main" &&
-            rowsHaveCredentials(
-              await inspectSharedAuthLegacyRowsReadOnlyAsync(main.sourcePath, params),
-            )
+            rowsHaveCredentials(await readRows(main.sourcePath))
           ) {
             source.conflictingSourcePath = main.sourcePath;
           }
@@ -592,19 +591,24 @@ export async function detectSharedAuthStoreMigration(params: {
           ownership.location === "legacy-main" ||
           hasPendingSharedAuthCleanup(env, source.sourcePath, params);
         if (source.hasLegacy) {
-          // After relocation, local rows are overrides unless a pending receipt authorizes cleanup.
-          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, params);
+          await readRows(source.sourcePath, source.ownerId);
         }
         return source;
       },
       { env, signal: resolveSqliteInspectionSignal() },
     );
-  return params.artifactPreservingReadOnly
-    ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
-    : inspect();
+  return (
+    params.artifactPreservingReadOnly
+      ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
+      : inspect()
+  ).catch((error: unknown) => {
+    if (params.skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
+      return { ...source, hasLegacy: true, refusal: error };
+    }
+    throw error;
+  });
 }
 
-/** Converge copy, ownership, and cleanup while excluding live Gateway writers. */
 export async function migrateSharedAuthStore(params: {
   detected: SharedAuthStoreMigrationDetection;
   stateDir: string;
@@ -619,6 +623,11 @@ export async function migrateSharedAuthStore(params: {
   if (params.detected.held) {
     return skipSharedAuthMigration(heldWarning);
   }
+  if (params.detected.refusal) {
+    return skipSharedAuthMigration(
+      `Shared auth migration skipped: ${params.detected.refusal.message}`,
+    );
+  }
   if (params.detected.conflictingSourcePath) {
     return skipSharedAuthMigration(
       `Shared auth migration skipped: configured inheritance owner ${params.detected.ownerId} stores credentials at ${sanitizeForLog(params.detected.sourcePath)}, but ${sanitizeForLog(params.detected.conflictingSourcePath)} also stores credentials. Keep the credentials agents should share in one store, then run openclaw doctor --fix.`,
@@ -631,7 +640,6 @@ export async function migrateSharedAuthStore(params: {
     releaseLabel: "Shared auth store",
     errorLabel: "Failed relocating the shared auth store",
     beforeRelease: async () => {
-      // Readers opened before maintenance are outside its resource scope.
       try {
         closeAuthProfileReadPool({
           kind: "database",
@@ -655,7 +663,6 @@ export async function migrateSharedAuthStore(params: {
         ownerId: params.detected.ownerId,
         integrityCheck: params.integrityCheck,
       });
-      // Keep potentially copied main-source inspection before the final held-source check.
       const mainHasCredentials =
         params.detected.ownerId &&
         resolveSharedAuthStoreOwnership(env).location === "legacy-main" &&
@@ -664,7 +671,6 @@ export async function migrateSharedAuthStore(params: {
             path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite"),
           ),
         );
-      // Recheck the source after the awaited reads and before publishing credentials.
       const retained = await readRetained();
       if (retained && retained !== "unavailable") {
         return skipSharedAuthMigration(heldWarning);
@@ -684,12 +690,14 @@ export async function migrateSharedAuthStore(params: {
       resolveSqliteInspectionSignal()?.throwIfAborted();
       const rows = copyRowsToState(snapshot);
       const ownershipFlipped = advanceMigration({ ...snapshot, stage: "ownership-flipped" });
-      const sourceCleaned = await cleanupSourceRows({
-        env,
-        sourcePath: params.detected.sourcePath,
-        ownerId: params.detected.ownerId,
-        integrityCheck: params.integrityCheck,
-      });
+      const sourceCleaned =
+        (source.rows.store !== null || source.rows.state !== null) &&
+        (await cleanupSourceRows({
+          env,
+          sourcePath: params.detected.sourcePath,
+          ownerId: params.detected.ownerId,
+          integrityCheck: params.integrityCheck,
+        }));
       const relocatedRows = rows.store !== null || rows.state !== null || sourceCleaned;
       advanceMigration({ ...snapshot, stage: "completed" });
       return {

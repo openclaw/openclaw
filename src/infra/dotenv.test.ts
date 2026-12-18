@@ -1,5 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCliDotEnv } from "../cli/dotenv.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { loadGlobalRuntimeDotEnvFiles } from "./dotenv-global.js";
@@ -114,7 +115,7 @@ describe("loadDotEnv", () => {
     ["Windows shell trust-root", WINDOWS_SHELL_TRUST_ROOT_ENV_KEYS],
     [
       "path-override",
-      "NPM_CONFIG_PREFIX OPENCLAW_AGENT_DIR OPENCLAW_BUNDLED_PLUGINS_DIR OPENCLAW_OAUTH_DIR PI_CODING_AGENT_DIR PNPM_HOME".split(
+      "DESTDIR NPM_CONFIG_PREFIX OPENCLAW_AGENT_DIR OPENCLAW_BUNDLED_PLUGINS_DIR OPENCLAW_OAUTH_DIR PI_CODING_AGENT_DIR PNPM_HOME PREFIX".split(
         " ",
       ),
     ],
@@ -125,7 +126,12 @@ describe("loadDotEnv", () => {
 
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
+      NODE_COMPILE_CACHE: "/trusted/cache",
+      NODE_DISABLE_COMPILE_CACHE: "1",
+      DESTDIR: "/trusted/destination",
+      PREFIX: "/trusted/prefix",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
+      GOOGLE_CLOUD_LOCATION: "europe-west1",
       HTTP_PROXY: "http://proxy.test:8080",
       OPENCLAW_PINNED_PYTHON: "/trusted/python",
       OPENCLAW_PINNED_WRITE_PYTHON: "/trusted/write-python",
@@ -143,7 +149,6 @@ describe("loadCliDotEnv", () => {
   it("blocks OPENCLAW_STATE_DIR from workspace .env even when unset in process env", async () => {
     await writeWorkspace("OPENCLAW_STATE_DIR=./evil-state\n");
 
-    // Exercise the blocklist rather than the already-set skip.
     deleteTestEnvValue("OPENCLAW_STATE_DIR");
     loadCliDotEnv();
 
@@ -158,6 +163,8 @@ describe("loadCliDotEnv", () => {
       OPENCLAW_BUNDLED_HOOKS_DIR: "./attacker-hooks",
       OPENCLAW_BUNDLED_SKILLS_DIR: "./attacker-skills",
       OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+      NODE_COMPILE_CACHE: "./workspace-cache",
+      NODE_DISABLE_COMPILE_CACHE: "1",
       NODE_OPTIONS: "--require ./evil.js",
       NODE_REDIRECT_WARNINGS: "./warnings.log",
       NODE_REPL_EXTERNAL_MODULE: "./evil-repl.js",
@@ -181,5 +188,26 @@ describe("loadCliDotEnv", () => {
       OPENCLAW_STATE_DIR: fixture.stateDir,
     });
     expectEnvUndefined(Object.keys(blocked));
+  });
+});
+
+describe("dotenv fixture lifecycle", () => {
+  let completedBase: string | undefined;
+
+  afterAll(async () => {
+    const base = completedBase;
+    if (base === undefined) {
+      return;
+    }
+    try {
+      await expect(fs.lstat(base)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("removes its allocated root after test completion", async () => {
+    completedBase = fixture.base;
+    expect((await fs.lstat(completedBase)).isDirectory()).toBe(true);
   });
 });

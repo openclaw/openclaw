@@ -231,7 +231,6 @@ it.each(["systemd", "launchd"] as const)(
     if (supervisor === "launchd") {
       expect(io.systemdSupported).not.toHaveBeenCalled();
     }
-    // The history reader must run before the first broken-runtime classification.
     await Promise.resolve();
     expect(io.history).toHaveBeenCalledOnce();
     diagnose();
@@ -289,6 +288,7 @@ it("keeps a recently restarted successor up instead of repeating runtime recover
     completedAtMs: Date.now() - 60_000,
   });
   await recover();
+  expect(io.history).toHaveBeenCalledWith(undefined, { plannedRestartOnly: true });
   expectReported(/last five minutes/, io.service);
 });
 
@@ -402,7 +402,6 @@ it("does not restart for a native worker that settles during service verificatio
     requestNative(() => unsettled),
   );
   expect(io.restart).not.toHaveBeenCalled();
-  // A later distinct worker can still request recovery in this lifecycle.
   await expectNativeRestart();
 });
 

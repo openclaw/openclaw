@@ -31,13 +31,36 @@ final class TalkModeController {
         self.publishTalk = publishTalk
     }
 
+    @ObservationIgnored private let chimePlayer = TalkChimePlayer()
+
+    func playChime(_ cue: TalkChimeLifecycle.Cue) async {
+        await self.chimePlayer.play(cue)
+    }
+
+    func stopChime() {
+        self.chimePlayer.stop()
+    }
+
     private let logger = Logger(subsystem: "ai.openclaw", category: "talk.controller")
     private static let transcriptLimit = 20
+
+    private var activeRouteIsRealtime: Bool?
+
+    var talkReplyChimeAvailable: Bool {
+        !(self.activeRouteIsRealtime ?? self.state()?.talkRealtimeRelayEnabled ?? false)
+    }
+
+    func updateActiveRoute(isRealtime: Bool?) {
+        guard self.activeRouteIsRealtime != isRealtime else { return }
+        self.activeRouteIsRealtime = isRealtime
+        NotificationCenter.default.post(name: .openclawDeviceSettingsChanged, object: nil)
+    }
 
     private(set) var phase: TalkModePhase = .idle
     private(set) var isPaused: Bool = false
     private(set) var level: Double = 0
     private(set) var partialTranscript: String = ""
+    private(set) var failureMessage: String?
     private(set) var recentTranscripts: [String] = []
     @ObservationIgnored private var transitionID = UUID()
     @ObservationIgnored private var wakePauseLease: UUID?
@@ -58,6 +81,7 @@ final class TalkModeController {
         // Preference updates must not reopen PTT during Talk admission or audio teardown.
         owners.hotkey.setTalkSuppressed(true)
         self.logger.info("talk enabled=\(enabled)")
+        self.clearFailure()
         if enabled {
             self.partialTranscript = ""
             self.recentTranscripts = []
@@ -110,8 +134,11 @@ final class TalkModeController {
         }
         self.owners.overlay.updatePhase(phase)
 
-        if phase != previousPhase {
-            self.playPhaseSound(phase, previousPhase: previousPhase)
+        if phase != previousPhase, phase != .idle {
+            self.clearFailure()
+        }
+        if phase == .thinking, previousPhase != .thinking {
+            self.playPhaseSound(named: "Tink")
         }
         self.publishPhase()
     }
@@ -123,22 +150,10 @@ final class TalkModeController {
         Task { [publishTalk] in await publishTalk(enabled, effectivePhase) }
     }
 
-    private func playPhaseSound(_ phase: TalkModePhase, previousPhase: TalkModePhase) {
+    private func playPhaseSound(named soundName: String) {
         guard let state = self.state() else { return }
         guard !state.isPreview, state.talkPhaseSoundsEnabled else { return }
-        let soundName: String? = switch phase {
-        case .thinking:
-            "Tink"
-        case .speaking:
-            "Pop"
-        case .listening:
-            previousPhase == .speaking ? "Bottle" : "Submarine"
-        case .idle:
-            nil
-        }
-        if let soundName {
-            NSSound(named: NSSound.Name(soundName))?.play()
-        }
+        NSSound(named: NSSound.Name(soundName))?.play()
     }
 
     func updateLevel(_ level: Double) {
@@ -161,6 +176,21 @@ final class TalkModeController {
 
     func updatePartialTranscript(_ transcript: String) {
         self.partialTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !self.partialTranscript.isEmpty {
+            self.clearFailure()
+        }
+    }
+
+    func showFailure(_ message: String) {
+        self.partialTranscript = message
+        self.failureMessage = message
+        self.owners.overlay.updateFailure(message)
+    }
+
+    private func clearFailure() {
+        guard self.failureMessage != nil else { return }
+        self.failureMessage = nil
+        self.owners.overlay.updateFailure(nil)
     }
 
     func commitTranscript(_ transcript: String) {
@@ -190,6 +220,7 @@ final class TalkModeController {
         guard self.isPaused != paused else { return }
         self.logger.info("talk paused=\(paused)")
         self.isPaused = paused
+        self.clearFailure()
         let owners = self.owners
         owners.overlay.updatePaused(paused)
         guard self.state()?.voiceRuntime.isActive == true else { return }

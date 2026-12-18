@@ -61,7 +61,6 @@ function parseSupervisor(value: unknown): GatewayOwnerSupervisor | null {
   return { kind: value.kind, name: value.name };
 }
 
-/** Read through the caller's admitted connection when ownership guards a write. */
 export function readGatewayOwnerLeaseFromDatabase(
   db: EngineConnection,
   port?: number,
@@ -113,8 +112,8 @@ export function decodeGatewayOwnerLease(
     ...(typeof payload.stateDatabaseProvenance === "string"
       ? { stateDatabaseProvenance: payload.stateDatabaseProvenance }
       : {}),
-    // Expiry cannot revoke the separate physical Gateway coordinator.
     state: readStateLeaseProcessOwnerStatus(processOwner, row.heartbeatAt ?? row.createdAt),
     expired: row.expiresAt === null || row.expiresAt <= Date.now(),
+    ...(processOwner.processNamespace === undefined ? { expiresAt: row.expiresAt } : {}),
   };
 }

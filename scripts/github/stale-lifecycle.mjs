@@ -1,4 +1,3 @@
-// Barnacle owns PR inactivity. GitHub updated_at also changes when review bots work.
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { hasVerifiedResponseClosure } from "./barnacle-auto-response.mjs";
@@ -117,7 +116,6 @@ function activityAt(snapshot, ignoredComment) {
   return latest;
 }
 
-/** Evaluate only authoritative GitHub facts; never use the PR's raw updated_at. */
 export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) {
   const { pr, comments, runs } = snapshot;
   const head = pr.head?.sha ?? null;
@@ -135,7 +133,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", "changed-during-observation");
   }
   const protectedReason =
-    cheapProtection(pr) ||
+    cheapProtection(pr, "stale") ||
     snapshot.ownershipProtection ||
     securityProtection(comments, pr) ||
     snapshot.historyProtection ||
@@ -156,7 +154,6 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   ) {
     return result("preserve", "executed-ci-proof");
   }
-  // A named exact-head gate can be green while old, unrelated checks leave the rollup red.
   if (
     (runs ?? []).some(
       (run) =>
@@ -216,7 +213,6 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   });
 }
 
-/** Identity checkpoints survive earlier PR closures; a complete cycle revisits reopened PRs. */
 export function selectScanSlice(items, checkpoint, limit) {
   const ordered = items.toSorted((a, b) => a.number - b.number);
   const remaining = ordered.filter((item) => item.number > (checkpoint ?? 0));
@@ -227,11 +223,10 @@ export function selectScanSlice(items, checkpoint, limit) {
   };
 }
 
-/** Audit historical effects, not today's labels: new holds cannot rewrite a receipt. */
 export async function auditRecentBugClosures({ github, context, now = Date.now, core = console }) {
   const io = reader(github, github, context, 4500);
   const cutoff = now() - 2 * DAY;
-  const items = await io.pages(github.rest.issues.listForRepo, {
+  const items = await io.repositoryIssues({
     state: "closed",
     labels: "bug",
     since: new Date(cutoff).toISOString(),
@@ -254,8 +249,6 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       timeline: snapshot.timeline.filter((entry) => time(entry.created_at) < at),
       edits: snapshot.edits.filter((edit) => time(edit.editedAt) <= at),
     };
-    // Reason-driven responses have their own exact authenticated receipt. They
-    // are not inactivity closures and must not acquire a retest/grace claim.
     if (hasVerifiedResponseClosure(snapshot, event)) {
       continue;
     }
@@ -309,8 +302,6 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
     return { ...checked, action: "preserve", reason: "changed-before-mutation" };
   }
   const after = io.usage();
-  // Reserve a complete second observation plus effects/readbacks before writing.
-  // Larger concurrent pagination still fails visibly as an unfinished mutation.
   io.reserve({
     app: after.app - before.app + 12,
     checks: after.checks - before.checks + 2,
@@ -327,8 +318,6 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
     progress.attempted = true;
     return io.call(method, params);
   };
-  // Failover may reuse another authenticated Barnacle receipt; new comments
-  // must come from this run's selected app before any further mutation.
   const validComment = (comment, body, existing = false) =>
     comment.body === body &&
     comment.created_at === comment.updated_at &&
@@ -372,7 +361,6 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
         if (error.status !== 422 || !error.message.includes("cannot have more than 100 labels")) {
           throw error;
         }
-        // The authenticated warning is the receipt; leave the user's labels intact.
         return { ...decision, reason: "label-capacity", commentId: progress.commentId };
       }
     } else if (decision.action === "close") {
@@ -402,8 +390,6 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
         now(),
         commentId,
       );
-      // Posting advances the decision's receipt identity. Losing or editing
-      // that exact receipt cannot authorize the close through another notice.
       if (!sameDecision({ ...checked, closeComment: commentId }, final)) {
         throw new Error(`changed-before-close: ${final.reason}`);
       }
@@ -450,7 +436,6 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
   }
 }
 
-/** Daily and targeted backfill share selection, decisions and mutation revalidation. */
 export async function runStaleLifecycle({
   github,
   checksGithub,
@@ -508,6 +493,7 @@ export async function runStaleLifecycle({
     }
   }
   const metadataStart = io.count();
+  const openMetadataRequestLimit = 200;
   const items = exact
     ? []
     : [
@@ -522,11 +508,10 @@ export async function runStaleLifecycle({
           : []),
         ...(includeIssues
           ? (
-              await io.pages(github.rest.issues.listForRepo, {
-                state: "open",
-                sort: "created",
-                direction: "asc",
-              })
+              await io.repositoryIssues(
+                { state: "open", sort: "created", direction: "asc" },
+                openMetadataRequestLimit - (io.count() - metadataStart),
+              )
             )
               .filter((item) => !item.pull_request)
               .map((issue) => Object.assign({}, issue, { kind: "issue" }))
@@ -544,15 +529,12 @@ export async function runStaleLifecycle({
     }
   }
   const metadataRequests = io.count() - metadataStart;
-  // Complete metadata is collected before any close can move the open-list pages.
-  // 350 details per six-hour run needs ten slices for 3292 PRs before exclusions.
-  // Actual quotas can shorten slices; exact targets allow 1000 but share the
-  // 4500-request ceiling and 50-close cap without reading/writing this cursor.
   const candidates = exact
     ? items
     : items.filter(
         (pr) =>
-          !cheapProtection(pr) && now() >= time(pr.created_at) + policyFor(pr).inactiveDays * DAY,
+          !cheapProtection(pr, "stale") &&
+          now() >= time(pr.created_at) + policyFor(pr).inactiveDays * DAY,
       );
   const slice = selectScanSlice(candidates, checkpoint, exact ? targets.length : detailLimit);
   const decisions = [];
@@ -588,7 +570,6 @@ export async function runStaleLifecycle({
             closed++;
           }
         } else if (!dryRun && decision.action === "close") {
-          // Do not advance over eligible closures that the per-run cap left untouched.
           break;
         }
         decisions.push(decision);
@@ -615,8 +596,6 @@ export async function runStaleLifecycle({
   } catch (error) {
     failures.push(error);
   }
-  // All exits retain prior effects. Observation failures must not skip the
-  // checkpoint/summary, and persistence failures must not hide confirmed closes.
   const next =
     failures.length === 0 && !exhausted && decisions.length === slice.selected.length
       ? slice.next

@@ -367,9 +367,7 @@ export async function deleteDiscordMessage(params: {
       }),
     );
     await response.body?.cancel?.().catch(() => undefined);
-  } catch {
-    // Cleanup is best-effort; the smoke result should not fail after readback succeeds.
-  }
+  } catch {}
 }
 
 async function waitForInstalledDiscordReadback(params: {

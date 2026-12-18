@@ -58,15 +58,9 @@ import { createReplyTurnParticipants } from "./session-controller.tool-authority
 afterEach(() => testing.resetSessionControllerForTest());
 
 it("copies private turn participants and freezes only their shared command target", () => {
-  let current = true;
   const authority = createTestOperatorAuthority({
     profileId: "participant",
     scopes: ["operator.read"],
-    assertCurrent() {
-      if (!current) {
-        throw new Error("revoked");
-      }
-    },
   });
   const freeze = vi.spyOn(Object, "freeze");
   const participants = createReplyTurnParticipants({
@@ -83,8 +77,8 @@ it("copies private turn participants and freezes only their shared command targe
       senderId: "original",
       gatewayUiCommandTarget: { connId: "original", profileId: "participant" },
     });
-    current = false;
-    expect(() => exposed.assertCurrent()).toThrow("access changed");
+    participants.close();
+    expect(() => exposed.assertCurrent()).toThrow("This turn has ended");
   } finally {
     freeze.mockRestore();
     participants.close();
@@ -102,13 +96,11 @@ type JoinCase = {
   after?:
     | "settings"
     | "activity"
-    | "revoke"
-    | "caller-revoke"
+    | "stop"
     | "backend"
     | "delivery"
     | "link-revoke"
     | "identity-disconnect"
-    | "owner-revoke"
     | "shared-revoke";
   crossSurface?: "incoming" | "outgoing" | "different" | "shared" | "delegated" | "initiator";
   linkedBot?: "incoming" | "incumbent";
@@ -123,8 +115,9 @@ type JoinCase = {
     bot?: true;
   };
   sessionOnly?: true;
+  stored?: "settings" | "settings-ended";
 };
-type Outcome = "accepted" | "deferred" | "rejected" | "revoked" | "failed";
+type Outcome = "accepted" | "deferred" | "rejected" | "stopped" | "failed";
 const uiTarget = (connId: string, profileId = "join-owner") => ({ connId, profileId });
 
 it.each<[string, Outcome, JoinCase?]>([
@@ -155,10 +148,11 @@ it.each<[string, Outcome, JoinCase?]>([
   ["workspace", "deferred", { mismatch: "workspace" }],
   ["saved working directory", "deferred", { mismatch: "cwd" }],
   ["narrowed scopes", "accepted", { mismatch: "scopes" }],
-  ["revoked after preparation", "revoked", { after: "revoke" }],
-  ["incoming authority revoked independently", "rejected", { after: "caller-revoke" }],
+  ["stopped after preparation", "stopped", { after: "stop" }],
   ["replaced backend", "rejected", { after: "backend" }],
   ["saved settings after preparation", "rejected", { after: "settings" }],
+  ["stored settings drifted before preparation", "deferred", { stored: "settings" }],
+  ["stored settings drifted after owner ended", "deferred", { stored: "settings-ended" }],
   ["activity after preparation", "accepted", { after: "activity" }],
   ["delivery closed before final submission", "rejected", { after: "delivery" }],
   ["linked channel guides WebUI authority", "accepted", { crossSurface: "incoming" }],
@@ -181,7 +175,7 @@ it.each<[string, Outcome, JoinCase?]>([
   ],
   [
     "linked requester with changed model",
-    "deferred",
+    "accepted",
     { crossSurface: "incoming", mismatch: "model" },
   ],
   ["shared owner is not personal identity", "deferred", { crossSurface: "shared" }],
@@ -252,11 +246,6 @@ it.each<[string, Outcome, JoinCase?]>([
     { sharedOwner: { direction: "incoming", differentSession: true } },
   ],
   [
-    "channel ownership revoked before submission",
-    "failed",
-    { sharedOwner: { direction: "incoming" }, after: "owner-revoke" },
-  ],
-  [
     "admitted shared WebUI continuation survives source revocation",
     "accepted",
     { sharedOwner: { direction: "outgoing" }, after: "shared-revoke" },
@@ -314,8 +303,10 @@ it.each<[string, Outcome, JoinCase?]>([
         profileId: "join-owner",
         scopes: ["operator.admin"],
         gatewayAccessGrant: null,
-        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: {} }),
-        assertCurrent: assertSource,
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { allow: [`${run.run.provider}/${run.run.model}`] },
+        }),
       });
       const sharedRevocation = new AbortController();
       let sharedCapture: PreparedGatewayOperatorRunAuthority | undefined;
@@ -360,7 +351,7 @@ it.each<[string, Outcome, JoinCase?]>([
               }),
             })
           : operatorAuthority);
-      let channelOwnerCurrent = true;
+      const channelOwnerCurrent = true;
       run.operatorAuthority = operatorAuthority;
       let originalIdentityCurrent = true;
       let incomingIdentityCurrent = true;
@@ -491,14 +482,6 @@ it.each<[string, Outcome, JoinCase?]>([
             incoming.run.sessionKey = "agent:main:another-session";
           }
         }
-        const incomingRevocation = new AbortController();
-        if (c.after === "caller-revoke") {
-          incoming.operatorAuthority = createTestOperatorAuthority({
-            ...operatorAuthority,
-            source: {},
-            assertCurrent: () => incomingRevocation.signal.throwIfAborted(),
-          });
-        }
         if (c.caps) {
           incoming.run.clientCaps = c.caps === "narrow" ? [] : ["ui-commands", "usage-refreshing"];
         }
@@ -537,6 +520,18 @@ it.each<[string, Outcome, JoinCase?]>([
           });
         }
         let currentEntry = entry;
+        if (c.mismatch === "model") {
+          const updated = await patchSessionEntryCore(address, () => ({
+            providerOverride: incoming.run.provider,
+            modelOverride: incoming.run.model,
+            modelOverrideSource: "user",
+            modelSelectionLocked: true,
+          }));
+          if (!updated) {
+            throw new Error("Expected the saved model selection to change");
+          }
+          currentEntry = updated;
+        }
         if (c.profile === "legacy-pin" || c.profile === "legacy-auto") {
           currentEntry = {
             ...entry,
@@ -629,6 +624,21 @@ it.each<[string, Outcome, JoinCase?]>([
             bindCommandOwnerAuthority(caller, { isCurrent: () => channelOwnerCurrent });
           }
         }
+        if (c.stored) {
+          const updated = await patchSessionEntryCore(address, () => ({ elevatedLevel: "full" }));
+          expect(updated).toMatchObject({
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+            elevatedLevel: "full",
+          });
+          if (c.stored === "settings-ended") {
+            operation.abortByUser();
+            expect(operation.result).not.toBeNull();
+          } else {
+            expect(operation.result).toBeNull();
+            expect(operation.abortSignal.aborted).toBe(false);
+          }
+        }
         const delivery = prepareSteeringDelivery({
           ...address,
           entry: currentEntry,
@@ -644,8 +654,6 @@ it.each<[string, Outcome, JoinCase?]>([
             kind: "continuation",
             caller,
             config: incoming.run.config,
-            selectedRoute: { provider: incoming.run.provider, model: incoming.run.model },
-            fallbackAvailability: { kind: "none_configured", source: "inherited" },
             executionSelection: c.sessionOnly
               ? captureReplySessionExecutionSelection({
                   config: cfg,
@@ -663,10 +671,22 @@ it.each<[string, Outcome, JoinCase?]>([
         ) {
           expect(joined).toMatchObject({ kind: "deferred", reason: "requester-mismatch" });
         }
-        if (c.crossSurface === "incoming" && c.mismatch === "model") {
-          expect(joined).toMatchObject({ kind: "deferred", reason: "model-fallback-changed" });
+        if (c.stored === "settings") {
+          expect(joined).toMatchObject({
+            kind: "deferred",
+            reason: "execution-settings-changed",
+            errorMessage: "Execution settings changed during steering preparation",
+          });
         }
-        assertFrozen();
+        if (c.stored === "settings-ended") {
+          expect(joined).toMatchObject({
+            kind: "deferred",
+            reason: "reply-owner-ended",
+          });
+        }
+        if (c.stored !== "settings-ended") {
+          assertFrozen();
+        }
         if (joined.kind !== "prepared") {
           expect(delivered).not.toHaveBeenCalled();
           return;
@@ -674,17 +694,14 @@ it.each<[string, Outcome, JoinCase?]>([
         if (c.sharedOwner) {
           expect(joined.allowPendingUserInputAnswer).toBe(false);
         }
-        if (c.after === "revoke") {
-          sourceRevocation.abort(new Error("Caller revoked"));
+        if (c.after === "stop") {
+          sourceRevocation.abort(new Error("Caller stopped"));
         }
         if (c.after === "link-revoke") {
           incomingIdentityCurrent = false;
         }
         if (c.after === "identity-disconnect") {
           originalIdentityCurrent = false;
-        }
-        if (c.after === "owner-revoke") {
-          channelOwnerCurrent = false;
         }
         if (c.after === "shared-revoke") {
           sharedRevocation.abort(new Error("Shared browser authority revoked"));
@@ -707,23 +724,14 @@ it.each<[string, Outcome, JoinCase?]>([
           operation.attachBackend({ ...backend, queueMessage: replacement });
         }
         try {
-          if (c.after === "caller-revoke") {
-            incomingRevocation.abort(new Error("Incoming caller revoked"));
-            assertSource();
-            operatorAuthority.assertCurrent();
-            await expect(joined.prepareCurrent()).rejects.toThrow("Incoming caller revoked");
-            expect(delivered).not.toHaveBeenCalled();
-            assertFrozen();
-            return;
-          }
-          if (outcome === "revoked") {
+          if (outcome === "stopped") {
             const refused = await beginReplyMessageInjectionTarget(target, incoming.prompt, {
               assertCurrent: assertSource,
             });
             expect(await refused.acceptance).toBe(false);
             expect(await refused.outcome).toMatchObject({
               status: "failed",
-              error: expect.objectContaining({ message: "Caller revoked" }),
+              error: expect.objectContaining({ message: "Caller stopped" }),
             });
             expect(delivered).not.toHaveBeenCalled();
             expect(replacement).not.toHaveBeenCalled();

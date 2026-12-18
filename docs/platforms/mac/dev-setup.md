@@ -16,7 +16,7 @@ the Xcode requirements below.
 
 - **Xcode 26.4+** (Swift 6.3 toolchain), on the latest macOS available in
   Software Update.
-- **Patched Node.js 24.22.1+ or 26.12.1+ & pnpm** is recommended for development and packaging. Gateway/CLI runtime compatibility starts at Node 24.16.0 on 24.x or 26.1.0, subject to SQLite checks.
+- **Patched Node.js 24.24.0+ or 26.15.1+ & pnpm** is recommended for development and packaging. Gateway/CLI runtime compatibility starts at Node 24.16.0 on 24.x or 26.1.0, subject to SQLite checks.
   SwiftPM and Xcode generate the Gateway protocol models with the first
   supported Node on `PATH`, then `/opt/homebrew/bin/node` or
   `/usr/local/bin/node`. Version-manager shims such as mise, asdf, or Volta
@@ -341,8 +341,9 @@ node scripts/test-macos-native.mts named \
   --skip-build --filter "AppStateIsolationTests|ProfileChatPreferencesTests"
 ```
 
-The ordinary CI invocation bounds Swift Testing parallelism to the runner's logical
-CPU count, capped at 12. It runs four disjoint partitions sequentially with coverage
+Parallel CI invocations bound Swift Testing parallelism to the runner's logical
+CPU count, capped at 12, for both the app and OpenClawKit package suites. The app runs
+four disjoint partitions sequentially with coverage
 instrumentation: the default-profile suite, Dashboard experience, rendered Quick Chat,
 and named-profile fixtures. Quick Chat and Dashboard experience each use a fresh
 default-profile process so other suites cannot steal key status or reactivate the app

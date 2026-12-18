@@ -1,6 +1,7 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
+import { extractQueryTerms, formatUsageQueryToken } from "../../../../src/shared/usage-query.js";
 import type { SessionsUsageOverview } from "../../../../src/shared/usage-types.js";
 import type { CostDailyEntry, UsageSessionEntry } from "./usage-state-types.ts";
 
@@ -55,6 +56,7 @@ const buildSessionsCsv = (sessions: UsageSessionEntry[]): string =>
     cacheWriteTokens: (session) => session.usage?.cacheWrite,
     totalTokens: (session) => session.usage?.totalTokens,
     totalCost: (session) => session.usage?.totalCost,
+    cacheUnmeasuredInput: (session) => session.usage?.cacheUnmeasuredInput,
   });
 
 const buildDailyCsv = (daily: CostDailyEntry[]): string =>
@@ -70,11 +72,8 @@ const buildDailyCsv = (daily: CostDailyEntry[]): string =>
     cacheReadCost: (day) => day.cacheReadCost,
     cacheWriteCost: (day) => day.cacheWriteCost,
     totalCost: (day) => day.totalCost,
+    cacheUnmeasuredInput: (day) => day.cacheUnmeasuredInput,
   });
-
-// The query parser splits on whitespace outside double quotes, so multiword values need quotes.
-const formatQueryToken = (key: string, value: string): string =>
-  /\s/u.test(value) ? `${key}:"${value}"` : `${key}:${value}`;
 
 const buildQuerySuggestions = (
   query: string,
@@ -121,11 +120,13 @@ const buildQuerySuggestions = (
       return [];
   }
   return candidates
-    .filter((candidate) => normalizeLowercaseStringOrEmpty(candidate).includes(value))
+    .filter((candidate) =>
+      foldSearchCase(normalizeLowercaseStringOrEmpty(candidate)).includes(foldSearchCase(value)),
+    )
     .slice(0, 6)
     .map((candidate) => ({
       label: `${key}:${candidate}`,
-      value: formatQueryToken(key, candidate),
+      value: formatUsageQueryToken(key, candidate),
     }));
 };
 
@@ -149,7 +150,6 @@ const setQueryTokensForKey = (query: string, key: string, values: string[]): str
   const normalizedKey = normalizeLowercaseStringOrEmpty(key);
   const remaining = new Map(values.map((value) => [normalizeLowercaseStringOrEmpty(value), value]));
   const tokens: string[] = [];
-  // Retained values keep their authored spelling and quotes; serialize only new selections.
   for (const term of extractQueryTerms(query)) {
     if (
       normalizeLowercaseStringOrEmpty(term.key ?? "") !== normalizedKey ||
@@ -160,7 +160,7 @@ const setQueryTokensForKey = (query: string, key: string, values: string[]): str
   }
   const next = [
     ...tokens,
-    ...Array.from(remaining.values(), (value) => formatQueryToken(key, value)),
+    ...Array.from(remaining.values(), (value) => formatUsageQueryToken(key, value)),
   ];
   return next.length ? `${next.join(" ")} ` : "";
 };

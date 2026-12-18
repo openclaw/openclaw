@@ -6,7 +6,6 @@ import { withTestRunAdmission } from "../admitted-run-context.test-support.js";
 import { createRunExit } from "../bash-tools.exec-runtime.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-/** Encloses a logical test run, including retries, in the admission preparation normally owns. */
 export function wrapPreparedCliRunWithTestAdmission<Args extends unknown[], T>(
   run: (context: PreparedCliRunContext, ...args: Args) => Promise<T>,
 ): (context: PreparedCliRunContext, ...args: Args) => Promise<T> {

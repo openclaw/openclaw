@@ -15,7 +15,10 @@ import * as localCronService from "../cron/local-service.js";
 import { loadCronStore, resolveCronJobsStorePath, saveCronStore } from "../cron/store.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { defaultRuntime } from "../runtime.js";
+import { reconstructAgentDeletionJournal } from "../state/agent-deletion-journal-recovery.js";
+import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import {
@@ -23,10 +26,18 @@ import {
   registerOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import {
+  beginAgentDeletionJournal,
+  readAgentDeletionJournal,
+} from "../test-utils/agent-deletion-journal.js";
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { trajectoryLogPath } from "../trajectory/runtime-log.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const configMocks = vi.hoisted(() => ({
@@ -216,6 +227,21 @@ describe("agents delete command", () => {
     expectNoLocalMutation();
   });
 
+  it("does not delete a different agent when given a display name", async ({ state }) => {
+    const cfg = agentConfig({
+      entries: { main: {}, ops: {}, "ops-cn": { name: "Ops 中文" } },
+    });
+    const sessions = { "agent:ops:main": session("ops") };
+    await state.setup({ cfg, sessions });
+
+    await removeAgent({ id: "Ops 中文", json: true });
+
+    expectJsonFailure(expect.stringContaining('Agent "Ops 中文" not found'));
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+    expectSessionStore(cfg, sessions);
+  });
+
   it.for(["invalid id", "sole agent", "inherited-auth owner"] as const)(
     "rejects deletion of %s before mutation",
     async (kind, { state }) => {
@@ -297,6 +323,17 @@ describe("agents delete command", () => {
     expect(readAgentDeletionJournal("alpha")).toBeUndefined();
     expect(readExecApprovalsSnapshot()).toEqual(approvals);
     expectSessionStore(cfg, sessions);
+  });
+
+  it("waits for the Gateway deletion receipt beyond the normal RPC deadline", async ({ state }) => {
+    await state.setup();
+    gatewayMocks.callGateway.mockResolvedValue({ removedBindings: 0, removed: [], failed: [] });
+    await removeAgent();
+    expect(gatewayMocks.callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ method: "agents.delete", timeoutMs: null }),
+    );
+    expect(runtime.log).toHaveBeenCalledWith("Deleted agent: ops");
+    expectNoLocalMutation();
   });
 
   it.for(["remote target", "established WebSocket"] as const)(
@@ -445,7 +482,22 @@ describe("agents delete command", () => {
     );
     const mainAgentDir = path.join(state.stateDir, "agents/main/agent");
     const external = path.join(state.tempRoot, "external.sqlite");
-    const externalFiles = [external, `${external}-wal`, `${external}-shm`, `${external}-journal`];
+    const log = trajectoryLogPath(external, "former");
+    const survivingLog = trajectoryLogPath(sharedDatabasePath, "kept");
+    const unrelated = path.join(path.dirname(log), "notes.txt");
+    for (const file of [log, survivingLog]) {
+      await fs.mkdir(path.dirname(file));
+    }
+    const externalFiles = [
+      external,
+      `${external}-wal`,
+      `${external}-shm`,
+      `${external}-journal`,
+      log,
+      `${log}.tmp`,
+    ];
+    await fs.writeFile(survivingLog, "shared");
+    await fs.writeFile(unrelated, "unrelated");
     await Promise.all([...externalFiles, sharedDatabasePath].map((file) => fs.writeFile(file, "")));
     const mainDatabase = path.join(mainAgentDir, "openclaw-agent.sqlite");
     for (const file of [mainDatabase, external, sharedDatabasePath]) {
@@ -476,6 +528,8 @@ describe("agents delete command", () => {
       await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
     expect((await fs.stat(sharedDatabasePath)).isFile()).toBe(true);
+    expect(await fs.readFile(survivingLog, "utf8")).toBe("shared");
+    expect(await fs.readFile(unrelated, "utf8")).toBe("unrelated");
     expect(readJson()).toMatchObject({
       removed: expect.arrayContaining(
         externalFiles.map((file) => ({ path: file, method: "trash" })),
@@ -572,4 +626,140 @@ describe("agents delete command", () => {
       expectSharedWorkspace(opsWorkspace);
     },
   );
+
+  it.for(["files gone", "directory remains", "unknown id"] as const)(
+    "retires an unconfigured agent that is still registered (%s)",
+    async (shape, { state }) => {
+      await state.setup();
+      const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
+      if (shape !== "unknown id") {
+        registerOpenClawAgentDatabase({
+          agentId: "retired",
+          path: path.join(agentDir, "openclaw-agent.sqlite"),
+        });
+      }
+      if (shape === "directory remains") {
+        await fs.mkdir(agentDir, { recursive: true });
+        const confirm = vi.fn(async () => false);
+        wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+        await agentsDeleteCommand({ id: "retired" });
+        expect(confirm).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringMatching(
+              new RegExp(`still exist and will be moved to Trash:\\n.*${agentDir}`),
+            ),
+          }),
+        );
+        expect(registeredAgentIds()).toContain("retired");
+        expectNoLocalMutation();
+        confirm.mockResolvedValue(true);
+        await agentsDeleteCommand({ id: "retired" });
+        expect(moveToTrash.mock.calls.map(([target]) => target)).toContain(agentDir);
+        expect(registeredAgentIds()).not.toContain("retired");
+        return;
+      }
+      const skipped = async () =>
+        (await migrateLegacyMediaPersistence({ env: process.env })).warnings.filter((warning) =>
+          warning.startsWith("Skipped missing registered agent database"),
+        );
+      if (shape === "files gone") {
+        for (let run = 0; run < 2; run += 1) {
+          expect(await skipped()).toEqual([
+            expect.stringContaining("run openclaw agents delete retired"),
+          ]);
+        }
+      }
+      await removeAgent({ id: shape === "unknown id" ? "ghost" : "retired", json: true });
+      if (shape === "unknown id") {
+        expectJsonFailure(
+          'Agent "ghost" not found. Run openclaw agents list to see configured agents.',
+        );
+        expectNoLocalMutation();
+        return;
+      }
+      expect(runtime.exit).not.toHaveBeenCalled();
+      expect(configMocks.replaceConfigFile).not.toHaveBeenCalled();
+      expect(registeredAgentIds()).not.toContain("retired");
+      expect(readAgentDeletionJournal("retired")?.cleanupCompleted).toBe(true);
+      for (let run = 0; run < 2; run += 1) {
+        expect(await skipped()).toEqual([]);
+      }
+    },
+  );
+
+  it.for(["own workspace", "workspace now used by ops"] as const)(
+    "deletes the recorded files of a retired agent after a keep-files deletion (%s)",
+    async (shape, { state }) => {
+      await state.setup();
+      const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
+      const workspace = path.join(
+        state.stateDir,
+        shape === "own workspace" ? "custom-retired-workspace" : "workspace-ops",
+      );
+      await Promise.all([agentDir, workspace].map((dir) => fs.mkdir(dir, { recursive: true })));
+      registerOpenClawAgentDatabase({
+        agentId: "retired",
+        path: path.join(agentDir, "openclaw-agent.sqlite"),
+      });
+      beginAgentDeletionJournal({
+        agentId: "retired",
+        operationId: "kept-files",
+        agentDir,
+        workspaceDir: workspace,
+        sessionsDir: path.join(state.stateDir, "agents", "retired", "sessions"),
+        deleteFiles: false,
+      });
+      runOpenClawStateWriteTransaction((database) =>
+        completeAgentDeletionJournalInDatabase(database, "retired", "kept-files"),
+      );
+      const confirm = vi.fn(async () => true);
+      wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+      await agentsDeleteCommand({ id: "retired" });
+      const trashed = moveToTrash.mock.calls.map(([target]) => target);
+      expect(registeredAgentIds()).not.toContain("retired");
+      if (shape === "workspace now used by ops") {
+        expect(trashed).not.toContain(workspace);
+        return;
+      }
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining(workspace) }),
+      );
+      expect(trashed).toContain(workspace);
+    },
+  );
+
+  it("shows Doctor's restore-first warning for a held store before confirming", async ({
+    state,
+  }) => {
+    await state.setup();
+    const storePath = path.join(
+      state.stateDir,
+      "agents",
+      "retired",
+      "agent",
+      "openclaw-agent.sqlite",
+    );
+    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    openOpenClawAgentDatabase({ agentId: "retired", path: storePath });
+    openOpenClawStateDatabase().db.exec("DROP TABLE agent_deletion_journal");
+    runOpenClawStateWriteTransaction((database) =>
+      reconstructAgentDeletionJournal(database, [{ agentId: "retired", path: storePath }]),
+    );
+    const restoreFirst = expect.stringMatching(
+      /Doctor holds back a store of agent "retired"[\s\S]*openclaw agents add '?retired'?[\s\S]*to abort deletion and restore/,
+    );
+    const confirm = vi.fn(async () => false);
+    wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+    await agentsDeleteCommand({ id: "retired" });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: restoreFirst }));
+    expect(registeredAgentIds()).toContain("retired");
+    expectNoLocalMutation();
+    await agentsDeleteCommand({ id: "ops" });
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'Delete agent "ops" and prune workspace/state?' }),
+    );
+    await removeAgent({ id: "retired", json: true });
+    expect(runtime.error).toHaveBeenCalledWith(restoreFirst);
+    expect(registeredAgentIds()).not.toContain("retired");
+  });
 });

@@ -22,6 +22,7 @@ export function DraftWelcome(props: {
   options: DraftWelcomeOptions;
   composer?: JSX.Element;
   assistantNameControl?: JSX.Element;
+  assistantAvatarControl?: JSX.Element;
 }) {
   const source = createMemo(() => props.sessions);
   const sessions = createMemo(() => {
@@ -30,7 +31,6 @@ export function DraftWelcome(props: {
   });
   const application = useOptionalApplication();
   const memberWelcome = createMemberWelcomeSlot(() => application);
-  // Legacy render props can publish in-place edits; only selected fields gate work.
   const options = () => memberWelcome.options(props.options);
   const scope = createMemo(
     () => ({
@@ -44,8 +44,6 @@ export function DraftWelcome(props: {
   );
   const excluded = createMemo(() => options().hideSecondaryContent || options().modelSetupRequired);
   const presented = createMemo(() => !excluded() && !options().fadeSecondaryContent);
-  // Row publications and selection/locale changes own recents, never draft text.
-  // Park immutable display facts while faded, then catch up once on reveal.
   const recents = createParkedProjection(() => {
     if (excluded()) {
       return [];
@@ -62,6 +60,7 @@ export function DraftWelcome(props: {
     <ChatWelcome
       {...options()}
       assistantNameControl={props.assistantNameControl}
+      assistantAvatarControl={props.assistantAvatarControl}
       composer={memberWelcome.active() ? memberWelcome.step() : props.composer}
       preparedRecents={recents()}
     />

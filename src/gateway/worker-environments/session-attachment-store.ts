@@ -197,8 +197,6 @@ export function createWorkerEnvironmentSessionAttachmentStore(options: {
           .set({ closed_at_ms: current.closedAtMs ?? at })
           .where("session_id", "=", current.sessionId),
       );
-      // Closing and cancelling the intent commit together: recovery must never allocate an
-      // environment whose required requester presentation was rejected before provisioning.
       executeWorkerEnvironmentWrite(
         db,
         query(db)

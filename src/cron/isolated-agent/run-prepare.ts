@@ -1,5 +1,4 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-/** Session identity and context preparation for isolated cron runs. */
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import type { LiveSessionModelSelection } from "../../agents/live-model-switch.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
@@ -13,6 +12,7 @@ import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-st
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -28,8 +28,13 @@ import {
   waitForAgentInputAdmission,
 } from "../../state/agent-database-preparation-context.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronCreatorActor } from "../creator-actor.js";
 import { cronExecutionActor } from "../human-owner.js";
-import { resolveCronRuntimeSessionEntry } from "../inference-binding.js";
+import {
+  isMissingCronPinnedProfile,
+  resolveCronLegacyPinnedProfileId,
+} from "../inference-binding.js";
+import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronWorkspaceLease } from "../run-workspace.js";
@@ -94,7 +99,7 @@ export type PreparedCronRunContext = Extract<
 type CronRunPreparationParams = {
   input: RunCronAgentTurnParams;
   isFastTestEnv: boolean;
-  onLifecycleInterrupt: () => void;
+  onLifecycleInterrupt: (reason?: unknown) => void;
 };
 
 export async function resolveCronRunPreparation(params: CronRunPreparationParams) {
@@ -146,13 +151,18 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     config: modelOwner.config,
     agentConfigOverride,
   });
-  const { baseSessionKey, usesDetachedRunSession, agentSessionKey, sourceSessionKey } =
-    resolveCronRunSessionKeys({
-      job: input.job,
-      sessionKey: input.sessionKey,
-      agentId,
-      cfg: runtimeCfg,
-    });
+  const {
+    baseSessionKey,
+    usesDetachedRunSession,
+    agentSessionKey,
+    sourceSessionKey,
+    permissionSourceSessionKey,
+  } = resolveCronRunSessionKeys({
+    job: input.job,
+    sessionKey: input.sessionKey,
+    agentId,
+    cfg: runtimeCfg,
+  });
   await waitForAgentInputAdmission(agentId, {
     cfg: runtimeCfg,
     sessionKey: agentSessionKey,
@@ -176,38 +186,39 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       onInterrupt: params.onLifecycleInterrupt,
       onLaneWait: input.onLaneWait,
     },
-    prepare: async (signal: AbortSignal, operatorAuthority?: AdmittedRunOperatorAuthority) => {
-      input = { ...input, abortSignal: signal };
-      return await prepareAdmittedSession(operatorAuthority);
-    },
+    prepare: prepareAdmittedSession,
   };
 
-  async function prepareAdmittedSession(operatorAuthority?: AdmittedRunOperatorAuthority) {
+  async function prepareAdmittedSession(
+    signal: AbortSignal,
+    admitOperator: (
+      wait?: () => Promise<void>,
+    ) => Promise<AdmittedRunOperatorAuthority | undefined>,
+  ) {
+    input = { ...input, abortSignal: signal };
+    let operatorAuthority = await admitOperator();
     const now = Date.now();
-    // Stored sources already froze their creator's role at this start; attribution is not authority.
-    const creatorSandbox = operatorAuthority
-      ? operatorAuthority.rolePolicy?.sandboxRequired
-        ? "required"
-        : undefined
-      : resolveCreatorSandbox(runtimeCfg, { actor: cronExecutionActor(input.job) });
-    // A child run never runs looser than its parent.
-    const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const retry = input.job.state?.restartRetryConsumed;
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
       sourceSessionKey,
+      permissionSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,
       forceNew: usesDetachedRunSession,
+      resumeSessionId:
+        usesDetachedRunSession && input.trigger === "cron" && !input.manualRun
+          ? (input.job.state?.restartResume?.sessionId ??
+            (retry !== true ? retry?.sessionId : undefined))
+          : undefined,
+      requireResume: input.job.state?.restartResume !== undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
-      inferenceCaptured: Boolean(input.job.inferenceBinding?.runtime),
     });
     const sourceEntry = sourceSessionKey ? cronSession.store[sourceSessionKey] : undefined;
-    // An automation reaches its creating conversation by key: delivery follows edits, branch
-    // switches and resets to the current transcript. Its stored generation is ignored.
     const sourceSessionGeneration = input.job.sourceConversation
       ? { sessionId: input.job.sourceConversation.sessionId, lifecycleRevision: undefined }
       : sourceEntry && {
@@ -244,6 +255,97 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let workspaceLease: CronWorkspaceLease | undefined;
     let workspaceLeaseTransferred = false;
     try {
+      const withRunSession: WithRunSession = (result) => ({
+        ...result,
+        sessionId: currentRunSessionId(),
+        sessionKey: runSessionKey,
+      });
+      if (!cronSession.sessionEntry.label?.trim() && baseSessionKey.startsWith("cron:")) {
+        const labelSuffix =
+          typeof input.job.name === "string" && input.job.name.trim()
+            ? input.job.name.trim()
+            : input.job.id;
+        cronSession.sessionEntry.label = `Automation: ${labelSuffix}`;
+      }
+
+      const resolvedModelSelection = await resolveCronModelSelection({
+        cfg: runtimeCfg,
+        owner: modelOwner,
+        agentConfigOverride,
+        sessionEntry: cronSession.sessionEntry,
+        payloadModel: input.job.payload.kind === "agentTurn" ? input.job.payload.model : undefined,
+        isGmailHook,
+        agentId,
+        agentDir,
+        workspaceDir: modelOwner.workspaceDir,
+      });
+      if (!resolvedModelSelection.ok) {
+        return {
+          ok: false as const,
+          result: withRunSession({
+            status: "error",
+            error: resolvedModelSelection.error,
+            diagnostics: createCronRunDiagnosticsFromError(
+              "cron-preflight",
+              resolvedModelSelection.error,
+            ),
+          }),
+        };
+      }
+      const cfgWithAgentDefaults = resolvedModelSelection.cfgWithAgentDefaults;
+      const { useSubagentFallbacks, inheritDefaultFallbacksForAgentStringModel } =
+        resolvedModelSelection;
+      const sessionModelOverrideSource =
+        resolvedModelSelection.modelSource === "session"
+          ? (resolveSessionModelOverrideSource(cronSession.sessionEntry) ?? undefined)
+          : undefined;
+
+      const preflight = await resolveCronPreflight({
+        manualRun: input.manualRun,
+        cfg: cfgWithAgentDefaults,
+        job: input.job,
+        agentId: modelOwner.agentId,
+        provider: resolvedModelSelection.provider,
+        model: resolvedModelSelection.model,
+        useSubagentFallbacks,
+        inheritDefaultFallbacksForAgentStringModel,
+        sessionModelOverrideSource,
+      });
+      if (!preflight.ok) {
+        logWarn(`[cron:${input.job.id}] ${preflight.reason}`);
+        return {
+          ok: false as const,
+          result: withRunSession({
+            status: "skipped",
+            error: preflight.reason,
+            diagnostics: createCronRunDiagnosticsFromError("model-preflight", preflight.reason, {
+              severity: "warn",
+            }),
+            provider: resolvedModelSelection.provider,
+            model: resolvedModelSelection.model,
+          }),
+        };
+      }
+      const { provider, model, modelFallbacksOverride, runtimePluginCandidates } = preflight;
+      const providerRunSlot = input.providerRunSlot;
+      if (providerRunSlot?.tryStart(provider) === false) {
+        operatorAuthority = await admitOperator(async () => {
+          await providerRunSlot.wait(provider, signal);
+          input.assertCurrent?.();
+        });
+      }
+      const creatorSandbox = operatorAuthority
+        ? operatorAuthority.rolePolicy?.sandboxRequired
+          ? "required"
+          : undefined
+        : resolveCreatorSandbox(runtimeCfg, {
+            actor: await resolveCronCreatorActor(
+              runtimeCfg,
+              input.job,
+              cronExecutionActor(input.job),
+            ),
+          });
+      const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
       const selectedWorkspace = await prepareCronSessionWorkspace({
         cfg: runtimeCfg,
         agentId,
@@ -271,92 +373,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         workspaceDir,
         persistSessionEntry: persistCronSessionRow,
       });
-      const withRunSession: WithRunSession = (result) => ({
-        ...result,
-        sessionId: currentRunSessionId(),
-        sessionKey: runSessionKey,
-      });
-      if (!cronSession.sessionEntry.label?.trim() && baseSessionKey.startsWith("cron:")) {
-        const labelSuffix =
-          typeof input.job.name === "string" && input.job.name.trim()
-            ? input.job.name.trim()
-            : input.job.id;
-        cronSession.sessionEntry.label = `Automation: ${labelSuffix}`;
-      }
-
-      const resolvedModelSelection = await resolveCronModelSelection({
-        cfg: runtimeCfg,
-        owner: modelOwner,
-        agentConfigOverride,
-        sessionEntry: cronSession.sessionEntry,
-        payloadModel: input.job.payload.kind === "agentTurn" ? input.job.payload.model : undefined,
-        isGmailHook,
-        agentId,
-        agentDir,
-        workspaceDir,
-      });
-      if (!resolvedModelSelection.ok) {
-        return {
-          ok: false as const,
-          result: withRunSession({
-            status: "error",
-            error: resolvedModelSelection.error,
-            diagnostics: createCronRunDiagnosticsFromError(
-              "cron-preflight",
-              resolvedModelSelection.error,
-            ),
-          }),
-        };
-      }
-      const cfgWithAgentDefaults = resolvedModelSelection.cfgWithAgentDefaults;
-      const { useSubagentFallbacks, inheritDefaultFallbacksForAgentStringModel } =
-        resolvedModelSelection;
-      const sessionModelOverrideSource =
-        resolvedModelSelection.modelSource === "session"
-          ? (resolveSessionModelOverrideSource(cronSession.sessionEntry) ?? undefined)
-          : undefined;
-
-      const preflight = await resolveCronPreflight({
-        cfg: cfgWithAgentDefaults,
-        job: input.job,
-        agentId: modelOwner.agentId,
-        provider: resolvedModelSelection.provider,
-        model: resolvedModelSelection.model,
-        useSubagentFallbacks,
-        inheritDefaultFallbacksForAgentStringModel,
-        sessionModelOverrideSource,
-      });
-      if (!preflight.ok) {
-        logWarn(`[cron:${input.job.id}] ${preflight.reason}`);
-        return {
-          ok: false as const,
-          result: withRunSession({
-            status: "skipped",
-            error: preflight.reason,
-            diagnostics: createCronRunDiagnosticsFromError("model-preflight", preflight.reason, {
-              severity: "warn",
-            }),
-            provider: resolvedModelSelection.provider,
-            model: resolvedModelSelection.model,
-          }),
-        };
-      }
-      const { provider, model, modelFallbacksOverride, runtimePluginCandidates } = preflight;
-      // A captured runtime replaces the override the cron session copied from its source row.
-      const runtimeSessionEntryFor = (candidateProvider: string) =>
-        resolveCronRuntimeSessionEntry(
-          input.job.inferenceBinding,
-          cronSession.sessionEntry,
-          candidateProvider,
-        );
-      const runtimeSessionEntry = runtimeSessionEntryFor(provider);
       const effectiveAgentRuntime = resolveEffectiveAgentRuntime({
         cfg: cfgWithAgentDefaults,
         provider,
         modelId: model,
         agentId: modelOwner.agentId,
         sessionKey: agentSessionKey,
-        sessionEntry: runtimeSessionEntry,
+        sessionEntry: cronSession.sessionEntry,
       });
       const thinkingSelection = await resolveCronThinkingSelection({
         cfg: cfgWithAgentDefaults,
@@ -390,8 +413,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
       preparedModelRuntimeLease = await acquireAgentRunPreparedModelRuntime(
         {
-          // Admit the selected runtime before auth/session preparation can publish a replacement.
-          // Every later side effect and embedded execution retains this exact derived generation.
           config: modelOwner.config,
           agentId,
           agentDir,
@@ -400,7 +421,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           runtimePluginSelections: runtimePluginCandidates.map((candidate) => {
             const runtime = resolveSessionRuntimeOverrideForProvider({
               provider: candidate.provider,
-              entry: runtimeSessionEntryFor(candidate.provider),
+              entry: cronSession.sessionEntry,
               cfg: cfgWithAgentDefaults,
             });
             return runtime
@@ -422,13 +443,19 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
-        const timeoutMs = resolveAgentTimeoutMs({
+        const remainingTimeoutMs = input.job.state?.restartResume?.remainingTimeoutMs;
+        const configuredTimeoutMs = resolveAgentTimeoutMs({
           cfg: cfgWithAgentDefaults,
           overrideSeconds: explicitTimeoutSeconds,
         });
-        // Preserve an explicit cron timeout even when it equals the agent default;
-        // the embedded runner uses its presence to configure the idle watchdog.
-        const runTimeoutOverrideMs = resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
+        const timeoutMs =
+          remainingTimeoutMs === undefined
+            ? configuredTimeoutMs
+            : Math.min(configuredTimeoutMs, remainingTimeoutMs);
+        const runTimeoutOverrideMs =
+          remainingTimeoutMs === undefined
+            ? resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds)
+            : timeoutMs;
         const agentPayload =
           input.job.payload.kind === "agentTurn"
             ? { ...input.job.payload, toolsAllow: resolveCronRunToolsAllow(input.job) }
@@ -439,7 +466,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           (candidate) => candidate.id === model,
         );
         const modelApi = catalogModel?.api ?? configuredModel?.api ?? configuredProvider?.api;
-        // Drain both readers before failure cleanup releases the admitted runtime.
         const [
           preflightDiagnostics,
           {
@@ -472,7 +498,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             agentId,
           }),
         ] as const);
-        // Persistent wakes share chat's binding policy; announce targeting is turn-local.
         const cliSessionBindingFacts = {
           extraSystemPromptStatic: deliverySystemPrompt,
           sourceReplyDeliveryMode: usesExactRunSession
@@ -518,7 +543,9 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           });
 
         const skillsSnapshot = await resolveCronSkillsSnapshot({
-          workspaceDir,
+          workspaceDir: modelOwner.workspaceDir,
+          executionWorkspaceDir: selectedWorkspace.executionWorkspaceDir,
+          executionWorkspaceFileHost: selectedWorkspace.executionWorkspaceFileHost,
           config: admittedConfig,
           agentId,
           existingSnapshot: cronSession.sessionEntry.skillsSnapshot,
@@ -540,7 +567,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         cronSession.sessionEntry.systemSent = true;
         let preRunSessionPersisted = false;
         try {
-          await persistSessionEntry();
+          await persistSessionEntry(
+            undefined,
+            cronSession.sessionEntry,
+            usesExactRunSession ? undefined : cronSession,
+          );
           preRunSessionPersisted = true;
         } catch (err) {
           if (err instanceof CronSessionLifecycleClaimError) {
@@ -555,40 +586,57 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           job: input.job,
           cronSession,
         });
-        // A recorded account selects only for its own provider; another provider selects live.
-        const recordedBinding =
-          input.job.inferenceBinding?.provider === provider
-            ? input.job.inferenceBinding
+        const selectedProfileId =
+          provider === resolvedModelSelection.provider
+            ? resolvedModelSelection.configuredProfileId
             : undefined;
+        const jobProfileId =
+          resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
+        const legacyProfileId = jobProfileId
+          ? undefined
+          : resolveCronLegacyPinnedProfileId(input.job, provider);
+        const selectAuth = (configuredProfileId: string | undefined) =>
+          resolveCronAuthSelection({
+            agentId,
+            cfg: admittedConfig,
+            provider,
+            modelId: model,
+            agentRuntime: effectiveAgentRuntime,
+            ...(configuredProfileId ? { configuredProfileId } : {}),
+            agentDir,
+            cronSession,
+            sessionKey: agentSessionKey,
+            isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
+            transferAuth: transferredCronAuthContext(
+              input.job,
+              operatorAuthority,
+              cronSession.sessionEntry,
+              agentSessionKey,
+              configuredProfileId,
+            ),
+          });
         const authSelection = input.job.runtimeAuthority
           ? undefined
-          : recordedBinding
-            ? {
-                profileId: recordedBinding.profileId,
-                source: recordedBinding.source,
-              }
-            : await resolveCronAuthSelection({
-                agentId,
-                cfg: admittedConfig,
-                provider,
-                modelId: model,
-                agentRuntime: effectiveAgentRuntime,
-                ...(provider === resolvedModelSelection.provider &&
-                resolvedModelSelection.configuredProfileId
-                  ? { configuredProfileId: resolvedModelSelection.configuredProfileId }
-                  : {}),
-                agentDir,
-                cronSession,
-                sessionKey: agentSessionKey,
-                isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
-              });
+          : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
+              (error: unknown) => {
+                if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+                  logWarn(
+                    `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+                  );
+                  return selectAuth(selectedProfileId);
+                }
+                throw isMissingCronPinnedProfile(error, jobProfileId)
+                  ? refuseMissingCronPinnedAccount(error)
+                  : error;
+              },
+            );
         const authProfileId = authSelection?.profileId;
         const liveSelection: LiveSessionModelSelection = {
           provider,
           model,
           agentRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
             provider,
-            entry: runtimeSessionEntry,
+            entry: cronSession.sessionEntry,
             cfg: admittedConfig,
           }),
           authProfileId,
@@ -622,7 +670,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           context: {
             input,
             operatorAuthority,
-            // Execution borrows the admitted owner's config; flattened defaults only select it.
             cfgWithAgentDefaults: admittedConfig,
             agentId,
             agentCfg,
@@ -659,9 +706,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             deliveryPlan,
             resolvedDelivery,
             deliveryRequested,
-            // Trusted formatting metadata belongs to the resolved delivery channel.
             deliverySystemPrompt,
-            // Applied only after the final tool surface exposes the message tool.
             messageToolFormatPrompt,
             sourceDelivery,
             cliSessionBindingFacts,

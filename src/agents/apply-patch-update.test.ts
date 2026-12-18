@@ -84,7 +84,7 @@ it.each([
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
-  // Matching may ignore indentation; changed lines must still be written literally.
+  ["trailing blank fallback", "a\n", "@@\n-a\n+b\n \n*** End of File", "b\n"],
   [
     "literal replacement in tab block",
     "def f():\n\tif x:\n\t\ta()\n\t\told\n\t\tb()\n\tend\n",
@@ -99,6 +99,44 @@ it.each([
   ],
 ])("preserves update bytes: %s", async (_case, initial, changes, expected) => {
   expect(await runUpdate(initial, changes)).toBe(expected);
+});
+
+it("changes only the requested typography in a hunk with mixed context spellings", async () => {
+  let seed = 164_742;
+  const draw = (limit: number) => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed % limit;
+  };
+  const spaces = [" ", "\u2000", "\u2001", "\u2009"];
+  for (let sample = 0; sample < 16; sample++) {
+    const rows = Array.from({ length: 4 + draw(5) }, (_, index) => {
+      const label = `Leg ${index}: 2`;
+      const original = label + ["-", "–"][draw(2)] + "3" + spaces[draw(spaces.length)] + "km";
+      const context = label + "—3" + spaces[draw(spaces.length)] + "km";
+      const replacement = label + "‑3\u202fkm";
+      return {
+        original,
+        context,
+        replacement,
+        edit: draw(2) === 0,
+        ending: draw(2) ? "\r\n" : "\n",
+      };
+    });
+    const source = `Distances\r\n${rows.map((row) => row.original + row.ending).join("")}Total`;
+    const hunk = rows.flatMap((row) =>
+      row.edit ? [`-${row.context}`, `+${row.replacement}`] : [` ${row.context}`],
+    );
+    const expected = rows.reduce(
+      (text, row) => (row.edit ? text.replace(row.original, row.replacement) : text),
+      source,
+    );
+    const memory = createMemoryPatchSandbox({ "source.txt": source });
+    const patch = `*** Begin Patch\n*** Update File: source.txt\n@@\n${hunk.join("\n")}\n*** End Patch`;
+    const updated = applyPatch(patch, memory.options).then(() =>
+      memory.files.get("/sandbox/source.txt"),
+    );
+    await expect(updated, `sample ${sample}`).resolves.toBe(expected);
+  }
 });
 
 it.each([
@@ -118,6 +156,26 @@ it.each([
   }
 });
 
+it.each([
+  ["replacement", "@@\n-\n+total,12"],
+  ["context insertion", "@@\n \n+total,12"],
+  ["deletion", "@@\n-"],
+  ["anchored replacement", "@@ anchor\n-\n+total,12"],
+])("rejects a missing sole blank line for %s", async (_case, hunk) => {
+  for (const initial of ["anchor\nbooks,12\n", "anchor\nbooks,12"]) {
+    for (const eof of ["", "\n*** End of File"]) {
+      const memory = createMemoryPatchSandbox({ "source.txt": initial });
+      const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}${eof}\n*** End Patch`;
+
+      await expect(applyPatch(patch, memory.options)).rejects.toThrow(
+        /Failed to find expected lines/,
+      );
+      expect(memory.writeFile).not.toHaveBeenCalled();
+      expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
+    }
+  }
+});
+
 it("applies a real deletion of the sole blank line", async () => {
   const memory = createMemoryPatchSandbox({ "source.txt": "\n" });
   const patch = "*** Begin Patch\n*** Update File: source.txt\n@@\n-\n*** End Patch";
@@ -127,6 +185,36 @@ it("applies a real deletion of the sole blank line", async () => {
   expect(result.details.summary.modified).toEqual(["source.txt"]);
   expect(memory.files.get("/sandbox/source.txt")).toBe("");
   expect(memory.writeFile).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    "mid-file deleted blank line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;",
+  ],
+  [
+    "mid-file trailing blank context line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n-const a = 1;\n+const a = 2;\n ",
+  ],
+  [
+    "EOF deleted blank line",
+    "const a = 1;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;\n*** End of File",
+  ],
+  [
+    "EOF blank context line without trailing newline",
+    "const a = 1;",
+    "@@\n-const a = 1;\n+const a = 2;\n \n*** End of File",
+  ],
+])("rejects missing trailing blank line for %s", async (_case, initial, hunk) => {
+  const memory = createMemoryPatchSandbox({ "source.txt": initial });
+  const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}\n*** End Patch`;
+
+  await expect(applyPatch(patch, memory.options)).rejects.toThrow(/Failed to find expected lines/);
+  expect(memory.writeFile).not.toHaveBeenCalled();
+  expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
 });
 
 it("applies a hunk larger than the engine's call argument limit", async () => {

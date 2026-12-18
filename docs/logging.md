@@ -241,6 +241,15 @@ host calls carry their own tool name and call ID, including on worker turns.
 Automation run history appends these pending-tool details to its recovery cause;
 provider rate-limit text keeps precedence.
 
+Each stop request, cleanup expiry and hung (`blocked`) stop also writes a
+`reply watchdog:` warning with `action`, `reason`, `step` (the step after the
+answer that the run last entered, such as `drain-events`, `stream-settle` or
+`transcript-drain`, else `none`), `stepMs` (how long ago it entered that step),
+`lastProgress` and `sinceProgressMs`. It contains only step names and durations.
+
+A `chat.send` refused with "Chat input is being admitted" also logs the
+`sessionKey` that the send targeted.
+
 ### Operator authority failures
 
 The existing `lane task error` record carries three additional fields when a
@@ -664,9 +673,10 @@ Older summaries charged bundle waiting to `code-mode` or `tool-search` and used
 `bundle-tools` for a later bookkeeping checkpoint. Those names do not provide
 the same timing boundaries as the corrected spans.
 
-The summary keeps its existing identity fields and warning thresholds: ten
-seconds total or five seconds in any recorded stage; faster summaries use trace
-logging. A missing summary does not prove preparation completed without delay.
+`waits=` reports completed prompt and dispatch spans in milliseconds. These spans
+overlap stage totals. Summaries warn at ten seconds total or five seconds in any
+stage. Faster summaries use trace logging. Missing timings can indicate unfinished
+work.
 
 ### Session catalog provider waits
 
@@ -1099,10 +1109,9 @@ is not a Worker failure: maintenance retries after the write quiet window, and a
 fast superseded Worker logs `SQLite reclamation Worker superseded by newer inputs`
 at debug level. Session identifiers use the same hash as other session SQLite diagnostics;
 the failure fields are redacted and bounded to 2,048 characters each.
-Cold-storage operations use the same warning with `reclamationKind` set to
-`cold-batch` (archive or externalize), `cold-maintain` (reclaim free pages), or
-`cold-restore` (restore a transcript). Their writer warnings carry the same Worker
-identity and numbered admission fields.
+Cold storage reports `cold-batch` (archive or externalize), `cold-sweep` (cleanup),
+`cold-maintain` (verification marks) and `cold-restore` (restore). Writer warnings
+include Worker and admission IDs. Page reclamation logs as `session.history.free-pages`.
 
 ### State lease renewal failures
 
@@ -1361,33 +1370,40 @@ For shorter delays, [profiler flags](/diagnostics/flags#profiler-flags) lower th
 warning thresholds. They are not required to diagnose a multi-second startup
 stall.
 
-`main-thread stall` warnings include `stallStartMs`, `stallEndMs`, and
-`reportedAtMs` as Unix timestamps in milliseconds. Scoped callbacks have measured
-start and end times. Unattributed active-loop stalls use the observed gap between
-20 ms heartbeats; these bounds describe a blocked-loop observation, not an exact
-JavaScript callback lifetime. Idle monitoring uses the missed wake deadline and
-the resumed wake instead, without adding idle heartbeats.
+`main-thread stall` warnings give `stallStartMs`, `stallEndMs`, and `reportedAtMs`
+in Unix milliseconds. The Gateway measures scoped callback bounds. Unattributed
+stalls use the gap between 20 ms heartbeats or, while idle, the missed wake
+deadline and the resumed wake. These times bound the observed gap.
 
-On supported Node runtimes, `main-thread stall profile` selects samples only
-inside the longest reported stall's saved interval. `windowStartMs` and
-`windowEndMs` identify that interval; `reportedAtMs` identifies profile emission.
-The recorder keeps its 25 ms sample interval and bounded profile buffers. Later
-work outside the interval is excluded, even when reporting is delayed. Sample
-counts include idle samples whose frames are omitted from `inclusive`, so a
-single listed stack does not mean that stack occupied the whole interval.
+Count `main-thread stall` warnings with `stallStartMs` and `stallEndMs`.
+`main-thread stall profile` covers the longest stall in the batch.
+`windowStartMs` and `windowEndMs` bound the profile interval. `reportedAtMs` marks
+emission.
+
+On Node 26, the CPU recorder samples every 25 ms and reports samples within the
+stall interval. Counts can include idle samples whose frames `inclusive` omits.
+On Node 24, `sampleMode=interrupt` reports up to three point-in-time stacks.
+`cpuProfile=unavailable` can accompany Linux kernel evidence.
+See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay) for runtime limits.
+
+For Linux `state=D` stalls, `postReturnStack` shows up to 32 redacted frames,
+including async callers V8 can recover. The report prioritizes the first OpenClaw
+frame. `postReturnStackMode=interrupt-may-be-next-tick` means the inspector may
+capture a later callback. CPU counts and durations describe the CPU profile.
 
 The report also includes `self`, up to ten sampled leaf frames as
-`[frame, samples, sampledMs, nearestAppFrame]`. These identify the work beneath
-shared inclusive callers; `nearestAppFrame` is the nearest OpenClaw frame on
-that sampled stack, or `null` when none is visible. Sampled milliseconds use
-the selected profile time deltas, clipped at the start of the stall; they are
-an attribution estimate, not an exact CPU timer. `deepest` contains up to three
-hot stack tails as `[samples, frames]`, with up to eight frames ordered from
-caller to sampled leaf.
+`[frame, samples, sampledMs, nearestAppFrame]`. The `nearestAppFrame` is the
+nearest OpenClaw frame on that stack, or `null` when none is visible. For CPU
+profiles, `sampledMs` is an estimate from the profile time deltas clipped to
+the start of the stall. For interrupt samples, `sampledMs` is `null`.
+`deepest` contains up to three sampled stack tails as `[samples, frames]`,
+ordered from caller to sampled leaf. Each tail keeps up to three OpenClaw frames
+among its 16 nearest frames, counting the leaf if it belongs to OpenClaw. If the
+nearest OpenClaw frame is farther out, `[...]` separates it from the other frames.
 
 The report payload has a hard 2 KiB limit. `reportTruncated=true` means lower
-priority entries were omitted to fit: inclusive ancestors first, then extra
-stack tails and their outer callers, then lower-ranked self frames. JSON stays
+priority entries were omitted to fit, starting with inclusive ancestors, then
+extra stack tails, lower-ranked self frames, and intermediate frames. JSON stays
 complete, and sampled leaves take priority. `truncated` separately describes
 limited native profile coverage. Code locations and symbols retain the same
 redaction policy as other diagnostic profiles.
@@ -1465,10 +1481,10 @@ on an unchanged route.
 Drops classified as `unattributed` use `debug`; attributed drops remain warnings.
 `providerPrefix` compares final encoded request segments against the last request
 with usable cache-read usage: system instructions, tools, history messages, and
-other request parameters. It names the first differing segment or `prefix-match`
-when the previous prefix is unchanged. A match does not prove provider cache
-availability or retention. Unsupported transports and missing baselines report
-`unavailable`.
+other request parameters except output caps. It names the first differing
+segment or `prefix-match` when the previous prefix is unchanged. A match does
+not prove provider cache availability or retention. Unsupported transports and
+missing baselines report `unavailable`.
 
 Prompt content is retained only as hashes, within the existing 512-entry
 diagnostic tracker.
@@ -1518,8 +1534,9 @@ metadata, and recovery outcomes without copying assistant replies from transcrip
 `logging.redactPatterns` replaces the default regex string list for logs and
 diagnostics. Built-in structural protections for form bodies, structured
 authorization headers, and bare AWS secret access keys always apply, including
-when this list is customized. Redaction is best-effort; review diagnostic
-exports before sharing them.
+when this list is customized. Text and JSON console output also keep built-in
+masking for credential headers, URL credentials, token flags, and Telegram bot
+tokens. Review diagnostic exports before sharing them.
 
 If the list contains malformed or rejected patterns, OpenClaw skips those entries,
 keeps valid patterns, and adds the default protections. It warns once per process

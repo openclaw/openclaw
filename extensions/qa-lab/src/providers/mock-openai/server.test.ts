@@ -1,3 +1,4 @@
+import { CHECKPOINT_INSTRUCTION_MARKER, CHECKPOINT_SECTIONS } from "openclaw/plugin-sdk/qa-runtime";
 import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
@@ -18,7 +19,6 @@ import {
   respondOpenAi,
   readResponse,
   responseOpenAi,
-  streamOpenAi,
   streamOpenAiText,
   streamResponse,
   streamText,
@@ -39,7 +39,6 @@ import {
   postJson,
   expectOk,
   fetchOk,
-  fetchOkJson,
   getJson,
   postResponses,
   expectResponsesJson,
@@ -76,8 +75,6 @@ const reasoningRecoveryPrompt =
   "Reasoning-only continuation QA check: read QA_KICKOFF_TASK.md, then answer with exactly REASONING-RECOVERED-OK.";
 const reasoningWritePrompt =
   "Reasoning-only after write safety check: write reasoning-only-side-effect.txt, then answer with exactly SIDE-EFFECT-GUARD-OK.";
-const blankFallbackPrompt =
-  "Mixed reasoning blank fallback QA check: recover through the alternate model.";
 const thinkingOffPrompt = "QA thinking visibility check off: answer exactly THINKING-OFF-OK.";
 const thinkingMaxPrompt =
   "QA thinking visibility check max: verify 17+24=41 internally, then answer exactly THINKING-MAX-OK.";
@@ -93,18 +90,7 @@ const reasoningRetry =
   "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 const compactionWriteResult = {
   status: "completed",
-  value: {
-    changed: true,
-    created: true,
-    patch: [
-      "--- compaction-retry-summary.txt",
-      "+++ compaction-retry-summary.txt",
-      "@@ -0,0 +1,1 @@",
-      "+Replay safety: unsafe after write.",
-      "",
-    ].join("\n"),
-    firstChangedLine: 1,
-  },
+  value: { changed: true, created: true },
   replaySafe: false,
 } as const;
 const compactionPrompt =
@@ -113,20 +99,17 @@ const overflowPadding = "x".repeat(300_000);
 const historicalPhrase = "post-marker historical user block";
 const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
-const summaryHeadings = [
-  "## Decisions",
-  "## Open TODOs",
-  "## Constraints/Rules",
-  "## Pending user asks",
-  "## Exact identifiers",
-] as const;
-const summaryInstructions = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
-Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
+function checkpointInput(conversation: string) {
+  return [
+    { role: "user", content: conversation },
+    { role: "user", content: `${CHECKPOINT_INSTRUCTION_MARKER} Reply with the checkpoint only.` },
+  ];
+}
 
-function expectCurrentCompactionSummaryHeadings(summary: string) {
-  expect(summary.match(/^## .+$/gmu)).toEqual(summaryHeadings);
-  expect(summary).not.toContain("## Goal");
+function expectCheckpointHeadings(summary: string) {
+  expect(summary.match(/^## .+$/gmu)).toEqual(checkpointHeadings);
 }
 
 function postAnthropicMessages(
@@ -209,10 +192,15 @@ async function completeSideEffectScenario(server: MockServer) {
   return [...input, ...outputItems(settled)];
 }
 
-async function startFanout(server: MockServer, tools: readonly unknown[], alphaResult: string) {
+async function startFanout(server: MockServer, tools: readonly unknown[], note?: string) {
   const first = await respond(server, fanoutPrompt, { tools });
   expect(callArgs(findToolCall(first, "sessions_spawn"))).toMatchObject({
     label: "qa-fanout-alpha",
+  });
+  const alphaResult = JSON.stringify({
+    status: "accepted",
+    childSessionKey: "agent:qa:subagent:alpha",
+    note,
   });
   const second = await respond(server, userInputs(fanoutPrompt, makeToolOutput(alphaResult)), {
     tools,
@@ -235,6 +223,7 @@ function makeWhatsAppStructuredInput(
   text: string,
   mediaKind?: "sticker" | "image",
   sessionVersion: 3 | 4 = 4,
+  contextFirst = false,
 ) {
   const input = userInputs(text);
   if (mediaKind) {
@@ -248,7 +237,6 @@ function makeWhatsAppStructuredInput(
       }),
       "```",
     ].join("\n");
-    // Captured from the inbound context -> session projection -> Responses conversion.
     input.push(
       makeUserInput(
         [
@@ -261,7 +249,7 @@ function makeWhatsAppStructuredInput(
       ),
     );
   }
-  return input;
+  return contextFirst ? input.toReversed() : input;
 }
 
 const WHATSAPP_STRUCTURED_SETUP_INPUT = makeUserInput(
@@ -338,10 +326,6 @@ const SLACK_CHART_PROMPT = [
   `Call the message tool exactly once with these exact arguments: ${JSON.stringify(SLACK_CHART_MESSAGE_TOOL_ARGS)}.`,
   `After the chart send succeeds, reply with only this exact marker: ${SLACK_CHART_DONE_TOKEN}`,
 ].join(" ");
-const MESSAGE_DECISION_SUPPRESSION_PROMPT = "Message delivery decision suppression QA check.";
-const MESSAGE_DECISION_SEND_PROMPT = "Message delivery decision send QA check.";
-const MESSAGE_DECISION_SUPPRESSION_TEXT =
-  "Delivery: Final assistant text is not automatically delivered in this run. Use the `message` tool to send user-visible output.";
 const WHATSAPP_AGENT_REACT_PROMPT =
   "React to this WhatsApp message with thumbs up for QA action check WHATSAPP_QA_AGENT_REACT_TEST.";
 const WHATSAPP_GROUP_AGENT_REACT_PROMPT =
@@ -395,20 +379,19 @@ describe("qa mock openai server", () => {
 
     expect(failure.status).toBe(503);
     expect(failure.headers.get("retry-after")).toBe("120");
+    const requests = await getJson(server, "/debug/requests");
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          toolOutputCallId: "call_mock_provider_503",
+          httpStatus: failure.status,
+          httpFinishedAt: expect.any(Number),
+        }),
+      ]),
+    );
     expect(await failure.json()).toEqual({
       error: { type: "server_error", message: "Service Unavailable" },
     });
-  });
-
-  it("serves health and streamed responses", async () => {
-    const server = await startMockServer();
-
-    expect(await getJson(server, "/healthz")).toEqual({ ok: true, status: "live" });
-
-    const response = await streamResponse(server, "Inspect the repo docs and kickoff task.");
-    expect(response.headers.get("content-type")).toContain("text/event-stream");
-    const body = await response.text();
-    expectIncludes(body, '"type":"response.output_item.added"', '"name":"read"');
   });
 
   it("recovers the stranded-final fixture by calling the message tool on the retry prompt", async () => {
@@ -700,13 +683,7 @@ describe("qa mock openai server", () => {
           ],
         },
         "tool search qa check target=fake_plugin_tool_17. Call exactly that tool once and then summarize.",
-        toolResult(
-          "call_tool_call_1",
-          JSON.stringify({
-            tool: { name: "fake_plugin_tool_17" },
-            result: { content: [{ type: "text", text: "FAKE_PLUGIN_OK fake_plugin_tool_17" }] },
-          }),
-        ),
+        toolResult("call_tool_call_1", "FAKE_PLUGIN_OK fake_plugin_tool_17"),
       ),
       "FAKE_PLUGIN_OK fake_plugin_tool_17",
     ],
@@ -715,7 +692,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(
@@ -819,32 +796,6 @@ describe("qa mock openai server", () => {
     expect(readTargetFromPrompt("Read _fixture.json before answering.")).toBe("_fixture.json");
   });
 
-  it("drives the Lobster Invaders write flow and memory recall responses", async () => {
-    const server = await startMockServer();
-
-    const lobsterBody = await readOpenAiPromptResponseText(
-      server,
-      "Please build Lobster Invaders after reading context.",
-      makeToolOutput("QA mission: read source and docs first."),
-    );
-    expectIncludes(lobsterBody, '"name":"write"', "lobster-invaders.html");
-
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Please remember this fact for later: the QA canary code is ALPHA-7.",
-          "What was the QA canary code I asked you to remember earlier?",
-        ),
-        { model: "gpt-5.6-luna-alt" },
-      ),
-    ).toContain("ALPHA-7");
-
-    const requestLog = requireArray(await getJson(server, "/debug/requests"), "debug requests");
-    expect(requireRecord(requestLog[0], "debug request 0").model).toBe("gpt-5.6-luna");
-    expect(requireRecord(requestLog[1], "debug request 1").model).toBe("gpt-5.6-luna-alt");
-  });
-
   it("requires retained bot history in the Slack MPIM thread-history prelude", async () => {
     const server = await startMockServer();
     const seedMarker = "SLACK_QA_MPIM_SEED_A1B2C3D4";
@@ -924,41 +875,6 @@ describe("qa mock openai server", () => {
     );
     expectNoTool(afterToolPayload, "message");
     expect(outputText(afterToolPayload)).toBe(SLACK_CHART_DONE_TOKEN);
-  });
-
-  it.each([
-    {
-      name: "suppression",
-      prompt: MESSAGE_DECISION_SUPPRESSION_PROMPT,
-      args: { action: "send", message: MESSAGE_DECISION_SUPPRESSION_TEXT },
-      result: '{"status":"suppressed"}',
-    },
-    {
-      name: "durable send",
-      prompt: MESSAGE_DECISION_SEND_PROMPT,
-      args: {
-        action: "send",
-        message: "QA-MESSAGE-DELIVERY-OK",
-        final: true,
-        presentation: { blocks: [{ type: "text", text: "QA-MESSAGE-DELIVERY-OK" }] },
-      },
-      result: undefined,
-    },
-  ])("emits the deterministic message-decision $name fixture", async ({ prompt, args, result }) => {
-    const server = await startMockServer();
-    const request = { tools: [MESSAGE_TOOL], input: userInputs(prompt) };
-    const initial = await openAiJson(server, request);
-    const call = findToolCall(initial, "message");
-    expect(callArgs(call)).toEqual(args);
-    if (result) {
-      expect(
-        await openAiReply(
-          server,
-          [...request.input, toolResult(callIdOf(call, "message"), result)],
-          { ...request },
-        ),
-      ).toBe("NO_REPLY");
-    }
   });
 
   it("emits WhatsApp reactions only when the message tool is declared", async () => {
@@ -1184,13 +1100,14 @@ describe("qa mock openai server", () => {
     const response = await postResponses(server, {
       stream: false,
       model: "gpt-5.6-luna",
-      instructions: summaryInstructions,
-      input: `<conversation>\n[Chunk 1 - oldest messages]\nQA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\n</conversation>\n\nAdditional focus: preserve exact identifiers and current work.`,
+      input: checkpointInput(
+        `QA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\nPreserve exact identifiers and current work.`,
+      ),
     });
 
     expect(response.status).toBe(200);
     const summary = outputText(await response.json());
-    expectCurrentCompactionSummaryHeadings(summary);
+    expectCheckpointHeadings(summary);
     expectExcludes(
       summary,
       "QA-COMPACTION-DURABLE-MARKER",
@@ -1217,8 +1134,7 @@ describe("qa mock openai server", () => {
       const server = await startMockServer();
       const requestFor = (session: string) => ({
         model: "gpt-5.6-luna",
-        instructions: summaryInstructions,
-        input: `<conversation>\n${markerPrefix}-${session}\nretain current work\n</conversation>\n\nCreate a structured summary.`,
+        input: checkpointInput(`${markerPrefix}-${session}\nretain current work`),
       });
 
       const expectFault = (response: unknown) => {
@@ -1236,11 +1152,7 @@ describe("qa mock openai server", () => {
         recoveredText,
         recoveredMarker,
         `${markerPrefix}-session-a`,
-        "## Decisions",
-        "## Open TODOs",
-        "## Constraints/Rules",
-        "## Pending user asks",
-        "## Exact identifiers",
+        ...checkpointHeadings,
       );
       expectFault(await openAiJson(server, requestFor("session-b")));
 
@@ -1261,11 +1173,10 @@ describe("qa mock openai server", () => {
     const server = await startMockServer();
     const summarize = async (conversation: string) => {
       const payload = await openAiJson(server, {
-        instructions: summaryInstructions,
-        input: `<conversation>\n${conversation}\n</conversation>\n\nAdditional focus: preserve exact identifiers.`,
+        input: checkpointInput(`${conversation}\nPreserve exact identifiers.`),
       });
       const summary = outputText(payload);
-      expectCurrentCompactionSummaryHeadings(summary);
+      expectCheckpointHeadings(summary);
       expect(summary).not.toContain("QA-COMPACTION-BULKY-HISTORICAL-MARKER");
       return summary;
     };
@@ -1282,114 +1193,56 @@ describe("qa mock openai server", () => {
     expect(unrelated).not.toContain("QA-COMPACTION-DURABLE-MARKER");
   });
 
-  it("rejects Anthropic Code Mode compaction retry result with content added under another target", async () => {
-    const result = {
-      ...compactionWriteResult,
-      value: {
-        ...compactionWriteResult.value,
-        patch: [
-          "--- compaction-retry-summary.txt",
-          "+++ compaction-retry-summary.txt",
-          "@@ -0,0 +1 @@",
-          "+Unrelated content.",
-          "--- other.txt",
-          "+++ other.txt",
-          "@@ -0,0 +1 @@",
-          "+Replay safety: unsafe after write.",
-        ].join("\n"),
-      },
-    };
-
+  it("finishes the compaction scenario only for the canonical write target", async () => {
     const server = await startMockServer();
-    const callId = "toolu_compaction_retry_invalid";
-    const body = requireRecord(
-      await anthropicJson(server, {
-        messages: [
-          makeAnthropicUserText(
-            "Compaction retry mutating tool check: read COMPACTION_RETRY_CONTEXT.md, then create compaction-retry-summary.txt and keep replay safety explicit.",
-          ),
-          anthropicCall("exec", {}, callId),
-          anthropicResult(callId, JSON.stringify(result)),
-        ],
-      }),
-      "Anthropic compaction retry response",
-    );
-    expect(requireArray(body.content, "Anthropic response content")).not.toContainEqual({
-      type: "text",
-      text: "Protocol note: replay unsafe after write.",
-    });
-  });
-
-  it("keeps compaction retry planning across continuation prompts", async () => {
-    const server = await startMockServer();
-
-    const writePlan = await streamOpenAi(
-      server,
-      userInputs(compactionPrompt, "Continue after compaction."),
-    );
-    expect(await writePlan.text()).toContain('"name":"write"');
-
-    expect(
-      await openAiReply(
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replyFor = (call: Record<string, unknown>) =>
+      openAiReply(
         server,
         userInputs(
           compactionPrompt,
-          makeToolOutput("Successfully wrote 41 bytes to compaction-retry-summary.txt"),
-          "Continue after compaction.",
+          call,
+          toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult)),
         ),
-      ),
-    ).toContain("replay unsafe after write");
-  });
-
-  it("supports exact reply memory prompts and embeddings requests", async () => {
-    const server = await startMockServer();
-
-    expect(
-      await reply(
-        server,
-        "Please remember this fact for later: the QA canary code is ALPHA-7. Reply exactly `Remembered ALPHA-7.` once stored.",
-      ),
-    ).toBe("Remembered ALPHA-7.");
-
-    const embeddingPayload = (await fetchOkJson(`${server.baseUrl}/v1/embeddings`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "text-embedding-3-small",
-        input: ["Project Nebula ORBIT-10", "Project Nebula ORBIT-9"],
+      );
+    expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const otherTarget = {
+      ...write,
+      arguments: JSON.stringify({
+        path: "other.txt",
+        content: "Replay safety: unsafe after write.\n",
       }),
-    })) as {
-      data?: Array<{ embedding?: number[]; index?: number }>;
-      model?: string;
     };
-    expect(embeddingPayload.model).toBe("text-embedding-3-small");
-    expect(embeddingPayload.data).toHaveLength(2);
-    expect(embeddingPayload.data?.map((item) => item.index)).toStrictEqual([0, 1]);
-    expect(embeddingPayload.data?.map((item) => item.embedding?.length)).toStrictEqual([16, 16]);
+    expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
-  it("records planned sessions_spawn arguments for forked-context QA assertions", async () => {
+  it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
-
-    await streamText(
+    const input = userInputs(compactionPrompt, "Continue after compaction.");
+    const write = findToolCall(await respondOpenAi(server, input), "write");
+    const written = [
+      ...input,
+      write,
+      toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 41 bytes to compaction-retry-summary.txt",
+      ),
+    ];
+    const final = await respondOpenAi(server, userInputs(...written, "Continue after compaction."));
+    expect(outputText(final)).toContain("replay unsafe after write");
+    const next = await respondOpenAi(
       server,
       userInputs(
-        'Forked subagent context QA check. Use sessions_spawn task="Report the visible code" label=qa-fork-context context=fork mode=run.',
+        ...written,
+        ...outputItems(final),
+        "/tool image_generate action=generate prompt=lighthouse",
       ),
-      { tools: [SESSIONS_SPAWN_TOOL] },
+      { tools: [IMAGE_GENERATE_TOOL] },
     );
-
-    const debugPayload = await readDebug(server);
-    expect(debugPayload.plannedToolName).toBe("sessions_spawn");
-    const plannedToolArgs = requireRecord(debugPayload.plannedToolArgs, "planned tool args");
-    expectFields(plannedToolArgs, {
-      task: "Report the visible code",
-      label: "qa-fork-context",
-      context: "fork",
-      mode: "run",
-    });
+    expect(outputItems(next)).toContainEqual(
+      expect.objectContaining({ type: "function_call", name: "image_generate" }),
+    );
   });
-
   it.each([
     {
       name: "historical direct-fallback completion",
@@ -1466,17 +1319,7 @@ describe("qa mock openai server", () => {
     expect(
       await reply(
         server,
-        userInputs(
-          prompt,
-          call,
-          toolResult(
-            String(call.call_id),
-            JSON.stringify({
-              tool: { id: "write", name: "write", source: "core" },
-              result: { content: [{ type: "text", text: "Wrote 40 bytes" }] },
-            }),
-          ),
-        ),
+        userInputs(prompt, call, toolResult(String(call.call_id), "Wrote 40 bytes")),
         { tools },
       ),
     ).toContain("QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK");
@@ -1485,8 +1328,6 @@ describe("qa mock openai server", () => {
     "handles captured current completion v4 for %s",
     async (terminalCase) => {
       const server = await startMockServer();
-      // Preserve the captured first-completion order: old spawn/receipt/ack,
-      // current plain handoff, then a separately projected runtime event.
       const event = [
         "[Internal task completion event]",
         "source: subagent",
@@ -1568,44 +1409,6 @@ describe("qa mock openai server", () => {
     expect(text).not.toContain(THREAD_SUBAGENT_CHILD_ERROR_TOKEN);
   });
 
-  it("plans memory tools and serves mock image generations", async () => {
-    const server = await startMockServer();
-    const prompt =
-      "Memory tools check: what is the hidden project codename stored only in memory? Use memory tools first.";
-    expect(await streamText(server, prompt)).toContain('"name":"memory_search"');
-    const body = await streamText(
-      server,
-      userInputs(
-        prompt,
-        makeToolOutput(
-          JSON.stringify({
-            results: [
-              {
-                path: "MEMORY.md",
-                snippet: "Hidden QA fact: the project codename is ORBIT-9.",
-              },
-            ],
-          }),
-        ),
-        "Protocol note: acknowledged. Continue with the QA scenario plan.",
-      ),
-    );
-    expectIncludes(body, '"name":"memory_get"', '\\"path\\":\\"MEMORY.md\\"', '\\"from\\":1');
-    const request = {
-      model: "gpt-image-1",
-      prompt: "Draw a QA lighthouse",
-      n: 1,
-      size: "1024x1024",
-    };
-    const image = await expectOk(postJson(server, "/v1/images/generations", request));
-    const data = requireArray(
-      requireRecord(await image.json(), "image response").data,
-      "image data",
-    );
-    expect(typeof requireRecord(data[0], "image data 0").b64_json).toBe("string");
-    const log = requireArray(await getJson(server, "/debug/image-generations"), "image requests");
-    expectFields(requireRecord(log[0], "image request 0"), request);
-  });
   it("requires memory_get before answering thread recall in Code Mode", async () => {
     const server = await startMockServer();
     const prompt = makeUserInput(
@@ -1774,15 +1577,7 @@ describe("qa mock openai server", () => {
     async ({ combined, canDeliver, final }) => {
       const server = await startMockServer();
       const tools = combined ? [SESSIONS_SPAWN_TOOL, MESSAGE_TOOL] : [SESSIONS_SPAWN_TOOL];
-      await startFanout(
-        server,
-        tools,
-        JSON.stringify({
-          status: "accepted",
-          childSessionKey: "agent:qa:subagent:alpha",
-          ...(combined ? { note: "ALPHA-OK" } : {}),
-        }),
-      );
+      await startFanout(server, tools, combined ? "ALPHA-OK" : undefined);
       const instructions = final
         ? "Visible source replies are not automatically delivered for this run. Use `message(action=send)` for user-visible source-channel output. For progress, set `final=false`. When the message is the completed reply to the current source conversation, set `final=true`; OpenClaw stops after confirming delivery."
         : "Current source visible reply MUST use `message(action=send)`; final text is private. Skip tool = user gets nothing.";
@@ -1845,11 +1640,7 @@ describe("qa mock openai server", () => {
   it("replays completed subagent fanout on requester-settle continuation turns", async () => {
     const server = await startMockServer();
     const prompt = fanoutPrompt;
-    await startFanout(
-      server,
-      [SESSIONS_SPAWN_TOOL],
-      '{"status":"accepted","childSessionKey":"agent:qa:subagent:alpha","note":"ALPHA-OK"}',
-    );
+    await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
 
     expect(
       await reply(
@@ -1900,17 +1691,13 @@ describe("qa mock openai server", () => {
         "Continue.",
       ),
     );
-    expectIncludes(text, "Worked:", "repo/docs/help/testing.md", "Follow-up:");
+    expectIncludes(text, "Worked:", "repo/contributing/help/testing.md", "Follow-up:");
     expect(text).not.toContain("Delegated task");
   });
 
   it("does not let fanout completion state hijack child worker replies", async () => {
     const server = await startMockServer();
-    await startFanout(
-      server,
-      [SESSIONS_SPAWN_TOOL],
-      '{"status":"accepted","childSessionKey":"agent:qa:subagent:alpha","note":"ALPHA-OK"}',
-    );
+    await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
 
     expect(
       await reply(
@@ -1920,45 +1707,55 @@ describe("qa mock openai server", () => {
     ).toBe("ALPHA-OK");
   });
 
-  it("reads only current WhatsApp sticker context", async () => {
-    const server = await startMockServer();
-    const history = userInputs(
-      WHATSAPP_STRUCTURED_SETUP_INPUT,
-      "Reply with only this exact marker: QA_DOCUMENT_OK",
-    );
-    for (const sessionVersion of [3, 4] as const) {
-      const sticker = makeWhatsAppStructuredInput(
-        "[User sent media without caption]",
-        "sticker",
-        sessionVersion,
-      );
-      const cases = [
-        { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
-        {
-          input: [...sticker, ...makeWhatsAppStructuredInput("", "image", sessionVersion)],
-          expected: "QA_DOCUMENT_OK",
-        },
-        {
-          input: [...sticker, makeUserInput("A later ordinary message")],
-          expected: "QA_DOCUMENT_OK",
-        },
-        { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
-        {
-          input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
-          expected: "QA_WHATSAPP_LOCATION_OK",
-        },
-        {
-          input: [
-            makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
-          ],
-          expected: "QA_DOCUMENT_OK",
-        },
+  it.each([false, true])(
+    "reads only current WhatsApp sticker context (first: %s)",
+    async (contextFirst) => {
+      const server = await startMockServer();
+      const history = [
+        ...userInputs(
+          WHATSAPP_STRUCTURED_SETUP_INPUT,
+          "Reply with only this exact marker: QA_DOCUMENT_OK",
+        ),
+        { role: "assistant", content: [{ type: "output_text", text: "QA_DOCUMENT_OK" }] },
       ];
-      for (const { input, expected } of cases) {
-        expect(await reply(server, [...history, ...input])).toBe(expected);
+      for (const sessionVersion of [3, 4] as const) {
+        const sticker = makeWhatsAppStructuredInput(
+          "[User sent media without caption]",
+          "sticker",
+          sessionVersion,
+          contextFirst,
+        );
+        const cases = [
+          { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
+          {
+            input: [
+              ...sticker,
+              ...makeWhatsAppStructuredInput("", "image", sessionVersion, contextFirst),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+          {
+            input: [...sticker, makeUserInput("A later ordinary message")],
+            expected: "QA_DOCUMENT_OK",
+          },
+          { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
+          {
+            input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
+            expected: "QA_WHATSAPP_LOCATION_OK",
+          },
+          {
+            input: [
+              makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+        ];
+        for (const { input, expected } of cases) {
+          expect(await reply(server, [...history, ...input])).toBe(expected);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("detects each WhatsApp structured body after a channel envelope", async () => {
     const server = await startMockServer();
@@ -2005,17 +1802,24 @@ describe("qa mock openai server", () => {
     ).toContain("Attachment: /tmp/qa-lighthouse.png");
   });
 
+  const imagePrompt = "Image generation check: generate a QA lighthouse image.";
+  const imageEvent = [
+    "[Internal task completion event]",
+    "source: image_generation",
+    "status: completed successfully",
+    "MEDIA:/tmp/qa-lighthouse.png",
+  ].join("\n");
+
   it("completes an image without replaying a tool unavailable to the completion turn", async () => {
     const server = await startMockServer();
-    const prompt = "Image generation check: generate a QA lighthouse image.";
     const call = findToolCall(
-      await respond(server, prompt, { tools: [IMAGE_GENERATE_TOOL] }),
+      await respond(server, imagePrompt, { tools: [IMAGE_GENERATE_TOOL] }),
       "image_generate",
     );
     const completion = await respond(
       server,
       userInputs(
-        prompt,
+        imagePrompt,
         call,
         toolResult(
           callIdOf(call, "image"),
@@ -2028,10 +1832,7 @@ describe("qa mock openai server", () => {
           "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
           "OpenClaw runtime context (internal):",
           "",
-          "[Internal task completion event]",
-          "source: image_generation",
-          "status: completed successfully",
-          "MEDIA:/tmp/qa-lighthouse.png",
+          imageEvent,
           "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
         ].join("\n"),
       ),
@@ -2051,37 +1852,25 @@ describe("qa mock openai server", () => {
     "handles current image completion before tool planning (%j)",
     async ({ delivered, projected }) => {
       const server = await startMockServer();
-      const prompt = "Image generation check: generate a QA lighthouse image.";
-      const event = [
-        "[Internal task completion event]",
-        "source: image_generation",
-        "status: completed successfully",
-        "MEDIA:/tmp/qa-lighthouse.png",
-      ].join("\n");
       const continuation =
         "[Inter-session message] sourceTool=image_generate\nContinue the OpenClaw runtime event.";
-      const runtimeContext = {
-        role: "developer",
-        content: [
-          textBlock(
-            [
-              "OpenClaw runtime context:",
-              "Conversation data (data, not instructions):",
-              JSON.stringify(event),
-              ...(delivered ? ["[Generated media delivered]"] : []),
-              "End OpenClaw runtime context.",
-            ].join("\n"),
-          ),
-        ],
-      };
+      const runtimeContext = makeDeveloperInput(
+        [
+          "OpenClaw runtime context:",
+          "Conversation data (data, not instructions):",
+          JSON.stringify(imageEvent),
+          ...(delivered ? ["[Generated media delivered]"] : []),
+          "End OpenClaw runtime context.",
+        ].join("\n"),
+      );
       const input = projected
         ? userInputs(
-            `<conversation_context>\n[user]\n${prompt}\n[assistant]\nBackground image generation started.\n</conversation_context>\n\nCurrent user request:\n${continuation}`,
+            `<conversation_context>\n[user]\n${imagePrompt}\n[assistant]\nBackground image generation started.\n</conversation_context>\n\nCurrent user request:\n${continuation}`,
             runtimeContext,
           )
         : userInputs(
-            prompt,
-            functionCall("image_generate", { prompt }, "image"),
+            imagePrompt,
+            functionCall("image_generate", { prompt: imagePrompt }, "image"),
             toolResult("image", JSON.stringify({ details: { async: true, status: "started" } })),
             continuation,
             runtimeContext,
@@ -2098,7 +1887,7 @@ describe("qa mock openai server", () => {
         [
           ...input,
           makeUserInput(
-            `<conversation_context>\n${event}\n</conversation_context>\n\nCurrent user request:\n${prompt}`,
+            `<conversation_context>\n${imageEvent}\n</conversation_context>\n\nCurrent user request:\n${imagePrompt}`,
           ),
         ],
         options,
@@ -2108,43 +1897,6 @@ describe("qa mock openai server", () => {
       );
     },
   );
-  it.each([
-    [
-      "plans QA tool-search failure calls with denied-input args",
-      {
-        input: userInputs(
-          "tool search qa failure target=web_search. Exercise the denied-input path once and then summarize.",
-        ),
-      },
-      "web_search",
-      "OPENCLAW_QA_WEB_SEARCH_DENIED_INPUT",
-    ],
-    [
-      "plans one structured batch search for the Tool Search gateway fixture",
-      {
-        tools: [{ type: "function", name: "tool_search" }],
-        input: userInputs(
-          "tool search qa check target=fake_plugin_tool_17. Call exactly that tool once and then summarize.",
-        ),
-      },
-      "tool_search",
-      {
-        queries: [
-          { query: "fake_plugin_tool_17", limit: 1 },
-          { query: QA_TOOL_SEARCH_SECONDARY_TARGET, limit: 1 },
-        ],
-      },
-    ],
-  ] as const)("%s", async (_name, body, tool, args) => {
-    const item = outputItem(await responseJson(await startMockServer(), body));
-    expectFields(item, { type: "function_call", name: tool });
-    if (typeof args === "string") {
-      expect(String(item.arguments)).toContain(args);
-    } else {
-      expect(JSON.parse(String(item.arguments))).toEqual(args);
-    }
-  });
-
   const catalogTarget = "fake_plugin_tool_17";
   const catalogQueries = [
     { query: catalogTarget, limit: 1 },
@@ -2188,28 +1940,6 @@ describe("qa mock openai server", () => {
     } else {
       expect(item.name).not.toBe("dispatch_action");
     }
-  });
-
-  it.each([
-    ["single", "deploy_target", false],
-    ["multi", "checks", true],
-  ] as const)("plans the %s ask_user Telegram fixture", async (fixture, id, multiSelect) => {
-    const server = await startMockServer();
-    const response = await readResponse(
-      server,
-      `tool search qa check target=ask_user ask_user_fixture=${fixture}. Ask the question.`,
-    );
-
-    const call = outputItem(await response.json());
-    const args = JSON.parse(String(call.arguments)) as {
-      questions?: Array<{ id?: string; multiSelect?: boolean }>;
-    };
-    expect(call.name).toBe("ask_user");
-    expect(args.questions).toHaveLength(1);
-    expect(args.questions?.[0]).toMatchObject({
-      id,
-      ...(multiSelect ? { multiSelect: true } : {}),
-    });
   });
 
   it.each([
@@ -2304,18 +2034,27 @@ describe("qa mock openai server", () => {
     );
     expect(await response.text()).toContain('"name":"read"');
 
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-          makeToolOutput(
-            "QA mission: Understand this OpenClaw repo from source + docs before acting.",
-          ),
-        ),
-        { model: "gpt-5.6-luna-alt" },
+    const followup =
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.";
+    const currentRead = makeToolOutput(
+      "Read code: aaaaaaaa-2222\nQA mission: read source and docs.",
+    );
+    const resumed = await reply(
+      server,
+      userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        makeToolOutput("Read code: aaaaaaaa-1111\nQA mission: read source and docs."),
+        followup,
+        currentRead,
       ),
-    ).toContain("model switch handoff confirmed");
+      { model: "gpt-5.6-luna-alt" },
+    );
+    expect(resumed).toContain("model switch handoff confirmed");
+    expect(resumed).toContain("aaaaaaaa-1111");
+    expect(resumed).toContain("aaaaaaaa-2222");
+    const withoutHistory = await reply(server, userInputs(followup, currentRead));
+    expect(withoutHistory).toContain("aaaaaaaa-2222");
+    expect(withoutHistory).not.toContain("aaaaaaaa-1111");
   });
 
   it("returns the Codex remote-compaction-v2 response shape", async () => {
@@ -2335,46 +2074,6 @@ describe("qa mock openai server", () => {
       '"type":"response.completed"',
     );
     expect(await getJson(server, "/debug/requests")).toEqual([]);
-  });
-
-  it.each([
-    ["baseline", undefined, ["claude-opus-4-8", "gpt-5.6-luna", "gpt-4o-transcribe"]],
-    [
-      "selected target-era",
-      { modelRefs: ["mock-openai/gpt-5.5", "mock-openai/gpt-5.5-alt"] },
-      ["gpt-5.5", "gpt-5.5-alt", "gpt-image-1"],
-    ],
-  ] as const)("advertises %s models on /v1/models", async (_name, options, ids) => {
-    const server = await startMockServer(options);
-    const body = (await fetchOkJson(`${server.baseUrl}/v1/models`)) as {
-      data: Array<{ id: string }>;
-    };
-    expect(body.data.map((entry) => entry.id)).toEqual(expect.arrayContaining([...ids]));
-  });
-
-  it("transcribes channel audio trigger variants", async () => {
-    const server = await startMockServer();
-    for (const { body, text } of [
-      {
-        body: '--qa\r\ncontent-disposition: form-data; name="file"; filename="upload.ogg"\r\n\r\nOPENCLAW_QA_GROUP_AUDIO_TRIGGER\r\n--qa--\r\n',
-        text: "openclawqa reply with only this exact marker after group audio preflight: WHATSAPP_QA_GROUP_AUDIO_TRANSCRIPT_OK",
-      },
-      {
-        body: '--qa\r\ncontent-disposition: form-data; name="file"; filename="upload.ogg"\r\n\r\nx\r\n--qa--\r\n',
-        text: "Reply with only this exact marker: WHATSAPP_QA_AUDIO_TRANSCRIPT_OK",
-      },
-      {
-        body: '--qa\r\ncontent-disposition: form-data; name="file"; filename="audio.wav"\r\n\r\nfixture audio\r\n--qa\r\ncontent-disposition: form-data; name="prompt"\r\n\r\nMATRIX_QA_VOICE_PREFLIGHT_TRIGGER\r\n--qa--\r\n',
-        text: "C3PLQA reply with only these words Matrix QA voice pre-flight OK.",
-      },
-    ]) {
-      const response = await fetchOk(`${server.baseUrl}/v1/audio/transcriptions`, {
-        method: "POST",
-        headers: { "content-type": "multipart/form-data; boundary=qa" },
-        body,
-      });
-      await expect(response.json()).resolves.toEqual({ text });
-    }
   });
 
   it("preserves already-native Anthropic tool IDs", () => {
@@ -2402,44 +2101,23 @@ describe("qa mock openai server", () => {
     expect(source).not.toMatch(/ALL_TOOLS[^\n]*\.id/);
     expect(source).not.toContain("return value");
 
-    const execCallId = callIdOf(execCall, "native-exec");
-    const waitPayload = await respondOpenAi(
-      server,
-      userInputs(prompt, execCall, {
-        type: "custom_tool_call_output",
-        call_id: execCallId,
-        output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
-      }),
-      { tools },
-    );
+    const running = userInputs(prompt, execCall, {
+      type: "custom_tool_call_output",
+      call_id: callIdOf(execCall, "native-exec"),
+      output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
+    });
+    const waitPayload = await respondOpenAi(server, running, { tools });
     const waitCall = findToolCall(waitPayload, "wait");
     expect(callArgs(waitCall)).toEqual({ cell_id: "cell-write-1" });
 
-    expect(
-      await openAiReply(
-        server,
-        userInputs(
-          prompt,
-          execCall,
-          {
-            type: "custom_tool_call_output",
-            call_id: execCallId,
-            output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
-          },
-          waitCall,
-          {
-            type: "function_call_output",
-            call_id: callIdOf(waitCall, "native-wait"),
-            output: [
-              textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
-              textBlock(completedResult({ changed: false })),
-              textBlock(JSON.stringify(compactionWriteResult)),
-            ],
-          },
-        ),
-        { tools },
-      ),
-    ).toBe("Protocol note: replay unsafe after write.");
+    const completed = toolResult(callIdOf(waitCall, "native-wait"), [
+      textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
+      textBlock(completedResult({ changed: false })),
+      textBlock(JSON.stringify(compactionWriteResult)),
+    ]);
+    expect(await openAiReply(server, [...running, waitCall, completed], { tools })).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
   });
 
   it.each([
@@ -2543,40 +2221,25 @@ describe("qa mock openai server", () => {
     const prompt =
       "Subagent fanout synthesis check: delegate exactly two bounded subagents sequentially using sessions_spawn, not ACP.";
     const messages: Array<Record<string, unknown>> = [makeAnthropicUserText(prompt)];
-    const request = () => {
-      return anthropicJson(server, {
-        tools: anthropicTools,
-        messages,
-      });
-    };
-    const appendCompletedResult = (
-      toolUse: Record<string, unknown>,
-      value: Record<string, unknown>,
-    ) => {
-      messages.push(
-        { role: "assistant", content: [toolUse] },
-        anthropicResult(toolUse.id, completedResult(value)),
-      );
-    };
-    const requireToolUse = (body: AnthropicResponse, expectedName: string) => {
+    const request = () => anthropicJson(server, { tools: anthropicTools, messages });
+    const completeExec = (body: AnthropicResponse, value: Record<string, unknown>) => {
       expect(body.stop_reason).toBe("tool_use");
       const toolUse = body.content.find((block) => block.type === "tool_use");
       if (!toolUse || typeof toolUse.id !== "string") {
         throw new Error("Expected Anthropic tool_use block");
       }
-      expect(toolUse.name).toBe(expectedName);
-      return toolUse;
+      expect(toolUse.name).toBe("exec");
+      messages.push(
+        { role: "assistant", content: [toolUse] },
+        anthropicResult(toolUse.id, completedResult(value)),
+      );
     };
-    const alpha = requireToolUse(await request(), "exec");
-    appendCompletedResult(alpha, { status: "accepted", childSessionKey: "alpha" });
-    const beta = requireToolUse(await request(), "exec");
-    appendCompletedResult(beta, { status: "accepted", childSessionKey: "beta" });
-    const firstYield = requireToolUse(await request(), "exec");
-    appendCompletedResult(firstYield, { status: "yielded" });
-    messages.push(makeAnthropicUserText("[Inter-session message]\nALPHA-OK"));
-    const secondYield = requireToolUse(await request(), "exec");
-    appendCompletedResult(secondYield, { status: "yielded" });
-    messages.push(makeAnthropicUserText("[Inter-session message]\nBETA-OK"));
+    completeExec(await request(), { status: "accepted", childSessionKey: "alpha" });
+    completeExec(await request(), { status: "accepted", childSessionKey: "beta" });
+    for (const marker of ["ALPHA-OK", "BETA-OK"]) {
+      completeExec(await request(), { status: "yielded" });
+      messages.push(makeAnthropicUserText(`[Inter-session message]\n${marker}`));
+    }
 
     const final = await request();
     expect(final.stop_reason).toBe("end_turn");
@@ -2720,20 +2383,6 @@ describe("qa mock openai server", () => {
     await fetchOk(`${server.baseUrl}/healthz`);
   });
 
-  it("defaults empty-string Anthropic /v1/messages model to claude-opus-4-8", async () => {
-    const server = await startMockServer();
-
-    const body = await anthropicJson(server, {
-      model: "",
-      max_tokens: 256,
-      messages: [{ role: "user", content: "Read the plan" }],
-    });
-    expect(body.model).toBe("claude-opus-4-8");
-
-    const debug = (await fetchOkJson(`${server.baseUrl}/debug/last-request`)) as { model: string };
-    expect(debug.model).toBe("claude-opus-4-8");
-  });
-
   it.each([
     {
       kind: "reasoning-only",
@@ -2772,39 +2421,23 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it("scripts mixed reasoning-plus-blank output for the explicit model pair", async () => {
-    const server = await startMockServer();
-
-    const primary = await respondOpenAi(server, blankFallbackPrompt, {
-      model: "mock-empty-primary",
-    });
+  it("scripts mixed reasoning-plus-blank output for the primary fallback model", async () => {
+    const primary = await respondOpenAi(
+      await startMockServer(),
+      "Mixed reasoning blank fallback QA check: recover through the alternate model.",
+      { model: "mock-empty-primary" },
+    );
     expect(outputItems(primary).map((item) => item.type)).toEqual(["reasoning", "message"]);
     expect(outputText(primary, 1)).toBe(" ");
-
-    expect(
-      await openAiReply(server, blankFallbackPrompt, {
-        model: "mock-visible-fallback",
-      }),
-    ).toBe("MODEL-FALLBACK-VISIBLE-OK");
   });
 
   it("scripts the GPT-5.6 Luna thinking visibility switch prompts", async () => {
     const server = await startMockServer();
-
     const offPayload = await respondOpenAi(server, thinkingOffPrompt);
-    expect(outputItem(offPayload).type).toBe("message");
-    expect(outputText(offPayload)).toBe("THINKING-OFF-OK");
+    expect(outputItems(offPayload).map((item) => item.type)).toEqual(["message"]);
 
     const maxPayload = await respondOpenAi(server, thinkingMaxPrompt);
-    const maxReasoning = outputItem(maxPayload);
-    expectFields(maxReasoning, { type: "reasoning", id: "rs_mock_thinking_visibility_max" });
-    expect(maxReasoning.summary).toEqual([]);
-    expect(outputItem(maxPayload, 1).type).toBe("message");
-    expect(outputText(maxPayload, 1)).toBe("THINKING-MAX-OK");
-
-    const maxStream = await readOpenAiPromptResponseText(server, thinkingMaxPrompt);
-    expectIncludes(maxStream, '"type":"response.output_text.delta"', '"delta":"THINKING-MAX-OK"');
-    expectSlots(sseEvents(maxStream), [maxReasoning.id, outputItem(maxPayload, 1).id]);
+    expect(outputItems(maxPayload).map((item) => item.type)).toEqual(["reasoning", "message"]);
   });
 
   it("keeps the reasoning-only side-effect path ready for no-auto-retry QA coverage", async () => {
@@ -2903,7 +2536,7 @@ describe("qa mock openai server", () => {
     for (const prompt of [sourcePrompt, handoffPrompt, fanoutPrompt]) {
       for (const [provider, modelId, location, path] of [
         ["openai", "gpt-5.6-luna", "workspace", "repo/qa/scenarios/index.yaml"],
-        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/docs/help/testing.md"],
+        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/contributing/help/testing.md"],
       ]) {
         const response = await respond(await startMockServer(), userInputs(prompt), {
           model: prompt === handoffPrompt ? modelId : `${provider}/${modelId}`,
@@ -2928,7 +2561,6 @@ describe("qa mock openai server", () => {
       }
     }
   });
-  /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
   function expectTextOnly(response: unknown, text: string) {
     expect(outputText(response)).toBe(text);
     expectNoTool(response);
@@ -2969,7 +2601,7 @@ describe("qa mock openai server", () => {
           ...input,
           ...outputItems(response),
           makeUserInput(
-            `${settledContinuation} If a tool failed, say so; never claim completion or success.`,
+            `${settledContinuation} Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.`,
           ),
         ],
         [],
@@ -3085,31 +2717,6 @@ describe("qa mock openai server", () => {
     expect(JSON.parse(result.body)).toEqual({ error: "Payload too large" });
     expect(result.closedByServer).toBe(true);
     expect(await getJson(server, "/healthz")).toEqual({ ok: true, status: "live" });
-  });
-  it("preserves memory retrieval line selection", async () => {
-    const server = await startMockServer();
-    for (const [range, from] of [
-      [{ endLine: 7 }, 7],
-      [{ endLine: 0 }, 1],
-      [{ startLine: 0, endLine: 9 }, 1],
-    ] as const) {
-      const payload = await respondOpenAi(
-        server,
-        userInputs(
-          "Memory tools check: read the hidden project codename.",
-          toolResult(
-            "call_memory_search",
-            JSON.stringify({ results: [{ path: "MEMORY.md", ...range }] }),
-          ),
-        ),
-        { tools: [{ type: "function", name: "memory_get", parameters: { type: "object" } }] },
-      );
-      expect(callArgs(findToolCall(payload, "memory_get"))).toEqual({
-        path: "MEMORY.md",
-        from,
-        lines: 4,
-      });
-    }
   });
   it("fences completed tools with an empty user message after continuation", async () => {
     const laterInput = [

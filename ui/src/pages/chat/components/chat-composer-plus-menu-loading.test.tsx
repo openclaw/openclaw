@@ -41,6 +41,10 @@ function mountMenu() {
       </>
     );
   });
+  return { ...view, setMenu, onChange, ...menuControls(view) };
+}
+
+function menuControls(view: ReturnType<typeof mountSolid>) {
   const triggerSelector = ".agent-chat__input-btn--attach";
   const trigger = view.container.querySelector<HTMLButtonElement>(triggerSelector)!;
   const panel = view.container.querySelector(".agent-chat__capability-menu-panel")!;
@@ -48,7 +52,7 @@ function mountMenu() {
   const expectOpen = (open = true) =>
     waitForSolid(() => expect(panel.matches(":popover-open")).toBe(open));
   const expectTrigger = () => expect(view.container.querySelector(triggerSelector)).toBe(trigger);
-  return { ...view, setMenu, trigger, panel, onChange, item, expectOpen, expectTrigger };
+  return { trigger, panel, item, expectOpen, expectTrigger };
 }
 
 it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as const)(
@@ -76,7 +80,6 @@ it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as con
     } else {
       keydown(view.trigger, mode === "last" ? "ArrowUp" : "ArrowDown");
     }
-    // Cold module work precedes Solid's DOM settlement window.
     await entered.promise;
     await view.expectOpen();
     expect(
@@ -135,8 +138,8 @@ it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as con
       await waitForSolid(() =>
         expect(document.activeElement).toBe(
           mode === "last"
-            ? view.item("Updated toggle")
-            : view.getByRole("menuitem", { name: "Camera", hidden: true }),
+            ? view.getByRole("menuitem", { name: "File", hidden: true })
+            : view.item("Updated toggle"),
         ),
       );
       view.item("Updated toggle").click();
@@ -163,12 +166,30 @@ it("keeps the menu open and retries a failed content load", async () => {
   expect(view.panel.matches(":popover-open")).toBe(true);
 });
 
+it("offers attachment actions while the capability menu is still initializing", async () => {
+  const view = mountMenu();
+  const initialize = vi.fn();
+  const open = vi.fn();
+  view.setMenu((current) => ({
+    ...current,
+    inputHandle: { ...current.inputHandle, open },
+    capabilityMenu: { read: () => undefined, initialize },
+  }));
+  flush();
+  expect(initialize).not.toHaveBeenCalled();
+
+  view.trigger.click();
+  const camera = await view.findByRole("menuitem", { name: "Camera", hidden: true });
+  expect(view.queryByRole("menuitem", { name: "Skills", hidden: true })).toBeNull();
+  camera.click();
+  expect(open).toHaveBeenCalledExactlyOnceWith("camera", expect.any(Function));
+});
+
 it("keeps root actions current after closing a pending capability view", async () => {
   const entered = createDeferred();
   const imported = createDeferred();
   const ready = createDeferred();
   onTestFinished(() => ready.resolve());
-  // Hold the real chunk boundary so closing the menu races actual lazy settlement.
   vi.doMock("./chat-composer-plus-menu-subview.tsx", async () => {
     entered.resolve();
     await ready.promise;
@@ -194,16 +215,9 @@ it("keeps root actions current after closing a pending capability view", async (
     setMenu = update;
     return <ChatComposerPlusMenu menu={menu()} />;
   });
-  const trigger = view.container.querySelector<HTMLButtonElement>(
-    ".agent-chat__input-btn--attach",
-  )!;
-  const panel = view.container.querySelector(".agent-chat__capability-menu-panel")!;
+  const { trigger, item, expectOpen } = menuControls(view);
   trigger.click();
-  await waitForSolid(() =>
-    expect(
-      view.getByRole("menuitemcheckbox", { name: "Original toggle", hidden: true }),
-    ).toBeTruthy(),
-  );
+  await waitForSolid(() => expect(item("Original toggle")).toBeTruthy());
   view.getByRole("menuitem", { name: "Skills", hidden: true }).click();
   await entered.promise;
   setMenu((current) => ({
@@ -212,17 +226,13 @@ it("keeps root actions current after closing a pending capability view", async (
     view: "root",
     rootToggles: [toggle("Updated toggle", changed, true)],
   }));
-  await waitForSolid(() => expect(panel.matches(":popover-open")).toBe(false));
+  await expectOpen(false);
   ready.resolve();
   await imported.promise;
   flush();
   trigger.click();
-  await waitForSolid(() =>
-    expect(
-      view.getByRole("menuitemcheckbox", { name: "Updated toggle", hidden: true }),
-    ).toBeTruthy(),
-  );
+  await waitForSolid(() => expect(item("Updated toggle")).toBeTruthy());
   expect(view.queryByRole("menuitem", { name: "Manage skills", hidden: true })).toBeNull();
-  view.getByRole("menuitemcheckbox", { name: "Updated toggle", hidden: true }).click();
+  item("Updated toggle").click();
   expect(changed).toHaveBeenCalledExactlyOnceWith(false);
 });

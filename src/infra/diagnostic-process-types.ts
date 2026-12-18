@@ -54,18 +54,12 @@ export type DiagnosticRuntimeMeasurementFields =
     }
   | {
       type: "diagnostic.gc";
-      /** Native full-heap usage immediately after a major collection. */
       heapUsedAfterMajorGcBytes?: number;
-      /** Unix time when the isolate's existing profiler drained that collection. */
       heapUsedAfterMajorGcTimestampSeconds?: number;
       durationMs: number;
-      /** Optional for existing SDK event producers; native observers always supply attribution. */
       kind?: GcSample["kind"];
-      /** Bounded Node GC callback flags; absent or unrecognized values become other. */
       reason?: GcSample["reason"];
-      /** main or an allowlisted worker script basename (other for unknown scripts). */
       thread?: string;
-      /** Reusable Code Mode isolate slot (1–64), owned until native worker exit. */
       workerSlot?: number;
     };
 
@@ -77,7 +71,6 @@ export type DiagnosticWorkerRequestFields = {
   queueDepth: number;
   queueWaitMs?: number;
   durationMs?: number;
-  /** Monotonic process timestamps spanning the complete request, including transport frames. */
   timing?: Partial<
     Record<
       | "enqueued"
@@ -126,7 +119,6 @@ export const DIAGNOSTIC_WORKER_RETAINED_STRUCTURES = [
   "catalog-auth",
 ] as const;
 
-/** Owner-reported size estimates only; never data keys, identities, or retained contents. */
 export type DiagnosticWorkerRetainedData = {
   structure: (typeof DIAGNOSTIC_WORKER_RETAINED_STRUCTURES)[number];
   entries: number;
@@ -139,7 +131,6 @@ export type DiagnosticWorkerRetainedData = {
   truncated?: boolean;
 };
 
-/** Direct physical workers; unknown external policies and missing heap samples stay explicit. */
 export type DiagnosticWorkerCensus = {
   kind: string;
   poolId?: number;
@@ -153,29 +144,22 @@ export type DiagnosticWorkerCensus = {
   burstIdleTimeoutMs?: number;
   heapUsedBytes: number | null;
   heapSampledCount: number;
-  /** Logical endpoints inside a shared worker host; they are not additional workers. */
   hostedEndpoints?: number;
 };
 
 export type DiagnosticMemoryUsage = {
   rssBytes: number;
-  /** Linux RssAnon: resident anonymous pages, including managed heaps and buffers. */
   anonymousRssBytes?: number;
-  /** Linux VmSwap: swapped anonymous private pages, excluding shared-memory swap. */
   anonymousSwapBytes?: number;
   heapTotalBytes: number;
   heapUsedBytes: number;
-  /** Actual main-isolate V8 limit; absent on runtimes without V8. */
   heapSizeLimitBytes?: number;
-  /** old_space + large_object_space at the last observed native major-GC epilogue. */
   oldGenerationAfterGcBytes?: number;
   externalBytes: number;
   arrayBuffersBytes: number;
   heapSpaces?: HeapSpaceInfo[];
   workerCount?: number;
-  /** Live PostgreSQL bridges, including children of workers with diagnostic registration. */
   postgresBridgeCount?: number;
-  /** Threads that started their own PostgreSQL pool without inherited endpoints. */
   postgresPoolSelfRootCount?: number;
   workerHeapSampledCount?: number;
   workerHeapTotalBytes?: number;
@@ -183,7 +167,6 @@ export type DiagnosticMemoryUsage = {
   workerExternalBytes?: number;
   workerArrayBuffersBytes?: number;
   workerArrayBuffersSampledCount?: number;
-  /** Coverage concerns direct Workers only; nested isolates are not in the parent registry. */
   workerMemoryScope?: "direct";
   workerMemoryCoverage?: "complete" | "partial" | "unavailable";
   workerMemoryMissing?: {
@@ -191,47 +174,37 @@ export type DiagnosticMemoryUsage = {
     threadId: number;
     reason: "pending" | "stale" | "unavailable";
   }[];
-  /** Live, fresh isolate samples; script is an allowlisted basename or "other". */
   workerHeaps?: {
     script: string;
     heapUsed: number;
     heapTotal: number;
-    /** Node's finite native space set; absent for native-only fallback samples and Bun. */
     heapSpaces?: Pick<HeapSpaceInfo, "space_name" | "space_used_size">[];
-    /** Approximate owner-held data, not V8 retained-size attribution or a heap snapshot. */
     retainedData?: readonly DiagnosticWorkerRetainedData[];
-    /** Actual V8 isolate limit; unavailable on runtimes without V8. */
     heapSizeLimitBytes?: number;
-    /** Absent until a major GC is observed, and for native-only fallback samples. */
     oldGenerationAfterGcBytes?: number;
     threadId?: number;
-    /** Same bounded slot as diagnostic.gc; absent for overflow and other scripts. */
     workerSlot?: number;
     external?: number;
-    /** Missing for native-only samplers; zero is a measured value. Included in external. */
     arrayBuffers?: number;
     sampleAgeMs?: number;
   }[];
-  /** Cumulative process-owned counts; script and reason come from fixed allowlists. */
   workerLifecycle?: {
     script: string;
     started: number;
     retired: { reason: string; count: number }[];
   }[];
-  /** Process-lifetime worker totals; retired workers remain represented after native exit. */
   workerTaskMetrics?: {
     workerClass: WorkerPoolClass | "other";
     script: string;
-    /** Absent for broker workers, which do not use the pool task-reply protocol. */
     tasksCompleted?: number;
     heapUsedHighWaterBytes: number;
     gc: { kind: GcSample["kind"]; count: number; durationMs: number; reclaimedBytes: number }[];
   }[];
-  /** Main-thread transport totals; unknown payload sizes remain separate from known zero bytes. */
   workerMessages?: WorkerMessageMetric[];
-  /** Linux physical reads by outer operation in direct reader workers, including retired workers. */
+  workerPoolAdmission?: { kind: WorkerRequestKind; tasks: number; inputBytes: number }[];
+  sessionActorReplica?: { entries: number; estimatedBytes: number };
+  sqliteCachedStatements?: number;
   sqliteReaderMetrics?: { operation: string; count: number; readBytes: number }[];
-  /** Process-lifetime selector totals with bounded shape and caller labels. */
   sessionRowSelections?: ReturnType<typeof getSessionRowSelectionMetrics>;
 };
 
@@ -275,8 +248,11 @@ export function isMemoryPressureReason(
 export type DiagnosticChildProcessSpawnFields = {
   type: "diagnostic.child_process.spawn";
   family: string;
-  /** Bounded Git owner or SQLite session/transport; unknown for unattributed Git. */
   operation?: string;
+  transport?:
+    | "broker"
+    | `native.${"no-broker" | "ipc" | "independent" | "descriptor" | "inherit" | "stdio"}`;
+  thread?: "main" | "worker";
   count: number;
   intervalMs: number;
 };

@@ -1,4 +1,3 @@
-/** Shared fresh-request estimates for admission and compaction replacement. */
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringTokenPressure,
@@ -18,8 +17,11 @@ import {
   memoizeFrozenPlainDataProjection,
 } from "../../shared/immutable-data.js";
 
-/** Buffer for token-estimation inaccuracy, shared by admission and compaction. */
 export const SAFETY_MARGIN = 1.2;
+
+export function compactionEstimateLimit(contextWindow: number): number {
+  return Math.ceil(contextWindow * SAFETY_MARGIN);
+}
 
 const JSON_PAYLOAD_CHARS_PER_TOKEN = 3;
 const MESSAGE_BOUNDARY_OVERHEAD_TOKENS = 12;
@@ -28,7 +30,6 @@ type ToolSchema = { name: string; description: string; parameters: unknown };
 export type FixedRequestTokenPressure = Readonly<{ systemTokens: number; toolTokens: number }>;
 type FixedRequest = { systemPrompt?: string; tools?: readonly ToolSchema[] };
 
-/** One sequential attempt owns its fixed request facts, including replacement tool surfaces. */
 export function createFixedRequestTokenEstimator() {
   let systemPrompt: string | undefined;
   let systemTokens = 0;
@@ -55,7 +56,6 @@ export function createFixedRequestTokenEstimator() {
       })
     ) {
       toolTokens = estimateToolSchemaTokens(tools);
-      // Parameter publications are immutable; descriptions can change on a retained descriptor.
       definitions = tools.every(({ parameters }) => isDeeplyFrozenPlainData(parameters))
         ? tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
         : undefined;
@@ -78,11 +78,11 @@ export function estimateJsonPayloadTokenPressure(
   }
 }
 
-/** Count model-facing definitions; runtime output schemas and metadata never reach the provider. */
 export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefined): number {
   return tools?.length
     ? estimateJsonPayloadTokenPressure(
         tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+        CHARS_PER_TOKEN_ESTIMATE,
       )
     : 0;
 }
@@ -102,7 +102,27 @@ function estimateIdentifierTokenPressure(value: unknown): number {
   return estimateJsonPayloadTokenPressure(value);
 }
 
-function estimateContentBlockTokenPressure(block: unknown): number {
+const preparedTextPressure = new WeakMap<object, { text: string; tokens: number }>();
+
+export function prepareTextPressure(block: object, text: string, tokens: number): void {
+  preparedTextPressure.set(block, { text, tokens });
+}
+
+export function readPreparedTextPressure(block: object, text: string): number | undefined {
+  const prepared = preparedTextPressure.get(block);
+  if (prepared?.text === text) {
+    return prepared.tokens;
+  }
+  if (prepared) {
+    preparedTextPressure.delete(block);
+  }
+  return undefined;
+}
+
+function estimateContentBlockTokenPressure(
+  block: unknown,
+  estimateImage: (block: Record<string, unknown>) => number,
+): number {
   if (typeof block === "string") {
     return estimateStringTokenPressure(block);
   }
@@ -113,10 +133,13 @@ function estimateContentBlockTokenPressure(block: unknown): number {
   const type = block.type;
   const text = type === "text" ? block.text : type === "thinking" ? block.thinking : undefined;
   if (typeof text === "string") {
-    return CONTENT_BLOCK_OVERHEAD_TOKENS + estimateStringTokenPressure(text);
+    return (
+      CONTENT_BLOCK_OVERHEAD_TOKENS +
+      (readPreparedTextPressure(block, text) ?? estimateStringTokenPressure(text))
+    );
   }
   if (type === "image") {
-    return IMAGE_BLOCK_TOKENS;
+    return estimateImage(block);
   }
   return (
     CONTENT_BLOCK_OVERHEAD_TOKENS +
@@ -133,47 +156,51 @@ function estimateAssistantToolCallTokenPressure(block: Record<string, unknown>):
   );
 }
 
-const estimateContentArrayTokenPressure = memoizeFrozenPlainDataProjection((content: unknown[]) =>
-  content.reduce<number>((sum, block) => sum + estimateContentBlockTokenPressure(block), 0),
-);
-const estimateAssistantContentTokenPressure = memoizeFrozenPlainDataProjection(
-  (content: unknown[]) =>
-    content.reduce<number>(
-      (sum, block) =>
-        sum +
-        (isRecord(block) && (block.type === "toolCall" || block.type === "tool_use")
-          ? estimateAssistantToolCallTokenPressure(block)
-          : estimateContentBlockTokenPressure(block)),
-      0,
-    ),
-);
+export function createMessageTokenPressureEstimator(
+  estimateImage: (block: Record<string, unknown>) => number,
+) {
+  const contentArray = (assistant: boolean) =>
+    memoizeFrozenPlainDataProjection((content: unknown[]) =>
+      content.reduce<number>(
+        (sum, block) =>
+          sum +
+          (assistant && isRecord(block) && (block.type === "toolCall" || block.type === "tool_use")
+            ? estimateAssistantToolCallTokenPressure(block)
+            : estimateContentBlockTokenPressure(block, estimateImage)),
+        0,
+      ),
+    );
+  const regularContent = contentArray(false);
+  const assistantContent = contentArray(true);
 
-function estimateContentTokenPressure(content: unknown): number {
-  if (typeof content === "string") {
-    return estimateStringTokenPressure(content);
+  function estimateContentTokenPressure(
+    message: AgentMessage,
+    content: unknown,
+    assistant = false,
+  ): number {
+    if (typeof content === "string") {
+      return readPreparedTextPressure(message, content) ?? estimateStringTokenPressure(content);
+    }
+    if (Array.isArray(content)) {
+      return (assistant ? assistantContent : regularContent)(content);
+    }
+    if (content !== undefined) {
+      return estimateJsonPayloadTokenPressure(content);
+    }
+    return 0;
   }
-  if (Array.isArray(content)) {
-    return estimateContentArrayTokenPressure(content);
-  }
-  if (content !== undefined) {
-    return estimateJsonPayloadTokenPressure(content);
-  }
-  return 0;
-}
 
-export const estimateMessageTokenPressure = memoizeFrozenPlainDataProjection(
-  (message: AgentMessage): number => {
+  return memoizeFrozenPlainDataProjection((message: AgentMessage): number => {
     if ("excludeFromContext" in message && message.excludeFromContext === true) {
       return 0;
     }
-    // Provider replay can carry legacy aliases outside the canonical AgentMessage union.
     const legacy: Record<string, unknown> = isRecord(message) ? message : {};
     let tokens = MESSAGE_BOUNDARY_OVERHEAD_TOKENS;
 
     if (message.role === "toolResult" || legacy.role === "tool" || legacy.type === "toolResult") {
       const content = message.role === "toolResult" ? message.content : legacy.content;
       const toolName = message.role === "toolResult" ? message.toolName : legacy.toolName;
-      tokens += estimateContentTokenPressure(content);
+      tokens += estimateContentTokenPressure(message, content);
       tokens += estimateIdentifierTokenPressure(toolName ?? legacy.tool_name);
       return tokens;
     }
@@ -193,11 +220,7 @@ export const estimateMessageTokenPressure = memoizeFrozenPlainDataProjection(
     }
 
     if (message.role === "assistant") {
-      if (Array.isArray(message.content)) {
-        tokens += estimateAssistantContentTokenPressure(message.content);
-      } else {
-        tokens += estimateContentTokenPressure(message.content);
-      }
+      tokens += estimateContentTokenPressure(message, message.content, true);
 
       const toolCalls = legacy.toolCalls ?? legacy.tool_calls;
       if (Array.isArray(toolCalls)) {
@@ -210,9 +233,13 @@ export const estimateMessageTokenPressure = memoizeFrozenPlainDataProjection(
       return tokens;
     }
 
-    tokens += estimateContentTokenPressure(legacy.content);
+    tokens += estimateContentTokenPressure(message, legacy.content);
     return tokens;
-  },
+  });
+}
+
+export const estimateMessageTokenPressure = createMessageTokenPressureEstimator(
+  () => IMAGE_BLOCK_TOKENS,
 );
 
 export function estimateRenderedPromptTokens(params: {
@@ -237,12 +264,12 @@ export type MessageTokenPressureFact = {
   userIdempotencyKey?: string;
 };
 
-/** The scalar contribution of one decoded projection, not a substitute AgentMessage. */
 export function collectMessageTokenPressureFact(
   message: AgentMessage,
   retainCompletionUsage = false,
+  estimateMessage = estimateMessageTokenPressure,
 ): MessageTokenPressureFact {
-  const tokens = estimateMessageTokenPressure(message);
+  const tokens = estimateMessage(message);
   const fact: MessageTokenPressureFact = { tokens };
   if (
     message.role === "user" &&
@@ -263,9 +290,10 @@ export function collectMessageTokenPressureFact(
 function* collectMessageTokenPressureFacts(
   messages: AgentMessage[],
   retainCompletionUsage = false,
+  estimateMessage = estimateMessageTokenPressure,
 ) {
   for (const message of messages) {
-    yield collectMessageTokenPressureFact(message, retainCompletionUsage);
+    yield collectMessageTokenPressureFact(message, retainCompletionUsage, estimateMessage);
   }
 }
 
@@ -277,13 +305,20 @@ type RequestEstimatorOptions = {
   fixedTokenPressure?: FixedRequestTokenPressure;
 };
 
-/** Prepare fixed request costs before estimating its pending input or replacement history. */
-export function createFreshLlmBoundaryTokenEstimator(params: RequestEstimatorOptions) {
+export function createFreshLlmBoundaryTokenEstimator(
+  params: RequestEstimatorOptions & {
+    estimateMessage?: typeof estimateMessageTokenPressure;
+  },
+) {
   const estimate = createLlmBoundaryTokenEstimatorFromFacts(params);
   return (request: { messages: AgentMessage[]; prompt: string; imageCount?: number }): number =>
     estimate({
       ...request,
-      messages: collectMessageTokenPressureFacts(request.messages, params.retainCompletionUsage),
+      messages: collectMessageTokenPressureFacts(
+        request.messages,
+        params.retainCompletionUsage,
+        params.estimateMessage,
+      ),
     });
 }
 
@@ -294,7 +329,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
   const fixedPromptTokens = params.fixedTokenPressure
     ? params.fixedTokenPressure.systemTokens + MESSAGE_BOUNDARY_OVERHEAD_TOKENS
     : estimateRenderedPromptTokens({ systemPrompt: params.systemPrompt, prompt: "" });
-  // Apply the safety margin once to the complete request before provider tokenization.
   return (request: {
     messages: Iterable<MessageTokenPressureFact>;
     prompt: string;
@@ -313,8 +347,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
         continue;
       }
       const measured = message.completionTokens / safetyMargin;
-      // Async prefixes share the local turn identity even when the provider ID arrives late.
-      // Their visible content and terminal usage describe one completion, not extra occupancy.
       const identity = message.completionId;
       if (identity) {
         const previous = completions.get(identity);
@@ -326,7 +358,6 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
         messageTokens += Math.max(0, measured - estimated);
       }
     }
-    // Preserve opaque completion occupancy without charging visible output twice.
     for (const { estimated, measured } of completions.values()) {
       messageTokens += Math.max(0, measured - estimated);
     }
@@ -382,7 +413,6 @@ export function estimateCompactionHistoryTokensFromFacts(
     }
   }
   const total = estimate({ messages: selectPending(), prompt: "" }) - empty;
-  // Credit only the last matching user, capped at the recorded pending body, after rounding.
   const overlap = pending
     ? Math.min(
         estimate({ messages: [pending], prompt: "" }) - empty,

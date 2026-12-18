@@ -38,10 +38,15 @@ const expires = "2099-01-01T00:00:00Z";
 const artifactWorkflow = ".github/workflows/full-release-artifacts.yml";
 const childPublisher = "Seal full release child evidence / Seal child receipt";
 
-// Only external transport is replaced; validation runs through production owners.
 export function recoveryConsumptionFixture(
   admitted: boolean | ReturnType<typeof candidatePublicationFixture> = false,
-  fixtureOptions: { waivedFailure?: boolean } = {},
+  fixtureOptions: {
+    previewFailure?: boolean;
+    waivedFailure?: boolean;
+    normalCiReceiptAndroid?: "true" | "false";
+    omittedPluginJob?: boolean;
+    waiverPolicySha?: string;
+  } = {},
 ) {
   const direct =
     typeof admitted === "boolean"
@@ -128,11 +133,13 @@ export function recoveryConsumptionFixture(
     childRole: string;
     jobName: string;
     reason: string;
-    aggregates: never[];
   }[] = [];
-  const sourceFile = (_sha: string, path = ".github/workflows/full-release-validation.yml") =>
+  const sourceFile = (sha: string, path = ".github/workflows/full-release-validation.yml") =>
     path === "scripts/lib/release-validation-waivers.json"
-      ? JSON.stringify({ schema: "openclaw.release-validation-waivers/v1", waivers: waiverPolicy })
+      ? JSON.stringify({
+          schema: "openclaw.release-validation-waivers/v1",
+          waivers: sha === (fixtureOptions.waiverPolicySha ?? q) ? waiverPolicy : [],
+        })
       : readFileSync(path, "utf8");
   const producer = { runId: "900", runAttempt: 1, fullRef: "refs/heads/main", sha: p };
   const source = createPublicationSourceFact(
@@ -206,7 +213,11 @@ export function recoveryConsumptionFixture(
       direct.admission.receipt,
       binding,
       sourceFile(q, ".github/workflows/" + spec.workflow),
+      sourceFile(q),
     );
+    if (role === "normalCi" && fixtureOptions.normalCiReceiptAndroid !== undefined) {
+      inputs.include_android = fixtureOptions.normalCiReceiptAndroid;
+    }
     const current = {
       ...run(id, ".github/workflows/" + spec.workflow),
       display_title: displayTitle,
@@ -220,6 +231,24 @@ export function recoveryConsumptionFixture(
     const workload = coverage.requiredJobs.map((name, offset) =>
       job(10000 + index * 100 + offset, name, id),
     );
+    if (fixtureOptions.previewFailure && role === "releaseChecksCandidate") {
+      for (const name of [
+        "Run Windows-node stable E2E / Setup, connect, and invoke candidate gateway",
+        "Verify release checks",
+      ]) {
+        if (!workload.some((entry) => entry.name === name)) {
+          workload.push(job(10000 + index * 100 + workload.length, name, id));
+        }
+      }
+      const preview = job(
+        10098 + index * 100,
+        "Run Windows-node prerelease E2E / Setup, connect, and invoke candidate gateway",
+        id,
+      );
+      preview.conclusion = "failure";
+      workload.push(preview);
+      current.conclusion = "failure";
+    }
     if (fixtureOptions.waivedFailure && role === "normalCi") {
       workload[0]!.conclusion = "failure";
       current.conclusion = "failure";
@@ -229,7 +258,21 @@ export function recoveryConsumptionFixture(
         childRole: role,
         jobName: workload[0]!.name,
         reason: "Synthetic Q-only recovery grant",
-        aggregates: [],
+      });
+    }
+    if (fixtureOptions.omittedPluginJob && role === "pluginPrereleaseCandidate") {
+      const jobName = "plugin-prerelease-suite";
+      const offset = workload.findIndex((entry) => entry.name === jobName);
+      if (offset < 0) {
+        throw new Error("Expected the plugin suite in admitted coverage");
+      }
+      workload.splice(offset, 1);
+      waiverPolicy.push({
+        targetVersion: version,
+        targetSha: c,
+        childRole: role,
+        jobName,
+        reason: "Synthetic Q-only missing job grant",
       });
     }
     const publisher = job(10099 + index * 100, childPublisher, id);
@@ -564,6 +607,7 @@ export function recoveryConsumptionFixture(
   );
   const {
     executionPlanSha256: _plan,
+    childEvidence: _childEvidence,
     qualificationCoverage: _coverage,
     candidateBinding: _candidate,
     ...original
@@ -732,12 +776,14 @@ export function recoveryConsumptionFixture(
     validateChildReuse: (
       selection: Parameters<typeof validateReusableReleaseChild>[0],
       request: Parameters<typeof validateReusableReleaseChild>[1],
-      options: { deadlineMs?: number } = {},
+      options: Pick<
+        NonNullable<Parameters<typeof validateReusableReleaseChild>[2]>,
+        "deadlineMs" | "waiverPolicy"
+      > = {},
     ) =>
       validateReusableReleaseChild(selection, request, {
         ...options,
         github: async (path: string) => github(path),
-        getJobLog: async (id: number) => required(logs.get(id), String(id)),
         downloadArchive: download,
       }),
     verifyRetainedPublicationArtifacts,

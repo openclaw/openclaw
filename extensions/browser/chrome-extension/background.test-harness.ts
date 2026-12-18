@@ -18,6 +18,7 @@ export const TEST_RELAY_KEY = relayTestKey(1);
 export const REPLACEMENT_TEST_RELAY_KEY = relayTestKey(2);
 const PAIRING_CONFIG_KEYS = ["relayUrl", "token", "pairingStatus"];
 const RETIRED_CUSTODY_BLOCKED_KEY = "retiredCopilotCustodyBlockedV1";
+const TAB_PAUSES_KEY = "deniedTabIdsV1";
 const backgroundCleanups = new Set<() => Promise<void>>();
 
 function waitForBackgroundState<T>(assertion: () => T | Promise<T>): Promise<T> {
@@ -43,7 +44,6 @@ export async function loadBackground({
   rejectStorageRemove = false,
   retiredStorageFailureStage,
   relayNegotiatedProtocol,
-  sessionConfig,
   storedConfig,
   initialTabs = [],
   emitTabEvents = false,
@@ -57,7 +57,6 @@ export async function loadBackground({
   rejectStorageRemove?: boolean;
   retiredStorageFailureStage?: RetiredStorageFailureStage;
   relayNegotiatedProtocol?: string;
-  sessionConfig?: Record<string, unknown>;
   storedConfig?: Record<string, unknown>;
   initialTabs?: Array<Record<string, unknown> & { id: number }>;
   emitTabEvents?: boolean;
@@ -71,9 +70,17 @@ export async function loadBackground({
   let debuggerDetachListener:
     | ((source: { tabId?: number }, reason: "target_closed" | "canceled_by_user") => void)
     | undefined;
-  let debuggerEventListener:
-    | ((source: { tabId?: number; sessionId?: string }, method: string, params?: unknown) => void)
-    | undefined;
+  type DebuggerEventListener = (
+    source: { tabId?: number; sessionId?: string },
+    method: string,
+    params?: unknown,
+  ) => void;
+  const debuggerEventListeners = new Set<DebuggerEventListener>();
+  const debuggerEventListener: DebuggerEventListener = (source, method, params) => {
+    for (const listener of debuggerEventListeners) {
+      listener(source, method, params);
+    }
+  };
   let tabsRemovedListener: ((tabId: number) => void) | undefined;
   let tabsReplacedListener: ((addedTabId: number, removedTabId: number) => void) | undefined;
   let tabGroupUpdatedListener: ((group?: { id: number; title?: string }) => void) | undefined;
@@ -82,7 +89,7 @@ export async function loadBackground({
     | ((tabId: number, changeInfo: Partial<BrowserTabSnapshot>, tab?: BrowserTabSnapshot) => void)
     | undefined;
   let nextStorageSet: Promise<void> | null = null;
-  let nextSessionStorageSet: Promise<void> | null = null;
+  let nextTabPauseStorageSet: Promise<void> | null = null;
   let currentRetiredStorageFailureStage = retiredStorageFailureStage;
   let releaseTabAccessInitialization = () => {};
   let releaseRetiredStatePreparation = () => {};
@@ -106,7 +113,6 @@ export async function loadBackground({
       groupColor: "orange",
     }),
   };
-  const sessionStorageValues: Record<string, unknown> = { ...sessionConfig };
   const tabsById = new Map(initialTabs.map((tab) => [tab.id, tab]));
   for (const tab of initialTabs) {
     if (tab.groupId === 7) {
@@ -125,6 +131,9 @@ export async function loadBackground({
     if (keys.includes("copilotSessionRegistryV1")) {
       await retiredStatePreparation;
     }
+    if (keys.includes(TAB_PAUSES_KEY)) {
+      await tabAccessInitialization;
+    }
     return Object.fromEntries(
       keys
         .filter((key) => Object.hasOwn(storageValues, key))
@@ -132,8 +141,13 @@ export async function loadBackground({
     );
   });
   const storageSet = vi.fn(async (values: Record<string, unknown>) => {
-    const pending = nextStorageSet;
-    nextStorageSet = null;
+    const pausing = Object.hasOwn(values, TAB_PAUSES_KEY);
+    const pending = pausing ? nextTabPauseStorageSet : nextStorageSet;
+    if (pausing) {
+      nextTabPauseStorageSet = null;
+    } else {
+      nextStorageSet = null;
+    }
     await pending;
     if (
       currentRetiredStorageFailureStage === "marker_set" &&
@@ -146,7 +160,12 @@ export async function loadBackground({
   const storageRemove = vi.fn(async (keys: string[]) => {
     if (
       rejectStorageRemove &&
-      !keys.some((key) => key.startsWith("copilot") || key === RETIRED_CUSTODY_BLOCKED_KEY)
+      !keys.some(
+        (key) =>
+          key.startsWith("copilot") ||
+          key === RETIRED_CUSTODY_BLOCKED_KEY ||
+          key === TAB_PAUSES_KEY,
+      )
     ) {
       throw new Error("Could not clear invalid browser pairing.");
     }
@@ -162,12 +181,6 @@ export async function loadBackground({
       delete storageValues[key];
     }
   });
-  const sessionStorageSet = vi.fn(async (values: Record<string, unknown>) => {
-    const pending = nextSessionStorageSet;
-    nextSessionStorageSet = null;
-    await pending;
-    Object.assign(sessionStorageValues, values);
-  });
   const sendNativeMessage = vi.fn(async (_host: string, request: unknown) => {
     if (nativeMessage) {
       return await nativeMessage(request);
@@ -177,6 +190,17 @@ export async function loadBackground({
   const debuggerGetTargetInfo = vi.fn(async (source: { tabId: number }) => ({
     targetInfo: { targetId: `tab-${source.tabId}` },
   }));
+  const debuggerGetFrameTree = vi.fn(async (source: { tabId: number }) => ({
+    frameTree: {
+      frame: { id: "root", url: tabsById.get(source.tabId)?.url ?? "about:blank" },
+    },
+  }));
+  const debuggerSetAutoAttach = vi.fn(
+    async (
+      _source: { tabId: number; sessionId?: string },
+      _params?: Record<string, unknown>,
+    ) => ({}),
+  );
   const debuggerSendCommand = vi.fn(
     async (
       _source: { tabId: number; sessionId?: string },
@@ -199,16 +223,11 @@ export async function loadBackground({
     },
     debugger: {
       onEvent: {
-        addListener: vi.fn(
-          (
-            listener: (
-              source: { tabId?: number; sessionId?: string },
-              method: string,
-              params?: unknown,
-            ) => void,
-          ) => {
-            debuggerEventListener = listener;
-          },
+        addListener: vi.fn((listener: DebuggerEventListener) =>
+          debuggerEventListeners.add(listener),
+        ),
+        removeListener: vi.fn((listener: DebuggerEventListener) =>
+          debuggerEventListeners.delete(listener),
         ),
       },
       onDetach: {
@@ -236,9 +255,14 @@ export async function loadBackground({
       ) =>
         method === "Target.getTargetInfo"
           ? debuggerGetTargetInfo(source)
-          : debuggerSendCommand(source, method, params),
+          : method === "Page.getFrameTree"
+            ? debuggerGetFrameTree(source)
+            : method === "Target.setAutoAttach"
+              ? debuggerSetAutoAttach(source, params)
+              : debuggerSendCommand(source, method, params),
     },
     runtime: {
+      getURL: (path: string) => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${path}`,
       get lastError() {
         return runtimeLastError;
       },
@@ -307,24 +331,12 @@ export async function loadBackground({
     storage: {
       local: { get: storageGet, set: storageSet, remove: storageRemove },
       session: {
-        get: vi.fn(async (keys: string[]) => {
-          await tabAccessInitialization;
-          return Object.fromEntries(
-            keys
-              .filter((key) => Object.hasOwn(sessionStorageValues, key))
-              .map((key) => [key, sessionStorageValues[key]]),
-          );
-        }),
-        set: sessionStorageSet,
         remove: vi.fn(async (keys: string[]) => {
           if (
             currentRetiredStorageFailureStage === "session_remove" &&
             keys.some((key) => key.startsWith("copilot"))
           ) {
             throw new Error("Could not discard retired recovery state.");
-          }
-          for (const key of keys) {
-            delete sessionStorageValues[key];
           }
         }),
       },
@@ -418,6 +430,7 @@ export async function loadBackground({
   };
 
   vi.stubGlobal("chrome", chromeMock);
+  vi.stubGlobal("addEventListener", vi.fn());
   vi.stubGlobal("navigator", { userAgent: "Chromium/125.0.0.0" });
   vi.stubGlobal("WebSocket", FakeWebSocket);
 
@@ -475,9 +488,11 @@ export async function loadBackground({
     debuggerGetTargets: chromeMock.debugger.getTargets,
     debuggerSendCommand,
     debuggerGetTargetInfo,
-    deferNextSessionStorageSet: () => {
+    debuggerGetFrameTree,
+    debuggerSetAutoAttach,
+    deferNextTabPauseStorageSet: () => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      nextSessionStorageSet = promise;
+      nextTabPauseStorageSet = promise;
       return resolve;
     },
     deferNextStorageSet: () => {
@@ -562,8 +577,6 @@ export async function loadBackground({
       currentRetiredStorageFailureStage = stage;
     },
     startupListener,
-    sessionStorageValues,
-    sessionStorageSet,
     shareTab: (tabId: number) => sharedTabIds.add(tabId),
     unshareTab: (tabId: number) => sharedTabIds.delete(tabId),
     tabGroupsQuery: chromeMock.tabGroups.query,

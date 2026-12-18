@@ -1,12 +1,10 @@
 import type { SessionMoveTarget } from "../../../packages/gateway-protocol/src/index.js";
 import { assertRequiredWorkerMove } from "../../../src/config/required-worker-profile.js";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
-import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
+import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
-import { formatUiError } from "../lib/format-error.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
-import { showToast } from "../lib/toast.ts";
 
 registerSessionPlacementEnglish();
 
@@ -14,7 +12,6 @@ export function repositorySessionNeedsWorker(row: GatewaySessionRow | undefined)
   return Boolean(row?.repositoryWorkspaceId && (!row.placement || row.placement.state === "local"));
 }
 
-/** Draining failures can retry the Gateway's exact durable intent; other states retain their recovery owner. */
 export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
   return row?.sessionId &&
     !row.archived &&
@@ -24,7 +21,6 @@ export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
     : undefined;
 }
 
-/** Presentation eligibility; the Gateway remains the authority at dispatch/move admission. */
 export function sessionPlacementAction(
   row: GatewaySessionRow | undefined,
 ): "move" | "dispatch" | "retry" | undefined {
@@ -48,7 +44,6 @@ export function sessionMenuPlacementAction(
     : action;
 }
 
-/** Translate the shared required-profile contract into a UI reason. */
 export function sessionPlacementTargetReason(
   requiredProfile: string | undefined,
   target: SessionMoveTarget,
@@ -79,6 +74,7 @@ export function sessionPlacementActionReason(
   }
   const access = readSessionMethodAccess(snapshot, {
     method: action === "dispatch" ? "sessions.dispatch" : "sessions.move",
+    missingScopeReasonKey: "sessionsView.movePermissionDenied",
     requiredScope:
       action !== "dispatch" && (retry?.target.kind === "profile" || requiredProfile)
         ? "operator.admin"
@@ -109,53 +105,4 @@ export function sessionPlacementActionReason(
     return t("sessionsView.moveSessionWorkspaceRequired");
   }
   return undefined;
-}
-
-/** Menu hosts supply their live row owner, never the stale menu projection. */
-export async function moveSessionFromMenu(params: {
-  context: ApplicationContext;
-  row: GatewaySessionRow;
-  fallbackAgentId: string;
-  currentRow: () => GatewaySessionRow | undefined;
-  isCurrent: () => boolean;
-  onAdmittedCommand?: (completion: Promise<void>) => void;
-  publishError?: (error: unknown) => void;
-}): Promise<void> {
-  const { context, row } = params;
-  const sessions = context.sessions;
-  const client = context.gateway.snapshot.client;
-  const revision = context.gateway.connectionRevision;
-  const hello = context.gateway.snapshot.hello;
-  const isCurrent = () =>
-    params.isCurrent() &&
-    context.sessions === sessions &&
-    context.gateway.snapshot.client === client &&
-    context.gateway.connectionRevision === revision &&
-    context.gateway.snapshot.hello === hello;
-  const publishError: (error: unknown) => void =
-    params.publishError ??
-    ((error) => showToast({ severity: "error", message: formatUiError(error) }));
-  try {
-    const { changeSessionPlacement } = await import("./session-placement.runtime.ts");
-    await changeSessionPlacement({
-      client,
-      gatewaySnapshot: context.gateway.snapshot,
-      currentGatewaySnapshot: () => context.gateway.snapshot,
-      requiredProfile: () => context.agents.state.agentsList?.sessionPlacement?.requiredProfile?.id,
-      mode: "move",
-      pendingKey: null,
-      row,
-      fallbackAgentId: params.fallbackAgentId,
-      currentRow: params.currentRow,
-      isCurrent,
-      onAdmittedCommand: params.onAdmittedCommand,
-      onPendingChange: () => {},
-      publishError,
-      reconcileMutation: (agentId) => sessions.reconcileMutation(agentId),
-    });
-  } catch (error) {
-    if (isCurrent()) {
-      publishError(error);
-    }
-  }
 }

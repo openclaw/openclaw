@@ -24,18 +24,19 @@ import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
 import { resolveSandboxToolPolicyForAgent } from "../sandbox/tool-policy.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "../subagents/registry/subagent-run-generation.js";
 import { prepareSessionCapabilityRead } from "../subagents/spawn/subagent-session-store.js";
 import { jsonResult } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
-import { handoffSessionTool } from "./session-tool-handoff.js";
+import { handoffSessionTool, type HandoffScope } from "./session-tool-handoff.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 type Refusal = NonNullable<ReturnType<typeof readAgentSelfHeldRefusal>>;
 type Result = ReturnType<typeof jsonResult<Record<string, unknown>>>;
-/** Replay runs the ordinary tool executor; its details settle as opaque outcomes. */
 type ReplayResult = ReturnType<typeof jsonResult<unknown>>;
 type Send = {
   runId: string;
@@ -45,10 +46,13 @@ type Send = {
   targetAgentId: string;
   storePath: string;
   hadTask: boolean;
+  targetRunOwner?: object;
   requesterParentOwned: boolean;
 };
+type RetainedWork = { scope?: HandoffScope };
 type HeldSend = {
   send: Send;
+  work: RetainedWork;
   state:
     | { kind: "retained"; proof: Refusal }
     | { kind: "replaying" }
@@ -56,6 +60,7 @@ type HeldSend = {
     | { kind: "settled"; result: unknown };
 };
 type Batch = {
+  work: RetainedWork;
   operations: Map<string, HeldSend>;
   requester: {
     origin: NonNullable<ReturnType<typeof getGatewayToolCallerIdentity>>["requesterOrigin"];
@@ -68,20 +73,36 @@ type Batch = {
   ready: Promise<unknown>;
 };
 const batches = new WeakMap<ReplyOperation, Batch>();
-/**
- * Retained sends, so a reset or delete of their target can stop them. Weak: a handoff that never
- * replays (its requester stopped first) does not keep its sends alive.
- */
 const retainedSends = new Set<WeakRef<HeldSend>>();
 function trackRetainedSend(held: HeldSend): void {
   for (const ref of retainedSends) {
-    if (ref.deref()?.state.kind !== "retained") {
+    const existing = ref.deref();
+    if (!existing || (existing.state.kind !== "retained" && existing.state.kind !== "replaying")) {
       retainedSends.delete(ref);
     }
   }
   retainedSends.add(new WeakRef(held));
 }
-/** Settles a send that a reset or delete stopped while it waited; reports it once. */
+export function hasRetainedSessionSendForSubagent(entry: SubagentRunRecord): boolean {
+  const owner = getSubagentRunRuntimeKey(entry);
+  for (const ref of retainedSends) {
+    const held = ref.deref();
+    if (!held || (held.state.kind !== "retained" && held.state.kind !== "replaying")) {
+      retainedSends.delete(ref);
+      continue;
+    }
+    const scope = held.work.scope;
+    if (held.send.targetRunOwner !== owner || !scope || scope.signal.aborted) {
+      continue;
+    }
+    try {
+      scope.assertCurrent();
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
 function settleStopped(held: HeldSend): unknown {
   if (held.state.kind !== "stopped") {
     return undefined;
@@ -91,19 +112,16 @@ function settleStopped(held: HeldSend): unknown {
   return result;
 }
 
-/**
- * Reset and delete stop the retained sends to the chat they end, with that cause. A replay
- * addresses the chat by key and never infers a stop from a changed transcript or revision.
- */
 export function stopRetainedSessionSends(
   chat: { agentId: string; sessionKeys: readonly string[] },
   cause: "reset" | "deleted",
 ): void {
   for (const ref of retainedSends) {
     const held = ref.deref();
-    if (held?.state.kind !== "retained") {
+    if (!held || (held.state.kind !== "retained" && held.state.kind !== "replaying")) {
       retainedSends.delete(ref);
     } else if (
+      held.state.kind === "retained" &&
       normalizeAgentId(held.send.targetAgentId) === normalizeAgentId(chat.agentId) &&
       chat.sessionKeys.includes(held.send.sessionKey)
     ) {
@@ -113,7 +131,6 @@ export function stopRetainedSessionSends(
   }
 }
 
-/** Capture original identity and turn ownership; replay resolves config and policy afresh. */
 export function createSelfHeldSendRetainer(
   options: SessionsSendToolOptions | undefined,
   replay: (
@@ -155,7 +172,6 @@ export function createSelfHeldSendRetainer(
     if (proof.admission.acceptance !== "not_accepted") {
       return notRetained("uncertain");
     }
-    // Parent-owned sessions need their native task owner, not a root tool-handoff wake.
     if (send.requesterParentOwned) {
       return notRetained("unsupported-caller");
     }
@@ -171,7 +187,6 @@ export function createSelfHeldSendRetainer(
       !options?.onYield ||
       !sessionId
     ) {
-      // Only a local root conversation can resume through this handoff.
       return notRetained("unsupported-caller");
     }
     const caller = getGatewayToolCallerIdentity();
@@ -180,7 +195,6 @@ export function createSelfHeldSendRetainer(
     }
     const selected = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selected.assertCurrent();
-    // Comparison facts only: retain neither a turn-bound assertion nor its privileges.
     const requester: Batch["requester"] = {
       origin: caller.requesterOrigin,
       selectedOrigin: selected.requesterOrigin,
@@ -193,7 +207,8 @@ export function createSelfHeldSendRetainer(
     if (batch && !isDeepStrictEqual(batch.requester, requester)) {
       return notRetained("different-requester");
     }
-    const held: HeldSend = { send, state: { kind: "retained", proof } };
+    const work = batch?.work ?? {};
+    const held: HeldSend = { send, work, state: { kind: "retained", proof } };
     const context = getAgentToolExecutionContext();
     const yieldMode =
       context?.toolCall.id === toolCallId &&
@@ -203,7 +218,12 @@ export function createSelfHeldSendRetainer(
         : "after_turn";
     if (!batch) {
       trackRetainedSend(held);
-      batch = { operations: new Map([[send.runId, held]]), requester, ready: Promise.resolve() };
+      batch = {
+        work,
+        operations: new Map([[send.runId, held]]),
+        requester,
+        ready: Promise.resolve(),
+      };
       batches.set(operation, batch);
       const ownedBatch = batch;
       batch.ready = handoffSessionTool({
@@ -215,7 +235,12 @@ export function createSelfHeldSendRetainer(
         onYield: options.onYield,
         yield: yieldMode,
         retainRequester: true,
-        senderIsOwner: options.senderIsOwner,
+        retainWork: (scope) => {
+          work.scope = scope;
+          return () => {
+            delete work.scope;
+          };
+        },
         run: async (scope) => {
           const outcomes: unknown[] = [];
           for (const item of ownedBatch.operations.values()) {
@@ -274,9 +299,6 @@ export function createSelfHeldSendRetainer(
                 },
                 async (currentSandbox) => {
                   const sandboxed = identity.sandboxed === true || currentSandbox.sandboxed;
-                  // The classifier and capability preparation can observe different writes.
-                  // Keep its entry predicates live through each final admission, not only
-                  // through the classification helper's preparation-time checks.
                   sandboxSource = await captureSessionEntrySourceAssertion({
                     scope: {
                       agentId: currentSandbox.classificationAgentId,
@@ -304,9 +326,6 @@ export function createSelfHeldSendRetainer(
                   const policy = await prepareSessionCapabilityRead(() => {
                     currentSource.assertCurrent();
                     assertPolicyCurrent();
-                    // Conversation availability belongs to the original ingress, not a
-                    // personally selected participant. That participant's independent
-                    // authority remains fenced by the retained handoff source.
                     const profile = resolveConversationCapabilityProfile({
                       config,
                       sessionKey: identity.agentSessionKey,
@@ -328,11 +347,8 @@ export function createSelfHeldSendRetainer(
                   return { sandboxed, policy };
                 },
               );
-              // Finish all preparation checks before the opaque executor. A known
-              // result must not be replaced by a later classification check.
               const assertCurrent = prepared.policy.read;
               assertCurrent();
-              // A reset or delete of the target recorded its stop while this send waited.
               const stopped = settleStopped(item);
               if (stopped) {
                 outcomes.push(stopped);
@@ -417,8 +433,10 @@ export function createSelfHeldSendRetainer(
       toolCallId: string;
       readTarget: () => { storePath: string };
     }) {
-      const hadTask = Boolean(
-        getLatestLiveSubagentRunByChildSessionKey(input.sessionKey, undefined, input.targetAgentId),
+      const original = getLatestLiveSubagentRunByChildSessionKey(
+        input.sessionKey,
+        undefined,
+        input.targetAgentId,
       );
       return (proof: Refusal, mode: Send["mode"]) => {
         return retain(
@@ -428,12 +446,10 @@ export function createSelfHeldSendRetainer(
             sessionKey: input.sessionKey,
             targetAgentId: input.targetAgentId,
             requesterParentOwned: input.requesterParentOwned,
-            args:
-              mode === "resume"
-                ? { ...input.args, timeoutSeconds: 0, watch: undefined }
-                : input.args,
+            args: mode === "resume" ? { ...input.args, timeoutSeconds: 0 } : input.args,
             mode,
-            hadTask,
+            hadTask: Boolean(original),
+            targetRunOwner: original ? getSubagentRunRuntimeKey(original) : undefined,
             storePath: input.readTarget().storePath,
           },
           input.toolCallId,

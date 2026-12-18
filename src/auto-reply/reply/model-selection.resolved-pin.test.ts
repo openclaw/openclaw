@@ -3,6 +3,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -252,15 +253,12 @@ test.each<[string, string, string, SelectionOptions]>([
             ? createTestOperatorAuthority({
                 profileId: "limited-operator",
                 scopes: ["operator.write"],
-                assertCurrent: () => {},
                 modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { sourceAgent: "main" } }),
               })
             : undefined,
         });
         if (fixture.operator === "locked") {
-          await expect(pendingSelection).rejects.toThrow(
-            "Your operator role cannot use this model",
-          );
+          await expect(pendingSelection).rejects.toThrow(new OperatorRefusalError("role-denies"));
           expect(pinnedEntry.modelOverride).toBe(pin);
           return;
         }
