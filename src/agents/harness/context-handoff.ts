@@ -545,6 +545,47 @@ function selectHandoff<T>(input: {
   };
 }
 
+export function measureHandoffReplayBytes(message: AgentMessage): number {
+  return replayMessageBytes(message);
+}
+
+export function measureMechanicallyPrunedMessageBytes(message: AgentMessage): number {
+  const pruned = stubHandoffToolResult(message, undefined, true);
+  const content = Reflect.get(pruned, "content");
+  const thinking = Array.isArray(content)
+    ? content.reduce(
+        (sum, part) =>
+          sum +
+          (part && typeof part === "object" && part.type === "thinking"
+            ? Buffer.byteLength(String(Reflect.get(part, "thinking") ?? ""))
+            : 0),
+        0,
+      )
+    : 0;
+  return handoffMessageBytes(pruned) + thinking;
+}
+
+export function findSwitchPreviousRoute(params: {
+  messages: readonly AgentMessage[];
+  route: string;
+  pendingStart: number;
+  recorded?: readonly AgentMessage[];
+}): string | undefined {
+  const answers = createSwitchAnswerPredicate(params.messages, params.recorded);
+  const history = params.messages.slice(0, params.pendingStart);
+  const lastModel = previousHandoffModel(history, answers);
+  if (lastModel && lastModel !== params.route) {
+    return lastModel;
+  }
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const candidate = messageRoute(history[index]!);
+    if (candidate && candidate !== params.route && answers(history[index]!)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Replayed size of one message on a direct provider request. Unlike `handoffMessageBytes`,
  * thinking and images are sent again, so they count, including images the request restores

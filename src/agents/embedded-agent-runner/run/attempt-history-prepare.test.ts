@@ -1245,3 +1245,66 @@ it("scales default switch handoff by target context window and honors contextHan
   expect(JSON.stringify(raisedSmallRun.sent)).not.toContain("[OpenClaw context handoff]");
   expect(raisedSmallRun.sent.length).toBe(9);
 });
+
+it("injects a switch compaction checkpoint when a model switch exceeds 50% of the destination window", async () => {
+  mocks.realReplay.on = true;
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const previous = { ...anthropicModel, id: "claude-fable-5-2", maxTokens: 8192 };
+  fixture.messages.splice(0);
+  for (let index = 0; index < 8; index += 1) {
+    fixture.messages.push(
+      { role: "user", content: `task ${index} ` + "u".repeat(30_000), timestamp: index * 2 + 1 },
+      {
+        ...createAssistantOutput(previous),
+        content: [{ type: "text", text: `reply ${index} ` + "r".repeat(30_000) }],
+        timestamp: index * 2 + 2,
+      },
+    );
+  }
+  fixture.messages.push({ role: "user", content: "continue on smaller model", timestamp: 99 });
+  const branchEntries = fixture.messages.map((message, index) => ({
+    type: "message" as const,
+    id: `m${index}`,
+    parentId: index > 0 ? `m${index - 1}` : null,
+    timestamp: new Date((index + 1) * 1_000).toISOString(),
+    message,
+  }));
+  Object.assign(fixture.input.attempt, {
+    replayCurrentTranscript: true,
+    contextTokenBudget: 200_000,
+    model: { ...anthropicModel, id: "claude-sonnet-5-5", contextWindow: 200_000 },
+    provider: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    modelRegistry: undefined,
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: {
+      getSessionTarget: () => undefined,
+      getBranch: () => branchEntries,
+    },
+    settingsManager: {
+      getCompactionReserveTokens: () => 8_192,
+      getCompactionSettings: () => ({
+        enabled: true,
+        reserveTokens: 8_192,
+        keepRecentTokens: 4_000,
+      }),
+      getProviderRetrySettings: () => ({ timeoutMs: 30_000, maxRetryDelayMs: 5_000 }),
+    },
+  });
+  Object.assign(fixture.agent, {
+    convertToLlm: (msgs: unknown[]) => msgs,
+    streamFn: undefined,
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history", "sessions_search"]),
+    replayAllowedToolNames: new Set(["sessions_history", "sessions_search"]),
+  });
+  const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(result.handoffRecord).toBeDefined();
+  expect(fixture.agent.state.messages.some((m) => m.role === "compactionSummary")).toBe(true);
+  expect(JSON.stringify(fixture.agent.state.messages)).toContain(
+    "Deterministic fallback checkpoint",
+  );
+});

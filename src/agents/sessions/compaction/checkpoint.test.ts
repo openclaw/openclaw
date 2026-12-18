@@ -21,7 +21,10 @@ import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixt
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
+  buildDeterministicFallbackCheckpoint,
+  CHECKPOINT_SECTIONS,
   CheckpointSummaryError,
+  COLD_HISTORY_SHRINK_STEPS,
   collectCheckpointMessages,
   createColdCheckpointRequest,
   fitColdHistory,
@@ -995,5 +998,171 @@ describe("checkpoint inputs", () => {
       ],
       dropped: true,
     });
+  });
+
+  it("even-samples oversized cold history preserving head, spaced middle turns, and newest tail", () => {
+    const history = Array.from({ length: 20 }, (_, index) => ({
+      id: `e${index}`,
+      message: {
+        role: index % 2 === 0 ? "user" : "assistant",
+        content:
+          index % 2 === 0
+            ? `Turn ${index}: ${"context ".repeat(140)}`
+            : [{ type: "text", text: `Reply ${index}: ${"answer ".repeat(140)}` }],
+        timestamp: index + 1,
+      } as AgentMessage,
+    }));
+    const fullTokens = history.reduce(
+      (sum, entry) => sum + estimateMessageTokenPressure(entry.message),
+      0,
+    );
+    const budget = Math.floor(fullTokens * 0.55);
+    const sampled = fitColdHistory(history, budget, { strategy: "even-sample" });
+    const serialized = JSON.stringify(sampled.messages);
+    expect(sampled.dropped).toBe(true);
+    expect(serialized).toContain("Turn 0:");
+    expect(serialized).toContain("Reply 19:");
+    expect(serialized).toContain("[Earlier messages omitted.]");
+    const middleHits = [4, 6, 8, 10, 12, 14].filter((i) => serialized.includes(`Turn ${i}:`));
+    expect(middleHits.length).toBeGreaterThanOrEqual(2);
+    const sampledTokens = sampled.messages.reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(sampledTokens).toBeLessThanOrEqual(budget + 100);
+  });
+
+  it("progressively shrinks cold checkpoint requests across overflow and 413 payload rejections", async () => {
+    const pathEntries = Array.from({ length: 16 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: {
+        role: "user",
+        content: `Ask ${index}: ${"payload ".repeat(220)}`,
+        timestamp: index + 1,
+      },
+    })) as SessionEntry[];
+    const sentSizes: number[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      const historyCount = context.messages.length - 1;
+      const historyTokens = (context.messages.slice(0, -1) as AgentMessage[]).reduce(
+        (sum, message) => sum + estimateMessageTokenPressure(message),
+        0,
+      );
+      sentSizes.push(historyTokens);
+      const stream = createAssistantMessageEventStream();
+      const attempt = sentSizes.length;
+      const message =
+        attempt === 1
+          ? ({
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+              stopReason: "error",
+              errorMessage: "413 Payload Too Large",
+              timestamp: 1,
+            } as AssistantMessage)
+          : attempt === 2
+            ? ({
+                role: "assistant",
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+                stopReason: "error",
+                errorMessage: "maximum context length exceeded",
+                timestamp: 2,
+              } as AssistantMessage)
+            : ({
+                role: "assistant",
+                content: [{ type: "text", text: checkpointText() }],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+                stopReason: "stop",
+                timestamp: 3,
+              } as AssistantMessage);
+      expect(historyCount).toBeGreaterThan(0);
+      stream.push({
+        type: "done",
+        reason: message.stopReason === "stop" ? "stop" : "error",
+        message,
+      });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+      historyStrategy: "even-sample",
+      maxOverflowShrinkRetries: COLD_HISTORY_SHRINK_STEPS.length,
+    });
+    const result = await run({ cold });
+    expect(sentSizes.length).toBe(3);
+    expect(sentSizes[1]!).toBeLessThan(sentSizes[0]!);
+    expect(sentSizes[2]!).toBeLessThan(sentSizes[1]!);
+    expect(result.summary).toContain("## Goal");
+  });
+
+  it("builds a structured deterministic fallback checkpoint when LLM compaction cannot run", () => {
+    const result = buildDeterministicFallbackCheckpoint({
+      preparation: {
+        ...preparation,
+        messagesToSummarize: [
+          {
+            role: "user",
+            content: "Migrate the auth middleware and check https://docs.openclaw.ai/failover",
+            timestamp: 1,
+          },
+          makeAgentAssistantMessage({
+            content: [
+              { type: "toolCall", id: "c1", name: "edit", arguments: { path: "src/auth.ts" } },
+            ],
+            stopReason: "toolUse",
+            timestamp: 2,
+          }),
+        ],
+        fileOps: {
+          read: new Set(["src/auth.ts"]),
+          written: new Set(),
+          edited: new Set(["src/auth.ts"]),
+        },
+        latestUnresolvedUserRequest: "Finish the middleware tests",
+      },
+      source: {
+        messages: [
+          {
+            ref: 1,
+            origin: "User",
+            text: "Migrate the auth middleware and check https://docs.openclaw.ai/failover",
+            entryId: "e0",
+          },
+          { ref: 2, origin: "User", text: "Finish the middleware tests", entryId: "e2" },
+        ],
+      },
+      toolNames: new Set(["sessions_search", "sessions_history"]),
+      reason: "source quota exceeded; destination 503",
+    });
+    for (const section of CHECKPOINT_SECTIONS) {
+      expect(result.summary).toContain(`## ${section}`);
+    }
+    expect(result.summary).toContain("src/auth.ts");
+    expect(result.summary).toContain("https://docs.openclaw.ai/failover");
+    expect(result.summary).toContain("Ran tools: edit");
+    expect(result.summary).toContain("Deterministic fallback checkpoint");
+    expect(result.summary).toContain("sessions_search");
+    expect(result.details).toMatchObject({ qualityDegraded: true, deterministicFallback: true });
   });
 });

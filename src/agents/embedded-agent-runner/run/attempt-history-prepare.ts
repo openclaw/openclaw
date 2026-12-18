@@ -28,6 +28,7 @@ import {
   resolveHandoffMaxBytes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
+import { resolveSwitchCompactionCheckpoint } from "../../harness/switch-compaction.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
@@ -419,6 +420,46 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       assertActive();
+      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
+      const destinationContextTokens = attempt.contextTokenBudget ?? attempt.model.contextWindow;
+      const handoffMaxBytes = resolveHandoffMaxBytes({
+        contextTokens: destinationContextTokens,
+        config: attempt.config,
+        maxActiveTranscriptBytes: transcriptMaxBytes,
+      });
+      const switchMessages = activeTurn ? [...limited, ...activeTurn] : limited;
+      const pendingStart = activeTurn
+        ? limited.length
+        : historyLengthBeforeUser(limited, admission?.idempotencyKey);
+      const branchForSwitch =
+        !cacheReadFork &&
+        !(readable && foreignHeld?.result.firstKeptEntryId) &&
+        typeof sessionManager.getBranch === "function"
+          ? sessionManager.getBranch()
+          : [];
+      const switchCheckpoint =
+        branchForSwitch.length > 0 && destinationContextTokens
+          ? await resolveSwitchCompactionCheckpoint({
+              sessionKey,
+              messages: switchMessages,
+              recorded: replaySource,
+              pendingStart,
+              branch: branchForSwitch,
+              destinationModel: attempt.model,
+              destinationContextTokens,
+              handoffMaxBytes,
+              config: attempt.config,
+              settingsManager,
+              modelRegistry: attempt.modelRegistry,
+              destinationStreamFn: activeSession.agent.streamFn,
+              convertToLlm: (messages) => activeSession.agent.convertToLlm(messages),
+              systemPrompt: systemPromptText,
+              tools: activeSession.agent.state.tools,
+              toolNames: capabilityToolNames,
+              signal: attempt.abortSignal,
+            })
+          : undefined;
+      assertActive();
       const checkpoint = () =>
         readable && foreignHeld?.result.firstKeptEntryId
           ? {
@@ -426,15 +467,18 @@ export async function prepareEmbeddedAttemptHistory(
               firstKeptEntryId: foreignHeld.result.firstKeptEntryId,
               tokensBefore: foreignHeld.result.tokensBefore,
             }
-          : undefined;
+          : switchCheckpoint
+            ? {
+                summary: switchCheckpoint.summary,
+                firstKeptEntryId: switchCheckpoint.firstKeptEntryId,
+                tokensBefore: switchCheckpoint.tokensBefore,
+              }
+            : undefined;
       let entryIds: Map<unknown, string> | undefined;
-      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
-        messages: activeTurn ? [...limited, ...activeTurn] : limited,
-        pendingStart: activeTurn
-          ? limited.length
-          : historyLengthBeforeUser(limited, admission?.idempotencyKey),
+        messages: switchMessages,
+        pendingStart,
         route,
         now: Date.now(),
         cacheLifetimeMs: (history) =>
@@ -445,11 +489,7 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: resolveHandoffMaxBytes({
-          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
-          config: attempt.config,
-          maxActiveTranscriptBytes: transcriptMaxBytes,
-        }),
+        maxBytes: handoffMaxBytes,
         transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {

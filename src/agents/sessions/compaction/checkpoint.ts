@@ -44,6 +44,12 @@ import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
 const CHECKPOINT_TOLERANCE = 1.5;
+export const COLD_HISTORY_SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35] as const;
+const EVEN_SAMPLE_TAIL_BUDGET_SHARE = 0.5;
+const FALLBACK_MAX_DONE_ITEMS = 8;
+const FALLBACK_MAX_IDENTIFIERS = 16;
+const PAYLOAD_TOO_LARGE_PATTERN =
+  /\b413\b|payload too large|request entity too large|entity too large|body size limit|content too large/i;
 
 export const CHECKPOINT_SECTIONS = [
   "Goal",
@@ -425,9 +431,136 @@ function renderCheckpointSummary(params: {
 
 const EARLIER_OMITTED = "[Earlier messages omitted.]";
 
+export type ColdHistoryFitStrategy = "tail" | "even-sample";
+
+export function isPayloadTooLargeErrorMessage(errorMessage: string | undefined): boolean {
+  return Boolean(errorMessage && PAYLOAD_TOO_LARGE_PATTERN.test(errorMessage));
+}
+
+type ColdHistoryUnit = {
+  indices: number[];
+  cost: number;
+  isUser: boolean;
+};
+
+function buildToolSafeUnits(
+  messages: readonly AgentMessage[],
+  costs: readonly number[],
+  owners: ReadonlyMap<number, number>,
+  maxUnitTokens: number,
+): ColdHistoryUnit[] {
+  const attached = new Map<number, number[]>();
+  for (const [resultIndex, ownerIndex] of owners) {
+    const list = attached.get(ownerIndex);
+    if (list) {
+      list.push(resultIndex);
+    } else {
+      attached.set(ownerIndex, [resultIndex]);
+    }
+  }
+  const baseUnits: ColdHistoryUnit[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    if (messages[index]!.role === "toolResult") {
+      continue;
+    }
+    const resultIndices = (attached.get(index) ?? []).toSorted((a, b) => a - b);
+    const indices = [index, ...resultIndices];
+    const cost = indices.reduce((sum, idx) => sum + (costs[idx] ?? 0), 0);
+    baseUnits.push({
+      indices,
+      cost,
+      isUser: messages[index]!.role === "user",
+    });
+  }
+  const merged: ColdHistoryUnit[] = [];
+  for (const unit of baseUnits) {
+    const prev = merged.at(-1);
+    if (prev && prev.isUser && !unit.isUser && prev.cost + unit.cost <= maxUnitTokens) {
+      prev.indices.push(...unit.indices);
+      prev.cost += unit.cost;
+      continue;
+    }
+    merged.push({ indices: [...unit.indices], cost: unit.cost, isUser: unit.isUser });
+  }
+  return merged;
+}
+
+function selectEvenSampleUnits(
+  units: readonly ColdHistoryUnit[],
+  maxTokens: number,
+  markerTokens: number,
+): number[] {
+  if (units.length === 0) {
+    return [];
+  }
+  const selected = new Set<number>();
+  let remaining = maxTokens;
+  const firstUserIndex = units.findIndex((unit) => unit.isUser);
+  const lastIndex = units.length - 1;
+  let tailStart = units.length;
+  const tailBudget = Math.max(
+    units[lastIndex]!.cost,
+    Math.floor(maxTokens * EVEN_SAMPLE_TAIL_BUDGET_SHARE),
+  );
+  let tailUsed = 0;
+  for (let index = lastIndex; index >= 0; index -= 1) {
+    const unit = units[index]!;
+    const markerReserve = index > 0 && !unit.isUser ? markerTokens : 0;
+    if (tailUsed > 0 && tailUsed + unit.cost > tailBudget) {
+      break;
+    }
+    if (unit.cost + markerReserve > remaining) {
+      if (selected.size === 0 && unit.cost <= maxTokens) {
+        selected.add(index);
+        remaining -= unit.cost;
+        tailStart = index;
+      }
+      break;
+    }
+    selected.add(index);
+    remaining -= unit.cost;
+    tailUsed += unit.cost;
+    tailStart = index;
+  }
+  if (firstUserIndex >= 0 && firstUserIndex < tailStart) {
+    const head = units[firstUserIndex]!;
+    if (head.cost + markerTokens <= remaining) {
+      selected.add(firstUserIndex);
+      remaining -= head.cost;
+    }
+  }
+  const middleStart = firstUserIndex >= 0 && selected.has(firstUserIndex) ? firstUserIndex + 1 : 0;
+  const middleCount = Math.max(0, tailStart - middleStart);
+  if (middleCount > 0 && remaining > markerTokens * 2) {
+    const middleBudget = Math.max(0, remaining - markerTokens * 2);
+    const middleUnits = units.slice(middleStart, tailStart);
+    const avgCost = Math.max(
+      1,
+      middleUnits.reduce((sum, unit) => sum + unit.cost, 0) / middleUnits.length,
+    );
+    const desired = Math.min(middleCount, Math.max(1, Math.floor(middleBudget / avgCost)));
+    let used = 0;
+    for (let slot = 0; slot < desired; slot += 1) {
+      const offset = Math.floor(((slot + 0.5) * middleCount) / desired);
+      const unitIndex = middleStart + Math.min(middleCount - 1, offset);
+      if (selected.has(unitIndex)) {
+        continue;
+      }
+      const unit = units[unitIndex]!;
+      if (used + unit.cost > middleBudget) {
+        continue;
+      }
+      selected.add(unitIndex);
+      used += unit.cost;
+    }
+  }
+  return [...selected].toSorted((a, b) => a - b);
+}
+
 export function fitColdHistory(
   history: readonly { id: string; message: AgentMessage }[],
   maxTokens: number,
+  options?: { strategy?: ColdHistoryFitStrategy },
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
@@ -483,8 +616,6 @@ export function fitColdHistory(
   const owners = new Map<number, number>();
   const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
   if (trimResults) {
-    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
-    // result belongs to its call even if a new user turn arrived between them.
     const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
     for (const frame of classifyToolPairingFacts(facts)) {
       for (const { result } of frame.occurrences) {
@@ -494,13 +625,49 @@ export function fitColdHistory(
         }
       }
     }
-    // Release the whole pair at the call. Superseded placeholders cost nothing.
     for (const [index, message] of messages.entries()) {
       if (message.role === "toolResult") {
         costs[index] = 0;
       }
     }
     tokens = totalCost();
+  }
+  if (options?.strategy === "even-sample" && needsCut(0)) {
+    const units = buildToolSafeUnits(
+      messages,
+      costs,
+      owners,
+      Math.max(1, Math.floor(maxTokens * 0.4)),
+    );
+    const chosenUnits = selectEvenSampleUnits(units, maxTokens, leadTokens);
+    const keptIndices = new Set<number>();
+    for (const unitIndex of chosenUnits) {
+      for (const idx of units[unitIndex]!.indices) {
+        keptIndices.add(idx);
+      }
+    }
+    const sampled: AgentMessage[] = [];
+    let lastKeptUnit = -1;
+    for (const unitIndex of chosenUnits) {
+      if (lastKeptUnit >= 0 && unitIndex > lastKeptUnit + 1) {
+        const gapTs = Reflect.get(messages[units[unitIndex]!.indices[0]!]!, "timestamp");
+        if (sampled.at(-1)?.role !== "user") {
+          sampled.push({
+            role: "user",
+            content: EARLIER_OMITTED,
+            timestamp: typeof gapTs === "number" ? gapTs : 0,
+          });
+        }
+      }
+      for (const idx of units[unitIndex]!.indices) {
+        sampled.push(messages[idx]!);
+      }
+      lastKeptUnit = unitIndex;
+    }
+    if (sampled[0]?.role === "assistant") {
+      sampled.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: sampled[0].timestamp });
+    }
+    return { messages: sampled, dropped: keptIndices.size < messages.length };
   }
   let start = 0;
   while (needsCut(start)) {
@@ -548,6 +715,8 @@ export function createColdCheckpointRequest(params: {
   tools?: Tool[];
   options: SimpleStreamOptions;
   promptTokens: number;
+  historyStrategy?: ColdHistoryFitStrategy;
+  maxOverflowShrinkRetries?: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
@@ -558,51 +727,87 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  const maxShrinkRetries = Math.max(
+    0,
+    Math.min(COLD_HISTORY_SHRINK_STEPS.length, params.maxOverflowShrinkRetries ?? 0),
+  );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let firstRejectedHistoryTokens: number | undefined;
+  let shrinkStepIndex = 0;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
-    );
-    if (messages.length === 0 && history.length > 0) {
-      throw new Error(
-        "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
+    const requestTokens = estimateMessageTokenPressure(request);
+    for (let attempt = 0; ; attempt += 1) {
+      const { messages, dropped } = fitColdHistory(
+        history,
+        Math.min(retryHistoryLimit, params.promptTokens - requestTokens),
+        params.historyStrategy ? { strategy: params.historyStrategy } : undefined,
       );
-    }
-    const options = { ...params.options, signal, toolChoice: "none" as const };
-    const response = await consumeAgentCoreStream(
-      params.streamFn(
-        params.model,
-        {
-          systemPrompt: params.systemPrompt,
-          messages: await params.convertToLlm([...messages, request]),
-          ...(params.tools ? { tools: params.tools } : {}),
-        },
-        options,
-      ),
-      undefined,
-      onProgress,
-    );
-    params.onResponse?.(response);
-    if (
-      response.stopReason === "error" &&
-      !isProviderRefusalAssistantError(response) &&
-      !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
-    ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
+      if (messages.length === 0 && history.length > 0) {
+        throw new Error(
+          "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
+        );
+      }
+      const options = { ...params.options, signal, toolChoice: "none" as const };
+      const response = await consumeAgentCoreStream(
+        params.streamFn(
+          params.model,
+          {
+            systemPrompt: params.systemPrompt,
+            messages: await params.convertToLlm([...messages, request]),
+            ...(params.tools ? { tools: params.tools } : {}),
+          },
+          options,
+        ),
+        undefined,
+        onProgress,
       );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+      params.onResponse?.(response);
+      const isSizeRejection =
+        response.stopReason === "error" &&
+        !isProviderRefusalAssistantError(response) &&
+        !isRateLimitErrorMessage(response.errorMessage ?? "") &&
+        (isContextOverflow(response) ||
+          isContextOverflowErrorFromTables(response.errorMessage) ||
+          isPayloadTooLargeErrorMessage(response.errorMessage));
+      if (isSizeRejection) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        const observedOverflow = extractObservedOverflowTokenCount(response.errorMessage);
+        if (firstRejectedHistoryTokens === undefined) {
+          firstRejectedHistoryTokens = sentHistory;
+        }
+        const step = COLD_HISTORY_SHRINK_STEPS[shrinkStepIndex];
+        let nextLimit =
+          step !== undefined
+            ? Math.floor(firstRejectedHistoryTokens * step)
+            : Math.floor(sentHistory / SAFETY_MARGIN);
+        if (observedOverflow !== undefined && observedOverflow > 0) {
+          nextLimit = Math.min(nextLimit, Math.floor(observedOverflow * 0.75));
+        }
+        if (nextLimit >= sentHistory) {
+          nextLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        }
+        shrinkStepIndex += 1;
+        retryHistoryLimit = Math.max(0, nextLimit);
+        if (
+          attempt < maxShrinkRetries &&
+          step !== undefined &&
+          retryHistoryLimit > 0 &&
+          retryHistoryLimit < sentHistory
+        ) {
+          signal.throwIfAborted();
+          continue;
+        }
+      }
+      return dropped ? { ...response, historyDropped: true } : response;
     }
-    return dropped ? { ...response, historyDropped: true } : response;
   };
 }
 
@@ -652,6 +857,169 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
     .join("\n")
     .trim();
   return text || undefined;
+}
+
+function extractFallbackDoneLines(messages: readonly AgentMessage[]): string[] {
+  const lines: string[] = [];
+  for (
+    let index = messages.length - 1;
+    index >= 0 && lines.length < FALLBACK_MAX_DONE_ITEMS;
+    index -= 1
+  ) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    const toolNames: string[] = [];
+    const texts: string[] = [];
+    for (const block of message.content) {
+      if (!block || typeof block !== "object") {
+        continue;
+      }
+      if (block.type === "toolCall") {
+        toolNames.push(String(block.name));
+      } else if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        texts.push(block.text.trim());
+      }
+    }
+    if (toolNames.length > 0) {
+      const unique = [...new Set(toolNames)].slice(0, 4).join(", ");
+      lines.push(`- Ran tools: ${unique}`);
+    } else if (texts.length > 0) {
+      const compact = texts.join(" ").replace(/\s+/g, " ").trim();
+      lines.push(`- Assistant reply: ${truncateUtf16Safe(compact, 140)}`);
+    }
+  }
+  return lines.toReversed();
+}
+
+function extractFallbackIdentifiers(
+  messages: readonly AgentMessage[],
+  readFiles: readonly string[],
+  modifiedFiles: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed && seen.size < FALLBACK_MAX_IDENTIFIERS) {
+      seen.add(trimmed);
+    }
+  };
+  for (const file of [...modifiedFiles, ...readFiles]) {
+    add(file);
+  }
+  const urlPattern = /https?:\/\/[^\s)>"'`]+/g;
+  for (const message of messages.toReversed()) {
+    if (seen.size >= FALLBACK_MAX_IDENTIFIERS) {
+      break;
+    }
+    const text = extractCompactionMessageText(message);
+    if (!text) {
+      continue;
+    }
+    for (const match of text.matchAll(urlPattern)) {
+      add(match[0]);
+      if (seen.size >= FALLBACK_MAX_IDENTIFIERS) {
+        break;
+      }
+    }
+  }
+  return [...seen];
+}
+
+export function buildDeterministicFallbackCheckpoint(params: {
+  preparation: CompactionPreparation;
+  source: CheckpointSource;
+  toolNames: ReadonlySet<string>;
+  reason?: string;
+}): CompactionResult {
+  const { preparation, source } = params;
+  const previous =
+    source.previousSummary === undefined
+      ? undefined
+      : readPreviousCheckpoint(source.previousSummary);
+  const previousRefs = (previous?.messages ?? []).map((message) => message.ref);
+  const previousMaxRef = previousRefs.length > 0 ? Math.max(...previousRefs) : undefined;
+  const firstRegionRef = Math.min(Infinity, ...source.messages.map((message) => message.ref));
+  const shift =
+    previousMaxRef !== undefined && firstRegionRef <= previousMaxRef
+      ? previousMaxRef - firstRegionRef + 1
+      : 0;
+  const region = shift
+    ? source.messages.map((message) => ({ ...message, ref: message.ref + shift }))
+    : source.messages;
+  const messages = new Map<number, CheckpointMessage>();
+  for (const message of [...(previous?.messages ?? []), ...region]) {
+    messages.set(message.ref, message);
+  }
+  const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
+  const userIndex = index.filter((entry) => entry.origin === "User");
+  const firstAsk = userIndex[0];
+  const latestAsk = userIndex.at(-1);
+  const summarized = [
+    ...(preparation.messagesToSummarize ?? []),
+    ...(preparation.turnPrefixMessages ?? []),
+  ];
+  const doneLines = extractFallbackDoneLines(summarized);
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
+  const identifiers = extractFallbackIdentifiers(summarized, readFiles, modifiedFiles);
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
+  const goalLine = firstAsk
+    ? `- ${truncateUtf16Safe(firstAsk.text.replace(/\s+/g, " ").trim(), 200)} [m:${firstAsk.ref}]`
+    : "(none)";
+  const pendingLine = preparation.latestUnresolvedUserRequest
+    ? `- ${truncateUtf16Safe(preparation.latestUnresolvedUserRequest.replace(/\s+/g, " ").trim(), 200)}${latestAsk ? ` [m:${latestAsk.ref}]` : ""}`
+    : latestAsk
+      ? `- ${truncateUtf16Safe(latestAsk.text.replace(/\s+/g, " ").trim(), 200)} [m:${latestAsk.ref}]`
+      : "(none)";
+  const nextLine = historyTools
+    ? "- Continue from the latest ask and recover exact earlier details via `sessions_search` / `sessions_history` if needed."
+    : "- Continue from the latest ask; ask the user if an omitted earlier detail is needed.";
+  const reasonNote = params.reason
+    ? ` (${truncateUtf16Safe(params.reason.replace(/\s+/g, " ").trim(), 180)})`
+    : "";
+  const checkpoint = [
+    `## Goal\n${goalLine}`,
+    `## Pending asks\n${pendingLine}`,
+    `## In progress\n(none)`,
+    `## Next\n${nextLine}`,
+    `## Done\n${doneLines.length > 0 ? doneLines.join("\n") : "(none)"}`,
+    `## Decisions\n(none)`,
+    `## Constraints\n(none)`,
+    `## Exact identifiers\n${identifiers.length > 0 ? identifiers.map((item) => `- ${item}`).join("\n") : "(none)"}`,
+    `## Unverified\n- Deterministic fallback checkpoint built locally because LLM compaction did not complete${reasonNote}.`,
+  ].join("\n\n");
+  const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const contentRoom =
+    preparation.summaryTokenBudget === undefined
+      ? undefined
+      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+  const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
+  const summaryContentBudget =
+    contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
+  return {
+    summary: renderCheckpointSummary({
+      checkpoint,
+      messages,
+      index,
+      historyTools,
+      fileOperations: includeFiles ? fileSection : "",
+      summaryContentBudget,
+    }),
+    firstKeptEntryId: preparation.firstKeptEntryId,
+    tokensBefore: preparation.tokensBefore,
+    details: {
+      readFiles,
+      modifiedFiles,
+      ...(preparation.latestUnresolvedUserRequest
+        ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
+        : {}),
+      qualityDegraded: true,
+      deterministicFallback: true,
+    },
+  };
 }
 
 export async function runCheckpointCompaction(params: {
