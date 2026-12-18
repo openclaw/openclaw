@@ -148,13 +148,26 @@ const encodingInput = (() => {
   };
 })();
 
+function countEdges(observations) {
+  return observations.invocations.reduce(
+    (sum, invocation) =>
+      sum + invocation.files.reduce((total, row) => total + (row.dependencies?.length ?? 0), 0),
+    0,
+  );
+}
+
+const inputEdges = encodingInput ? countEdges(encodingInput) : undefined;
+if (inputEdges !== undefined) {
+  assert.ok(inputEdges <= maxDependencyEdges);
+}
+
 function measure(phase) {
   const collectionSorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const encoding = {
     listSerializations: 0,
     serializedElements: 0,
     sorts: 0,
-    sortedLists: 0,
+    sortedElements: 0,
     sortComparisons: 0,
   };
   const originalSorted = Array.prototype.toSorted;
@@ -168,7 +181,7 @@ function measure(phase) {
       function (compare) {
         if (encodingPhase) {
           encoding.sorts++;
-          encoding.sortedLists += this.length;
+          encoding.sortedElements += this.length;
           if (typeof compare !== "function") {
             encoding.sortComparisons = null;
           }
@@ -243,11 +256,7 @@ function measure(phase) {
     assert.equal(rows.filter((row) => row.dependencies?.length > 2).length, 508);
     assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", collection.files.at(-1).file]);
   }
-  const edges = observations.invocations.reduce(
-    (sum, invocation) =>
-      sum + invocation.files.reduce((total, row) => total + (row.dependencies?.length ?? 0), 0),
-    0,
-  );
+  const edges = inputEdges ?? countEdges(observations);
   if (!encodingInput) {
     assert.equal(edges, 8387082);
   }
