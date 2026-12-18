@@ -49,7 +49,7 @@ function lastAssistantReply(messages: unknown[]) {
 function assistantTexts(messages: unknown[]): string[] {
   return messages
     .filter(isRecord)
-    .filter((message) => message.role === "assistant")
+    .filter((message) => message.role === "assistant" && !readModelFallbackNotice(message))
     .map(messageText);
 }
 
@@ -256,6 +256,11 @@ it.each(scenarios)(
     );
     if (failed) {
       expect(completed.status).toBe("error");
+      if (scenario === "terminal") {
+        expect(history.messages.map(readModelFallbackNotice)).toContainEqual(
+          expect.objectContaining({ runId }),
+        );
+      }
       for (const messages of [history.messages, publishedMessages(sessionKey)]) {
         const partial = lastAssistantReply(messages);
         expect(messageText(partial)).toBe(prefix);

@@ -424,6 +424,11 @@ it(
           }
         } else {
           check(completed.status).toBe("error");
+          if (scenario === "exhausted") {
+            check(history.messages.map(readModelFallbackNotice)).toContainEqual(
+              expect.objectContaining({ runId: started.runId }),
+            );
+          }
           check(messageText(assistant)).toBe(prefix);
           check(messageText(lastPublishedMessages.get(sessionKey))).toBe(prefix);
           const display = replayChatDisplay(displayFrames, sessionKey, started.runId);
@@ -431,13 +436,8 @@ it(
           check(display.chatStream).toBeNull();
           check(display.chatStreamSegments).toEqual([]);
           check(
-            display.chatMessages
-              .filter(isRecord)
-              .filter((message) => message.role === "assistant")
-              .map(messageText),
-          ).toEqual(
-            history.messages.filter((message) => message.role === "assistant").map(messageText),
-          );
+            display.chatMessages.filter(isRecord).filter(isAssistantReply).map(messageText),
+          ).toEqual(history.messages.filter(isAssistantReply).map(messageText));
           if (scenario === "no-fallback") {
             check(requests).not.toContain(fallbackModel);
           } else {
