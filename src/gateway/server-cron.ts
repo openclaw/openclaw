@@ -344,7 +344,7 @@ export function buildGatewayCronService(params: {
       });
       const context = scheduledGatewayContextResolver?.();
       return agentId && sessionKey && context
-        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context })
+        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "followup" })
         : undefined;
     },
     resolveSessionStoreAgentIds: async () => {

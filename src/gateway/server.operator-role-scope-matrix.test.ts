@@ -229,6 +229,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       await claw.authority.bindToken("scope-seed", "operator", peerKey);
     }
     server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
+    await server.startupSettled;
     if (cloudflare) {
       delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
       process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.resolve("extensions");
@@ -353,7 +354,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
               idempotencyKey: randomUUID(),
             }),
           )
-        : await settled(sendChatAndWait(connected.client, ownKey, marker, 20_000));
+        : await settled(sendChatAndWait(connected.client, ownKey, marker, signal));
       if (readerAssignment) {
         expect(sent).toEqual({ ok: false, error: `Session "${ownKey}" was not found.` });
       }
