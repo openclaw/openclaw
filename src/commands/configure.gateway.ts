@@ -146,7 +146,7 @@ export async function promptGatewayConfig(
         "Before applying, plan a protected, reachable endpoint supported by each node client.",
         "Update the node's saved endpoint and verify reconnection; do not reset pairing to fix reachability.",
         "Remote access: https://docs.openclaw.ai/gateway/remote",
-        "CLI node hosts (SSH tunnel): https://docs.openclaw.ai/nodes/node-host#remote-gateway-via-ssh-tunnel-loopback-bind",
+        "CLI node hosts (SSH tunnel, token-auth example): https://docs.openclaw.ai/nodes/node-host#remote-gateway-via-ssh-tunnel-loopback-bind",
       ].join("\n"),
       "Node reachability",
     );
