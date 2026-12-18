@@ -32,6 +32,8 @@ const readPackageManifest = (filename: string, originalSource = false) => {
   return acquirePluginSource(() => JSON.parse(bytes));
 };
 
+const captureRemovalOptions = { recursive: true, force: true, maxRetries: 2, retryDelay: 25 };
+
 export function createPluginDependencyResolver(lookupBoundary?: {
   root: string;
   onUnresolvable: (name: string, importer: string) => void;
@@ -677,7 +679,7 @@ export function createPluginSourceCapture() {
     const cleanupErrors: unknown[] = [];
     try {
       if (created) {
-        fs.rmSync(created, { recursive: true, force: true });
+        fs.rmSync(created, captureRemovalOptions);
       }
     } catch (cleanupError) {
       cleanupErrors.push(cleanupError);
@@ -701,13 +703,13 @@ export function createPluginSourceCapture() {
     outputRoot: override?.managedRoot ?? instance?.managedRoot,
     dispose() {
       if (!retainLoadedPluginSourceCapture(directory)) {
-        fs.rmSync(directory, { recursive: true, force: true });
+        fs.rmSync(directory, captureRemovalOptions);
       }
       instance?.release();
     },
     async disposeAsync() {
       if (!retainLoadedPluginSourceCapture(directory)) {
-        await fsPromises.rm(directory, { recursive: true, force: true });
+        await fsPromises.rm(directory, captureRemovalOptions);
       }
       await instance?.releaseAsync();
     },

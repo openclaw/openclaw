@@ -26,7 +26,10 @@ import {
 } from "./plugin-instance-error.js";
 
 export const isPluginSourceEntry = (name: string): boolean =>
-  name !== "node_modules" && name !== ".git" && !isGitRuntimeStagingName(name);
+  name !== "node_modules" &&
+  name !== ".git" &&
+  name !== ".DS_Store" &&
+  !isGitRuntimeStagingName(name);
 
 export function readPluginCapturedCode(filename: string, capturedDirectory = false): string {
   try {
@@ -114,9 +117,9 @@ export const pluginSourceIdentityChangedOnlyByCtime = (
 
 // Records the copy's identity only when it held across hashing, so a concurrent write cannot
 // pair a stale digest with a fresh identity.
-function hashCopiedDescriptor(fd: number, sourceIdentity: string) {
+function hashCopiedDescriptor(fd: number, target: string, sourceIdentity: string) {
   const before = pluginSourceStatIdentity(fs.fstatSync(fd, { bigint: true }));
-  const content = hashPluginSourceDescriptor(fd);
+  const content = hashPluginSourceDescriptor(fd, target);
   const after = pluginSourceStatIdentity(fs.fstatSync(fd, { bigint: true }));
   return { ...content, sourceIdentity, ...(before === after ? { capturedIdentity: after } : {}) };
 }
@@ -225,7 +228,7 @@ export function copyPluginSourceFile(
             maxBytes: Number(admitted.size),
           });
           if (bytes !== Number(admitted.size)) {
-            throw new FsSafeError("path-mismatch", "Plugin source changed while copying");
+            throw new FsSafeError("path-mismatch", `Plugin source changed while copying ${source}`);
           }
           if (metrics) {
             metrics.copiedBytes += bytes;
@@ -249,7 +252,7 @@ export function copyPluginSourceFile(
             );
           }
           return hashCopiedContent
-            ? hashCopiedDescriptor(copied.fd, pluginSourceStatIdentity(admitted))
+            ? hashCopiedDescriptor(copied.fd, target, pluginSourceStatIdentity(admitted))
             : undefined;
         }
         using copied = (options.copyFile ?? copyRootFileSync)({
@@ -267,6 +270,7 @@ export function copyPluginSourceFile(
         return options.hashCopiedContent
           ? hashCopiedDescriptor(
               copied.fd,
+              target,
               pluginSourceStatIdentity(admitted, copied.sourceIdentity),
             )
           : undefined;
@@ -283,7 +287,7 @@ export function copyPluginSourceFile(
         }
         if (error instanceof FsSafeError && error.code === "too-large") {
           throw new Error(
-            "Plugin source changed while preparing its reload; retry after the edit finishes.",
+            `Plugin source changed while preparing its reload: copy of ${source} exceeded the admitted size.`,
             { cause: error },
           );
         }
@@ -320,13 +324,14 @@ export function hashPluginSourceFile(
   return withPluginSourceFile(
     source,
     boundary,
-    (fd) => hashPluginSourceDescriptor(fd, receipt, prepared, onChunk),
+    (fd) => hashPluginSourceDescriptor(fd, source, receipt, prepared, onChunk),
     openFile,
   );
 }
 
 function hashPluginSourceDescriptor(
   fd: number,
+  filename: string,
   receipt?: Hash,
   prepared?: { contentHash: string; sizeBytes: number },
   onChunk?: (chunk: Buffer) => void,
@@ -358,7 +363,7 @@ function hashPluginSourceDescriptor(
   }
   if (position !== sizeBytes) {
     throw new Error(
-      "Plugin source changed while preparing its reload; retry after the edit finishes.",
+      `Plugin source changed while preparing its reload: ${filename} changed size while hashing.`,
     );
   }
   return prepared ?? { contentHash: content!.digest("hex"), sizeBytes };
