@@ -113,6 +113,9 @@ and agent session has work in progress. Ordinary requests such as “Check the
 weather” still start tasks while idle. Genuine new tasks retain the native
 delegation replacement behavior.
 
+Talk recognizes explicit Russian task-cancellation requests such as
+“Отмени задачу” (cancel the task).
+
 These calls disable provider-generated delegation acknowledgments at creation.
 OpenClaw asks the voice model for one brief, naturally worded launch acknowledgment
 in the caller's language. Wording should fit the request and avoid repeating recent
