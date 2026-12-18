@@ -42,9 +42,9 @@ export function createNativeSubagentAssignmentStore(params: {
   return {
     assertCurrent,
     assertCurrentAsync,
-    read: async () => {
+    read: async (childThreadId) => {
       const assignments =
-        (await bindingStore.readNativeSubagentAssignments?.(identity, owner)) ?? [];
+        (await bindingStore.readNativeSubagentAssignments?.(identity, owner, childThreadId)) ?? [];
       await assertCurrentAsync();
       return assignments;
     },

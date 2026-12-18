@@ -63,7 +63,7 @@ export type CodexNativeSubagentPendingAssignment = z.infer<typeof assignmentSche
 export type CodexNativeSubagentAssignmentStore = {
   assertCurrent(): void;
   assertCurrentAsync(): Promise<void>;
-  read(): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
+  read(childThreadId?: string): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
@@ -108,8 +108,7 @@ export function matchesNativeAssignmentLifecycle(
 const receiptInventory = inventorySchema.extend({ assignments: z.array(z.unknown()) });
 
 // A damaged row must neither hide another worker's receipt nor make a
-// separately validated cancellation observable again. Writes still require
-// the complete, unambiguous inventory.
+// separately validated cancellation observable again.
 export function recordedNativeAssignments(value: unknown, owner: CodexNativeSubagentHistoryOwner) {
   const rows = receiptInventory.safeParse(value).data?.assignments ?? [];
   return rows.flatMap((raw) => {
@@ -120,19 +119,81 @@ export function recordedNativeAssignments(value: unknown, owner: CodexNativeSuba
   });
 }
 
-export function readNativePendingAssignments(value: unknown) {
-  if (value === undefined) {
-    return undefined;
-  }
-  const parsed = inventorySchema.safeParse(value);
+// An interrupted worker cannot claim a missing successor until every row
+// for that worker is readable. Preserve damaged siblings exactly when their
+// stored run and child identifiers independently agree.
+const nestedWorker = z.object({ childThreadId: identifier.optional() }).optional();
+const workerIdentity = z.object({
+  childThreadId: identifier,
+  runId: identifier,
+  submission: nestedWorker,
+  recordedCompletion: nestedWorker,
+});
+
+function damagedAssignmentIdentity(raw: unknown) {
+  const key = workerIdentity.safeParse(raw).data;
+  const run = key && readCodexNativeSubagentRunId(key.runId);
   if (
-    !parsed.success ||
-    new Set(parsed.data.assignments.map((entry) => entry.runId)).size !==
-      parsed.data.assignments.length
+    !key ||
+    !run ||
+    run.threadId !== key.childThreadId ||
+    codexNativeSubagentRunId(run.threadId, run.turnId) !== key.runId ||
+    (key.recordedCompletion?.childThreadId &&
+      key.recordedCompletion.childThreadId !== key.childThreadId) ||
+    (key.submission?.childThreadId && key.submission.childThreadId !== key.childThreadId)
   ) {
     throw new Error("Invalid Codex native pending assignment metadata.");
   }
-  return parsed.data;
+  return key;
+}
+
+function assignmentInventory(value: unknown, recovery?: { childThreadId?: string }) {
+  const rows = receiptInventory.safeParse(value).data?.assignments;
+  if (!rows) {
+    throw new Error("Invalid Codex native pending assignment metadata.");
+  }
+  // Duplicate run IDs also require Doctor. Never merge another worker's
+  // rows while recording or consuming a reply for this one.
+  const runs = new Map<string, string>();
+  const blocked = new Set<string>();
+  const entries = rows.map((raw) => {
+    const row = assignmentSchema.safeParse(raw).data;
+    const key = row ?? damagedAssignmentIdentity(raw);
+    const previous = runs.get(key.runId);
+    if (!row || previous) {
+      if (
+        !recovery ||
+        key.childThreadId === recovery.childThreadId ||
+        (previous && previous !== key.childThreadId)
+      ) {
+        throw new Error("Invalid Codex native pending assignment metadata.");
+      }
+      blocked.add(key.childThreadId);
+    }
+    runs.set(key.runId, key.childThreadId);
+    return row;
+  });
+  const kept = new Map<number, unknown>();
+  const assignments: CodexNativeSubagentPendingAssignment[] = [];
+  entries.forEach((row, index) => {
+    if (
+      row &&
+      !blocked.has(row.childThreadId) &&
+      (!recovery?.childThreadId || row.childThreadId === recovery.childThreadId)
+    ) {
+      assignments.push(row);
+    } else {
+      kept.set(index, rows[index]);
+    }
+  });
+  return { inventory: { version: 1 as const, assignments }, kept };
+}
+
+export function readNativePendingAssignments(
+  value: unknown,
+  recovery?: { childThreadId?: string },
+) {
+  return value === undefined ? undefined : assignmentInventory(value, recovery).inventory;
 }
 
 function mergeNativeAssignmentMetadata(
@@ -209,12 +270,15 @@ export function mutateNativePendingAssignments(params: {
   interruptedTurnId?: string;
   consumedSuccessor?: true;
 }) {
-  const current = normalizeNativePendingAssignments(params.current);
+  const current =
+    params.current === undefined
+      ? undefined
+      : assignmentInventory(params.current, { childThreadId: params.assignment.childThreadId });
   let { assignment } = params;
   if (!matchesNativeAssignmentLifecycle(assignment.owner, params.owner)) {
     return { applied: false };
   }
-  const assignments = current?.assignments ?? [];
+  const assignments = mergeNativePendingAssignments(current?.inventory.assignments ?? []);
   const existing =
     assignments.find((entry) => entry.runId === assignment.runId) ??
     assignments.find(
@@ -301,9 +365,13 @@ export function mutateNativePendingAssignments(params: {
       assignments.map((entry) => (entry === existing ? assignment : entry)),
     );
   }
+  const updated: unknown[] = current?.kept ? [...next] : next;
+  for (const [index, raw] of current?.kept ?? []) {
+    updated.splice(index, 0, raw);
+  }
   return {
     applied: true,
-    next: next.length ? { version: 1 as const, assignments: next } : undefined,
+    next: updated.length ? { version: 1 as const, assignments: updated } : undefined,
     consumed: params.consume ? existing : undefined,
   };
 }

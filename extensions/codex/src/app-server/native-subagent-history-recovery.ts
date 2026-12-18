@@ -59,6 +59,7 @@ export class CodexNativeSubagentHistoryRecovery {
       resumeInterrupted: boolean;
       predecessorNativeTurnId?: string;
       initialAssignment?: boolean;
+      pendingInitialReceipt?: boolean;
       recordedCompletion?: RecoveredCompletion;
       savedTurnIds?: readonly string[];
     },
@@ -259,15 +260,19 @@ export class CodexNativeSubagentHistoryRecovery {
       recovery.resumable = false;
       threadState = "other";
     }
-    // A partial thread/read can begin with a follow-up. Confirm the oldest
-    // turn independently before joining an unbound run to a saved turn.
+    // A partial read can start at a follow-up. Do not transfer a wait
+    // or retire the unbound row using the first visible turn alone.
     let confirmedInitialTurnId: string | undefined;
+    const resumedInitial = needsInitial && initialTurnId && interruptedTurnIds?.has(initialTurnId);
+    const pendingWait = options.pendingInitialReceipt && assignment.nativeTurnId === initialTurnId;
     if (
-      needsInitial &&
       initialTurnId &&
-      options.savedTurnIds?.includes(initialTurnId) &&
-      recovery.nativeTurnId === initialTurnId &&
-      (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed")
+      (pendingWait ||
+        resumedInitial ||
+        (needsInitial &&
+          options.savedTurnIds?.includes(initialTurnId) &&
+          recovery.nativeTurnId === initialTurnId &&
+          (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed")))
     ) {
       const page = await this.client
         .request(
@@ -282,8 +287,19 @@ export class CodexNativeSubagentHistoryRecovery {
         )
         .catch(() => undefined);
       const oldest = Array.isArray(page?.data) && page.data.length === 1 ? page.data[0] : undefined;
-      if (oldest?.id === initialTurnId && readNativeTurnEnd(oldest) === recovery.nativeTurnState) {
+      const expected = interruptedTurnIds?.has(initialTurnId)
+        ? "interrupted"
+        : recovery.nativeTurnState;
+      if (oldest?.id === initialTurnId && expected && readNativeTurnState(oldest) === expected) {
         confirmedInitialTurnId = initialTurnId;
+      } else if (resumedInitial || (pendingWait && (!oldest?.id || oldest.id === initialTurnId))) {
+        return {
+          parentThreadId: readThreadParentThreadId(thread),
+          awaitingTurn: "history",
+          resumable: false,
+          threadState: "unavailable",
+          observedPendingTurns: [],
+        };
       }
     }
     return {

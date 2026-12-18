@@ -140,7 +140,7 @@ function savedSuccessor(
   acknowledged: ReadonlyMap<string, Pending> | undefined,
   cached: readonly Pending[] = [],
 ): { supersededBy: Pending; interruptedTurnId: string; consumedSuccessor?: true } | undefined {
-  const start = assignment.nativeTurnId ?? recovery?.initialTurnId;
+  const start = assignment.nativeTurnId ?? recovery?.confirmedInitialTurnId;
   if (
     assignment.recordedCompletion ||
     !start ||
@@ -290,6 +290,7 @@ export class CodexNativeSubagentAssignmentInventory {
       hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
       isNativeChildThread: (threadId: string) => Promise<boolean>;
       readHistory: (
+        state: ParentState,
         assignment: Pending,
         savedTurnIds: readonly string[],
       ) => Promise<ThreadRecovery | undefined>;
@@ -552,7 +553,7 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!assignment || !state.assignmentStore) {
       return false;
     }
-    const rows = await state.assignmentStore.read();
+    const rows = await state.assignmentStore.read(child.childThreadId);
     if (
       !this.dependencies.isCurrent(state) ||
       child.nativeTurnId !== assignment.nativeTurnId ||
@@ -774,6 +775,7 @@ export class CodexNativeSubagentAssignmentInventory {
             recovery =
               scanned.get(saved) ??
               (await this.dependencies.readHistory(
+                state,
                 assignment,
                 worker.flatMap(({ nativeTurnId, submission }) =>
                   nativeTurnId

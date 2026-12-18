@@ -332,12 +332,16 @@ class Monitor {
         );
       },
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
-      readHistory: (assignment, savedTurnIds) =>
+      readHistory: (state, assignment, savedTurnIds) =>
         this.historyRecovery.read(
           { ...assignment, nativeTurnId: assignment.nativeTurnId },
           {
             resumeInterrupted: assignment.recordedCompletion === undefined,
             savedTurnIds,
+            pendingInitialReceipt: this.resolveChildReceiptOwner(
+              state,
+              assignment.childThreadId,
+            ).hasUnboundWait(assignment.childThreadId),
             predecessorNativeTurnId: assignment.submission?.predecessorNativeTurnId,
             recordedCompletion: assignment.recordedCompletion,
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
@@ -1550,6 +1554,7 @@ class Monitor {
     const recovery = await this.historyRecovery.read(childState, {
       resumeInterrupted: !childState.terminal,
       initialAssignment: childState.recoverInitialAssignment,
+      pendingInitialReceipt: childState.deliveryReceipts.hasUnboundWait(childState.childThreadId),
       recordedCompletion: childState.pendingCompletion,
     });
     if (
@@ -1656,7 +1661,7 @@ class Monitor {
     if (
       recovery.parentThreadId === child.nativeParentThreadId &&
       child.nativeTurnId &&
-      child.nativeTurnId === recovery.initialTurnId
+      child.nativeTurnId === recovery.confirmedInitialTurnId
     ) {
       child.deliveryReceipts.bindInitialTurn(child.childThreadId, child.runId);
     }

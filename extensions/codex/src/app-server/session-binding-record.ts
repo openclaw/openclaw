@@ -257,10 +257,12 @@ export async function readCurrentNativePendingAssignments(
   state: Pick<PluginStateKeyedStore<StoredCodexAppServerBinding>, "lookup">,
   identity: CodexAppServerBindingIdentity,
   owner: CodexNativeSubagentHistoryOwner,
+  childThreadId?: string,
 ): Promise<readonly CodexNativeSubagentPendingAssignment[]> {
   const stored = await readCurrentNativeSubagentBinding(state, identity, owner);
   return (
-    readNativePendingAssignments(stored?.nativeSubagentAssignments)?.assignments ?? []
+    readNativePendingAssignments(stored?.nativeSubagentAssignments, { childThreadId })
+      ?.assignments ?? []
   ).filter((entry) => matchesNativeAssignmentLifecycle(entry.owner, owner));
 }
 

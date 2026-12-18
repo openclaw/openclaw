@@ -167,6 +167,7 @@ export type CodexAppServerBindingStore = {
   readNativeSubagentAssignments?(
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
+    childThreadId?: string,
   ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   readNativeSubagentSubmissions(
     identity: CodexAppServerBindingIdentity,
@@ -407,8 +408,8 @@ export function createCodexAppServerBindingStore(
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state.asyncReads, identity, owner),
+    readNativeSubagentAssignments: (identity, owner, childThreadId) =>
+      readCurrentNativePendingAssignments(state.asyncReads, identity, owner, childThreadId),
     readNativeSubagentSubmissions: (identity, owner) =>
       readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
 

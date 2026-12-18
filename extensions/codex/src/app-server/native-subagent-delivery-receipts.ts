@@ -206,6 +206,15 @@ export class CodexNativeSubagentDeliveryReceipts {
     return peers;
   }
 
+  hasUnboundWait(childThreadId: string): boolean {
+    return (
+      !this.positions.has(codexNativeSubagentRunId(childThreadId)) &&
+      this.pending.some(({ candidates }) =>
+        candidates?.some((entry) => entry.unboundChild === childThreadId && !entry.outcome),
+      )
+    );
+  }
+
   bindInitialTurn(childThreadId: string, runId: string): void {
     const saved = this.positions.get(runId);
     if (!saved || this.positions.has(codexNativeSubagentRunId(childThreadId))) {

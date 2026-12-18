@@ -124,6 +124,17 @@ function interceptMutation(
   );
 }
 
+function setOldestTurn(
+  client: Client,
+  id: string,
+  status: "completed" | "interrupted" = "completed",
+) {
+  client.setThreadTurns("child-thread", {
+    data: [{ id, status, items: [], itemsView: "notLoaded" }],
+    nextCursor: "more",
+  });
+}
+
 function prependHistory(history: History, prior: History) {
   assert(history.thread.turns && prior.thread.turns);
   history.thread.turns.unshift(...prior.thread.turns);
@@ -3576,6 +3587,76 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["different", "equal", "unknown"])(
+    "does not transfer a wait to a later turn at the start of a partial history (%s)",
+    async (result) => {
+      const f = await detachedAssignment(false);
+      const [saved] = (await f.assignments()) ?? [];
+      assert(saved && !saved.nativeTurnId);
+      const { second } = initialAndRecorded(f);
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      await observeWait(client, "early", { status: "completed", message: "First result" });
+      await consumeAssignment(f, saved);
+      expect(await f.record(second)).toBe(true);
+      const latest = result === "different" ? "Another answer" : "First result";
+      client.setThreadRead("child-thread", finalHistory(second.nativeTurnId, latest));
+      if (result === "unknown") {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await f.assignments()).toEqual([second]);
+        expect(workerRoster(f, client)).not.toContainEqual(["child-thread", "completed"]);
+      }
+      setOldestTurn(client, "first-turn");
+      await vi.advanceTimersByTimeAsync(result === "unknown" ? 5_000 : 2_000);
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual([
+        [second.runId, latest],
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
+  it.each(["first", "last", "unavailable", "wrong state"])(
+    "keeps an unbound request when a partial history starts with another interruption (%s)",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { first, second } = initialAndRecorded(f);
+      const rows = mode === "last" ? [second, first] : [first, second];
+      for (const row of rows) {
+        expect(await f.record(row)).toBe(true);
+      }
+      const client = createClient();
+      const tail = () =>
+        prependHistory(
+          finalHistory(second.nativeTurnId, "Later reply"),
+          threadRead({ turnId: "middle", status: "interrupted" }),
+        );
+      client.setThreadRead("child-thread", tail());
+      if (mode !== "unavailable") {
+        setOldestTurn(client, mode === "wrong state" ? "middle" : "first-turn");
+      }
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      expect(await f.assignments()).toEqual(rows);
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(tail(), finalHistory("first-turn", "First reply")),
+      );
+      await vi.advanceTimersByTimeAsync(7_000);
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual([
+        [first.runId, "First reply"],
+        [second.runId, "Later reply"],
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
   it.each([
     "initial first",
     "initial last",
@@ -3604,6 +3685,7 @@ describe("native pending assignment inventory through registered monitor admissi
       await f.record(row);
     }
     const client = createClient();
+    setOldestTurn(client, current.nativeTurnId, "interrupted");
     const done = finalHistory(second.nativeTurnId, "For second");
     const history = prependHistory(
       finalHistory(second.nativeTurnId, "For second"),
@@ -3690,6 +3772,7 @@ describe("native pending assignment inventory through registered monitor admissi
   it("ignores delayed starts from the interrupted history of a resumed worker", async () => {
     const { f, client, parent: first } = await startAssignment(false);
     await first.unregister();
+    setOldestTurn(client, "child-turn", "interrupted");
     client.setThreadRead(
       "child-thread",
       prependHistory(
@@ -3963,6 +4046,163 @@ describe("native pending assignment inventory through registered monitor admissi
       }
     },
   );
+
+  it.each([
+    "clean",
+    "sibling",
+    "duplicate sibling",
+    "duplicate same worker",
+    "same worker",
+    "unknown",
+    "disagreement",
+    "other turn",
+    "cancelled",
+    "read failure",
+  ])("isolates a damaged sibling without taking another turn's reply (%s)", async (mode) => {
+    const f = await fixture({ sqlite: true });
+    const client = createClient();
+    const read = f.store.readNativeSubagentAssignments!.bind(f.store);
+    let unavailable = false;
+    const bindingStore = {
+      ...f.store,
+      readNativeSubagentAssignments: async (...args: Parameters<typeof read>) => {
+        if (unavailable) {
+          throw new Error("storage unavailable");
+        }
+        return read(...args);
+      },
+    };
+    const bound = createDeferred<boolean>();
+    const retired = createDeferred<boolean>();
+    const settled = createDeferred<boolean>();
+    // Retirement of the interrupted turn precedes the detached successor write.
+    // Observe both commits before reopening the binding.
+    interceptMutation({ ...f, store: bindingStore }, async (mutation, commit) => {
+      const result = await commit();
+      if (
+        mutation.kind === "record-native-subagent-assignment" &&
+        mutation.assignment.nativeTurnId === "child-turn"
+      ) {
+        bound.resolve(result);
+      }
+      if (mutation.kind === "consume-native-subagent-assignment" && mutation.supersededBy) {
+        retired.resolve(result);
+      }
+      if (
+        mutation.kind === "consume-native-subagent-assignment" &&
+        mutation.assignment.nativeTurnId === "second-turn"
+      ) {
+        settled.resolve(result);
+      }
+      return result;
+    });
+    const parent = await f.register(client, f.historyOwner(), undefined, undefined, {
+      bindingStore,
+    });
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    await f.spawn(client, true);
+    expect(await bound.promise).toBe(true);
+    const [before] = (await f.assignments()) ?? [];
+    assert(before?.nativeTurnId);
+    const { second, recorded: saved } = initialAndRecorded(f);
+    const recorded = {
+      ...saved,
+      recordedCompletion: {
+        ...saved.recordedCompletion,
+        status: "cancelled" as const,
+        result: "Cancelled by the requester.",
+      },
+    };
+    const independent = mode === "other turn" || mode === "cancelled";
+    if (independent) {
+      expect(await f.record(mode === "cancelled" ? recorded : second)).toBe(true);
+    }
+    const key = bindingStoreKey(f.identity);
+    const row = f.state.lookup(key);
+    assert(row?.state === "active");
+    const other = { ...second, runId: "codex-thread:other", childThreadId: "other" };
+    const sibling = { ...other, recordedCompletion: {} };
+    const bad =
+      mode === "unknown"
+        ? {}
+        : mode === "same worker"
+          ? { ...second, recordedCompletion: {} }
+          : mode === "disagreement"
+            ? { ...sibling, runId: second.runId }
+            : sibling;
+    const damageRows =
+      mode === "duplicate sibling"
+        ? [other, { ...other }]
+        : mode === "duplicate same worker"
+          ? [before]
+          : [bad];
+    const damaged = {
+      ...row,
+      nativeSubagentAssignments: {
+        version: 1,
+        assignments: [...((await f.assignments()) ?? []), ...damageRows],
+      },
+    };
+    if (mode === "read failure") {
+      unavailable = true;
+    } else if (mode !== "clean") {
+      f.state.register(key, damaged);
+    }
+    const history = prependHistory(
+      finalHistory(second.nativeTurnId, "Latest"),
+      threadRead({ turnId: before.nativeTurnId, status: "interrupted" }),
+    );
+    client.setThreadRead("child-thread", history);
+    await vi.advanceTimersByTimeAsync(11_000);
+    const isolated = mode === "sibling" || mode === "duplicate sibling" || independent;
+    const healthy = mode === "clean" || isolated;
+    if (independent) {
+      expect(await retired.promise).toBe(true);
+    }
+    if (healthy) {
+      await parent.unregister();
+    }
+    if (independent) {
+      expect(await settled.promise).toBe(true);
+    }
+    const snapshot = f.state.lookup(key);
+    assert(snapshot?.state === "active");
+    const expected = [
+      [
+        independent ? second.runId : before.runId,
+        mode === "cancelled" ? recorded.recordedCompletion.result : "Latest",
+      ],
+    ];
+    const events = () => f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result]);
+    expect(events()).toEqual(healthy ? expected : []);
+    if (isolated) {
+      const { nativeSubagentAssignments: damage, ...repaired } = snapshot;
+      expect(damage).toEqual({ version: 1, assignments: damageRows });
+      f.state.register(key, repaired);
+    } else if (!healthy) {
+      expect(snapshot.nativeSubagentAssignments).toEqual(
+        mode === "read failure" ? row.nativeSubagentAssignments : damaged.nativeSubagentAssignments,
+      );
+      unavailable = false;
+      if (mode !== "read failure") {
+        f.state.register(key, row);
+      }
+    }
+    await closeAssignment(parent, client);
+    const resumed = createClient();
+    resumed.setThreadRead("child-thread", history);
+    const next = await f.register(resumed, f.historyOwner(), undefined, undefined, {
+      bindingStore: f.newBindingStore(),
+    });
+    onTestFinished(() => closeAssignment(next, resumed));
+    await next.ready;
+    await vi.advanceTimersByTimeAsync(11_000);
+    await next.unregister();
+    expect(events()).toEqual(expected);
+    expect(await f.assignments()).toEqual([]);
+  });
 
   it.each([false, true])(
     "keeps unrelated receipts readable beside damaged assignments (cancellation=%s)",
@@ -4459,6 +4699,8 @@ describe("native pending assignment inventory through registered monitor admissi
           await f.record({ ...bound, runId: saved.runId + ":turn:child-turn" });
           if (scenario.startsWith("renamed fork")) {
             full.thread.forkedFromId = "parent-thread";
+          } else {
+            setOldestTurn(client, "child-turn");
           }
           if (scenario.endsWith("after metadata")) {
             const read = vi.fn(({ includeTurns }: { includeTurns?: boolean }) => {

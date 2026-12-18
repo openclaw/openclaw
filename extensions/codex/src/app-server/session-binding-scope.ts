@@ -39,11 +39,12 @@ export function scopeCodexRunBindingStore(params: {
         mapHistoryOwner(identity, owner),
       ),
     readMany: (identities) => params.bindingStore.readMany(identities.map(mapIdentity)),
-    readNativeSubagentAssignments: async (identity, owner) =>
+    readNativeSubagentAssignments: async (identity, owner, childThreadId) =>
       (
         (await params.bindingStore.readNativeSubagentAssignments?.(
           mapIdentity(identity),
           mapHistoryOwner(identity, owner),
+          childThreadId,
         )) ?? []
       ).map((assignment) =>
         Object.assign({}, assignment, {
