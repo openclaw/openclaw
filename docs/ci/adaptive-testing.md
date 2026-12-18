@@ -395,6 +395,27 @@ The evaluator rejects inconsistent source/inventory identities and recording
 times. The caller must independently verify source and prior artifact
 provenance. Summed file durations are not elapsed time, CPU time or savings.
 
+To compare dependency evidence between two captures, add `--baseline`:
+
+```bash
+node scripts/ci-adaptive-evaluate.mjs \
+  --input observations.json \
+  --baseline earlier-observations.json \
+  --output comparison.json
+```
+
+| Flag         | Type | Default | Meaning                                      |
+| ------------ | ---- | ------- | -------------------------------------------- |
+| `--baseline` | Path | Unset   | Reference capture to compare with the input. |
+
+The additional `graphComparison` reports context and graph-input hash matches,
+shared file identities, and changed or unavailable dependency graphs. Shared
+identities include repository, runtime, version, platform, architecture,
+dependency root, project, pool and path. Graphs must be complete on both sides;
+dependency order and duplicates do not affect equality. Agreement is `null`
+when no graphs can be compared, including disjoint inventories. Matching hashes
+or observed agreement does not establish complete coverage or safe test omission.
+
 ## Estimate cost and compute savings
 
 ```bash
