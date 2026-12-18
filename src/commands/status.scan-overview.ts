@@ -50,6 +50,7 @@ export type StatusScanOverviewResult = {
         | "degradedSecretOwners"
         | "degradedPlugins"
         | "failedPlugins"
+        | "sandboxWorkspacePreparation"
         | "startupMigrationWarning"
         | "sessionMaintenanceWarnings"
         | "modelReasoningWarning"
@@ -301,6 +302,7 @@ export async function collectStatusScanOverview(params: {
           degradedSecretOwners: status.degradedSecretOwners ?? [],
           degradedPlugins: status.degradedPlugins ?? [],
           failedPlugins: status.failedPlugins ?? [],
+          sandboxWorkspacePreparation: status.sandboxWorkspacePreparation,
           startupMigrationWarning: status.startupMigrationWarning,
           ...(status.sessionMaintenanceWarnings
             ? { sessionMaintenanceWarnings: status.sessionMaintenanceWarnings }

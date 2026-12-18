@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setPreparedModelRuntimeStartupStatus } from "../../agents/prepared-model-runtime.startup-status.js";
+import { captureSharedWorkspaceProgress } from "../../agents/sandbox/shared-workspace-progress.js";
 import { createGatewayHostLifecycle } from "../../cli/gateway-cli/host-lifecycle.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
@@ -23,6 +24,21 @@ afterEach(() => {
   setPreparedModelRuntimeStartupStatus(undefined);
   resetConfigRuntimeState();
   vi.restoreAllMocks();
+});
+
+it("only exposes workspace preparation details to administrators", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const progress = captureSharedWorkspaceProgress();
+    await progress.plan(["/private/sandbox-root"], []);
+    const finish = await progress.begin("/private/sandbox-root", "Moving shared workspace files");
+    expect((await callStatus({}, ["operator.read"])).sandboxWorkspacePreparation).toBeUndefined();
+    expect((await callStatus({}, ["operator.admin"])).sandboxWorkspacePreparation).toMatchObject({
+      state: "running",
+      completed: 0,
+      remaining: 1,
+    });
+    await finish({ completed: true });
+  });
 });
 
 async function callStatus(

@@ -4,6 +4,7 @@ import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-ru
 import { resolveStateDir } from "../config/paths.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { escapeRegExp } from "../shared/regexp.js";
+import { SANDBOX_WORKSPACE_PREPARATION_STEP } from "../shared/sandbox-workspace-preparation.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import type { UpdateRuns } from "../state/openclaw-state-db.generated.js";
 import { parseDoctorRetirementWideningLine } from "./doctor-progress.js";
@@ -21,6 +22,7 @@ export const PLUGIN_COHORT_KEPT_WARNING_STEP = "warning:plugin-cohort:later-chan
 const PLUGIN_COHORT_REPLACED_INSTALLATION_STEP = "warning:plugin-cohort:replaced-installation";
 const RETAINED_STEP_NAMES = [
   ...UPDATE_RUN_PHASES,
+  SANDBOX_WORKSPACE_PREPARATION_STEP,
   "candidate-admission",
   "warning:update-admission-unsupported-target",
   "warning:update-admission-fallback",

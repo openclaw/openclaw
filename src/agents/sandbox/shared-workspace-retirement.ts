@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveStateDir } from "../../config/state-dir.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
@@ -12,6 +11,7 @@ import {
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
@@ -30,12 +30,11 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
+import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import {
   assertRetainedSharedWorkspaceRuntimeStopped,
   retainSharedWorkspaceRuntime,
 } from "./shared-workspace-retained.js";
-
-const log = createSubsystemLogger("sandbox");
 
 export {
   markRetainedSharedWorkspaceReplaced,
@@ -213,14 +212,10 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       rootDir: params.rootDir,
     });
   let entered = false;
-  let progressShown = false;
-  const progressTimer = setTimeout(() => {
-    progressShown = true;
-    log.info(
-      `Recovering legacy sandbox ${runtime.entry.containerName} before automatic recreation.`,
-    );
-  }, 1_000);
-  progressTimer.unref();
+  let finish:
+    | Awaited<ReturnType<ReturnType<typeof captureSharedWorkspaceProgress>["begin"]>>
+    | undefined;
+  let failure: unknown;
   try {
     await withSandboxRuntimePrune(
       runtime.entry,
@@ -272,6 +267,11 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           assertCurrent();
           return;
         }
+        finish = await captureSharedWorkspaceProgress().begin(
+          resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+          `Retiring sandbox ${runtime.entry.containerName}`,
+        );
+        assertCurrent();
         if (
           engine.id === "docker" &&
           JSON.stringify(migration.engineTarget) !== JSON.stringify(target)
@@ -438,18 +438,16 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       true,
       params.signal,
     );
+  } catch (error) {
+    failure = params.signal?.aborted ? undefined : error;
+    throw error;
   } finally {
-    clearTimeout(progressTimer);
+    await finish?.({ error: failure });
   }
   if (!entered) {
     throw new Error("Legacy sandbox still has admitted work; retry after it settles");
   }
   if (migration.phase !== "completed" && migration.phase !== "retained") {
     throw new Error("Legacy sandbox retirement did not settle; retry through its original owner");
-  }
-  if (progressShown) {
-    log.info(
-      `Recovered legacy sandbox ${runtime.entry.containerName}; continuing with an isolated workspace.`,
-    );
   }
 }

@@ -36,6 +36,7 @@ import {
   createManagedSandboxWorkspaceDirectory,
   createSharedWorkspaceMigrationInventory,
 } from "./shared-workspace-migration.js";
+import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retirement.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
@@ -159,7 +160,15 @@ async function prepareManagedSandboxWorkspace(params: WorkspacePreparation) {
   if (params.sharedFiles) {
     await migrateSharedWorkspaceFiles(params);
   }
-  return () => settleSandboxWorkspaceReplacement(params);
+  return async () => {
+    await settleSandboxWorkspaceReplacement(params);
+    if (params.sharedFiles) {
+      await captureSharedWorkspaceProgress().complete(
+        resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+        await sharedWorkspaceFilesRecoveryWarning(params),
+      );
+    }
+  };
 }
 
 async function prepareSharedWorkspaceRepairs(
@@ -236,6 +245,8 @@ async function prepareSharedWorkspaceRepairs(
     candidates.set(canonicalRoot, sharedWorkspaceRepair(cfg, workspaceDir));
   }
   const repairs: SharedWorkspaceRepair[] = [];
+  const completedRoots: string[] = [];
+  const recoveryWarnings = new Map<string, string>();
   for (const [canonicalRoot, repair] of candidates) {
     try {
       const exists = await fs.stat(repair.rootDir).then(
@@ -256,6 +267,12 @@ async function prepareSharedWorkspaceRepairs(
       );
       if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
         repairs.push(repair);
+      } else {
+        completedRoots.push(canonicalRoot);
+        const warning = await sharedWorkspaceFilesRecoveryWarning(repair);
+        if (warning) {
+          recoveryWarnings.set(canonicalRoot, warning);
+        }
       }
     } catch (error) {
       repairs.push({
@@ -266,6 +283,8 @@ async function prepareSharedWorkspaceRepairs(
   }
   return {
     repairs: repairs.toSorted((left, right) => left.rootDir.localeCompare(right.rootDir)),
+    completedRoots,
+    recoveryWarnings,
     protectedPaths,
   };
 }
@@ -297,6 +316,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   signal?: AbortSignal;
   cursor?: SharedWorkspaceRepairCursor;
   limit?: number;
+  onPreparation?: () => void;
 }): Promise<{
   pending: boolean;
   repaired: number;
@@ -326,9 +346,16 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     },
   };
   assertCurrent();
-  const { repairs, protectedPaths } = await prepareSharedWorkspaceRepairs(
-    params.config,
-    params.containerEntries,
+  const { repairs, completedRoots, recoveryWarnings, protectedPaths } =
+    await prepareSharedWorkspaceRepairs(params.config, params.containerEntries);
+  const progress = captureSharedWorkspaceProgress();
+  if (repairs.length > 0) {
+    params.onPreparation?.();
+  }
+  await progress.plan(
+    repairs.map(({ rootDir }) => resolveSandboxHostPathViaExistingAncestor(rootDir)),
+    completedRoots,
+    recoveryWarnings,
   );
   const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
   const protectedRoots = await protectSandboxWorkspaceRoots({
@@ -356,6 +383,12 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   let visited = 0;
   for (; visited < Math.min(limit, repairs.length); visited++) {
     const repair = repairs[(first + visited) % repairs.length]!;
+    const finish = await progress.begin(
+      resolveSandboxHostPathViaExistingAncestor(repair.rootDir),
+      "Checking existing sandbox runtimes",
+    );
+    let completed = false;
+    let failure: unknown;
     if (params.cursor) {
       params.cursor.afterSharedWorkspaceRoot = repair.rootDir;
     }
@@ -388,7 +421,9 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       });
       await completeReplacement();
       repaired++;
+      completed = true;
     } catch (error) {
+      failure = signal?.aborted ? undefined : error;
       assertCurrent();
       warnings.push(
         `Shared sandbox workspace ${repair.rootDir} is still pending: ${error instanceof Error ? error.message : String(error)}`,
@@ -398,6 +433,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       }
     } finally {
       inventory.takeRetainedRoots();
+      await finish({ completed, error: failure });
     }
   }
   return {

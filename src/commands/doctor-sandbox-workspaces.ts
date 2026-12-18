@@ -6,6 +6,7 @@ import {
 } from "../agents/sandbox/workspace-layout.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
+import { SANDBOX_WORKSPACE_PREPARATION_NOTICE } from "../shared/sandbox-workspace-preparation.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -54,6 +55,7 @@ export async function maybeRepairSharedSandboxWorkspaces(
     config,
     assertCurrent: () => maintenance.assertOwnerCurrent(),
     signal: resolveCommandProcessSignal(),
+    onPreparation: () => note(SANDBOX_WORKSPACE_PREPARATION_NOTICE, "Sandbox workspaces"),
   });
   const warnings = [
     ...result.warnings,

@@ -1,0 +1,80 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { createSandboxWorkspaceUpdateReporter } from "./sandbox-workspace-progress.js";
+
+const mocks = vi.hoisted(() => ({ trial: vi.fn(), read: vi.fn(), write: vi.fn(), wake: vi.fn() }));
+vi.mock("./store.js", async (original) => ({
+  ...(await original<typeof import("./store.js")>()),
+  readTrial: mocks.trial,
+}));
+vi.mock("../infra/update-run-reader.js", async (original) => ({
+  ...(await original<typeof import("../infra/update-run-reader.js")>()),
+  getUpdateRunAsync: mocks.read,
+}));
+vi.mock("../infra/update-run-write.async.js", async (original) => ({
+  ...(await original<typeof import("../infra/update-run-write.async.js")>()),
+  recordUpdateRunStepAsync: mocks.write,
+}));
+vi.mock("../gateway/update-run-watcher.js", async (original) => ({
+  ...(await original<typeof import("../gateway/update-run-watcher.js")>()),
+  wakeUpdateRunWatcher: mocks.wake,
+}));
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "test-version",
+  resolveRuntimeServiceBuildId: () => "test-build",
+}));
+
+const context = {
+  admission: { databasePath: "/test/state.sqlite" },
+  environment: { OPENCLAW_STATE_DIR: "/test" },
+} as OpenClawStateWorkerContext;
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.trial.mockResolvedValue({
+    phase: "committed",
+    runId: "current",
+    version: "test-version",
+    buildId: "test-build",
+  });
+  mocks.read.mockResolvedValue({ steps: [] });
+  mocks.write.mockResolvedValue(undefined);
+});
+
+it("records maintenance against the matching trial without changing its outcome", async () => {
+  const report = await createSandboxWorkspaceUpdateReporter(context);
+  await report?.({
+    state: "running",
+    completed: 2,
+    remaining: 1,
+    operation: "Moving shared workspace files",
+    warnings: [],
+  });
+  await report?.({
+    state: "blocked",
+    completed: 2,
+    remaining: 1,
+    warnings: ["Restore original engine"],
+  });
+  expect(mocks.write).toHaveBeenLastCalledWith(
+    "current",
+    expect.objectContaining({
+      step: "sandbox-workspaces",
+      status: "in_progress",
+      detail: expect.stringContaining("doctor --fix"),
+    }),
+    expect.objectContaining({ context }),
+  );
+  expect(mocks.wake).toHaveBeenCalledWith("current");
+});
+
+it.each([
+  null,
+  { phase: "restoring" },
+  { phase: "committed", version: "other" },
+  { phase: "trial", version: "test-version", buildId: "other" },
+])("does not attach an unrelated update %j", async (trial) => {
+  mocks.trial.mockResolvedValue(trial);
+  expect(await createSandboxWorkspaceUpdateReporter(context)).toBeUndefined();
+  expect(mocks.write).not.toHaveBeenCalled();
+});

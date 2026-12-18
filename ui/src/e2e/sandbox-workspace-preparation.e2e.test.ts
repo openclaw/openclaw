@@ -1,0 +1,76 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import type { SandboxWorkspacePreparation } from "../../../src/shared/sandbox-workspace-preparation.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiE2eSuite,
+  createControlUiE2eContextOptions,
+} from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({
+  name: "Sandbox workspace preparation visibility",
+  startServerBeforeBrowser: true,
+});
+const states: SandboxWorkspacePreparation[] = [
+  { state: "pending", completed: 0, remaining: 3, warnings: [] },
+  {
+    state: "running",
+    completed: 1,
+    remaining: 2,
+    operation: "Moving shared workspace files",
+    warnings: [],
+  },
+  {
+    state: "blocked",
+    completed: 2,
+    remaining: 1,
+    warnings: ["Restore the original sandbox engine for workspace /example/sandboxes."],
+  },
+  { state: "completed", completed: 3, remaining: 0, warnings: [] },
+];
+
+suite.define(() => {
+  it("shows direct-restart maintenance, recovery, and quiet completion", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          operatorScopes: ["operator.read", "operator.admin"],
+          featureMethods: ["config.get", "update.status", "status"],
+          methodResponses: { status: { sandboxWorkspacePreparation: states[0] } },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/updates`);
+        await gateway.waitForRequest("status", { match: { includeChannelSummary: false } });
+        const section = page
+          .getByRole("heading", { name: "Sandbox workspaces", exact: true })
+          .locator("xpath=ancestor::section");
+        for (const status of states.slice(0, 3)) {
+          await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: status });
+          await expect
+            .poll(() => section.textContent())
+            .toContain(`${status.completed} completed, ${status.remaining} remaining`);
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            section,
+            [section.getByRole("status")],
+            { animations: "disabled", elements: [section], scrollTo: section },
+          );
+          await writeFile(path.join(suite.artifactDir, `${status.state}.png`), frame.png);
+        }
+        expect(await section.textContent()).toContain("doctor --fix");
+        await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: states[3] });
+        await expect.poll(() => section.count()).toBe(0);
+        expect(await page.locator(".updates-timeline").count()).toBe(1);
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator(".updates-timeline"),
+          [],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "completed.png"), frame.png);
+      },
+    );
+  });
+});

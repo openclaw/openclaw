@@ -2,6 +2,7 @@ import type { SystemInfoResult } from "../../packages/gateway-protocol/src/schem
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
+import { readSharedWorkspaceProgress } from "../agents/sandbox/shared-workspace-progress.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveProjectedSessionContextTokens } from "../config/sessions/context-token-provenance.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
@@ -566,6 +567,7 @@ export async function prepareStatusSummary(
           },
           channelSummary,
           queuedSystemEvents,
+          sandboxWorkspacePreparation: includeSensitive ? readSharedWorkspaceProgress() : undefined,
           startupMigrationWarning:
             [readStartupMigrationWarning(includeSensitive), heartbeat.selectionWarning]
               .filter(Boolean)

@@ -7,6 +7,11 @@ const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
 const enUpdateActions = {
   updates: {
+    workspacePreparation: {
+      title: "Sandbox workspaces",
+      description:
+        "OpenClaw is preparing existing shared workspaces automatically. Files move without being copied, and affected old containers are kept for recovery. You can continue using OpenClaw.",
+    },
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
     refreshUnreachable: "Couldn’t reload this page",

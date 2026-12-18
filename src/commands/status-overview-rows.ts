@@ -13,6 +13,7 @@ import {
   type Tone,
 } from "../memory-host-sdk/status.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
+import { formatSandboxWorkspacePreparation } from "../shared/sandbox-workspace-preparation.js";
 import type { BackupRunFreshness } from "../state/backup-run-records.js";
 import type { MemoryPluginStatus } from "../status/memory-plugin.js";
 import type { StatusSummary } from "../status/summary.js";
@@ -38,6 +39,7 @@ type StatusDegradationSummary = Pick<
   | "degradedSecretOwners"
   | "degradedPlugins"
   | "failedPlugins"
+  | "sandboxWorkspacePreparation"
   | "startupMigrationWarning"
   | "sessionMaintenanceWarnings"
   | "modelReasoningWarning"
@@ -60,6 +62,10 @@ function buildStatusDegradationRows(
     }
   };
   addWarning("Startup migrations", summary.startupMigrationWarning);
+  const preparation = summary.sandboxWorkspacePreparation;
+  if (preparation && (preparation.state !== "completed" || preparation.warnings.length)) {
+    addWarning("Sandbox workspaces", formatSandboxWorkspacePreparation(preparation));
+  }
   for (const warning of summary.sessionMaintenanceWarnings ?? []) {
     addWarning("Session maintenance", warning);
   }

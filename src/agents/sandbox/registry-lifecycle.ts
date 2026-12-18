@@ -17,6 +17,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
+import { attachSharedWorkspaceProgressReporter } from "./shared-workspace-progress.js";
 
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 const HOUSEKEEPING_INTERVAL_MS = 5 * 60 * 1000;
@@ -280,12 +281,32 @@ export function prepareSandboxRegistryClose() {
   const context = captureOpenClawStateWorkerContext();
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
+  const detachProgress = attachSharedWorkspaceProgressReporter(
+    context,
+    import("../../update/sandbox-workspace-progress.js")
+      .then(({ createSandboxWorkspaceUpdateReporter }) =>
+        createSandboxWorkspaceUpdateReporter(context),
+      )
+      .catch((error: unknown) => {
+        log.warn(`Could not attach sandbox workspace progress: ${String(error)}`);
+        return undefined;
+      }),
+  );
   owner.startHousekeeping(
     async (cursor) =>
       (await import("./prune.js")).runSandboxPrune(() => context.admission.assertCurrent(), cursor),
     (error) => log.error(`Sandbox recovery failed: ${String(error)}`),
   );
-  return gateway;
+  return {
+    beginClose: gateway.beginClose,
+    drain: async () => {
+      try {
+        await gateway.drain();
+      } finally {
+        detachProgress();
+      }
+    },
+  };
 }
 
 export async function acquireSandboxRuntimeUse(

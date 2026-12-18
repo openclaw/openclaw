@@ -83,6 +83,13 @@ in bounded batches. Opening Files or using an affected sandbox can also finish
 its preparation. `openclaw doctor` reports pending work; `openclaw doctor --fix`
 retries it through the same owner.
 
+OpenClaw announces preparation before moving files or stopping an affected old
+container. You can follow completed and remaining workspaces in Settings → Updates
+or `openclaw status`. Managed updates also record this work in their update details.
+The Gateway can finish starting while preparation continues. `openclaw doctor`
+shows pending work and recovery instructions; `openclaw doctor --fix` retries it
+with exclusive maintenance ownership.
+
 OpenClaw moves ordinary files from the old shared root into the new directory
 without overwriting existing files or copying their contents. Their paths inside
 the sandbox remain unchanged; host-side scripts using the old paths need to use

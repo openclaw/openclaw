@@ -14,6 +14,7 @@ import {
   projectGateway,
   projectOverlays,
 } from "../../lib/reactive/application.ts";
+import { createSandboxWorkspacePreparationStatus } from "./sandbox-workspace-preparation.tsx";
 import type { UpdatesCommandPresentation } from "./updates-types.ts";
 import { Updates } from "./updates.tsx";
 
@@ -28,6 +29,7 @@ export function UpdatesPage(props: {
   nowMs?: number;
   full?: boolean;
 }) {
+  const workspacePreparation = createSandboxWorkspacePreparationStatus(props.context);
   const gateway = createMemo(() => projectGateway(props.context.gateway));
   const overlays = createMemo(() => projectOverlays(props.context.overlays));
   const config = createMemo(() => projectApplicationConfig(props.context.config));
@@ -35,6 +37,7 @@ export function UpdatesPage(props: {
   return (
     <Updates
       full={props.full}
+      sandboxWorkspacePreparation={workspacePreparation()}
       historyHref={`${pathForRoute("updates", props.context.basePath)}?tab=history`}
       update={overlays().read()}
       statusRead={props.statusRead}
