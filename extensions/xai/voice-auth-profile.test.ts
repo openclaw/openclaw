@@ -118,7 +118,9 @@ it.each(cases)(
         await expect(synthesis).rejects.toThrow(/profile/i);
       }
       expect(http).toEqual(bearer ? [`Bearer ${bearer}`] : []);
-      expect(await speech.isConfiguredAsync({ cfg, timeoutMs, providerConfig })).toBe(!!bearer);
+      expect(await speech.isConfiguredAsync({ cfg, timeoutMs, providerConfig })).toBe(
+        Boolean(bearer),
+      );
     });
   },
 );
@@ -153,7 +155,9 @@ it.each(cases)(
         expect(
           FakeWebSocket.instances.map((socket) => socket.options?.headers?.Authorization),
         ).toEqual(bearer ? [`Bearer ${bearer}`] : []);
-        expect(await provider.isConfiguredAsync({ cfg, agentId, providerConfig })).toBe(!!bearer);
+        expect(await provider.isConfiguredAsync({ cfg, agentId, providerConfig })).toBe(
+          Boolean(bearer),
+        );
       } finally {
         await bridge.close();
       }

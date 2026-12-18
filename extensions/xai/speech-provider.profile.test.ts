@@ -34,6 +34,7 @@ it("uses a different generated voice in lazy metadata and direct synthesis", asy
   const provider = createLazyXaiSpeechProvider({
     isProviderAuthProfileConfigured: () => false,
     isProviderAuthProfileConfiguredAsync: async () => false,
+    resolveApiKeyForProvider: () => Promise.reject(new Error("unexpected xAI auth resolution")),
   });
   const context = { cfg: {}, timeoutMs: 5_000 };
   expect(provider.resolveConfig?.({ ...context, rawConfig: {} })?.voiceId).toBe("sal");
@@ -60,6 +61,7 @@ it("uses a different profile language only for missing speech inputs", async () 
   const provider = createLazyXaiSpeechProvider({
     isProviderAuthProfileConfigured: () => false,
     isProviderAuthProfileConfiguredAsync: async () => false,
+    resolveApiKeyForProvider: () => Promise.reject(new Error("unexpected xAI auth resolution")),
   });
   const request = {
     cfg: {},
