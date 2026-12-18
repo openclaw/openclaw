@@ -270,6 +270,35 @@ provider-wide rather than scoped to the audio model entry.
 }
 ```
 
+### Google thinking level
+
+Google audio transcription passes these `providerOptions.google` keys to Gemini as `generationConfig.thinkingConfig`. Set them under `tools.media.audio` or on a `tools.media.models[]` entry.
+
+| Key              | Type   | Default       | Notes                                                       |
+| ---------------- | ------ | ------------- | ----------------------------------------------------------- |
+| `thinkingLevel`  | string | model default | Thinking level, for example `"low"` for faster transcripts. |
+| `thinkingBudget` | number | model default | Thinking token budget, for example `0`.                     |
+
+Set one or the other, not both. Gemini rejects a request with both, so OpenClaw refuses that combination, including one key from `tools.media.audio` defaults and the other from the model entry.
+
+```json5
+{
+  tools: {
+    media: {
+      models: [
+        {
+          provider: "google",
+          model: "gemini-3-flash-preview",
+          capabilities: ["audio"],
+          providerOptions: { google: { thinkingLevel: "low" } },
+        },
+      ],
+      audio: { enabled: true },
+    },
+  },
+}
+```
+
 ## Notes and limits
 
 - Provider auth follows the standard model auth order (auth profiles, env vars, `models.providers.*.apiKey`).
@@ -278,7 +307,6 @@ provider-wide rather than scoped to the audio model entry.
 - Mistral setup details: [Mistral](/providers/mistral).
 - SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
-- Google audio transcription reads `providerOptions.google.thinkingLevel` (string, for example `"low"`) and `providerOptions.google.thinkingBudget` (number) into the Gemini `generationConfig.thinkingConfig`. Set one or the other, not both: Gemini rejects both, so OpenClaw refuses that combination (including one from `tools.media.audio` defaults plus one from the model entry). Unset keeps the model default. Example: `{ provider: "google", model: "gemini-3-flash-preview", providerOptions: { google: { thinkingLevel: "low" } } }`.
 - Leave `tools.media.audio.language` unset for language autodetection. Auto-detected whisper.cpp transcribes as English unless a language is set; set `language: "auto"` to detect the spoken language (English-only `*.en` models stay English). Deepgram batch models default to English; set `providerOptions.deepgram.detect_language: true` to autodetect. Use transcription prompts for context or spelling in the audio's language, not instructions to the agent.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
 - Audio files below 1024 bytes are skipped before provider/CLI transcription.
