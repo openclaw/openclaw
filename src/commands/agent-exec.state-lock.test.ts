@@ -1,8 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  captureAgentHarnessCompletionCustody,
+  type AgentHarnessCompletionCustody,
+} from "../agents/agent-harness-completion-custody.js";
+import { createAgentHarnessCompletionScope } from "../agents/agent-harness-completion-scope.js";
 import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
@@ -13,12 +18,17 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteAuditRecordWriter } from "../infra/sqlite-audit-record-store.async.js";
 import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
+import {
+  getActiveGatewayRootWorkCount,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   withOpenClawAgentDatabaseAsync,
@@ -113,6 +123,8 @@ describe("agent exec retained-state ownership", () => {
       const fixture = retained ? stateFixture() : undefined;
       const previousStateDir = process.env.OPENCLAW_STATE_DIR;
       const cleanupScope = createAgentCleanupScope();
+      let custody: AgentHarnessCompletionCustody | undefined;
+      let resume: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
       let stateDir = "";
       try {
         const result = await cleanupScope.run(() =>
@@ -123,6 +135,23 @@ describe("agent exec retained-state ownership", () => {
             async () => {
               stateDir = process.env.OPENCLAW_STATE_DIR!;
               await fs.writeFile(path.join(stateDir, "owned-work"), "still owned");
+              if (!retained) {
+                const context = createContext();
+                const scope = createAgentHarnessCompletionScope({
+                  requesterSessionKey: "agent:main:main",
+                  gatewayContextResolver: () => context,
+                });
+                const root = tryBeginGatewayRootWorkAdmission("test:exec-retry");
+                assert.ok(root);
+                try {
+                  custody = await root.run(() => captureAgentHarnessCompletionCustody(scope));
+                  assert.ok(custody);
+                  resume = custody.pauseExecution?.();
+                  assert.ok(resume);
+                } finally {
+                  root.release();
+                }
+              }
               recordAgentCleanupFailure();
               return success();
             },
@@ -140,11 +169,16 @@ describe("agent exec retained-state ownership", () => {
         expect(process.env.OPENCLAW_STATE_DIR).toBe(previousStateDir);
         if (fixture) {
           await expectOwner(fixture.stateDir, true);
+        } else {
+          expect(custody?.isCurrent()).toBe(true);
+          expect.soft(resume?.()).toBe(false);
+          expect.soft(getActiveGatewayRootWorkCount()).toBe(0);
         }
         await expect(fs.readFile(path.join(stateDir, "owned-work"), "utf8")).resolves.toBe(
           "still owned",
         );
       } finally {
+        custody?.release();
         if (stateDir) {
           await fs.rm(stateDir, { recursive: true, force: true });
         }
