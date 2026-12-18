@@ -61,6 +61,8 @@ Selecting an attention notification opens its question, conversation, or automat
 
 **Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
 
+If a question is answered, cancelled, or expires before the Gateway hands off its notification, the Gateway skips the browser push or linked chat message. A notification that was already sent still opens the question's current state.
+
 **Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
 
 - **Sessions involving me** (default): sessions you own, have prompted, or were mentioned in. This is the sidebar's [Involving me](/concepts/multi-user) filter for your signed-in profile, including **Hide from Involving me** and **Show in Involving me**.
@@ -291,7 +293,7 @@ For Discord:
 - **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
 - **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
 
-[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
+[Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 

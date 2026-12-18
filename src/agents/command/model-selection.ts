@@ -621,6 +621,7 @@ export async function resolveEmbeddedModelSelection(params: {
     provider,
     modelId: model,
     wireModelId: thinkingModel?.id,
+    selectedModel: thinkingModel,
     modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider }),

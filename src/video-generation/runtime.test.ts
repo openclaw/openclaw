@@ -93,6 +93,117 @@ function useCapturingProvider(
   return requests;
 }
 
+it("requires a unique saved or requested name even without a configured primary", async () => {
+  const requests = useCapturingProvider({ models: ["shared"] });
+  providers.push(rejectingProvider("other", { models: ["shared"] }));
+  for (const params of [
+    { cfg: videoConfig("shared") },
+    {
+      cfg: videoConfig({ primary: "shared", fallbacks: ["video-plugin/other"] }),
+      autoProviderFallback: false,
+    },
+    {
+      cfg: videoConfig({ primary: "video-plugin/other", fallbacks: ["shared"] }),
+      autoProviderFallback: false,
+    },
+    { cfg: videoConfig("shared"), autoProviderFallback: true },
+    { cfg: {}, modelOverride: "shared" },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: false },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: true },
+  ]) {
+    await expect(runGenerateVideo(params)).rejects.toThrow("video-plugin/shared or other/shared");
+  }
+  expect(requests).toEqual([]);
+  await runGenerateVideo({ cfg: videoConfig("video-plugin/shared") });
+  expect(requests).toHaveLength(1);
+});
+
+it("rejects unlisted saved names before trying a paid fallback", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  for (const video of [
+    { primary: "missing", fallbacks: ["video-plugin/alt"] },
+    { primary: "video-plugin/alt", fallbacks: ["missing"] },
+    { primary: "missing" },
+  ]) {
+    await expect(
+      runGenerateVideo({ cfg: videoConfig(video), autoProviderFallback: true }),
+    ).rejects.toThrow("Unknown configured model: missing");
+  }
+  expect(requests).toEqual([]);
+});
+
+it("does not append another credentialed provider to a saved model", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  providers.push(rejectingProvider("other"));
+  await expect(runGenerateVideo({ cfg: videoConfig("other/primary") })).rejects.toThrow(
+    "should not be called",
+  );
+  expect(requests).toEqual([]);
+});
+
+it("reports an ignored size when the model accepts the requested ratio directly", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },
+  });
+  const result = await runGenerateVideo({ size: "1280x720", aspectRatio: "9:16" });
+  expect(requests[0]).toMatchObject({ size: undefined, aspectRatio: "9:16" });
+  expect(result.ignoredOverrides).toEqual([{ key: "size", value: "1280x720" }]);
+  expect(result.normalization).toBeUndefined();
+  expect(result.metadata).toEqual({});
+});
+
+it.each([undefined, 7])(
+  "resolves %s seconds and duration hints independently on fallback",
+  async (durationSeconds) => {
+    const hint = Symbol.for("openclaw.videoGeneration.supportedDurations");
+    const requests: VideoGenerationRequest[] = [];
+    providers = [
+      {
+        id: "video-plugin",
+        capabilities: {
+          generate: {
+            supportedDurationSecondsByModel: { first: [4, 8] },
+          },
+        },
+        async generateVideo(req) {
+          requests.push(req);
+          if (req.model === "first") {
+            throw new Error("primary unavailable");
+          }
+          return videoResult(req.model);
+        },
+      },
+    ];
+
+    const result = await runGenerateVideo({
+      cfg: videoConfig({
+        primary: "video-plugin/first",
+        fallbacks: ["video-plugin/second"],
+      }),
+      durationSeconds,
+      autoProviderFallback: false,
+    });
+
+    expectSkipped(result, "video-plugin", /primary unavailable/);
+    expect(result.model).toBe("second");
+    expect(requests.map((req) => req.model)).toEqual(["first", "second"]);
+    expect(requests[0]).not.toBe(requests[1]);
+    expect(requests.map((req) => req.durationSeconds)).toEqual([
+      durationSeconds === undefined ? undefined : 8,
+      durationSeconds,
+    ]);
+    expect(Reflect.get(requests[0]!, hint)).toEqual([4, 8]);
+    expect(Object.hasOwn(requests[1]!, hint)).toBe(false);
+    expect(result.normalization).toBeUndefined();
+  },
+);
+
 it("falls through when a video provider returns an empty buffer", async () => {
   providers = [
     assetProvider(
@@ -350,6 +461,59 @@ it.each<ReferenceLimitCase>([
 it("rejects provider results that contain undeliverable assets", async () => {
   providers = [assetProvider("video-plugin", [{ mimeType: "video/mp4" }])];
   await expect(runGenerateVideo({})).rejects.toThrow(/neither buffer nor url is set/);
+});
+
+it.each([{ supportedImageRoles: [] }, { supportedImageRoles: ["first_frame"] }])(
+  "refuses an unsupported last frame with roles $supportedImageRoles before provider I/O",
+  async ({ supportedImageRoles }) => {
+    const requests = useCapturingProvider({
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles } },
+    });
+    await expect(
+      runGenerateVideo({ inputImages: [{ ...inputImages[0], role: "last_frame" }] }),
+    ).rejects.toThrow(/does not support image role last_frame/u);
+    expect(requests).toEqual([]);
+  },
+);
+
+it.each([
+  [" LAST_FRAME ", "last_frame"],
+  ["customImageRole", "customImageRole"],
+])("preserves role %s only on a capable fallback model", async (role, supportedRole) => {
+  const requests = useCapturingProvider({
+    capabilities: {
+      imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles: [supportedRole] },
+    },
+    resolveModelCapabilities: ({ model }) => ({
+      imageToVideo: {
+        enabled: true,
+        supportedImageRoles: model === "supported" ? [supportedRole] : [],
+      },
+    }),
+  });
+  const result = await runGenerateVideo({
+    cfg: videoConfig({
+      primary: "video-plugin/unsupported",
+      fallbacks: ["video-plugin/supported"],
+    }),
+    inputImages: [{ ...inputImages[0], role }],
+  });
+  expectSkipped(result, "video-plugin", /does not support image role/u);
+  expect(requests).toEqual([
+    expect.objectContaining({
+      model: "supported",
+      inputImages: [{ ...inputImages[0], role: supportedRole }],
+    }),
+  ]);
+});
+
+it("preserves role pass-through for third-party providers without a declaration", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+  });
+  const images = [{ ...inputImages[0], role: " LAST_FRAME " }];
+  await runGenerateVideo({ inputImages: images });
+  expect(requests[0]?.inputImages).toEqual(images);
 });
 
 it.each([

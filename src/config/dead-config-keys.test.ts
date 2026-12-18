@@ -16,6 +16,7 @@ function expectUnknownKey(params: { config: Record<string, unknown>; path: strin
   if (!issue) {
     throw new Error(`Expected unknown ${params.path}.${params.key} validation issue`);
   }
+  expect(issue.unknownSettings?.keys).toContain(params.key);
 }
 
 function configWithPath(

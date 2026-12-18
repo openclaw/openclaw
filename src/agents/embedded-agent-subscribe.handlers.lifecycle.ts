@@ -37,7 +37,7 @@ import {
 import { finalizeToolActivity } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { isAssistantMessage } from "./embedded-agent-utils.js";
-import { classifySpecificProviderAccessFailure } from "./failover/assistant-request-failure-copy.js";
+import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
 
@@ -59,6 +59,7 @@ function emitCompactionAgentEvent(
         reason?: string;
         qualityDegraded?: true;
         summaryRefused?: true;
+        historyDropped?: true;
       },
 ): void {
   const event = { stream: "compaction" as const, data };
@@ -108,7 +109,10 @@ export function handleCompactionStart(
 ) {
   const rawReason = evt.reason;
   const reason =
-    rawReason === "manual" || rawReason === "threshold" || rawReason === "overflow"
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
       ? rawReason
       : "threshold";
   const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
@@ -224,6 +228,7 @@ export function handleCompactionEnd(
     outcome: outcome.status,
     ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
     ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
     ...(outcomeReason ? { reason: outcomeReason } : {}),
   });
 

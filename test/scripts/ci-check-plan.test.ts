@@ -159,7 +159,34 @@ it.each([
     const hasExtensions = Boolean(
       payload.extensionStripes?.length || payload.fullExtensionStripes?.length,
     );
-    expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    if (runnerProfile === "github") {
+      expect(row.requires_sdk_declarations).toBe(hasExtensions);
+      const restores = readCiWorkflow().jobs["check-lint-hosted-core-shard"].steps.filter(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/sdk-declarations" &&
+          String(step.with?.mode).startsWith("restore"),
+      );
+      for (const sharing of ["true", "false"]) {
+        const selected = restores.filter((step: WorkflowStep) =>
+          evaluateWorkflowExpression(
+            `\${{ ${step.if} }}`,
+            prContext({
+              matrix: row,
+              preflightOutputs: {
+                shared_sdk_declarations: sharing,
+                runner_profile: runnerProfile,
+                cache_mode: "read",
+              },
+            }),
+          ),
+        );
+        expect(selected.map((step: WorkflowStep) => step.with?.mode)).toEqual(
+          hasExtensions ? [sharing === "true" ? "restore-run" : "restore-main"] : [],
+        );
+      }
+    } else {
+      expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    }
   }
   const central = JSON.parse(plan.central_lint_selection_json);
   const centralRow = plan.check_matrix.include.find((row) => row.task === "lint");

@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { CustomEntry } from "../../src/agents/sessions/session-manager-types.js";
 import { shareSessionSystemPrompt } from "../../src/agents/sessions/system-prompt-pool.js";
 import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-singleton.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const MIB = 1024 * 1024;
@@ -113,16 +113,9 @@ function createOwners(shape: Scenario) {
   };
 }
 
-async function collect() {
-  for (let pass = 0; pass < 4; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
-
 let snapshotBytes = 0;
 async function capture(sample: number, phase: string) {
-  await collect();
+  await collectGarbage(4);
   const { heapUsed, external, arrayBuffers, rss } = process.memoryUsage();
   const snapshot = `${sample}-${phase}.heapsnapshot`;
   writeHeapSnapshot(path.join(outputDir, snapshot));
@@ -134,7 +127,7 @@ async function capture(sample: number, phase: string) {
 
 createOwners({ uniqueValues: 1, totalCharacters: 2048, cohorts: 1 });
 await drainGlobalSingletonLifecycleState("restart");
-await collect();
+await collectGarbage(4);
 
 const results = [];
 for (let sample = 1; sample <= samples; sample++) {

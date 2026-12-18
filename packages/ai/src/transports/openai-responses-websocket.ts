@@ -2,11 +2,7 @@ import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
-import type {
-  ResponseInput,
-  ResponsesClientEvent,
-  ResponsesServerEvent,
-} from "openai/resources/responses/responses.js";
+import type { ResponseInput, ResponsesServerEvent } from "openai/resources/responses/responses.js";
 import { ResponsesWS } from "openai/resources/responses/ws.js";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
@@ -36,6 +32,7 @@ import {
   responsesInputFingerprint,
   type ResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import { createResponsesSteering, omitAcceptedSteering } from "./openai-responses-steering.js";
 import type { OpenAIResponsesWebSocketMode } from "./openai-responses-websocket-options.js";
 import { transportAbortError } from "./transport-stream-shared.js";
@@ -67,6 +64,7 @@ type SteeringContinuation = {
   steering: ReturnType<typeof createResponsesSteering>;
   instructions: unknown;
   tools: unknown;
+  requestServiceTier: string | undefined;
 };
 
 type OpenAIResponsesWebSocketStream = {
@@ -77,6 +75,7 @@ type OpenAIResponsesWebSocketStream = {
   continuationStatus: ResponsesContinuationStatus | "socket_not_cached";
   inputReplay?: ResponsesInputReplay;
   readonly hasActiveResponse: boolean;
+  readonly requestServiceTier: string | undefined;
   finish: (options?: { keep?: boolean }) => void;
 };
 
@@ -460,6 +459,12 @@ export function createOpenAIResponsesWebSocketStream(params: {
       throw new OpenAIResponsesWebSocketPostDispatchError(error);
     }
   }
+  let requestServiceTier: string | undefined = resumedSteering?.requestServiceTier;
+  const sendRequest = () => {
+    const json = JSON.stringify({ ...prepared.request, type: "response.create" });
+    requestServiceTier = readOpenAIRequestServiceTier(json);
+    lease.socket.sendRaw(json);
+  };
   const steering =
     lease.entry && params.onActiveResponse && params.steeringInput
       ? createResponsesSteering({
@@ -505,10 +510,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
         if (resumedSteering) {
           requestDispatched = true;
           if (resumedSteering.requiresInput) {
-            lease.socket.send({
-              ...prepared.request,
-              type: "response.create",
-            } as ResponsesClientEvent); // SAFETY: Valid create request with newer SDK input items.
+            sendRequest();
           }
         }
         for (;;) {
@@ -522,10 +524,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
           if (next.value.type === "open") {
             if (!requestDispatched) {
               requestDispatched = true;
-              lease.socket.send({
-                ...prepared.request,
-                type: "response.create",
-              } as ResponsesClientEvent);
+              sendRequest();
             }
             continue;
           }
@@ -597,6 +596,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
                 steering,
                 instructions: fullRequest.instructions,
                 tools: fullRequest.tools,
+                requestServiceTier,
               };
               retainIterator = true;
               if (isSteered) {
@@ -657,6 +657,9 @@ export function createOpenAIResponsesWebSocketStream(params: {
     inputReplay,
     get hasActiveResponse() {
       return Boolean(steering?.responseId || resumedSteering);
+    },
+    get requestServiceTier() {
+      return requestServiceTier;
     },
     finish,
   };

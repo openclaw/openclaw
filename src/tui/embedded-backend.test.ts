@@ -1075,6 +1075,26 @@ describe("EmbeddedTuiBackend", () => {
     });
   });
 
+  it("cancels a pending usage lookup as soon as shutdown starts", async () => {
+    const backend = new EmbeddedTuiBackend();
+    const worker = await import("../gateway/session-utils-store-worker.js");
+    const started = deferred();
+    const resume = deferred();
+    using lookup = vi.spyOn(worker, "loadGatewaySessionEntryReadOnlyInWorker");
+    lookup.mockImplementationOnce(async ({ signal }) => {
+      started.resolve();
+      await resume.promise;
+      signal?.throwIfAborted();
+      throw new Error("Usage lookup continued during shutdown");
+    });
+    const report = backend.runUsageCostCommand({ sessionKey: "main" });
+    await started.promise;
+    const stopping = backend.stop();
+    resume.resolve();
+    await expect(report).rejects.toMatchObject({ name: "AbortError" });
+    await stopping;
+  });
+
   it.each(selectedGlobalSessionCases)(
     "runs local usage cost with the stored owner: $input.sessionKey",
     async ({ input, owner }) => {
@@ -1093,10 +1113,10 @@ describe("EmbeddedTuiBackend", () => {
         text: "💸 Usage cost\nSession $1.23",
       });
 
-      expect(loadSessionEntryMock).toHaveBeenCalledWith(
-        input.sessionKey,
-        input.agentId ? { agentId: input.agentId } : undefined,
-      );
+      expect(loadSessionEntryMock).toHaveBeenCalledWith(input.sessionKey, {
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        signal: expect.any(AbortSignal),
+      });
       expect(formatSessionUsageCostSummaryMock).toHaveBeenCalledWith({
         cfg,
         sessionKey: "global",

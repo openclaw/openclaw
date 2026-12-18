@@ -1,6 +1,4 @@
-import path from "node:path";
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
-import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -42,7 +40,6 @@ import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
-import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js";
 import type { SandboxContext } from "../../sandbox/types.js";
@@ -102,12 +99,14 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   });
 
   const prepStages = createStageTimingTracker(Date.now);
+  const prepWaits = new Map<string, number>();
   const emitPrepStageSummary = createEmbeddedRunStageSummaryEmitter({
     label: "prep stages",
     log,
     runId: params.runId,
     sessionId: params.sessionId,
     tracker: prepStages,
+    waits: prepWaits,
   });
   const emitCorePluginToolStageSummary = (
     phase: string,
@@ -220,6 +219,9 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     getCurrentAttemptPluginMetadataSnapshot,
     getProviderRuntimeHandle,
     prepStages,
+    recordPrepWait: (name: string, startedAt: number) => {
+      prepWaits.set(name, Math.max(0, Date.now() - startedAt));
+    },
     proactiveSubagentOrchestration,
     providerThinkingLevel,
   };
@@ -259,6 +261,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   onCurrentTurnImageFailure?: (count: number) => void;
   isOpenAIResponsesApi: boolean;
   repairToolUseResultPairing: boolean;
+  resolveActiveContextEnginePluginId?: () => string | undefined;
   sessionAgentId: string;
   sessionManager: ReturnType<typeof guardSessionManager>;
   settingsManager: AgentSession["settingsManager"];
@@ -384,6 +387,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           agentDir: input.agentDir,
           activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
+          contextEnginePluginId: input.resolveActiveContextEnginePluginId?.(),
           promptCache:
             input.getPromptCache() ??
             buildLoopPromptCacheInfo({
@@ -567,26 +571,4 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
     );
   };
   return { diagnosticTrace, runTrace, emitCompleted };
-}
-
-export function remapInjectedContextFilesToWorkspace(params: {
-  files: EmbeddedContextFile[];
-  sourceWorkspaceDir: string;
-  targetWorkspaceDir: string;
-}): EmbeddedContextFile[] {
-  if (params.sourceWorkspaceDir === params.targetWorkspaceDir) {
-    return params.files;
-  }
-  return params.files.map((file) => {
-    const relative = path.relative(params.sourceWorkspaceDir, file.path);
-    return !isPathRelativeEscape(relative)
-      ? {
-          ...file,
-          path:
-            relative === ""
-              ? params.targetWorkspaceDir
-              : path.join(params.targetWorkspaceDir, relative),
-        }
-      : file;
-  });
 }

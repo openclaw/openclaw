@@ -48,6 +48,7 @@ import {
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
+  mainAgentParams,
   observeAgentLifecycleAdmission,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
@@ -227,15 +228,9 @@ describe("gateway agent handler", () => {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "create an automation",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { client: localOwnerCliClient() },
-    );
+    await invokeAgent(mainAgentParams("create an automation", runId), {
+      client: localOwnerCliClient(),
+    });
 
     await waitForAssertion(() => expect(capability?.active).toBe(false));
   });
@@ -821,15 +816,11 @@ describe("gateway agent handler", () => {
       }));
       mocks.stageSessionPendingInput.mockRejectedValueOnce(inputError);
       const respond = vi.fn(() => order.push("response"));
-      const outcome = invokeAgent(
-        {
-          message: "persist this input",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, respond, flushDispatch: false },
-      ).then(
+      const outcome = invokeAgent(mainAgentParams("persist this input", runId), {
+        context,
+        respond,
+        flushDispatch: false,
+      }).then(
         () => undefined,
         (error: unknown) => error,
       );
@@ -885,21 +876,13 @@ describe("gateway agent handler", () => {
   it("attributes gateway agent prompts to the authenticated connection user", async () => {
     primeMainAgentRun();
 
-    await invokeAgent(
-      {
-        message: "persist me",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "idem-attributed-user-turn-recorder",
+    await invokeAgent(mainAgentParams("persist me", "idem-attributed-user-turn-recorder"), {
+      reqId: "idem-attributed-user-turn-recorder",
+      client: {
+        ...requireValue(operatorWriteCliClient(), "expected operator client"),
+        authenticatedUserId: "alice@example.com",
       },
-      {
-        reqId: "idem-attributed-user-turn-recorder",
-        client: {
-          ...requireValue(operatorWriteCliClient(), "expected operator client"),
-          authenticatedUserId: "alice@example.com",
-        },
-      },
-    );
+    });
 
     const call = await waitForAgentCommandCall<
       AgentCommandCall & { userTurnTranscriptRecorder?: { message?: unknown } }

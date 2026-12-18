@@ -13,6 +13,7 @@ import { runInDetachedAsyncContext } from "../../../shared/detached-async-contex
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
+import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { emitSubagentProgressEndedHook } from "./subagent-registry-completion.js";
@@ -222,6 +223,20 @@ function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void
   });
 }
 
+function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
+  return subagentLifecycleController.retireSubagentObligations(
+    entry,
+    () => {
+      if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
+        throw new Error(
+          "Answered subagent message wait lost its registry owner before requester detach.",
+        );
+      }
+    },
+    { detachRequester: true },
+  );
+}
+
 const settlingKillOwners = new Map<string, { owners: number; deferred: boolean }>();
 
 export async function withSubagentKillOwner<T>(
@@ -422,6 +437,11 @@ const subagentSweeper = createSubagentRegistrySweeper({
   callGateway: callSubagentRegistryGateway,
   retireSupersededRun: retireSupersededSubagentRun,
   retireObligations: retireKilledSubagentObligations,
+  detachRequester: detachAnsweredMessageWaitRequester,
+  deliverLateExecCompletion: (entry) =>
+    activeGatewayContextResolver
+      ? deliverLateExecCompletion(entry, activeGatewayContextResolver)
+      : Promise.resolve(),
   getRunsForChildSession: getSubagentRunsForChildSession,
   getRunsForCollectorGroup: getSubagentRunsForCollectorGroup,
   warn,
@@ -437,6 +457,7 @@ const subagentListener = createSubagentRegistryListener({
       childAgentId: entry.childAgentId,
     }),
   completeSubagentRunWithRecovery: completionRuntime.completeSubagentRunWithRecovery,
+  detachRequester: detachAnsweredMessageWaitRequester,
 });
 
 const subagentRunManager = createSubagentRunManager({
@@ -622,6 +643,7 @@ export async function settleRestartRetainedSubagentRun(childSessionKey: string):
       runId: entry.runId,
       entry,
       complete: completeSubagentRunWithRecovery,
+      detachRequester: detachAnsweredMessageWaitRequester,
       processStartedAt: Number.POSITIVE_INFINITY,
     });
     return;

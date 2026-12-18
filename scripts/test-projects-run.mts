@@ -50,7 +50,11 @@ import {
 } from "./lib/vitest-shard-timings.mts";
 import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun, type VitestWorkerRun } from "./lib/vitest-worker-run.mts";
-import { resolveVitestSpawnParams, spawnWatchedVitestProcess } from "./run-vitest.mts";
+import {
+  resolveVitestSpawnParams,
+  spawnWatchedVitestProcess,
+  type VitestCliLaunch,
+} from "./run-vitest.mts";
 import {
   applyDefaultVitestCachePaths,
   applyDefaultVitestNoOutputTimeout,
@@ -81,6 +85,7 @@ type VitestRunSpec = BaseVitestRunSpec & {
   continueOnFailure?: boolean;
   reportIndex?: number;
   workerRun?: VitestWorkerRun;
+  cliLaunch?: VitestCliLaunch;
   cacheAssignment?: VitestCacheAssignment;
 };
 type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
@@ -118,10 +123,12 @@ async function runPnpmSpecCommand(
   pnpmArgs: string[],
   workerRun?: VitestWorkerRun,
   homeMode?: Parameters<typeof spawnWatchedVitestProcess>[0]["homeMode"],
+  cliLaunch?: VitestCliLaunch,
 ) {
   let noOutputTimedOut = false;
   const { completion, getForwardedSignal } = spawnWatchedVitestProcess({
     workerRun,
+    cliLaunch,
     homeMode,
     pnpmArgs,
     env: spec.env,
@@ -175,7 +182,13 @@ async function runVitestSpec(
     }
     const attempt = reports?.attempt(spec.reportIndex!, spec.pnpmArgs);
     try {
-      const result = await runPnpmSpecCommand(spec, attempt?.args ?? spec.pnpmArgs, spec.workerRun);
+      const result = await runPnpmSpecCommand(
+        spec,
+        attempt?.args ?? spec.pnpmArgs,
+        spec.workerRun,
+        undefined,
+        spec.cliLaunch,
+      );
       observe(result);
       attempt?.complete(result);
       return { ...result, groupJoined: preflightJoined && result.groupJoined };
@@ -332,6 +345,7 @@ export async function runTestProjects(
   exitBySignal: typeof exitVitestBySignal,
   args: string[] = process.argv.slice(2),
   env: NodeJS.ProcessEnv = process.env,
+  cliLaunch?: VitestCliLaunch,
 ) {
   const suiteStartedAt = performance.now();
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -380,6 +394,7 @@ export async function runTestProjects(
     ? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv)
     : null;
   for (const spec of rawRunSpecs) {
+    spec.cliLaunch = cliLaunch;
     if (!spec.includeFilePath && inheritedIncludePatterns !== null) {
       spec.timingIncludePatterns = inheritedIncludePatterns;
     }
@@ -400,6 +415,16 @@ export async function runTestProjects(
     return;
   }
 
+  if (cliLaunch?.maxInvocations !== undefined && runSpecs.length > cliLaunch.maxInvocations) {
+    throw new Error(
+      `Profiling needs ${runSpecs.length} test invocations. Narrow the selection or use an explicit --config for a native multi-project run.`,
+    );
+  }
+  if (cliLaunch && runSpecs.some((spec) => spec.preflightPnpmArgs)) {
+    throw new Error(
+      "Profiling does not provision test environments; prepare the suite prerequisites and use an explicit --config.",
+    );
+  }
   const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
   prepareProtocolValidators(
     "available",

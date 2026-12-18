@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as grants from "../../gateway/mcp-grant-store.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
@@ -220,7 +220,7 @@ export function registerCliMcpPreparationTests({
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "claude-config-file",
-      prepareExecution: () => ({ execute: vi.fn<CliBackendExecute>() }),
+      prepareExecution: () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
       config: {
         ...createJsonlStdinBackendConfig("native-cli"),
         liveSession: "claude-stdio",
@@ -435,7 +435,12 @@ export function registerCliMcpPreparationTests({
 
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
-    const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
+    const activateCapture = vi.fn(() => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
     let scopedArgs: unknown;
@@ -528,6 +533,7 @@ export function registerCliMcpPreparationTests({
         sessionKey,
         requesterOrigin: { ...sender, sessionKey, messageProvider: "discord", senderId },
         runtimePolicyAgentId: "worker",
+        localModelLeanPreserveToolNames: ["message"],
         agentId: "main",
         sessionId: "session-test",
         workspaceDir,
@@ -672,6 +678,54 @@ export function registerCliMcpPreparationTests({
         expect(mintArgs).toHaveProperty("sessionEventSteerEligible", true);
       } else {
         expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      }
+    },
+  );
+
+  it.each<[name: string, hookToolsAllow: string[] | undefined, narrowed: boolean]>([
+    ["no hook allowlist", undefined, false],
+    ["a wildcard hook allowlist", ["*"], false],
+    ["a narrowing hook allowlist", ["exec"], true],
+  ])(
+    "carries before_prompt_build narrowing into the MCP grant for chained wakes with %s",
+    async (_name, hookToolsAllow, narrowed) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild: vi.fn(async () =>
+          hookToolsAllow ? { toolsAllow: hookToolsAllow } : undefined,
+        ),
+      } as never);
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        config: createConfig(),
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (narrowed) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerNarrowed", true);
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerNarrowed");
       }
     },
   );

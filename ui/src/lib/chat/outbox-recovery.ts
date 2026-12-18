@@ -32,7 +32,7 @@ export type ChatOutboxRecoveryEntry = StoredComposerRecovery & {
   id: string;
   owner: { gatewayOwner: string; recoveryScope?: string };
 };
-export type ChatOutboxRecoveryResult = "restored" | "conflict" | "storage-failed";
+type ChatOutboxRecoveryResult = "restored" | "conflict" | "storage-failed";
 
 type RecoveryHost = ChatComposerScope & {
   sessionKey?: string;

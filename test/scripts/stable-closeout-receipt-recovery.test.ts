@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { verifyOriginalReceiptQualification } from "../../scripts/full-release-receipt-recovery.mjs";
+import { authenticateManifestRecovery } from "../../scripts/lib/release-manifest-recovery.mts";
 import { evaluateReleasePublishGates } from "../../scripts/lib/release-publish-gates.mts";
 import { validateReleaseRunEvidence } from "../../scripts/release-ci-summary.mjs";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
@@ -59,6 +60,7 @@ it("accepts authenticated stable recovery at the workflow evidence gate without 
   expect(
     evaluateReleasePublishGates({
       manifest: f.manifest,
+      authenticatedEvidence: await authenticateManifestRecovery(f.manifest, undefined, f.client),
       releaseTag: "v2026.8.28",
       npmDistTag: "latest",
       consumer: "stable-closeout",

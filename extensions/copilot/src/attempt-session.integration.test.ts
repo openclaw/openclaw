@@ -1,4 +1,3 @@
-import type { Tool as SdkTool } from "@github/copilot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
   AgentHarnessAttemptParamsV2,
@@ -178,7 +177,7 @@ describe("Copilot canonical session persistence", () => {
             toolRequests: [{ arguments: {}, name: "read", toolCallId: "call-boundary" }],
           });
           session.emit("tool.execution_start", execution);
-          const read = (config.tools as SdkTool[]).find((tool) => tool.name === "read");
+          const read = config.tools?.definitions?.find((tool) => tool.name === "read");
           const handler = expectDefined(read?.handler, "registered read handler");
           sdkReply = await handler(
             {},

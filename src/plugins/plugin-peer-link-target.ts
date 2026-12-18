@@ -2,6 +2,7 @@ import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { resolveAppRuntimeGitReleasePrefix } from "../infra/git-release-paths.js";
 import { readRootJsonObjectSync } from "../infra/json-files.js";
 import { sameFsObject } from "../infra/path-case.js";
 
@@ -199,9 +200,10 @@ function isReleaseHostPath(root: string, releasePrefix: string): boolean {
     .split(path.sep);
   const relativePackage = packagePath.join(path.sep);
   return (
-    releasesDir === "releases" &&
-    Boolean(generation && !generation.startsWith(".")) &&
-    (relativePackage === "openclaw" ||
-      relativePackage === path.join("lib", "node_modules", "openclaw"))
+    (releasesDir === "releases" &&
+      Boolean(generation && !generation.startsWith(".")) &&
+      (relativePackage === "openclaw" ||
+        relativePackage === path.join("lib", "node_modules", "openclaw"))) ||
+    resolveAppRuntimeGitReleasePrefix(root) === releasePrefix
   );
 }

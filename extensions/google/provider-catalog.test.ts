@@ -17,13 +17,12 @@ const geminiFields = {
   maxTokens: 65_536,
   compat: { codeMode: "preferred" },
 };
-const thinkingLevelMap = { minimal: null };
-function expectedGemini(id: string, name: string, hasThinkingFloor = false) {
+function expectedGemini(id: string, name: string, thinkingLevelMap?: Record<string, null>) {
   return expect.objectContaining({
     id,
     name,
     ...geminiFields,
-    ...(hasThinkingFloor ? { thinkingLevelMap } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   });
 }
 function liveRow(id: string, displayName = id, overrides: Record<string, unknown> = {}) {
@@ -63,7 +62,9 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
   expect(buildGoogleVertexStaticCatalogProvider().models.map((model) => model.id)).toEqual(
     models.map((model) => model.id),
   );
-  expect(models[0]).toEqual(expectedGemini("gemini-4-argon", "Gemini 4 Argon", true));
+  expect(models[0]).toEqual(
+    expectedGemini("gemini-4-carbon", "Gemini 4 Carbon", { minimal: null, xhigh: null }),
+  );
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {
@@ -101,7 +102,7 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
   expect(provider.apiKey).toBe("GEMINI_API_KEY");
   expect(provider.models).toEqual([
     expectedGemini("gemini-3.6-flash", "Gemini 3.6 Flash"),
-    expectedGemini("gemini-4-argon", "Gemini 4 Argon", true),
+    expectedGemini("gemini-4-argon", "Gemini 4 Argon", { minimal: null }),
     expect.objectContaining({ id: "gemma-3-1b-it", name: "Gemma 3 1B", input: ["text"] }),
     expect.objectContaining({
       id: "gemma-3-4b-it",
@@ -109,6 +110,12 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
       input: ["text", "image"],
     }),
   ]);
+  expect(provider.models.find((model) => model.id === "gemini-4-argon")?.cost).toMatchObject({
+    input: 4,
+    output: 20,
+    cacheRead: 0.2,
+  });
+  expect(provider.models.find((model) => model.id === "gemma-3-1b-it")?.cost.input).toBe(0);
   expect(
     provider.models
       .filter((model) => model.id.startsWith("gemma-"))

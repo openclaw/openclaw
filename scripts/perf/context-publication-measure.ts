@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -9,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { SessionMaintenanceConfig } from "../../src/config/types.base.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -129,9 +128,7 @@ try {
       let allocatedBytes: number | undefined;
       if (values.mode === "allocation") {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
-        const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-          node.selfSize + node.children.reduce((value, child) => value + sum(child), 0);
-        allocatedBytes = sum(profile.head);
+        allocatedBytes = sumSampledHeapBytes(profile.head);
         inspector.disconnect();
       }
       assert.equal(loadSessionEntry(target)?.totalTokens, tokens);

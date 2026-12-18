@@ -20,6 +20,7 @@ import { prefetchClawHubSource, type PrefetchedClawHubSource } from "./clawhub-s
 import { digestTemplateValue } from "./digest.js";
 import { createTemplateAgentFromChat, selectChatTemplateAgentId } from "./gateway-add-chat.js";
 import {
+  resumeTemplateCheckpoint,
   refuseAdmittedTemplateAgent,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
@@ -447,10 +448,12 @@ export async function applyTemplateAddForGateway(
                           config: withoutAdmission(getCurrentTemplatesConfig()),
                         };
                         assertCurrent();
-                        const persistedPlan = await buildGatewayTemplateAddPlan(persisted, {
-                          ...persistedContext,
-                          agentId: initialPlan.agent.finalId,
-                        });
+                        const buildPlan = (verified: typeof persisted) =>
+                          buildGatewayTemplateAddPlan(verified, {
+                            ...persistedContext,
+                            agentId: initialPlan.agent.finalId,
+                          });
+                        const persistedPlan = await buildPlan(persisted);
                         const persistedProjection = projectGatewayTemplateAddPlan(
                           persistedPlan,
                           persisted,
@@ -561,6 +564,13 @@ export async function applyTemplateAddForGateway(
                                     ),
                                 )
                             : undefined;
+                        const checkpoint = await resumeTemplateCheckpoint(
+                          admitted,
+                          persistedPlan,
+                          input.stateDir,
+                          buildPlan,
+                        );
+                        assertCurrent();
                         const applyOptions: StatelessTemplateAddOptions = {
                           stateMode: "worker",
                           assertCurrent,
@@ -574,10 +584,7 @@ export async function applyTemplateAddForGateway(
                                 admittedAgent: {
                                   config: admitted.config,
                                   workspaceIdentity: admitted.workspaceIdentity,
-                                  preparing: admitted.preparing,
-                                  ...(admitted.configured
-                                    ? { phase: "configured" as const, ...admitted.configured }
-                                    : {}),
+                                  ...checkpoint,
                                   assertCurrent: async () => {
                                     input.assertCurrent();
                                     await admitted!.chat.assertCurrent?.();

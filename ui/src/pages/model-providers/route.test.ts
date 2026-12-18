@@ -189,6 +189,19 @@ it.each([true, false])("preserves provider deep links when connected=%s", async 
   });
 });
 
+it("does not open another agent’s key editor from a copied notice link", async () => {
+  const h = createModelsRouter("main");
+  await h.router.navigateLocation(
+    {
+      pathname: "/settings/model-providers",
+      search: "?provider=openai&connect=1&connectProfile=openai%3Adefault&connectAgent=research",
+      hash: "",
+    },
+    h.context,
+  );
+  expect(h.data()).toMatchObject({ agentId: "main", connect: false });
+});
+
 it.each([
   ["?firstRun=1", "research"],
   ["", "main"],

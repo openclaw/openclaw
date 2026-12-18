@@ -102,6 +102,19 @@ propagator through the public OpenTelemetry APIs, and removes registrations it
 installed when the service stops. Stop the service before replacing these globals
 with another host SDK; replacing them while it is running is best effort.
 
+### Migrate from Jaeger propagation
+
+If you set `OTEL_PROPAGATORS=jaeger`, coordinate the change with the services
+that send and receive your requests. A W3C-only receiver cannot read the
+Jaeger `uber-trace-id` or `uberctx-*` headers. A partial switch can break trace
+continuity and drop baggage.
+
+For a staged migration, set `OTEL_PROPAGATORS=jaeger,tracecontext,baggage` on
+the services that need to handle both formats. Check that a request keeps the
+same trace ID and expected baggage across each hop. Once every peer understands
+the W3C headers, switch to `tracecontext,baggage`. If a preload owns
+propagation, change its configuration instead.
+
 ## Sampling and flushing
 
 - **Traces:** `diagnostics.otel.sampleRate` sets a `TraceIdRatioBasedSampler`

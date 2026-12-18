@@ -45,7 +45,7 @@ export type DatabasePortTask =
   | ({ operation: "analyze" } & Common)
   | ({ operation: "inspect"; to: "sqlite" | "postgres" } & Common)
   | { operation: "preflight"; config: OpenClawConfig; probe: boolean; namespace?: string }
-  | { operation: "migrate"; sourcePath: string; config?: OpenClawConfig }
+  | { operation: "migrate"; sourcePath: string; originalPath?: string; config?: OpenClawConfig }
   | ({
       operation: "stage";
       targetPath: string;
@@ -454,6 +454,13 @@ export async function executeDatabasePortTask(
       descriptorHash,
       targetVersion: descriptor.version,
     };
+  }
+  if (task.operation === "migrate" && task.originalPath && descriptor.id === "agent") {
+    const { embedTrajectoryLogsInSnapshot } =
+      await import("../../trajectory/runtime-log-source.worker.js");
+    using image = openNodeSqliteDatabase(task.sourcePath);
+    assertCurrent();
+    await embedTrajectoryLogsInSnapshot(image, task.originalPath);
   }
   if (task.operation === "migrate" || task.operation === "stage") {
     const result =

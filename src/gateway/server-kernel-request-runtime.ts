@@ -8,6 +8,7 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeGatewayDeviceRevocation } from "./device-revocation.js";
 import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
@@ -196,6 +197,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
     }
     if (!runtime.opts.updateCanary) {
+      const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
+      const lean = getResourceProfile() === "lean" ? params.waitForPostReadyWork?.() : undefined;
       await startupTrace.measure("gateway.lifetime-sidecars", () =>
         attachInitialGatewayLifetimeSidecars({
           scheduler: runtime.scheduler,
@@ -204,8 +207,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
           canStartUsageBackfill:
-            getResourceProfile() === "lean"
-              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+            admissions || lean
+              ? Promise.all([admissions, lean]).then(() => !runtime.lifecycle.closePreludeStarted)
               : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime

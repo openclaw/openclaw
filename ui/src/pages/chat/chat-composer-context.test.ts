@@ -468,9 +468,63 @@ describe("renderChatComposer context usage", () => {
         'usage [data-chat-usage-row="run"]',
       )?.textContent;
     const measured = assistant({ usage: { input: 10, cacheRead: 990, cacheWrite: 0 } });
+    const missing = assistant({ usage: { input: 1_000, cacheWrite: 0 } });
+    expect(run(missing)).not.toContain("%");
+    expect(run(missing, measured)).toContain("99.00%");
     expect(run(measured, unmeasured("available"))).toContain("49.50%");
     expect(run(measured, unmeasured("unavailable"))).toContain("99.00%");
     expect(run(unmeasured("unavailable"))).not.toContain("%");
+  });
+
+  it("keeps measured cache hits without borrowing interrupted call costs", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      assistant({
+        usage: { input: 10, cacheRead: 990, cacheWrite: 0 },
+        cost: { input: 0.01, output: 0.02 },
+      }),
+      assistant({
+        usage: { input: 1000, usageReport: { state: "unavailable" } },
+        cost: { output: 9 },
+      }),
+    ];
+    const selector = '[data-chat-usage-row="run"] [role="cell"]';
+    const priced = renderComposer({
+      session: { estimatedCostUsd: 0.03 },
+      messages,
+    });
+    expect(textContents(priced, selector)).toEqual(["99.00%", "$0.03"]);
+    expect(statsTitle(priced)).toBeUndefined();
+    const unknown = renderComposer({ session: {}, messages });
+    expect(textContents(unknown, selector)).toEqual(["99.00%"]);
+    expect(statsTitle(unknown)).toBeUndefined();
+  });
+
+  it("uses measured tokens inside a mixed turn and keeps the most recent cost breakdown", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      assistant({
+        usage: { input: 1000, cacheRead: 0, cacheTelemetry: { state: "unavailable" } },
+        cost: { output: 9 },
+      }),
+      assistant({
+        usage: {
+          input: 110,
+          cacheRead: 90,
+          cacheWrite: 0,
+          cacheTelemetry: { state: "unavailable" },
+          cacheUnmeasuredInput: 100,
+          cost: { input: 0.01, output: 1 },
+        },
+        cost: { output: 0.02 },
+      }),
+    ];
+    const view = renderComposer({ session: { estimatedCostUsd: 0.03 }, messages });
+    expect(textContents(view, '[data-chat-usage-row="run"] [role="cell"]')).toEqual([
+      "90.00%",
+      "$0.03",
+    ]);
+    expect(statsTitle(view)).toBe("Input $0.01 · Output $0.02");
   });
 
   it("omits the cost tooltip when every recorded cost is zero", () => {

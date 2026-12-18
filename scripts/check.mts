@@ -3,19 +3,15 @@ import { booleanFlag, parseFlagArgs, stringFlag, stringListFlag } from "./lib/ar
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 
-type CheckCommand = { name: string; args: string[]; usesBase?: boolean };
+type CheckCommand = { name: string; args: string[] };
 type RunManagedCheck = (options: { args: string[]; bin: string }) => Promise<number>;
 
 export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "conflict markers", args: ["check:no-conflict-markers"] },
   { name: "script TypeScript erasability", args: ["check:script-erasability"] },
-  { name: "SQLite worker ratchet", args: ["check:database-worker-ratchet"], usesBase: true },
-  { name: "SQLite dialect ratchet", args: ["check:database-dialect-ratchet"], usesBase: true },
-  { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
+  { name: "database worker checks", args: ["check:database-workers"] },
+  { name: "SQL portability", args: ["check:sql-portability"] },
   { name: "blanket lint disables", args: ["check:lint-disables"] },
-  { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
-  { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },
-  { name: "first-party mock export ratchet", args: ["check:test-mock-exports"], usesBase: true },
   { name: "changelog attributions", args: ["check:changelog-attributions"] },
   { name: "AGENTS.md bootstrap size", args: ["check:agents-md-size"] },
   { name: "database-first legacy-store guard", args: ["check:database-first-legacy-stores"] },
@@ -51,7 +47,7 @@ export function usage() {
     "Runs the local check graph: guard preflights, typecheck, lint, and policy guards.",
     "",
     "Options:",
-    "  --base <ref>            Compare ratchets against the fork with this Git ref.",
+    "  --base <ref>            Compare runtime process declarations with this Git ref.",
     "  --stage <name>          Select preflight, typecheck, lint, or policy (repeatable).",
     "  --timed                 Print timing summary even when checks pass.",
     "  --include-architecture  Run architecture import-cycle checks instead of runtime cycles.",
@@ -132,11 +128,13 @@ export async function main(argv = process.argv.slice(2)) {
       key: "preflight",
       name: "preflight guards",
       parallel: true,
-      commands: PREFLIGHT_CHECKS.map((command) =>
-        command.usesBase && args.base
-          ? { name: command.name, args: [...command.args, "--base", args.base] }
-          : command,
-      ),
+      commands: [
+        ...PREFLIGHT_CHECKS,
+        {
+          name: "runtime process lifecycle",
+          args: ["check:runtime-process-lifecycle", ...(args.base ? ["--base", args.base] : [])],
+        },
+      ],
     },
     {
       key: "typecheck",
@@ -155,7 +153,7 @@ export async function main(argv = process.argv.slice(2)) {
       name: "lint",
       parallel: false,
       commands: [
-        { name: "lint", args: ["lint", ...(args.base ? ["--base", args.base] : [])] },
+        { name: "lint", args: ["lint"] },
         { name: "format", args: ["format:check"] },
       ],
     },

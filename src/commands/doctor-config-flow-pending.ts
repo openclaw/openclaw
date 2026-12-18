@@ -10,7 +10,7 @@ import type {
 
 export type DoctorConfigFlowPendingParams = {
   env: NodeJS.ProcessEnv;
-  integrityCheck: "quick" | "full";
+  integrityCheck?: "quick" | "full";
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
 };
 

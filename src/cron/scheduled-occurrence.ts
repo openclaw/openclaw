@@ -5,6 +5,7 @@ import type { TelegramPostingRestriction } from "../channels/telegram-posting-re
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
@@ -26,7 +27,7 @@ type ScheduledOccurrenceRun = {
   runId: string;
   runSessionKey: string;
   executionSessionDelivery?: DeliveryContext;
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
@@ -61,6 +62,9 @@ export function failedScheduledExecution(error: string): MintedScheduledExecutio
 export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
   return { mint: async () => failedScheduledExecution(error), release() {} };
 }
+
+export const SCHEDULED_PARENT_UNAVAILABLE_ERROR =
+  "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
 
 export function buildScheduledParentPauseNotice(params: {
   job: { id: string; name?: string };

@@ -33,7 +33,7 @@ type MockHttpInterceptor = {
   method?: string;
   requestBody?: MockHttpValueMatcher;
   requestHeaders?: MockHttpHeaderMatcher;
-  reply: MockHttpReply | Error;
+  reply: MockHttpReply;
 };
 
 type MockHttp = {
@@ -90,15 +90,11 @@ export function createMockHttp(): MockHttp {
         ...(params.requestBody === undefined ? {} : { body: params.requestBody }),
         ...(params.requestHeaders === undefined ? {} : { headers: params.requestHeaders }),
       });
-      if (params.reply instanceof Error) {
-        interceptor.replyWithError(params.reply);
-      } else {
-        interceptor.reply(
-          params.reply.status ?? 200,
-          "json" in params.reply ? JSON.stringify(params.reply.json) : params.reply.body,
-          { headers: replyHeaders(params.reply) },
-        );
-      }
+      interceptor.reply(
+        params.reply.status ?? 200,
+        "json" in params.reply ? JSON.stringify(params.reply.json) : params.reply.body,
+        { headers: replyHeaders(params.reply) },
+      );
     },
     requests() {
       return requireAgent().getCallHistory()?.calls() ?? [];

@@ -23,7 +23,6 @@ it.for(["commands.list", "chat.metadata"])(
     socket.send("catalog", method, { sessionKey: "agent:main:preview" });
     await flushMockTimers();
     expect(socket.frames.find((frame) => frame.id === "catalog")).toMatchObject({
-      id: "catalog",
       ok: true,
       payload: {
         commands: [{ name: selected.name, source: "skill", scope: "both" }],

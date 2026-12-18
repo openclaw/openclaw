@@ -13,6 +13,7 @@ import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import * as harnessPolicy from "./harness/policy.js";
 import { createModelAuthAvailabilityResolver } from "./model-auth-availability.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import * as runtimeAliases from "./model-runtime-aliases.js";
 
 const authStore = { version: 1 as const, profiles: {} };
@@ -55,13 +56,11 @@ it("resolves authored model rows once through actual automatic CLI fallback", ()
       return `model-${index}`;
     },
   }));
-  const cfg: OpenClawConfig = {
-    models: {
-      providers: {
-        anthropic: { api: "anthropic-messages", baseUrl: route.baseUrl, models },
-      },
-    },
-  };
+  const cfg: OpenClawConfig = providerConfig("anthropic", {
+    api: "anthropic-messages",
+    baseUrl: route.baseUrl,
+    models,
+  });
   const resolver = createModelAuthAvailabilityResolver({
     cfg,
     agentId: "main",

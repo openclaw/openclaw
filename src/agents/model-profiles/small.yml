@@ -1,0 +1,41 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: small
+  sources:
+    - uri: https://github.com/openclaw/rfcs/commit/499bacec231c89d57ac8b278e8deb7ec5cc9bb1c
+      revision: 499bacec231c89d57ac8b278e8deb7ec5cc9bb1c
+    - uri: https://github.com/openclaw/openclaw/blob/b11c5018a75926e1c59ea4db7b7f03ec3fd0c0a4/src/agents/system-prompt-policy-sections.ts
+      revision: b11c5018a75926e1c59ea4db7b7f03ec3fd0c0a4
+extends: openclaw/base
+appliesTo:
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        prompt:
+          sectionReplacements:
+            execution_bias:
+              text: |-
+                ## Execution Bias
+                Follow the request, skill gates, tool policy, approvals and safety rules. Reuse permission in scope. Invent no restrictions.
+                Keep reads and reviews read-only. Skip unrequested external or destructive steps. Decide reversible details. Ask about consequential choices.
+                Check changing facts live when possible. Retry weak lookups differently. Flag gaps.
+                Verify each deliverable against the request, separate tested from inferred and stop. Never alter tests or verifiers to pass unless asked.
+  openclaw.ai:
+    schemaVersion: 1
+    embedded:
+      chat:
+        defaults:
+          tools:
+            catalog: compact
+          workspaceContext:
+            totalMaxChars: 11500
+            files:
+              AGENTS.md: 7500
+              SOUL.md: 2000
+              IDENTITY.md: 1024
+              USER.md: 2000

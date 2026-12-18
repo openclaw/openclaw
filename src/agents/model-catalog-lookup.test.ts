@@ -95,15 +95,15 @@ it.each([
   );
 });
 
-it("prefers the runtime model's refreshed efforts for catalog-derived capabilities", () => {
+function resolveCatalogEfforts(compat: { supportedReasoningEfforts?: string[] }) {
   const route = { api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" } as const;
   const model = {
     provider: "openrouter",
     id: "acme/effort-model",
     ...route,
-    compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
+    compat,
   };
-  const result = resolvePreparedModelThinkingCompat({
+  return resolvePreparedModelThinkingCompat({
     model,
     agentRuntime: "native-harness",
     capability: {
@@ -115,34 +115,18 @@ it("prefers the runtime model's refreshed efforts for catalog-derived capabiliti
       compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
     },
   });
+}
 
-  expect(result).toEqual({
+it("prefers the runtime model's refreshed efforts for catalog-derived capabilities", () => {
+  expect(
+    resolveCatalogEfforts({ supportedReasoningEfforts: ["none", "low", "medium", "high"] }),
+  ).toEqual({
     supportedReasoningEfforts: ["none", "low", "medium", "high"],
   });
 });
 
 it("keeps a cold runtime model's frozen efforts for catalog-derived capabilities", () => {
-  const route = { api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" } as const;
-  const model = {
-    provider: "openrouter",
-    id: "acme/effort-model",
-    ...route,
-    compat: {},
-  };
-  const result = resolvePreparedModelThinkingCompat({
-    model,
-    agentRuntime: "native-harness",
-    capability: {
-      provider: model.provider,
-      modelId: model.id,
-      agentRuntime: "native-harness",
-      route,
-      catalogReasoningEfforts: true,
-      compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
-    },
-  });
-
-  expect(result).toEqual({
+  expect(resolveCatalogEfforts({})).toEqual({
     supportedReasoningEfforts: ["xhigh", "high", "medium", "low"],
   });
 });

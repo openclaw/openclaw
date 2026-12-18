@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { inspect } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -92,6 +93,7 @@ function messageFor(
   };
 }
 
+const UNREACHED_ATTEMPT_DEADLINE_MS = 2 ** 31 - 1;
 let sessionCount = 0;
 async function resumeAfterInterruptedRequest(
   steps: Step[],
@@ -178,7 +180,7 @@ async function resumeAfterInterruptedRequest(
     sessionFile: "session.json",
     sessionId,
     sessionKey: scope.sessionKey,
-    timeoutMs: 5_000,
+    timeoutMs: UNREACHED_ATTEMPT_DEADLINE_MS,
     userTurnTranscriptRecorder: {
       hasPersisted: () => persisted,
       isBlocked: () => false,
@@ -191,7 +193,7 @@ async function resumeAfterInterruptedRequest(
     },
     workspaceDir: state.workspaceDir,
   } as unknown as AgentHarnessAttemptParamsV2;
-  await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
+  const result = await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
@@ -202,6 +204,7 @@ async function resumeAfterInterruptedRequest(
       generationSignal: new AbortController().signal,
     }),
   );
+  expect(streamMock.consume, inspect(result.terminal)).toHaveBeenCalledOnce();
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
   return (marker: string) => text.split(marker).length - 1;
 }

@@ -474,6 +474,43 @@ it("preserves the rendered tree byte limit when decoding verified objects", () =
 });
 
 it.each([
+  [
+    'replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",',
+    true,
+    "explicit",
+  ],
+  ["replaceUninstallMarker: !params.templateManaged,", true, "direct"],
+  ["", true, "explicit"],
+  ["", false, "direct"],
+] as const)(
+  "selects forced reinstall from policy %s and historical expectation %s",
+  (policy, historical, mode) => {
+    const source = committedSourceFixture({
+      [pluginAssertionsPath]:
+        "function assertPluginTgzRemoved() {}\nfunction assertPluginUninstallConfigState() {}" +
+        (historical
+          ? "\nreinstalled npm plugin must remain disabled until explicitly enabled"
+          : ""),
+      "src/plugins/management-mutations.ts": policy,
+    });
+    const result = invoke(
+      source,
+      `
+    openclaw_resolve_frozen_plugin_harness_capabilities "$2"
+    DOCKER_ENV_ARGS=()
+    openclaw_append_frozen_plugin_harness_docker_env
+    echo "$OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE:$OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE"
+    echo "\${DOCKER_ENV_ARGS[*]}"
+  `,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(
+      `current:${mode}\n${mode === "explicit" ? "-e OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE=explicit" : ""}\n`,
+    );
+  },
+);
+
+it.each([
   ["plugin_harness_capabilities", pluginAssertionsPath],
   ["session_cold_storage_contract", "src/config/zod-schema.session-config.ts"],
   ["runtime_context_contract", runtimePath],

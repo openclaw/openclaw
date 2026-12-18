@@ -278,17 +278,13 @@ function selectColdWindowBatch(
   );
 }
 
-function selectSingleColdWindow(beforeMs = 100, assertCurrent?: () => void) {
-  const selected = selectColdWindowBatch(beforeMs, fixture.options, assertCurrent);
+function selectSingleColdWindow(assertCurrent?: () => void) {
+  const selected = selectColdWindowBatch(100, fixture.options, assertCurrent);
   return selected.found && selected.value.plans.map((plan) => plan.sessionId);
 }
 
 function observesColdNodeProtection(sql: string) {
-  return (
-    sql.includes('from "session_nodes"') &&
-    sql.includes('"last_activity_at"') &&
-    sql.includes('"last_interaction_at"')
-  );
+  return /^select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/i.test(sql);
 }
 
 function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.options) {
@@ -424,7 +420,7 @@ it("fills an archive slot past an older window protected by another session", ()
     { sessionId: "eventless", updatedAt: 1 },
   );
   const checkProtection = vi.fn();
-  expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+  expect(selectSingleColdWindow(checkProtection)).toEqual([currentId]);
   expect(checkProtection).toHaveBeenCalledTimes(2);
 });
 
@@ -463,7 +459,7 @@ it.each([128, 2048])(
     const checkProtection = vi.fn();
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
-      expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+      expect(selectSingleColdWindow(checkProtection)).toEqual([currentId]);
       const ordered = observer.queries.filter(
         (sql) =>
           sql.includes('from "session_windows" as "window"') &&
@@ -471,6 +467,12 @@ it.each([128, 2048])(
       );
       if (count === 128) {
         expect(checkProtection).toHaveBeenCalledTimes(3);
+      } else {
+        const fallbackSql = ordered.at(-1)!;
+        const busyNotInPos = fallbackSql.indexOf('"window"."session_key" not in');
+        const eventsPos = fallbackSql.indexOf('"transcript_events"');
+        expect(busyNotInPos).toBeGreaterThan(0);
+        expect(eventsPos).toBeGreaterThan(busyNotInPos);
       }
       expect(ordered.length).toBeGreaterThan(0);
       expect(ordered.length).toBeLessThanOrEqual(3);
@@ -1002,4 +1004,89 @@ it("verifies archives through maintenance and drops the mark when restoration co
   expect(store.snapshot().events.filter((row) => row.session_id === historicalId)).toEqual(
     store.original.events.filter((row) => row.session_id === historicalId),
   );
+});
+
+it("filters tombstone, live, and recent-current windows in SQL before probing transcript_events or falling back to a full node scan", () => {
+  setTranscriptActivity(fixture.options, currentId, 50);
+  setTranscriptActivity(fixture.options, historicalId, 60);
+  const database = fixture.database();
+  const insertNode = database.prepare(
+    "INSERT INTO session_nodes (session_key,current_session_id,entry_json,entry_valid,updated_at,last_activity_at,last_interaction_at) VALUES (?,?,?,?,?,?,?)",
+  );
+  const insertWindow = database.prepare(
+    "INSERT INTO session_windows (session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES (?,?,1,1,1)",
+  );
+  const insertEvent = database.prepare(
+    "INSERT INTO transcript_events (session_id,seq,event_json,event_utf8_bytes,created_at) VALUES (?,0,'{}',2,1)",
+  );
+  // Seed >384 (128 + 256) older windows that must be excluded in SQL without triggering full node protection.
+  const liveKey = "agent:main:live-old";
+  insertNode.run(
+    liveKey,
+    "live-old-id",
+    JSON.stringify({ sessionId: "live-old-id", updatedAt: 1 }),
+    1,
+    1,
+    null,
+    null,
+  );
+  insertWindow.run("live-old-id", liveKey);
+  insertEvent.run("live-old-id");
+  for (let i = 0; i < 200; i++) {
+    const tombstoneKey = `agent:main:tombstone-${i}`;
+    const tombstoneId = `tombstone-${i}`;
+    insertNode.run(tombstoneKey, tombstoneId, "{}", -1, 1, null, null);
+    insertWindow.run(tombstoneId, tombstoneKey);
+    insertEvent.run(tombstoneId);
+
+    const recentKey = `agent:main:recent-${i}`;
+    const recentId = `recent-${i}`;
+    const recentField = i % 3;
+    insertNode.run(
+      recentKey,
+      recentId,
+      JSON.stringify({ sessionId: recentId, updatedAt: recentField === 0 ? 100 : 1 }),
+      1,
+      recentField === 0 ? 100 : 1,
+      recentField === 1 ? 100 : null,
+      recentField === 2 ? 100 : null,
+    );
+    insertWindow.run(recentId, recentKey);
+    insertEvent.run(recentId);
+  }
+  const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  try {
+    const selected = selectSessionColdBatch({
+      databaseOptions: fixture.options,
+      admissionIdentities: [],
+      liveSessionKeys: [liveKey],
+      cooledSessionIds: [],
+      beforeMs: 100,
+      maxTranscripts: 1,
+      maxBytes: 64 * 1024 * 1024,
+    });
+    expect(selected.found && selected.value.plans.map((plan) => plan.sessionId)).toEqual([
+      currentId,
+    ]);
+    const windowQueries = observer.queries.filter(
+      (sql) =>
+        sql.includes('from "session_windows" as "window"') &&
+        sql.includes('order by "window"."transcript_updated_at"'),
+    );
+    expect(windowQueries).toHaveLength(1);
+    const windowSql = windowQueries[0]!;
+    const coldArchivePos = windowSql.indexOf('"session_transcript_cold_archives"');
+    const nodeExistsPos = windowSql.indexOf('"session_nodes"');
+    const eventsExistsPos = windowSql.indexOf('"transcript_events"');
+    expect(coldArchivePos).toBeGreaterThan(0);
+    expect(nodeExistsPos).toBeGreaterThan(coldArchivePos);
+    expect(eventsExistsPos).toBeGreaterThan(nodeExistsPos);
+
+    // Must not fall back to a full session_nodes protection scan (only 1 narrowed protection query).
+    const protectionQueries = observer.queries.filter(observesColdNodeProtection);
+    expect(protectionQueries).toHaveLength(1);
+    expect(protectionQueries[0]).toContain('"current_session_id" in');
+  } finally {
+    observer.restore();
+  }
 });

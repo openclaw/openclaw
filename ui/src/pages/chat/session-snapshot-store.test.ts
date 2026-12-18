@@ -323,7 +323,10 @@ describe("persistent chat session snapshots", () => {
         speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
         thinkingLevel: "high",
         thinkingDefault: "medium",
-        thinkingLevels: [{ id: "high", label: "High" }],
+        thinkingLevels: [
+          { id: "medium", label: "Medium", fallback: true },
+          { id: "high", label: "High" },
+        ],
         permissionMode: "full",
         defaultPermissionMode: "workspace",
       },

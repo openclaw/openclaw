@@ -134,6 +134,23 @@ Completion turns retain processing receipts so a transient failure before the
 requester consumes the outcome can retry. An intentional Stop or a completed
 receipt still prevents replay.
 
+A retained private child can also finish after its parent has already reviewed a
+watchdog failure. If the command's automatic continuation saves a successful answer
+for that same task, OpenClaw delivers one separate correction to the original
+parent. The original failure and its processing receipt stay unchanged. The
+correction survives a Gateway restart and uses the requester's current access;
+a temporary access-policy outage leaves it pending. Stop, replaced session
+identities, revoked access, or a newer assignment prevent the old correction.
+OpenClaw follows further automatic command continuations from that original task
+until the correction is saved, without choosing an unrelated latest reply.
+Saved corrections keep the report's network-source provenance during recovery.
+
+The parent reviews that correction privately. In OpenClaw chat, it may send its
+own final reply through an already-permitted message tool. The raw child report
+is not published, and missing message permission does not redirect it elsewhere.
+Only an exact linked continuation observed within the existing delivery window
+can produce a correction; older unlinked failures are not reconstructed.
+
 The parent uses its transcript and the existing sub-agent tools to inspect prior
 work, then can send a fresh instruction to a retained child or spawn a replacement.
 Check whether files or external actions already changed before repeating work.

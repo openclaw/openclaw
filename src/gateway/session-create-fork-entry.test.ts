@@ -18,13 +18,13 @@ const nativeBinding = {
   cwdHash: "cwd",
   resumeCheckpointId: "checkpoint",
 };
-const entry = (sessionId: string, overrides: Partial<SessionEntry> = {}): SessionEntry => ({
+const entry = (sessionId: string, overrides: Partial<SessionEntry>): SessionEntry => ({
   sessionId,
   updatedAt: 1,
   ...overrides,
 });
 function forkEntry(
-  source: Partial<SessionEntry> = {},
+  source: Partial<SessionEntry>,
   target: Partial<SessionEntry> = {},
   previous?: SessionEntry,
 ) {

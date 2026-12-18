@@ -18,6 +18,7 @@ const recoveryRolePolicySchema: z.ZodType<RecoveryRolePolicy, RecoveryRolePolicy
   GatewayOperatorRoleDefinitionSchema.omit({ modelPolicy: true });
 const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
+  requesterBound: z.literal(true).optional(),
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
   openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
@@ -116,6 +117,7 @@ const sourceSchema = z
 const channelSnapshotSchema = z.strictObject({
   reference: userChannelAuthorizationReferenceSchema,
   profileId: boundedString,
+  requesterBound: z.literal(true).optional(),
   scopes: handshakeRecoverySnapshotSchema.shape.scopes,
   modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
 });
@@ -133,9 +135,19 @@ const recoveryUnavailableReasonSchema = z.enum([
 ]);
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;
 
+// Mode of a restricted session that sent the run's request; a resumed run keeps it.
+const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
 const queuedSourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("gateway"), snapshot: operatorRunRecoverySnapshotSchema }),
-  z.strictObject({ kind: z.literal("channel"), snapshot: channelSnapshotSchema }),
+  z.strictObject({
+    kind: z.literal("gateway"),
+    snapshot: operatorRunRecoverySnapshotSchema,
+    permissionCeiling,
+  }),
+  z.strictObject({
+    kind: z.literal("channel"),
+    snapshot: channelSnapshotSchema,
+    permissionCeiling,
+  }),
   z.strictObject({
     kind: z.literal("local-owner"),
     snapshot: z.strictObject({
@@ -143,6 +155,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       scopes: handshakeRecoverySnapshotSchema.shape.scopes,
       modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
     }),
+    permissionCeiling,
   }),
   z.strictObject({
     kind: z.literal("channel-owner"),
@@ -151,10 +164,12 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       accountId: boundedString,
       senderId: boundedString,
     }),
+    permissionCeiling,
   }),
   z.strictObject({
     kind: z.literal("unavailable"),
     reason: recoveryUnavailableReasonSchema.optional(),
+    permissionCeiling,
   }),
 ]);
 

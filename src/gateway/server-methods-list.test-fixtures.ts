@@ -1,8 +1,6 @@
 export const LEGACY_ADVERTISED_GATEWAY_METHODS = `
-health diagnostics.stability doctor.memory.status doctor.memory.dreamDiary
-doctor.memory.backfillDreamDiary doctor.memory.resetDreamDiary
-doctor.memory.resetGroundedShortTerm doctor.memory.repairDreamingArtifacts
-doctor.memory.dedupeDreamDiary logs.tail channels.status channels.start channels.stop
+health diagnostics.stability doctor.memory.status
+logs.tail channels.status channels.start channels.stop
 channels.logout status usage.status usage.cost tts.status tts.providers tts.personas tts.enable
 tts.disable tts.convert tts.setProvider tts.setPersona config.get config.set config.apply
 config.patch config.schema config.schema.lookup exec.approvals.get exec.approvals.set

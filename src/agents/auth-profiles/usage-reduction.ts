@@ -14,6 +14,7 @@ import type {
 } from "./types.js";
 import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
 import {
+  hasPermanentSignInFailure,
   isBlockedWindowActiveForModel,
   withoutProviderManagedCooldowns,
   releaseModelCooldown,
@@ -203,7 +204,10 @@ export function reduceAuthProfileFailure(
     retryAfterMs,
     sharedRateLimit: input.sharedRateLimit,
   });
-  return currentWhamResult
+  const next = currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;
+  return !next.signInRejected && hasPermanentSignInFailure(next)
+    ? { ...next, signInRejected: true }
+    : next;
 }

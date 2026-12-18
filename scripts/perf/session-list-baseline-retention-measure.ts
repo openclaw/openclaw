@@ -10,6 +10,7 @@ import { transformSync } from "esbuild";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -209,12 +210,6 @@ const flush = async () => {
   await setImmediate();
   await waitForDiagnosticEventsDrained();
 };
-const collect = async () => {
-  for (let pass = 0; pass < 3; pass++) {
-    await flush();
-    globalThis.gc!();
-  }
-};
 function selected(query: Query, retain: boolean) {
   const view = retain && !query.opts.spawnedBy ? cache.get(query.selectionKey) : undefined;
   if (view?.selection) {
@@ -292,7 +287,7 @@ try {
       read(query);
     }
   }
-  await collect();
+  await collectGarbage(3, flush);
   for (const cause of Object.keys(retirements)) {
     delete retirements[cause];
   }
@@ -367,7 +362,7 @@ try {
         0,
       )
     : null;
-  await collect();
+  await collectGarbage(3, flush);
   const retained = process.memoryUsage();
   const finalEstimatedBytes = estimatedBytes,
     finalRetainedViews = retainedViews;
@@ -398,7 +393,7 @@ try {
     }
   }
   cache.clear();
-  await collect();
+  await collectGarbage(3, flush);
   const cleared = process.memoryUsage();
   const digest = createHash("sha256");
   let differentialCases = 0;

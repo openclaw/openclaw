@@ -71,14 +71,11 @@ it.each([
     const { inspect: inspectDatabases, statePath } = createPreflightState(
       path.join(root, "active-state"),
     );
-    for (const [index, pathname] of paths.entries()) {
-      execSql(
-        pathname,
-        `PRAGMA journal_mode=${source === "snapshot" ? "WAL" : "DELETE"};` +
-          (outcome === "failure" && index === 0
-            ? "PRAGMA foreign_keys=OFF; CREATE TABLE lifecycle_parent(id INTEGER PRIMARY KEY); CREATE TABLE lifecycle_child(parent_id REFERENCES lifecycle_parent(id)); INSERT INTO lifecycle_child VALUES (42);"
-            : ""),
-      );
+    for (const pathname of paths) {
+      execSql(pathname, `PRAGMA journal_mode=${source === "snapshot" ? "WAL" : "DELETE"};`);
+    }
+    if (outcome === "failure") {
+      fs.writeFileSync(paths[0]!, "not a SQLite database");
     }
 
     const marker = (name: string) => path.join(root, name);
@@ -260,7 +257,7 @@ it.each([
         }
         fs.writeFileSync(marker("release-1"), "resume");
         if (outcome === "failure") {
-          await expect(run).rejects.toMatchObject({ name: "SqliteIntegrityError" });
+          await expect(run).rejects.toThrow(/not a database/i);
         } else if (outcome === "close-failure") {
           await expect(run).rejects.toThrow("native snapshot close failure");
         } else {
@@ -277,9 +274,6 @@ it.each([
           schemaSnapshotCount: 0,
           statePreflightMs: expect.any(Number),
           agentPreflightMs: expect.any(Number),
-          stateIntegrityCheckCount: 1,
-          stateIntegrityMs: expect.any(Number),
-          stateIntegrityReason: "maintenance",
           stateSealCount: 0,
         });
       }

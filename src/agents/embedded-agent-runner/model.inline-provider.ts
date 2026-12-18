@@ -3,6 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
+import { projectModelThinkingDefaults } from "../../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.js";
 import { normalizeGoogleApiBaseUrl } from "../../infra/google-api-base-url.js";
@@ -140,7 +141,7 @@ export function buildInlineProviderModels(
         capability: "llm",
         transport: "stream",
       });
-      const { input, ...configuredRow } = model;
+      const { input, ...configuredRow } = projectModelThinkingDefaults(model, trimmed, entry);
       const maxTokens = model.maxTokens ?? entry?.maxTokens;
       return attachModelProviderRequestRouteFacts(
         attachModelProviderLocalService(

@@ -23,6 +23,7 @@ export function readSessionListSelectionFacts(
     parentSessionKey?: string;
     pinnedAt?: number;
     sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
   const parsedKey = parseAgentSessionKey(key);

@@ -9,6 +9,7 @@ import {
 import { describe, onTestFinished } from "vitest";
 import type { PluginsSearchResult } from "../../../../packages/gateway-protocol/src/schema/plugins.ts";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/version.js";
+import { createPluginDeclaredSurface } from "../../../../test/helpers/plugin-declared-surface.ts";
 import type {
   PluginCatalogItem,
   PluginDiscoveryDetailResult,
@@ -25,7 +26,6 @@ import {
   type ControlUiE2eServer,
 } from "../../test-helpers/control-ui-e2e.ts";
 import {
-  createPluginDeclaredSurface,
   discoveryCategories,
   discoveryResult,
   finalDiscoveryPageItems,

@@ -27,6 +27,10 @@ empty per-run allowlist and therefore also restricts the native surface. Default
 tool-profile narrowing is not an explicit restriction and does not activate this
 mode.
 
+An unrestricted CLI parent's finite MCP transport catalog is not a child tool
+policy. Its Codex children keep their native MCP servers and apps. Explicit
+runtime grants and inherited tool restrictions still restrict the native surface.
+
 The current audited safe-deny names are:
 
 ```text

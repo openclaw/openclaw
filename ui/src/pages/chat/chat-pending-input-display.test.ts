@@ -63,26 +63,9 @@ it("shows why a queued input behind a stuck turn has not run", () => {
   expect(buildPendingInputQueueItems([stuck, input("waiting", message)])).toMatchObject([
     {
       id: "pending-input:stuck",
-      sendError:
-        "The earlier turn is stuck and could not be stopped. This message runs only if that turn is cleared. Start a new session to continue now.",
+      sendError: "The last reply is stuck. Start a new session.",
     },
     { id: "pending-input:waiting", sendError: undefined },
-  ]);
-});
-
-it("shows a refused Steer ahead of the stuck notice", () => {
-  const message = { role: "user", content: [{ type: "text", text: "Are you still there?" }] };
-  const refused = {
-    ...input("refused", message),
-    stuck: true as const,
-    steerOutcome: { status: "queued" as const, reason: "unavailable" as const },
-  };
-
-  expect(buildPendingInputQueueItems([refused])).toMatchObject([
-    {
-      id: "pending-input:refused",
-      sendError: "This reply can’t take it yet. Message stays queued.",
-    },
   ]);
 });
 

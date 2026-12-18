@@ -32,6 +32,10 @@ function owner(admission: OpenClawStateDatabaseReadAdmission) {
   return store;
 }
 
+export function getSkillLibraryCatalogRevision(admission: OpenClawStateDatabaseReadAdmission) {
+  return owner(admission).revision;
+}
+
 export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabaseReadAdmission) {
   const store = owner(admission);
   const revision = store.revision;

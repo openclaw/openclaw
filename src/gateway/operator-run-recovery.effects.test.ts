@@ -91,6 +91,7 @@ it.each(
             agentId: fixture.target.agentId,
             sessionKey: fixture.target.sessionKey,
             context: fixture.context,
+            purpose: "notice",
           });
           restored = await prepareSessionEventTargetForHost(target);
           const event = buildSessionEventContext({
@@ -273,6 +274,7 @@ it("keeps a started cron turn running when its job is edited", () =>
         agentId: fixture.target.agentId,
         sessionKey: fixture.target.sessionKey,
         context: fixture.context,
+        purpose: "notice",
       });
       const restored = await prepareSessionEventTargetForHost(target);
       try {
