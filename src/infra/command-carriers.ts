@@ -22,6 +22,12 @@ const ENV_OPTIONS_WITH_VALUE = new Set([
   "--unset",
 ]);
 const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
+const ENV_SPLIT_BOUNDARY_ESCAPES = new Set(["_", "c", "f", "n", "r", "t", "v"]);
+const ENV_SPLIT_WHITESPACE = new Map([
+  ["_", " "],
+  ["n", "\n"],
+  ["t", "\t"],
+]);
 const ENV_STANDALONE_OPTIONS = new Set(["-0", "-i", "--ignore-environment", "--null"]);
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   "-C",
@@ -145,18 +151,113 @@ function parseCarrierOptionToken(
   return options.length > 0 ? options : null;
 }
 
+function envSplitSource(payload: string): string {
+  if (!/\\[_c]/u.test(payload)) {
+    return payload;
+  }
+  const source = payload.split("");
+  splitShellArgs(payload, {
+    preserveEmptyQuotes: true,
+    onCharacter(_index, start, end) {
+      if (end !== start + 2 || start >= source.length) {
+        return;
+      }
+      if (payload[start + 1] === "c") {
+        source.length = start;
+      } else if (payload[start + 1] === "_") {
+        source[start] = " ";
+        source[start + 1] = " ";
+      }
+    },
+  });
+  return source.join("");
+}
+
+export type EnvSplitInspection = {
+  sourcesByTrailingCount?: EnvSplitToken[];
+  unsplitTrailingCount?: number;
+};
+
 function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
+  offset: number,
+  inspection?: EnvSplitInspection,
 ): { argv: string[]; assignmentKeys: string[] } | null {
-  const innerArgv = splitShellArgs(payload);
-  if (!innerArgv || innerArgv.length === 0) {
+  const sourcesByTrailingCount = inspection?.sourcesByTrailingCount;
+  const parent = sourcesByTrailingCount?.[trailingArgv.length];
+  const tokens: EnvSplitToken[] = [];
+  const source = inspection ? envSplitSource(payload) : payload;
+  const decoded: string[] | undefined = inspection && /\\[nt_]/u.test(source) ? [] : undefined;
+  let previousEnd = 0;
+  let singleQuoted = false;
+  function inspectCharacter(index: number, start: number, characterEnd: number) {
+    if (start < previousEnd) {
+      return;
+    }
+    for (let cursor = previousEnd; cursor < start; cursor++) {
+      if (payload[cursor] === "'") {
+        singleQuoted = !singleQuoted;
+      }
+    }
+    const escape = !singleQuoted && source[start] === "\\" ? source[start + 1] : undefined;
+    const whitespace = escape && ENV_SPLIT_WHITESPACE.get(escape);
+    const end = whitespace ? start + 2 : characterEnd;
+    previousEnd = end;
+    if (decoded) {
+      decoded[index] = (decoded[index] ?? "") + (whitespace ?? source.charAt(end - 1));
+    }
+    if (!sourcesByTrailingCount) {
+      return;
+    }
+    const token: EnvSplitToken = (tokens[index] ??= {
+      trailing: parent?.trailing ?? trailingArgv.length,
+      start: [],
+      end: [],
+      separatorStart: parent?.separatorStart,
+    });
+    const sourceStart = parent?.start[offset + start] ?? offset + start;
+    if (
+      escape === "r" ||
+      escape === "f" ||
+      escape === "v" ||
+      parent?.opaqueStarts?.has(sourceStart)
+    ) {
+      (token.opaqueStarts ??= new Set()).add(sourceStart);
+    }
+    if (source[end] !== payload[end] || (escape && ENV_SPLIT_BOUNDARY_ESCAPES.has(escape))) {
+      const limit = whitespace ? (token.start.at(-1) ?? sourceStart) : sourceStart;
+      token.separatorStart = Math.min(token.separatorStart ?? limit, limit);
+    }
+    token.start.push(sourceStart);
+    token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
+  }
+  const innerArgv = splitShellArgs(source, {
+    preserveEmptyQuotes: true,
+    onCharacter: sourcesByTrailingCount || decoded ? inspectCharacter : undefined,
+  });
+  if (!innerArgv || (innerArgv.length === 0 && source === payload)) {
     return null;
   }
+  decoded?.forEach((value, index) => {
+    innerArgv[index] = value;
+  });
   const carriedArgv = [...innerArgv, ...trailingArgv];
+  if (inspection) {
+    inspection.unsplitTrailingCount = Math.min(
+      inspection.unsplitTrailingCount ?? trailingArgv.length,
+      trailingArgv.length,
+    );
+  }
+  if (sourcesByTrailingCount) {
+    sourcesByTrailingCount.length = trailingArgv.length;
+    tokens.forEach((token, index) => {
+      sourcesByTrailingCount[carriedArgv.length - index - 1] = token;
+    });
+  }
   const innerEnvArgv = ["env", ...carriedArgv];
-  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1);
+  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1, inspection);
   return inner
     ? {
         argv: inner.splitArgv ?? innerEnvArgv.slice(inner.commandIndex),
@@ -172,9 +273,37 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
+export type EnvSplitToken = {
+  trailing: number;
+  start: number[];
+  end: number[];
+  separatorStart?: number;
+  opaqueStarts?: Set<number>;
+};
+
+function carrierAssignmentKey(
+  argv: string[],
+  index: number,
+  inspection?: EnvSplitInspection,
+  depth = 0,
+): string | null {
+  const token = argv[index] ?? "";
+  const equals = token.indexOf("=");
+  if (equals <= 0) {
+    return null;
+  }
+  const split =
+    inspection &&
+    (depth > 0 || argv.length - index > (inspection.unsplitTrailingCount ?? argv.length));
+  return isEnvAssignmentToken(split ? token.slice(0, equals + 1) : token)
+    ? token.slice(0, equals)
+    : null;
+}
+
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
+  inspection?: EnvSplitInspection,
 ): ParsedEnvInvocationPrelude | null {
   if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
     return null;
@@ -187,9 +316,10 @@ export function parseEnvInvocationPrelude(
     if (!token) {
       return null;
     }
-    if (isEnvAssignmentToken(token)) {
+    const key = carrierAssignmentKey(argv, index, inspection, depth);
+    if (key !== null) {
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      assignmentKeys.push(key);
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {
@@ -210,10 +340,17 @@ export function parseEnvInvocationPrelude(
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
         const trailingIndex = payloadIndex + 1;
-        const split =
-          typeof payload === "string"
-            ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
-            : null;
+        if (typeof payload !== "string") {
+          return null;
+        }
+        const offset = payloadIndex === index ? token.length - payload.length : 0;
+        const split = resolveEnvSplitPayload(
+          payload,
+          argv.slice(trailingIndex),
+          depth,
+          offset,
+          inspection,
+        );
         return split
           ? {
               assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
@@ -242,9 +379,13 @@ export function unwrapEnvInvocation(argv: string[]): string[] | null {
   return resolveEnvCarriedArgv(argv);
 }
 
-function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
-  const parsed = parseEnvInvocationPrelude(argv, depth);
+function resolveEnvCarriedArgv(argv: string[], inspection?: EnvSplitInspection): string[] | null {
+  const parsed = parseEnvInvocationPrelude(argv, 0, inspection);
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
+}
+
+export function inspectEnvInvocation(argv: string[], inspection: EnvSplitInspection = {}) {
+  return resolveEnvCarriedArgv(argv, inspection);
 }
 
 function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
@@ -264,7 +405,10 @@ function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
   return null;
 }
 
-function resolveOptionCarrierArgv(argv: string[]): string[] | null {
+function resolveOptionCarrierArgv(
+  argv: string[],
+  inspection?: EnvSplitInspection,
+): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const profile: readonly [ReadonlySet<string>, ReadonlySet<string>, ReadonlySet<string>?] | null =
     executable === "sudo"
@@ -281,18 +425,16 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
-      const commandArgv = argv.slice(token === "--" ? index + 1 : index);
-      if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0 ? commandArgv : null;
+      let commandIndex = token === "--" ? index + 1 : index;
+      if (executable === "sudo") {
+        while (
+          commandIndex < argv.length &&
+          carrierAssignmentKey(argv, commandIndex, inspection) !== null
+        ) {
+          commandIndex += 1;
+        }
       }
-      let assignmentIndex = 0;
-      while (
-        assignmentIndex < commandArgv.length &&
-        isEnvAssignmentToken(commandArgv[assignmentIndex] ?? "")
-      ) {
-        assignmentIndex += 1;
-      }
-      return assignmentIndex < commandArgv.length ? commandArgv.slice(assignmentIndex) : null;
+      return executable === "exec" || commandIndex < argv.length ? argv.slice(commandIndex) : null;
     }
     const option = parseCarrierOptionToken(
       token,
@@ -310,18 +452,21 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
   return null;
 }
 
-export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
+export function resolveCarrierCommandArgv(
+  argv: string[],
+  envInspection?: EnvSplitInspection,
+): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   switch (executable) {
     case "env":
-      return resolveEnvCarriedArgv(argv);
+      return inspectEnvInvocation(argv, envInspection);
     case "command":
     case "builtin":
       return resolveCommandBuiltinCarriedArgv(argv);
     case "sudo":
     case "doas":
     case "exec":
-      return resolveOptionCarrierArgv(argv);
+      return resolveOptionCarrierArgv(argv, envInspection);
     default:
       return null;
   }

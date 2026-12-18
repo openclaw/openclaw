@@ -18,6 +18,7 @@ import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
+  preserveEscapedTrailingBlank,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
@@ -45,10 +46,18 @@ export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
+export const UNPARSED_SHELL_SOURCE = {
+  message: "OpenClaw couldn’t verify all the text in this shell command",
+  recovery: "If a space or tab belongs to an argument, quote the entire argument and try again.",
+} as const;
+const APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE = `SYSTEM_RUN_DENIED: ${UNPARSED_SHELL_SOURCE.message}`;
 const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
 
 export function formatSystemRunBindingRecovery(message: string): string | undefined {
+  if (message === APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE) {
+    return UNPARSED_SHELL_SOURCE.recovery;
+  }
   if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
     return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
   }
@@ -214,8 +223,8 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (target.argvIndex === null) {
     return { ok: true, snapshot: null };
   }
-  const operand = params.argv[target.argvIndex]?.trim();
-  if (!operand) {
+  const operand = params.argv[target.argvIndex];
+  if (!operand?.trim()) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
@@ -555,7 +564,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   }
 
   const plan = await planShellAuthorization({
-    command: commandText,
+    command: preserveEscapedTrailingBlank(commandText, params.command.text),
     cwd: params.cwd,
     env: params.env,
     platform: params.platform,
@@ -563,7 +572,10 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (!plan.ok) {
     return {
       ok: false,
-      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
+      message:
+        plan.reason === "unparsed-source"
+          ? APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE
+          : APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   if (plan.groups.some((group) => group.candidates.length > 1)) {
@@ -668,7 +680,13 @@ export async function prepareSystemRunMutableFileApproval(params: {
     cwd: params.cwd,
   });
   if (!prepared.ok) {
-    return { ok: false, message: prepared.message };
+    return {
+      ok: false,
+      message:
+        prepared.message === APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE
+          ? `${prepared.message}. ${UNPARSED_SHELL_SOURCE.recovery}`
+          : prepared.message,
+    };
   }
   const binding = prepared.binding;
   return {

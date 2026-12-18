@@ -465,6 +465,13 @@ async function planFromExplanation(params: {
   explanation: CommandExplanation;
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
+  if (params.explanation.risks.some((risk) => risk.kind === "unparsed-source")) {
+    return unanalyzablePlan({
+      dialect: "posix-shell",
+      command: params.command,
+      reason: "unparsed-source",
+    });
+  }
   const topLevelSteps: CommandStepWithSegment[] = [];
   for (const step of params.explanation.topLevelCommands) {
     topLevelSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });
@@ -598,6 +605,9 @@ export async function planExecAuthorization(params: {
         cwd: params.cwd,
         env: params.env,
       });
+      if (!shellPlan.ok && shellPlan.reason === "unparsed-source") {
+        return unanalyzablePlan({ dialect: "argv", command, reason: shellPlan.reason });
+      }
       if (shellPlan.ok) {
         const nestedSegments = shellPlan.groups.flatMap((group) =>
           group.candidates.map((candidate) => candidate.sourceSegment),

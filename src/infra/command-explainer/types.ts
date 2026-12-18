@@ -34,6 +34,7 @@ export type CommandStep = {
   text: string;
   span: SourceSpan;
   executableSpan: SourceSpan;
+  omitExecutableHighlight?: true;
   argvSpans?: SourceSpan[];
 };
 
@@ -79,6 +80,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }
+  | { kind: "unparsed-source" }
   | { kind: "syntax-error" }
 );
 

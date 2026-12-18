@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
+  type EnvSplitInspection,
   isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
@@ -35,6 +36,7 @@ function commandArgvKey(argv: readonly string[]): string {
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
+  envInspection: EnvSplitInspection = {},
 ): string[][] {
   const key = commandArgvKey(argv);
   if (seenArgv.has(key)) {
@@ -42,10 +44,10 @@ export function buildCommandPayloadArgvCandidates(
   }
   seenArgv.add(key);
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
-  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
+  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv, envInspection);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
   const carriedCandidates = carriedArgv
-    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
+    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv, envInspection)
     : [];
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
   const shellWrapperCandidates = shellWrapperPayload
@@ -344,38 +346,34 @@ function detectEnvSplitStringFlag(argv: string[]): string | null {
   return null;
 }
 
+function unwrapCommandCarriers(argv: string[]): string[] | null {
+  const inspection: EnvSplitInspection = {};
+  let current = argv;
+  for (;;) {
+    const carried = resolveCarrierCommandArgv(current, inspection);
+    if (!carried) {
+      return current === argv ? null : current;
+    }
+    current = carried;
+  }
+}
+
 export function detectShellWrapperThroughCarrierArgv(
   argv: string[],
   shellCommandFlag: (argv: string[], startIndex: number) => unknown,
 ): string | null {
-  const executable = normalizeExecutableToken(argv[0] ?? "");
-  const carriedArgv = resolveCarrierCommandArgv(argv);
-  if (!carriedArgv) {
-    return null;
-  }
-  if (isShellWrapperExecutable(carriedArgv[0] ?? "") && shellCommandFlag(carriedArgv, 1)) {
-    return executable;
-  }
-  return detectShellWrapperThroughCarrierArgv(carriedArgv, shellCommandFlag) ? executable : null;
+  const carried = unwrapCommandCarriers(argv);
+  return carried && isShellWrapperExecutable(carried[0] ?? "") && shellCommandFlag(carried, 1)
+    ? normalizeExecutableToken(argv[0] ?? "")
+    : null;
 }
 
 export function detectCarriedShellBuiltinArgv(argv: string[]): CarriedShellBuiltinHit | null {
-  const carriedArgv = resolveCarrierCommandArgv(argv);
-  if (!carriedArgv) {
-    return null;
-  }
-  const nestedCarrierHit = detectCarriedShellBuiltinArgv(carriedArgv);
-  if (nestedCarrierHit) {
-    return nestedCarrierHit;
-  }
-  const carriedCommand = carriedArgv[0];
-  const normalizedCarriedCommand = carriedCommand
-    ? normalizeExecutableToken(carriedCommand)
-    : undefined;
+  const normalizedCarriedCommand = normalizeExecutableToken(unwrapCommandCarriers(argv)?.[0] ?? "");
   if (normalizedCarriedCommand === "eval") {
     return { kind: "eval" };
   }
-  if (normalizedCarriedCommand && SOURCE_EXECUTABLES.has(normalizedCarriedCommand)) {
+  if (SOURCE_EXECUTABLES.has(normalizedCarriedCommand)) {
     return { kind: "source", command: normalizedCarriedCommand };
   }
   return null;

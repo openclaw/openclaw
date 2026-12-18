@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { preserveEscapedTrailingBlank } from "../infra/shell-wrapper-resolution.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -202,10 +203,11 @@ function replacePosixShellInlineCommand(params: {
     return null;
   }
   const absoluteValueIndex = transportStart + match.valueTokenIndex;
-  const token = params.argv[absoluteValueIndex]?.trimEnd();
-  if (token === undefined) {
+  const rawToken = params.argv[absoluteValueIndex];
+  if (rawToken === undefined) {
     return null;
   }
+  const token = preserveEscapedTrailingBlank(rawToken.trimEnd(), rawToken);
   if (!token.endsWith(params.oldCommand)) {
     return null;
   }

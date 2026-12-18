@@ -43,8 +43,8 @@ export async function revalidateApprovedMutableFileOperand(params: {
   argv: string[];
   cwd: string | undefined;
 }): Promise<boolean> {
-  const operand = params.argv[params.snapshot.argvIndex]?.trim();
-  if (!operand) {
+  const operand = params.argv[params.snapshot.argvIndex];
+  if (!operand?.trim()) {
     return false;
   }
   let realPath: string;

@@ -38,6 +38,7 @@ import {
 } from "../infra/exec-wrapper-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
+import { preserveEscapedTrailingBlank } from "../infra/shell-wrapper-resolution.js";
 import {
   parsePreparedSystemRunPayload,
   type PreparedRunExecPolicy,
@@ -106,6 +107,10 @@ type NodeAllowAlwaysCoverage = {
   patterns: AllowAlwaysPattern[];
 };
 
+function hasUnparsedSource({ authorizationPlan }: NodePolicyCommandEval["allowlistEval"]) {
+  return authorizationPlan?.ok === false && authorizationPlan.reason === "unparsed-source";
+}
+
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
   const extracted = extractShellCommandFromArgv([...argv]);
   if (extracted) {
@@ -113,9 +118,9 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
   }
   const executable = argv[0]?.split(/[\\/]/).pop()?.toLowerCase();
   const flag = argv[1]?.trim();
-  const payload = argv[2]?.trim();
-  if (argv.length === 3 && executable === "sh" && flag === "-lc" && payload) {
-    return payload;
+  const payload = argv[2];
+  if (argv.length === 3 && executable === "sh" && flag === "-lc" && payload?.trim()) {
+    return preserveEscapedTrailingBlank(payload.trim(), payload);
   }
   return null;
 }
@@ -400,17 +405,16 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string | null | undefined,
     cwd: string | undefined,
   ) => {
-    const normalizedCommand = command?.trim();
-    if (!normalizedCommand) {
+    if (!command) {
       return;
     }
-    if (entries.some((entry) => entry.command.trim() === normalizedCommand && entry.cwd === cwd)) {
+    if (entries.some((entry) => entry.command.trim() === command && entry.cwd === cwd)) {
       return;
     }
     entries.push({
-      command: normalizedCommand,
+      command,
       cwd,
-      allowlistEval: await evaluateCommand(normalizedCommand, cwd),
+      allowlistEval: await evaluateCommand(command, cwd),
     });
   };
   const preparedCommand = resolveSystemRunCommandRequest({
@@ -421,7 +425,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     extractPreparedNodeShellPayload(params.prepared.argv) ??
     (preparedCommand.ok ? preparedCommand.shellPayload : null);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
-  const autoReviewBindingCommand = preparedShellPayload?.trim() || approvalCommand;
+  const autoReviewBindingCommand = preparedShellPayload || approvalCommand;
   const autoReviewBindingEval =
     bindingCommandEvals.find(
       (entry) =>
@@ -438,9 +442,25 @@ export async function analyzeNodeApprovalRequirement(params: {
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
-  await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
-  await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
-  let analysisOk = baseAllowlistEval.analysisOk;
+  await addCommandEval(
+    policyCommandEvals,
+    params.prepared.plan.commandPreview?.trim(),
+    approvalCwd,
+  );
+  await addCommandEval(policyCommandEvals, params.request.command.trim(), params.request.workdir);
+  const exactPosixTransport =
+    preparedCommand.ok &&
+    preparedShellPayload !== null &&
+    params.prepared.argv[2] === params.request.command &&
+    params.target.argv[0] === "/bin/sh" &&
+    params.target.argv.length === params.prepared.argv.length &&
+    params.target.argv.every((arg, index) => arg === params.prepared.argv[index]);
+  const displayHasGap = hasUnparsedSource(baseAllowlistEval);
+  const approvalEval =
+    exactPosixTransport && (displayHasGap || hasUnparsedSource(autoReviewBindingEval))
+      ? autoReviewBindingEval
+      : baseAllowlistEval;
+  let analysisOk = approvalEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
@@ -608,6 +628,12 @@ export async function analyzeNodeApprovalRequirement(params: {
   const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
+  const persistenceEval =
+    displayHasGap &&
+    params.prepared.allowAlwaysCoverage?.complete &&
+    params.prepared.allowAlwaysCoverage.patterns.length > 0
+      ? approvalEval
+      : baseAllowlistEval;
   return {
     analysisOk,
     allowlistSatisfied,
@@ -621,13 +647,13 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewEligibility,
     allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
       agentId: params.prepared.agentId,
-      segments: baseAllowlistEval.segments,
+      segments: persistenceEval.segments,
       commandText: approvalCommand,
       cwd: approvalCwd,
       env: analysisEnv,
       platform: params.target.platform,
       strictInlineEval: params.request.strictInlineEval,
-      authorizationPlan: baseAllowlistEval.authorizationPlan,
+      authorizationPlan: persistenceEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,

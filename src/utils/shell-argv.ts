@@ -51,7 +51,9 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  preserveEmptyQuotes?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
+  onCharacter?: (tokenIndex: number, start: number, end: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -82,21 +84,26 @@ function splitQuotedArgs(
   let buf = "";
   let quote: "'" | '"' | undefined;
   let escaped = false;
-  let wordStarted = false;
-
+  let quoted = false;
+  const hasWord = () =>
+    buf.length > 0 || (quoted && (rejectShellSyntax || options?.preserveEmptyQuotes));
+  const append = (ch: string, start: number, end = start + 1) => {
+    buf += ch;
+    options?.onCharacter?.(tokens.length, start, end);
+  };
   const pushToken = () => {
-    if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
+    if (hasWord()) {
       tokens.push(buf);
       buf = "";
     }
-    wordStarted = false;
+    quoted = false;
   };
 
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw.charAt(i);
     if (escaped) {
       if (ch !== "\n") {
-        buf += ch;
+        append(ch, i - 1, i + 1);
       }
       escaped = false;
       continue;
@@ -106,14 +113,13 @@ function splitQuotedArgs(
     }
     if (backslashEscapes && !quote && ch === "\\") {
       escaped = true;
-      wordStarted = true;
       continue;
     }
     if (quote) {
       const next = raw[i + 1];
       if (quote === '"' && backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
         if (next !== "\n") {
-          buf += next;
+          append(next, i, i + 2);
         }
         i += 1;
         continue;
@@ -124,16 +130,16 @@ function splitQuotedArgs(
         if (rejectShellSyntax && quote === '"' && (ch === "$" || ch === "`")) {
           return null;
         }
-        buf += ch;
+        append(ch, i);
       }
       continue;
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
-      wordStarted = true;
+      quoted = true;
       continue;
     }
-    if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
+    if (syntax === "shell" && ch === "#" && !hasWord()) {
       if (rejectShellSyntax) {
         return null;
       }
@@ -155,8 +161,7 @@ function splitQuotedArgs(
       pushToken();
       continue;
     }
-    buf += ch;
-    wordStarted = true;
+    append(ch, i);
   }
 
   if (escaped || (!allowUnclosedQuotes && quote)) {
