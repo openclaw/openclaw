@@ -117,8 +117,6 @@ vi.mock("./browser-runtime.js", () => {
   return { createWorkerBrowserToolRuntime: browserRuntimeMocks.createWorkerBrowserToolRuntime };
 });
 
-// Compile the real lazy runtimes during collection, not inside the first turn.
-// Cold imports must not consume these integration cases' lifecycle deadlines.
 await Promise.all([import("./embedded-agent.runtime.js"), import("../agents/bash-tools.js")]);
 
 function waitForFast<T>(
@@ -170,25 +168,35 @@ const toolCall = (
 const TOOL_PLANS = {
   "read-image": toolCall("read", "read-attachment", { path: "attachment.png" }),
   computer: toolCall("computer", "worker-screenshot", { action: "screenshot" }),
+  // Missing the required command, so validation rejects it before execution.
+  "invalid-exec": toolCall("exec", "worker-invalid-exec", {}),
+  // Runs and fails: the workspace has no such file.
+  "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
+const TEXT_PLANS = {
+  text: "worker reply",
+  length: "worker reply",
+  "media-text": "MEDIA:./reply.txt",
+  "voice-media-text": "[[audio_as_voice]]\nMEDIA:./reply.txt",
+  "voice-tag-text": "[[audio_as_voice]]",
+  "silent-text": "NO_REPLY",
+};
+type TextPlan = keyof typeof TEXT_PLANS | "burst-text" | "oversized-text" | "oversized-error";
 type InferencePlan =
-  | "text"
-  | "read-image"
+  | TextPlan
+  | keyof typeof TOOL_PLANS
   | "tool"
   | "safe-tool"
   | "background-tool"
   | "process-poll"
   | "process-kill"
-  | "computer"
   | "hold"
   | "fence"
   | "error"
   | "cancelled"
-  | "length"
-  | "burst-text"
-  | "oversized-text"
-  | "oversized-error"
   | "empty-terminal"
+  | "empty-length"
+  | "overflow-length"
   | ToolCallPlan;
 type WorkerDoneMessage = Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"];
 type InferenceOutput = {
@@ -200,15 +208,14 @@ const USAGE = createUsageFixture(2, 3, 5);
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
   onFirstTranscript?: (accept: () => void, reject: () => void) => void;
   onTurnAdmission?: (reply: (outcome: "allow" | "block") => void) => void;
+  replyExpectation?: "optional" | "required" | "result-required";
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
   outageOnInferenceCancel?: boolean;
   ignoreFirstAdmission?: boolean;
   ignoreHeartbeat?: boolean;
-  silenceFirstTranscript?: boolean;
-  silenceFirstLiveEvent?: boolean;
-  silenceFirstInference?: boolean;
+  silenceFirstRpcResponses?: boolean;
   dropSessionToolResponses?: number;
   liveFailure?: "capacity-exceeded";
   heartbeatFailure?: "credential-expired";
@@ -242,9 +249,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   private readonly clients = new Set<WebSocket>();
   private rootDir: string | undefined;
   private inferencePlanIndex = 0;
-  private droppedTranscript = false;
-  private droppedLiveEvent = false;
-  private droppedInference = false;
   private unavailable = false;
   private ignoredAdmission = false;
   private readonly inferenceStarted = createDeferred();
@@ -260,6 +264,15 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   readonly gatewayToolRequests: WorkerGatewayToolInvokeParams[] = [];
   readonly computerRequests: WorkerComputerParams[] = [];
   readonly applicationOrder: string[] = [];
+
+  sendTurnSteer(
+    event: "worker.turn.steer" | "worker.turn.steer.withdraw",
+    payload: { runEpoch: number; runId: string; steerIdentity: string; text?: string },
+  ): void {
+    for (const client of this.clients) {
+      this.send(client, { type: "event", event, payload });
+    }
+  }
 
   get messages() {
     return this.acceptedTranscriptRequests.flatMap((request) => request.messages);
@@ -281,7 +294,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   }
 
   async start(): Promise<void> {
-    // Leave room for the isolated test temp root within macOS Unix socket limits.
     this.rootDir = await mkdtemp(path.join(tmpdir(), "oc-wg-"));
     this.socketPath = path.join(this.rootDir, "gateway.sock");
     const listening = once(this.webSocketServer, "listening");
@@ -345,7 +357,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         this.turnAdmissionRequests.push(structuredClone(parsed.params));
         this.applicationOrder.push("admission");
         const lastTranscript = this.acceptedTranscriptRequests.at(-1);
-        // This fixture starts with admitted input; only worker output advances its leaf.
         const reply = (outcome: "allow" | "block") =>
           this.reply(
             socket,
@@ -355,6 +366,9 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
               : {
                   outcome,
                   baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
+                  ...(this.options.replyExpectation
+                    ? { replyExpectation: this.options.replyExpectation }
+                    : {}),
                 },
           );
         if (this.options.onTurnAdmission) {
@@ -364,12 +378,20 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         }
         return;
       }
+      if (parsed.method === "worker.turn.steer.receipt" && isRecord(parsed.params)) {
+        this.methods.push(parsed.method);
+        this.applicationOrder.push(
+          `receipt:${String(parsed.params.steerIdentity)}:${String(parsed.params.state)}`,
+        );
+        this.reply(socket, parsed.id, { recorded: true });
+        return;
+      }
       if (this.handleExecApproval(parsed, (id, payload) => this.reply(socket, id, payload))) {
         return;
       }
       if (parsed.method === "worker.gatewayTool.cancel") {
         this.methods.push(parsed.method);
-        this.send(socket, { type: "res", id: parsed.id, ok: true, payload: { cancelled: false } });
+        this.reply(socket, parsed.id, { cancelled: false });
         return;
       }
       if (parsed.method === "worker.computer" && validateWorkerComputerParams(parsed.params)) {
@@ -489,7 +511,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     this.methods.push("worker.gatewayTool.invoke");
     this.gatewayToolRequests.push(structuredClone(request));
     if (this.gatewayToolRequests.length <= (this.options.dropSessionToolResponses ?? 0)) {
-      // Lose the response after recording its request, without a heartbeat race.
       socket.terminate();
       return;
     }
@@ -511,8 +532,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   private handleTranscript(socket: WebSocket, frame: WorkerTranscriptCommitRequestFrame): void {
     this.methods.push(frame.method);
     this.transcriptRequests.push(structuredClone(frame.params));
-    if (this.options.silenceFirstTranscript && !this.droppedTranscript) {
-      this.droppedTranscript = true;
+    if (this.options.silenceFirstRpcResponses && this.transcriptRequests.length === 1) {
       return;
     }
     let settled = false;
@@ -561,8 +581,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         ? `live:lifecycle:${frame.params.event.payload.phase}`
         : `live:${frame.params.event.kind}`,
     );
-    if (this.options.silenceFirstLiveEvent && !this.droppedLiveEvent) {
-      this.droppedLiveEvent = true;
+    if (this.options.silenceFirstRpcResponses && this.liveEventRequests.length === 1) {
       return;
     }
     if (this.options.liveFailure) {
@@ -582,8 +601,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       saveExecApprovals(this.options.execApprovals);
     }
     this.inferenceStarted.resolve();
-    if (this.options.silenceFirstInference && !this.droppedInference) {
-      this.droppedInference = true;
+    if (this.options.silenceFirstRpcResponses && this.inferenceRequests.length === 1) {
       return;
     }
     this.reply(socket, frame.id, { status: "accepted" });
@@ -594,7 +612,12 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.sendToolCallTurn(output, plan);
       return;
     }
-    if (plan === "read-image" || plan === "computer") {
+    if (
+      plan === "read-image" ||
+      plan === "computer" ||
+      plan === "invalid-exec" ||
+      plan === "failing-read"
+    ) {
       return this.sendToolCallTurn(output, TOOL_PLANS[plan]);
     }
     if (plan === "hold") {
@@ -613,11 +636,13 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       return;
     }
     if (plan === "tool" || plan === "safe-tool" || plan === "background-tool") {
-      this.sendToolTurn(output, {
-        background: plan === "background-tool",
-        safe: plan === "safe-tool",
-      });
-      return;
+      return this.sendToolCallTurn(
+        output,
+        buildWorkerExecToolCall(this.options, {
+          background: plan === "background-tool",
+          safe: plan === "safe-tool",
+        }),
+      );
     }
     if (plan === "process-poll" || plan === "process-kill") {
       const processResult = this.messages.find(
@@ -634,19 +659,23 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       });
       return;
     }
-    if (plan === "burst-text" || plan === "oversized-text" || plan === "oversized-error") {
-      this.sendBurstTextTurn(
+    if (plan === "empty-terminal" || plan === "empty-length" || plan === "overflow-length") {
+      const message = assistantMessage([], plan === "empty-terminal" ? "stop" : "length");
+      if (plan === "overflow-length") {
+        // A provider that truncates at the context window reports no output.
+        message.usage = createUsageFixture(10_000_000, 0, 10_000_000);
+      }
+      this.sendTurn(
         output,
-        plan === "burst-text" ? 1_100 : 1_700,
-        plan === "oversized-error" ? "error" : "done",
+        [
+          { type: "text_start", contentIndex: 0 },
+          { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
+        ],
+        () => ({ type: "done", message }),
       );
       return;
     }
-    if (plan === "empty-terminal") {
-      this.sendEmptyTerminalTurn(output);
-      return;
-    }
-    this.sendTextTurn(output, plan === "length" ? "length" : "stop");
+    this.sendTextTurn(output, plan);
   }
 
   private sendTurn(
@@ -663,68 +692,38 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     output.finish(outcome());
   }
 
-  private sendBurstTextTurn(
-    output: InferenceOutput,
-    chunkCount = 1_100,
-    terminal: "done" | "error" = "done",
-  ): void {
-    // Keep each chunk 40 bytes without triggering repetitive-output protection.
-    const chunks = Array.from({ length: chunkCount }, (_, i) => sha256(String(i)).slice(0, 40));
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        ...chunks.map((chunk) => ({
-          type: "text_delta" as const,
-          contentIndex: 0,
-          delta: chunk,
-        })),
-      ],
-      () =>
-        terminal === "error"
-          ? {
-              type: "error",
-              reason: "provider-error",
-              message: "fixture provider failed after streaming",
-            }
-          : {
-              type: "done",
-              message: assistantMessage([{ type: "text", text: chunks.join("") }], "stop"),
-            },
-    );
-  }
-
-  private sendEmptyTerminalTurn(output: InferenceOutput): void {
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
-      ],
-      () => ({ type: "done", message: assistantMessage([], "stop") }),
-    );
-  }
-
-  private sendTextTurn(output: InferenceOutput, stopReason: "stop" | "length" = "stop"): void {
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        { type: "text_delta", contentIndex: 0, delta: "worker reply" },
-        { type: "text_end", contentIndex: 0 },
-      ],
-      () => ({
+  private sendTextTurn(output: InferenceOutput, plan: TextPlan): void {
+    const burst = plan === "burst-text" || plan === "oversized-text" || plan === "oversized-error";
+    const chunks = burst
+      ? Array.from({ length: plan === "burst-text" ? 1_100 : 1_700 }, (_, i) =>
+          sha256(String(i)).slice(0, 40),
+        )
+      : [TEXT_PLANS[plan]];
+    const events: WorkerInferenceEventFrame["payload"]["event"][] = [
+      { type: "text_start", contentIndex: 0 },
+    ];
+    for (const delta of chunks) {
+      events.push({ type: "text_delta", contentIndex: 0, delta });
+    }
+    if (!burst) {
+      events.push({ type: "text_end", contentIndex: 0 });
+    }
+    this.sendTurn(output, events, () => {
+      if (plan === "oversized-error") {
+        return {
+          type: "error",
+          reason: "provider-error",
+          message: "fixture provider failed after streaming",
+        };
+      }
+      return {
         type: "done",
-        message: assistantMessage([{ type: "text", text: "worker reply" }], stopReason),
-      }),
-    );
-  }
-
-  private sendToolTurn(
-    output: InferenceOutput,
-    options: { background: boolean; safe: boolean },
-  ): void {
-    this.sendToolCallTurn(output, buildWorkerExecToolCall(this.options, options));
+        message: assistantMessage(
+          [{ type: "text", text: chunks.join("") }],
+          plan === "length" ? "length" : "stop",
+        ),
+      };
+    });
   }
 
   private sendToolCallTurn(output: InferenceOutput, tool: ToolCallPlan): void {
@@ -942,6 +941,41 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
 
+it.each(["placement", "gateway"] as const)(
+  "includes local shell facts only for tools executed at the worker (%s)",
+  async (execution) => {
+    const { gateway, launch } = await setup({ inferencePlans: ["text"] });
+    const surface = gateway.toolSurface();
+    const shellNames = new Set(["exec", "process"]);
+    for (const entry of surface.tools) {
+      if (shellNames.has(entry.definition.name)) {
+        entry.execution = execution;
+      }
+    }
+    if (execution === "gateway") {
+      launch.assignment.toolAuthority.allowedToolNames =
+        launch.assignment.toolAuthority.allowedToolNames.filter((name) => !shellNames.has(name));
+    }
+    gateway.toolSurface = () => surface;
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "worker context" }];
+
+    await expect(runWorkerDescriptor(parseWorkerLaunchDescriptor(launch))).resolves.toMatchObject({
+      status: "completed",
+    });
+    const { context } = gateway.inferenceRequests[0]!;
+    expect(context.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["exec", "process"]),
+    );
+    const messages = JSON.stringify(context.messages);
+    expect(messages.includes("Active exec sessions at turn start (snapshot):")).toBe(
+      execution === "placement",
+    );
+    if (process.platform === "win32") {
+      expect(messages.includes("## Approved executables")).toBe(execution === "placement");
+    }
+  },
+);
+
 it.for(["allow", "block"] as const)(
   "overlaps tool preparation with admission but waits for %s before inference",
   async (outcome, context) => {
@@ -999,6 +1033,41 @@ it.for(["allow", "block"] as const)(
   },
 );
 
+it("settles steering held by a blocked turn before its terminal", async (context) => {
+  const admission = createDeferred<(outcome: "allow" | "block") => void>();
+  const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+  const running = runWorkerDescriptor(launch);
+  const reply = await withinTest(admission.promise, context.signal);
+  const target = { runEpoch: launch.admission.ownerEpoch, runId: launch.assignment.runId };
+  gateway.sendTurnSteer("worker.turn.steer", { ...target, steerIdentity: "held", text: "held" });
+  gateway.sendTurnSteer("worker.turn.steer", {
+    ...target,
+    steerIdentity: "cancelled",
+    text: "cancelled",
+  });
+  gateway.sendTurnSteer("worker.turn.steer.withdraw", { ...target, steerIdentity: "cancelled" });
+  await waitForFast(() =>
+    expect(gateway.applicationOrder).toContain("receipt:cancelled:withdrawn"),
+  );
+  expect(gateway.applicationOrder.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+  ]);
+  reply("block");
+
+  expect(await running).toMatchObject({ status: "completed" });
+  expect(gateway.inferenceRequests).toEqual([]);
+  const order = gateway.applicationOrder;
+  const terminal = order.findIndex(
+    (entry) => entry.startsWith("live:lifecycle:") && entry !== "live:lifecycle:start",
+  );
+  expect(terminal).toBeGreaterThan(-1);
+  expect(order.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+    "receipt:held:refused",
+  ]);
+  expect(order.indexOf("receipt:held:refused")).toBeLessThan(terminal);
+});
+
 it.for(["accepted", "failed"] as const)(
   "pipelines initial input before its ACK (%s commit)",
   async (outcome, context) => {
@@ -1007,7 +1076,6 @@ it.for(["accepted", "failed"] as const)(
       inferencePlans: [outcome === "failed" ? "hold" : "text"],
       onFirstTranscript: (accept, reject) => firstCommit.resolve({ accept, reject }),
     });
-    // Exercise both initial messages: they must share a commit before inference.
     launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "fixture context" }];
     let completed = false;
     const running = runWorkerDescriptor(launch).then(
@@ -1322,8 +1390,6 @@ it.each(["initial admission", "running turn"] as const)(
     tempDirs.push(workspaceDir);
     const launch = descriptor(path.join(workspaceDir, "gateway.sock"), workspaceDir);
     const connection = createWorkerConnectionForTest(launch);
-    // Production formats the last failure into the deadline message
-    // (WorkerConnection.failAdmissionDeadline); model that here.
     const deadline = new WorkerAdmissionDeadlineExceededError(
       "no admission after 3 attempts to gateway.sock: connect ECONNREFUSED",
     );
@@ -1541,7 +1607,6 @@ it("executes coding tools locally without reading the preexisting auth profile",
   ).toBe(true);
 });
 
-// The probe uses a POSIX shell; Windows launches exec through PowerShell.
 it.skipIf(process.platform === "win32")(
   "binds the turn GitHub identity and checkout to real exec without publishing its token",
   async () => {
@@ -1617,7 +1682,6 @@ it.skipIf(process.platform === "win32")(
           .map((line) => line.slice("command\t".length)),
       ).toEqual(["", "!gh auth git-credential"]);
       const helpers = output.split("helpers-start\n")[1]?.split("\nhelpers-end")[0]?.split("\n");
-      // Git lists inherited helpers too; an empty value resets the effective helper list.
       expect(helpers?.slice(helpers.lastIndexOf(""))).toEqual(["", "!gh auth git-credential"]);
       expect((await stat(profileDir)).mode & 0o777).toBe(0o700);
       const hostsPath = path.join(profileDir, "hosts.yml");
@@ -1674,7 +1738,6 @@ it.skipIf(process.platform === "win32")(
         result: { status: "completed" },
         retainWorker: true,
       });
-      // A receipt can arrive after the exec settles; its durable file is written first.
       await withinTest(
         Promise.race([receipts.waitFor(profilePath, "ready"), waitForExecScope(scopeKey)]),
         signal,
@@ -1710,7 +1773,6 @@ it.skipIf(process.platform === "win32")(
       expect(hosts).not.toContain("worker-a");
       expect(hosts).not.toContain(launch.assignment.github.token);
       await writeFile(path.join(workspaceDir, "retained-marker"), "read");
-      // idle-ready follows exec settlement and both profile disposals, including the shell's mv.
       expect(
         await withinTest(
           awaitGateBeforeSettlement(
@@ -1783,11 +1845,7 @@ describe("worker reconnect clients", () => {
   });
 
   it("replays exact RPC payloads after silent response timeouts", async () => {
-    const { gateway, launch } = await setup({
-      silenceFirstTranscript: true,
-      silenceFirstLiveEvent: true,
-      silenceFirstInference: true,
-    });
+    const { gateway, launch } = await setup({ silenceFirstRpcResponses: true });
     const connection = createWorkerConnectionForTest(launch, {
       requestTimeoutMs: 40,
       reconnectBackoff: RECONNECT_BACKOFF,

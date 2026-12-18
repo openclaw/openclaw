@@ -16,7 +16,6 @@ export function attachSessionEntrySnapshots<T extends object>(
 ): T {
   for (const [field, alias] of sessionEntrySnapshotColumnsDefinition) {
     if (projection !== "full" && (projection === "list" || !projection.includes(field))) {
-      // Pending legacy rows may still carry snapshots inline.
       Reflect.deleteProperty(entry, field);
       continue;
     }

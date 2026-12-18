@@ -1,4 +1,3 @@
-// Membership projections; the authority owns admission and snapshot currency.
 import {
   activeOwnerDevices,
   fingerprint,
@@ -15,7 +14,6 @@ import { listNodeInviteViews } from "./node-invites.js";
 import type { OwnerDeviceView } from "./owner-devices-view.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
-// Every listed node, member or owner device key, admitted now or not.
 function memberKeys(state: AuthorityState): Set<IrohEndpointKey> {
   return new Set<IrohEndpointKey>([
     ...Object.values(state.members).flatMap((member) => member.peer_keys),
@@ -24,12 +22,10 @@ function memberKeys(state: AuthorityState): Set<IrohEndpointKey> {
   ]);
 }
 
-// Every candidate key that passes the protocol's admission rule at `now`.
 export function listAdmitted(state: AuthorityState, now: number): IrohEndpointKey[] {
   return [...memberKeys(state)].filter((key) => isAdmitted(state, key, now)).toSorted();
 }
 
-/** The tunnel-issued tokens bound to the selected device keys. */
 export function listBoundMemberTokens(
   current: StoredClaw | undefined,
   peerKeys: readonly string[],
@@ -43,7 +39,6 @@ export function listBoundMemberTokens(
     }));
 }
 
-/** Bindings retained after their peer was removed, pending confirmed token revocation. */
 export function listOrphanedMemberTokens(current: StoredClaw | undefined) {
   const members = new Set<string>(current?.authority ? memberKeys(current.authority) : []);
   return (current?.token_bindings ?? [])
@@ -55,7 +50,6 @@ export function listOrphanedMemberTokens(current: StoredClaw | undefined) {
     }));
 }
 
-/** Display metadata from listed peers; missing metadata never grants signing rights. */
 export async function describeMemberDevices(member: MemberRecord) {
   return Promise.all(
     member.peer_keys.map(async (peer_key) => {
@@ -67,7 +61,6 @@ export async function describeMemberDevices(member: MemberRecord) {
         member.peer_keys.some(
           (peer) => peer !== peer_key && member.devices?.[peer]?.label.trim() === label,
         );
-      // All member-device surfaces share this display label; stored signed labels stay intact.
       const displayLabel = needsIdentity
         ? `${label || "Device"} (${(deviceFp ?? (await fingerprint(peer_key))).slice(3, 11)})`
         : label;
@@ -82,7 +75,6 @@ export async function describeMemberDevices(member: MemberRecord) {
   );
 }
 
-/** Only the admitted member's account, without owner, invite or other-account details. */
 export async function readMemberView(
   current: StoredClaw | undefined,
   principal: OpenClawIdTunnelPrincipal | undefined,
@@ -110,7 +102,6 @@ export async function readMemberView(
   };
 }
 
-/** The full membership projection, disclosed only to an active owner device. */
 export async function readOwnerView(
   current: StoredClaw | undefined,
   peerKey: string,

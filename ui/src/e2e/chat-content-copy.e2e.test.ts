@@ -122,7 +122,6 @@ suite.define(() => {
         await expandedTable.waitFor({ state: "visible" });
         await page.evaluate(async (mode) => {
           await navigator.clipboard.writeText("Before modal fallback copy.");
-          // Only the modern write transport is faulted. execCommand and readText stay real.
           Object.defineProperty(navigator.clipboard, "writeText", {
             configurable: true,
             value:
@@ -270,6 +269,24 @@ suite.define(() => {
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       await polledClipboard(page).toBe("these words");
       await polledCount(menu).toBe(0);
+
+      const selectFrom = (to: string) =>
+        prose.evaluate((element, endText) => {
+          const text = [...element.childNodes].find((node) =>
+            node.textContent?.includes("these words"),
+          )!;
+          const start = text.textContent!.indexOf("these words");
+          const end = text.textContent!.indexOf(endText) + endText.length;
+          window.getSelection()?.setBaseAndExtent(text, start, text, end);
+          const bounds = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+          return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        }, to);
+      const firstWord = await selectFrom("these");
+      await page.mouse.click(firstWord.x, firstWord.y, { button: "right" });
+      await selectFrom("the clipboard");
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      await polledClipboard(page).toBe("these words for the clipboard");
+      await polledCount(menu).toBe(0);
       await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
       await copy(
@@ -284,7 +301,6 @@ suite.define(() => {
         assistant.getByAltText("Copy boundary image"),
         assistant.locator("video"),
       ]) {
-        // Center read-only controls above the floating composer before forced pointer input.
         await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
         await control.evaluate((element) => {
           element.addEventListener(
@@ -298,7 +314,6 @@ suite.define(() => {
             { capture: true, once: true },
           );
         });
-        // Task checkboxes are read-only. Force bypasses enabled-state waiting, not pointer input.
         await control.click({ button: "right", force: true });
         await polledAttribute(control, "data-context-menu-prevented").toBe("false");
         expect(await control.getAttribute("data-context-menu-trusted")).toBe("true");

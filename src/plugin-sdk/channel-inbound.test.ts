@@ -87,7 +87,6 @@ function replyFixture() {
 describe("channel-inbound public helpers", () => {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
-      // Maintenance admits a reclamation Worker; its lease release must finish in this case.
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
       await closeOpenClawStateDatabaseAsync();
@@ -168,8 +167,6 @@ describe("channel-inbound public helpers", () => {
     const maintenanceCommitted = createDeferredCore();
     const maintenancePrepared = createDeferredCore();
     const releaseMaintenance = createDeferredCore();
-    // Metadata and last-route writes can yield to maintenance. Hold its real preparation
-    // so this proves dispatch is independent of completion, not event-loop timing.
     onTestFinished(
       registerSessionMaintenancePreserveKeysProvider(async () => {
         maintenancePrepared.resolve();
@@ -177,7 +174,6 @@ describe("channel-inbound public helpers", () => {
         return { capture: () => [], dispose() {} };
       }),
     );
-    // Cold Worker startup can exceed a polling deadline; observe its committed row instead.
     onTestFinished(
       sessionChanges.subscribe((change) => {
         if (

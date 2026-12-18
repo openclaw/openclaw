@@ -286,12 +286,7 @@ describe("plugin update authority", () => {
         ]);
         expect(npm).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
-        expect(info.mock.calls).toEqual([
-          [
-            'Plugin "demo" has no beta ClawHub release for clawhub:demo@beta; using clawhub:demo instead. Core update can still complete.',
-          ],
-        ]);
-        const suffix = ` (warning: beta channel fallback ${dryRun ? "would use" : "used"} clawhub:demo because clawhub:demo@beta could not be used).`;
+        expect(info).not.toHaveBeenCalled();
         if (!fallbackOk) {
           expect(result.config).toBe(config);
           expect(result.changed).toBe(false);
@@ -299,7 +294,7 @@ describe("plugin update authority", () => {
             expect.objectContaining({
               status: "error",
               code: "artifact_unavailable",
-              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).${suffix}`,
+              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).`,
             }),
           ]);
           return;
@@ -317,7 +312,7 @@ describe("plugin update authority", () => {
           });
         }
         expect(result.outcomes[0]?.message).toBe(
-          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.${suffix}`,
+          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.`,
         );
       });
     },

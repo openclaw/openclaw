@@ -27,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;
@@ -64,7 +66,6 @@ export type ReadSessionMessagesResult = {
 };
 
 export type ReadSessionMessageByIdResult = {
-  /** A canonical visibility rejection must not fall through to imported history. */
   historyHidden?: true;
   historyContext?: { precedingMessage?: unknown; transcriptPath?: string; displaySource?: string };
   message?: unknown;
@@ -97,7 +98,6 @@ export type SessionTranscriptSourceCursor = {
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
   mode: "page";
   includeOffPathMessages?: boolean;
-  /** Narrow by indexed IDs; unindexed legacy rows remain candidates for exact matching. */
   messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
 };

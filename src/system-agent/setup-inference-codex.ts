@@ -159,7 +159,6 @@ async function prepareCodexRuntimePlugin(
   return { config: normalizePluginTargetConfig(ensured.cfg, "codex") };
 }
 
-/** Prepare the official runtime without starting an interactive provider login. */
 export async function prepareAutomaticSetupCodex(params: {
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
@@ -177,7 +176,6 @@ export async function prepareAutomaticSetupCodex(params: {
       automaticSetup: true,
       ensureCodex: ensureCodexRuntimePluginForSupervision,
     });
-    // A new ChatGPT sign-in stays isolated from the native Codex login.
     return "error" in prepared
       ? prepared
       : { ok: true, config: withCodexHomeScope(prepared.config, "agent") };
@@ -208,7 +206,6 @@ export async function stageCodexCandidate(
     if ("error" in prepared) {
       return prepared;
     }
-    // Codex alone owns rotation of the native login; never import its OAuth tokens.
     const config = ctx.params.automaticSetup
       ? withCodexHomeScope(prepared.config, "user")
       : prepared.config;
@@ -240,7 +237,6 @@ export async function stageCodexCandidate(
     if (existingProfileId) {
       return { ...candidate, authProfileId: existingProfileId };
     }
-    // The normal auth owner checks configured/env keys without native discovery or refresh.
     try {
       const auth = await resolveApiKeyForProviderCore({
         cfg: config,

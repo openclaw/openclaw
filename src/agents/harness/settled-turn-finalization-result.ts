@@ -1,11 +1,6 @@
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
-import { resolveRawAssistantAnswerText } from "../../shared/assistant-answer-text.js";
 import { normalizeAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
-import {
-  prepareAgentRunTerminalReply,
-  sanitizeAgentRunTerminalReply,
-} from "../agent-run-terminal-reply.js";
-import { extractAssistantVisibleText } from "../embedded-agent-utils.js";
+import { prepareTerminalAssistantReply } from "../assistant-terminal-reply.js";
 import {
   EmptySettledTurnFinalizationError,
   type PreparedSettledTurnFinalizationResult,
@@ -33,10 +28,6 @@ function assistantContainsToolCall(
   );
 }
 
-/**
- * Validates the deliberately narrow finalizer result before core turns it into
- * a terminal reply. Capability and delivery fields cannot cross this contract.
- */
 export function assertSettledTurnFinalizationResult(
   result: AgentHarnessSettledTurnFinalizationResult,
 ): PreparedSettledTurnFinalizationResult {
@@ -64,31 +55,17 @@ export function assertSettledTurnFinalizationResult(
     throw new Error("Settled-turn finalization returned an invalid assistant message index");
   }
   const preparedTerminalReply =
-    result.preparedTerminalReply ??
-    prepareAgentRunTerminalReply({
-      rawText: resolveRawAssistantAnswerText(result.assistant),
-    });
-  if (
-    !result.preparedTerminalReply &&
-    preparedTerminalReply.terminalReply.disposition !== "silent"
-  ) {
-    const rawText = preparedTerminalReply.text;
-    preparedTerminalReply.text = parseReplyDirectives(
-      extractAssistantVisibleText(result.assistant, (_text, final) => (final ? rawText : "")),
-    ).text;
-    preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(preparedTerminalReply.text);
-  }
+    result.preparedTerminalReply ?? prepareTerminalAssistantReply(result.assistant);
+  const hasMedia =
+    preparedTerminalReply.terminalReply.disposition !== "silent" &&
+    Boolean(parseReplyDirectives(preparedTerminalReply.text).mediaUrls?.length);
   const preparedResult = { ...result, preparedTerminalReply };
-  if (preparedTerminalReply.terminalReply.disposition !== "visible") {
+  if (preparedTerminalReply.terminalReply.disposition !== "visible" && !hasMedia) {
     throw new EmptySettledTurnFinalizationError(preparedResult);
   }
   return preparedResult;
 }
 
-/**
- * Projects a harness-owned full attempt engine into the narrow finalization
- * contract, rejecting canonical failure or capability evidence first.
- */
 export function projectSettledTurnFinalizationAttemptResult(
   result: AgentHarnessAttemptResult,
 ): AgentHarnessSettledTurnFinalizationResult {

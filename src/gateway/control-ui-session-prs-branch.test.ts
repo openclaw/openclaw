@@ -188,13 +188,11 @@ describe("session branch diff stats", () => {
     await fs.truncate(path.join(root, "oversized.txt"), 512 * 1024 + 1);
     await fs.link(path.join(root, " text.txt"), path.join(root, "hardlink.txt"));
     if (process.platform !== "win32") {
-      // A named pipe must not block the stats path until the git timeout.
       await execFileAsync("mkfifo", [path.join(root, "pipe")]);
       await fs.symlink(" text.txt", path.join(root, "symlink.txt"));
     }
 
     const result = await loadBranchState();
-    // One committed line and two two-line regular files; hardlinks are allowed for counts.
     expect(result.branch).toMatchObject({ additions: 5, deletions: 0 });
   });
 
@@ -214,7 +212,6 @@ describe("session branch diff stats", () => {
     expect(await load()).toEqual(initial);
     expect(reads.mock.calls.length).toBe(0);
 
-    // File-only edits still refresh statistics, without repeating unchanged ancestry.
     await writeFile("a.txt", "three\n", true);
     await writeFile("new.txt", "new\n");
     vi.advanceTimersByTime(5 * 60_000 + 1);
@@ -289,7 +286,6 @@ describe("session branch diff stats", () => {
     vi.spyOn(worktreeGit, "runGitBytes").mockImplementation((cwd, args, options) =>
       run(cwd, args, {
         ...options,
-        // Older Git ignores this variable; the transport policy must still hold.
         env: { ...options?.env, GIT_NO_LAZY_FETCH: undefined },
       }),
     );
@@ -299,6 +295,122 @@ describe("session branch diff stats", () => {
       .split("\n")
       .filter((line) => line.includes('"event":"child_start"'));
     expect(childStarts.join("\n")).not.toContain('"child_class":"transport/');
+  });
+
+  it("skips promisor raw-diff preflight on standard repos and shortstat on clean promisor trees", async () => {
+    await initializeFeatureWork({ trackFeature: true });
+    await writeFile("untracked.txt", "u1\nu2\n");
+    const origRun = worktreeGit.runGitBytes;
+    const reads = vi.spyOn(worktreeGit, "runGitBytes");
+    const standard = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(standard?.stats).toEqual({ additions: 3, deletions: 0, changedFiles: 2 });
+    expect(reads.mock.calls.some(([, args]) => args.includes("--raw"))).toBe(false);
+    expect(reads.mock.calls.some(([, args]) => args[0] === "cat-file")).toBe(false);
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--shortstat"))).toHaveLength(1);
+
+    // On a promisor repo whose tracked tree matches the comparison base, raw-diff
+    // proves zero tracked changes so shortstat is skipped while untracked stats remain.
+    const mergedHead = await resolveRevision("HEAD");
+    await git("config", "remote.origin.promisor", "true");
+    reads.mockClear();
+    const cleanPromisor = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [{ sha: mergedHead, baseRef: "main" }],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(cleanPromisor?.stats).toEqual({ additions: 2, deletions: 0, changedFiles: 1 });
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+    expect(reads.mock.calls.some(([, args]) => args.includes("--shortstat"))).toBe(false);
+
+    // Primary-checkout config.worktree promisor must still trigger the raw-diff + cat-file
+    // availability preflight and return null stats if a comparison blob is missing.
+    await git("config", "--unset", "remote.origin.promisor");
+    await git("config", "core.repositoryFormatVersion", "1");
+    await git("config", "extensions.worktreeConfig", "true");
+    await git("config", "--worktree", "remote.origin.promisor", "true");
+    reads.mockClear();
+    reads.mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "cat-file") {
+        return {
+          stdout: Buffer.from("0000000000000000000000000000000000000000 missing\n"),
+          stderr: Buffer.alloc(0),
+          code: 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+          timeoutMs: 120_000,
+          windowsEncoding: null,
+        };
+      }
+      return origRun(cwd, args, options);
+    });
+    const missingBlob = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(missingBlob?.stats).toBeNull();
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, args]) => args[0] === "cat-file")).toHaveLength(1);
+    expect(reads.mock.calls.some(([, args]) => args.includes("--shortstat"))).toBe(false);
+
+    if (process.platform !== "win32") {
+      // An inactive nonregular config.worktree (e.g. a FIFO) must not block the Git worker;
+      // fall back to the raw-diff preflight and still compute branch stats.
+      const worktreeConfigPath = path.join(root, ".git", "config.worktree");
+      await fs.rm(worktreeConfigPath, { force: true });
+      await git("config", "--unset", "extensions.worktreeConfig");
+      await execFileAsync("mkfifo", [worktreeConfigPath]);
+      reads.mockRestore();
+      const fifoReads = vi.spyOn(worktreeGit, "runGitBytes");
+      try {
+        const fifoResult = await runGitReadOperation(
+          {
+            type: "pull-request.branch-facts",
+            input: {
+              root,
+              branch: "feature",
+              defaultBranch: "main",
+              mergedHeads: [],
+              refreshIndex: false,
+            },
+          },
+          { refresh: true },
+        );
+        expect(fifoResult?.stats).toEqual({ additions: 3, deletions: 0, changedFiles: 2 });
+        expect(fifoReads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+      } finally {
+        await fs.rm(worktreeConfigPath, { force: true });
+      }
+    }
   });
 
   it("suppresses the Create PR row when the merged PR falls outside the display cap", async () => {
@@ -314,7 +426,6 @@ describe("session branch diff stats", () => {
   it("restores Create PR for a branch rebased past the landing with new work", async () => {
     await initializeFeatureWork({ trackMain: false });
     const mergedHead = await resolveRevision("HEAD");
-    // Reuse the branch after squash-landing it: reset to main, add work, and force-push.
     await git("checkout", "main");
     await writeCommit("a.txt", "two\n", "squash land", true);
     const mergeCommit = await resolveRevision("HEAD");
@@ -325,12 +436,10 @@ describe("session branch diff stats", () => {
     await trackRemote("feature");
 
     const result = await loadMergedBranchState(mergedHead, { merge_commit_sha: mergeCommit });
-    // A merge base containing the landing proves this new commit is a second PR.
     expect(result.branch).toEqual(expectedBranch(1, 0, 1));
   });
 
   it("ignores pull requests opened before a reused branch name was created", async () => {
-    // Managed worktrees create their branch from the default branch.
     await initializeRepo();
     await trackRemote("main");
     await git("checkout", "-b", "feature", "refs/remotes/origin/main");
@@ -358,7 +467,6 @@ describe("session branch diff stats", () => {
     const result = await loadCheckout("reused-branch-name");
     expect(result.pullRequests.map((pull) => pull.number)).toEqual([103469]);
 
-    // Other start points, such as a remote branch, may adopt an existing PR.
     await trackRemote("adopted");
     await git("checkout", "-b", "adopted", "refs/remotes/origin/adopted");
     const adopted = await runGitReadOperation({ type: "checkout.context", input: { root } });
@@ -397,7 +505,6 @@ describe("session branch diff stats", () => {
         ]),
       );
       const load = () => loadCheckout("fork-discovery");
-      // Prove ref-only invalidation before other remotes also change Git config.
       expect((await load()).pullRequests).toEqual([]);
       await git("update-ref", "refs/remotes/fork/feature", "HEAD");
       await git("pack-refs", "--all", "--prune");
@@ -413,7 +520,6 @@ describe("session branch diff stats", () => {
       await git("remote", "add", "same-owner", "https://github.com/openclaw/openclaw.git");
       await git("update-ref", "refs/remotes/same-owner/feature", "HEAD");
       await git("remote", "add", "untracked", "https://github.com/untracked/openclaw.git");
-      // No push or tracking configuration names the fork.
       const keys = ["branch.feature.pushRemote", "remote.pushDefault", "branch.feature.remote"];
       for (const key of keys) {
         await expect(git("config", "--get", key)).rejects.toThrow();

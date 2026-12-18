@@ -192,7 +192,7 @@ it("only streams the admitted direct inline tool, retracts a late destination, a
     message,
     assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "", partial: message },
   });
-  expect(h.events()).toHaveLength(1); // Keep the last drawing when the input budget is exhausted.
+  expect(h.events()).toHaveLength(1);
   tool.arguments = { widget_code: html, presentation: { target: "node_panel" } };
   delete tool.partialJson;
   await h.receive({

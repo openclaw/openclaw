@@ -92,7 +92,6 @@ const ProcessLogOutputSchema = Type.Union([
   Type.Object(
     {
       ...logProperties,
-      // An exited session still in the running registry retains input details.
       status: Type.Union([Type.Literal("running"), Type.Literal("completed")]),
       ...inputProperties,
     },
@@ -135,7 +134,6 @@ const ProcessControlOutputSchema = Type.Union([
   ProcessControlCompletedSchema,
 ]);
 
-/** Structured process details, shared by eager and lazy tool construction. */
 export const ProcessToolOutputSchema = defineToolOutputSchema({
   inputProperty: "action",
   variants: {

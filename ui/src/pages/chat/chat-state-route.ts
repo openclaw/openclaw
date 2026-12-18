@@ -32,7 +32,6 @@ export function bindChatPageSession(
   }
   const sessionKey = resolveSessionKey(routeKey, context.gateway.snapshot.hello);
   const settings = loadSettings();
-  // Navigation owns these bindings; focusing or sending from a dock does not.
   if (settings.sessionKey !== sessionKey || settings.lastActiveSessionKey !== sessionKey) {
     patchSettings({ sessionKey, lastActiveSessionKey: sessionKey });
   }
@@ -100,7 +99,6 @@ export function selectedChatSessionRow(state: ChatPageHost) {
   if (!cached || !inputs.every((value, index) => value === cached.inputs[index])) {
     const matches = createUiSessionRowMatcher(state, state.sessionKey);
     row = result.sessions.find((candidate) => matches(candidate.key, candidate.agentId));
-    // Panes keep independent selections; retired results and panes release their cached rows.
     panes.set(state, { inputs, row });
   }
   if (!row || !isUiGlobalSessionKey(row.key)) {

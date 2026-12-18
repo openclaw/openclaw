@@ -1,5 +1,3 @@
-// Every file the schema-reader-floor check reads. CI selects the check when one of them changes.
-
 export const SCHEMA_READER_FLOOR_SQL_FILES = {
   agent: "src/state/openclaw-agent-schema.sql",
   state: "src/state/openclaw-state-schema.sql",
@@ -7,11 +5,6 @@ export const SCHEMA_READER_FLOOR_SQL_FILES = {
 
 export const SCHEMA_READER_FLOOR_VERSION_FILE = "src/state/openclaw-schema-versions.ts";
 
-/**
- * Classifier, floor publishers and check sources: unverified edits count as a possible raise.
- * Files an additive schema bump must edit are content-checked instead (`CONTENT_FILES`, the step
- * file and the engines' step list).
- */
 export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-additive-column.ts",
   "src/infra/sqlite-schema-catalog.ts",
@@ -44,7 +37,6 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "scripts/lib/ts-guard-utils.mts",
 ];
 
-/** Modules whose exported compatibility objects decide what the classifier tolerates. */
 export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {
   agent: [
     "src/state/openclaw-agent-db-schema-compatibility.ts",
@@ -57,13 +49,11 @@ export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {
   ],
 };
 
-/** Engine modules whose exported store schema lists the PostgreSQL steps and their floors. */
 export const SCHEMA_READER_FLOOR_ENGINE_FILES = {
   agent: "src/state/openclaw-agent-db-engine.ts",
   state: "src/state/openclaw-state-db-engine.ts",
 };
 
-/** Modules the engines' step floors come from. */
 export const SCHEMA_READER_FLOOR_STEP_FILES = {
   agent: [
     "src/state/openclaw-schema-versions.ts",
@@ -72,12 +62,6 @@ export const SCHEMA_READER_FLOOR_STEP_FILES = {
   state: [],
 };
 
-/**
- * Agent files every additive bump edits, checked by content: the migration-schema history must
- * keep every earlier version byte for byte, the port descriptor must use the guarded floor
- * functions in `agent-port-floor.ts`, and the SQLite version steps run through the head
- * simulation, which checks the floor every seed publishes.
- */
 const SCHEMA_READER_FLOOR_CONTENT_FILES = [
   "src/state/openclaw-agent-schema-history.ts",
   "src/infra/database-engine/agent-port-descriptor.ts",

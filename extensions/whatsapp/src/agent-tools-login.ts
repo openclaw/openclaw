@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelAgentTool } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asBoolean, asRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
@@ -20,8 +20,6 @@ const WhatsAppLoginParameters = Type.Object({
   currentQrDataUrl: Type.Optional(
     Type.String({
       maxLength: QR_DATA_URL_MAX_LENGTH,
-      // llama.cpp rejects a whole tool catalog when a model-facing pattern
-      // lacks either anchor; real QR images also require a nonempty payload.
       pattern: "^data:image/png;base64,.+$",
     }),
   ),
@@ -37,7 +35,7 @@ class WhatsAppToolInputError extends Error {
 }
 
 const OWNER_ONLY_REFUSAL =
-  "I did not run whatsapp_login. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry whatsapp_login.";
+  "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to run it. Do not retry whatsapp_login.";
 
 export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): ChannelAgentTool {
   return {
@@ -101,10 +99,7 @@ export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): Cha
         accountId,
         timeoutMs,
         beforeCredentialPersistence,
-        force:
-          typeof (args as { force?: unknown }).force === "boolean"
-            ? (args as { force?: boolean }).force
-            : false,
+        force: asBoolean(asRecord(args).force) ?? false,
       });
 
       return renderReply(result, { qr: false });

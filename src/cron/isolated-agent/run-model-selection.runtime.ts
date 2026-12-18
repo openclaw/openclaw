@@ -1,4 +1,3 @@
-// Runtime model-selection seam for isolated cron agent runs.
 export { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 export { resolveSubagentModelConfigSelectionResult } from "../../agents/agent-scope.js";
 export { DEFAULT_PROVIDER } from "../../agents/defaults.js";

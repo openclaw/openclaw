@@ -105,7 +105,6 @@ describe("subagent registry context cleanup", () => {
       retained: true,
     });
     const { registry, cleanup, warn } = createCleanup({ async onSubagentEnded() {} });
-    // The real loader reads plugin registrations through their instances.
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockImplementation(() =>
       instance.run(() => registry),
     );
@@ -247,7 +246,6 @@ describe("subagent registry context cleanup", () => {
       });
       const instance = getPluginInstance(record)!;
       vi.mocked(getRuntimeConfig).mockReturnValue(config);
-      // Registry acquisition runs plugin code: the path the finished turn's scope refused.
       vi.mocked(loadAgentRuntimePluginRegistryHandle).mockImplementation(() =>
         instance.run(() => builder.registry),
       );
@@ -336,13 +334,11 @@ describe("subagent registry context cleanup", () => {
       });
       try {
         await caller.drain();
-        // Fake timers need the async context a real Node timer captures when armed.
         await timerContext(() => vi.advanceTimersByTimeAsync(6 * 60_000));
         await vi.dynamicImportSettled();
         expect(getActiveGatewayRootWorkHolders()).toEqual([
           mode === "session tail" ? "subagents:sweeper-cleanup" : "subagents:sweeper",
         ]);
-        // The session tail must resolve its engine after the tick has already returned.
         engineGate.release();
         await awaitGate(disposalGate.entered, cleanupFinished.promise, "early return");
         expect(warn).not.toHaveBeenCalled();

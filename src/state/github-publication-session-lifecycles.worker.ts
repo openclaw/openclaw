@@ -21,7 +21,6 @@ const table = "github_publication_session_lifecycles";
 type PublicationIdentity = Parameters<typeof captureGitHubPublicationLifecycle>[1];
 const query = (db: EngineConnection) => getNodeSqliteKysely<Pick<DB, typeof table>>(db);
 
-/** The receipt and its captured generation commit together; replay never rebinds it. */
 export function insertGitHubPublicationSessionLifecycle(
   db: EngineConnection,
   input: PublicationIdentity & {
@@ -46,7 +45,6 @@ export function insertGitHubPublicationSessionLifecycle(
   );
 }
 
-/** A missing binding is unproven; a retained NULL records an originally absent revision. */
 export function readGitHubPublicationSessionLifecycle(
   input: PublicationIdentity,
   db: EngineConnection,

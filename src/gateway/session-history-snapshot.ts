@@ -27,7 +27,6 @@ type SessionHistorySnapshotOptions = {
   resolveCronJobName?: ChatDisplayProjectionOptions["resolveCronJobName"];
 };
 
-/** Keep raw scan context inside the worker; only the completed page crosses isolates. */
 export async function readSessionHistorySnapshotKernel(
   params: SessionHistoryReadParams,
   options: SessionHistorySnapshotOptions,

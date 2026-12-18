@@ -96,7 +96,6 @@ function capturePlacementChanges() {
   const changes = vi.fn();
   onTestFinished(
     sessionChanges.subscribe((change) => {
-      // Exclude qualified owner publications and fixture preparation writes.
       if ("sessionKey" in change && change.agentId === undefined) {
         changes(change);
       }
@@ -962,7 +961,6 @@ describe("required-sandbox placement", () => {
   beforeEach(() => {
     mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
   });
-  // "paired" is a configured profile on the paired-device provider.
   const getRuntimeConfig = () => ({
     cloudWorkers: {
       profiles: { paired: { provider: "device", settings: { device: "device-1" } } },

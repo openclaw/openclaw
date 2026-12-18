@@ -29,7 +29,6 @@ export function resolveAgentReasoningOption(
     case "max":
       return offFallback;
     default:
-      // Unsupported off keeps transport defaults; native Sonnet/Opus retain their off contract.
       return model.thinkingLevelMap?.off !== null ||
         (model.api === "anthropic-messages" &&
           (resolveClaudeSonnet5ModelIdentity(model) || resolveClaudeOpus5ModelIdentity(model)))

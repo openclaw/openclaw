@@ -23,6 +23,5 @@ function inspect(databasePath: string | undefined): OpenClawStateOwnershipWorker
   }
 }
 
-// Stdout carries only the JSON reply; raised console levels must not prefix it.
 routeLogsToStderr();
 process.stdout.write(JSON.stringify(inspect(process.argv[2])));

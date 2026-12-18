@@ -95,7 +95,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
   createDaemonInstallActionContext: (jsonFlag: unknown) => {
     const json = Boolean(jsonFlag);
-    // Plan decisions only; the integration suite exercises actual CLI output.
     const emit = (payload: DaemonActionResponse) => {
       actionState.emitted.push(payload);
     };

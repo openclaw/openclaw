@@ -30,7 +30,6 @@ suite.define(() => {
         const create = header.getByRole("link", { name: "New session", exact: true });
         await create.waitFor();
         expect(await sidebar.locator(".sidebar-rail .sidebar-new-session").count()).toBe(0);
-        // Filter & sort, Collapse sidebar, then New session.
         const [filter, collapse, plus] = await Promise.all([
           header.locator(".sidebar-session-sort").boundingBox(),
           header.getByRole("button", { name: "Collapse sidebar", exact: true }).boundingBox(),
@@ -49,7 +48,6 @@ suite.define(() => {
         expect(await create.isVisible()).toBe(false);
         expect(await page.locator(".shell-chrome-controls__new-thread").count()).toBe(0);
         await page.setViewportSize({ width: 390, height: 844 });
-        // The closed drawer stays mounted for its slide animation.
         const nav = page.locator(".shell-nav");
         await expect.poll(() => nav.getAttribute("aria-hidden")).toBe("true");
         expect(await nav.getAttribute("inert")).not.toBeNull();
@@ -66,7 +64,6 @@ suite.define(() => {
           .getByRole("link", { name: "New session", exact: true });
         await railCreate.waitFor();
         expect(await create.isVisible()).toBe(true);
-        // Measure both controls in the same frame while the drawer slides in.
         const alignment = await nav.evaluate((element) => {
           const railPlus = element
             .querySelector(".sidebar-rail .sidebar-new-session")!

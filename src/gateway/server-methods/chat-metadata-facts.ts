@@ -44,7 +44,6 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
 
 export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
 
-// Only publication can replace a retired owner's facts; retrying the same generation cannot.
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
     throw new ChatMetadataOwnerRetiredError(
@@ -54,7 +53,6 @@ export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
 }
 
 export function authStoresCurrent(facts: PreparedGenerationFacts) {
-  // Shared ownership cannot change within this synchronous scan; resolve it again next read.
   let sharedRevision: number | undefined;
   return facts.agents.every(
     ({ owner, authStoreRevision }) =>
@@ -74,11 +72,8 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
         .filter((agentId) => !readAgentDatabaseReadAdmissionRefusal(agentId))
         .flatMap((rawAgentId): PreparedAgentFacts[] => {
           const agentId = normalizeAgentId(rawAgentId);
-          // Metadata follows the published lifecycle owner while its replacement gate owns turnover;
-          // display-only config publications must not make that still-current owner disappear.
           const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config });
           if (!owner) {
-            // An absent agent must not withdraw metadata for the published, healthy fleet.
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
@@ -106,7 +101,6 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
               authStoreRevision: `${getRuntimeAuthProfileStoreMetadataRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreMetadataRevision(owner.inheritedAuthDir)}`,
               authCatalogRevision: `${getRuntimeAuthProfileStoreCatalogRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreCatalogRevision(owner.inheritedAuthDir)}`,
               modelCatalog: catalog,
-              // Failure is visible metadata; in-flight discovery does not invalidate usable rows.
               catalogRefreshFailed: catalog.refreshFailed === true,
               skillsVersion: getSkillsSnapshotVersion(workspaceDir),
             },
@@ -136,12 +130,10 @@ export function agentFactsMatch(
     (scope === "commands"
       ? left.skillsVersion === right.skillsVersion &&
         left.owner.workspaceDir === right.owner.workspaceDir
-      : // Config stamping replaces the reader object without replacing its generation.
-        left.owner.isCurrent === right.owner.isCurrent &&
+      : left.owner.isCurrent === right.owner.isCurrent &&
         (scope === "catalog-notification"
           ? left.authCatalogRevision === right.authCatalogRevision
           : left.authStoreRevision === right.authStoreRevision) &&
-        // Full catalogs carry their own paired auth generation.
         left.modelCatalog === right.modelCatalog &&
         (scope === "auth" || left.catalogRefreshFailed === right.catalogRefreshFailed) &&
         (scope !== "metadata" || left.skillsVersion === right.skillsVersion)),

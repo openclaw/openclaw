@@ -116,7 +116,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           worker: supervisor,
           nowMs: now + 2,
         });
-        // A predecessor only knows the physical journal; the next read settles its turn.
         admit(() =>
           runOpenClawStateWriteTransaction(({ db }) =>
             db
@@ -139,7 +138,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           state: "completed",
           resultJson: '{"marker":"pgfacts-turn"}',
         });
-        // Ordinary settlement may update zero rows after all turns are recorded.
         await launches.finish({ ...claim, supervisor, worker: supervisor, state: "failed" });
         expect(await turns.get(next.launchId)).toEqual(recovered);
 
@@ -201,7 +199,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
               "synthetic-old-boot",
               claim.launchId,
             );
-            // Exercise an actual zero-row write while preserving every launch constraint.
             db.exec(
               engine === "sqlite"
                 ? `CREATE TRIGGER skip_reclaim BEFORE UPDATE OF supervisor_pid ON node_worker_launches

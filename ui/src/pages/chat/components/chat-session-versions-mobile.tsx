@@ -13,9 +13,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export type ChatSessionVersionsMobileProps = {
-  /** Connection/agent/session identity. Change it when the authoritative branch scope changes. */
   scopeKey: string;
-  /** Current owner facts, including retained data during refresh or a failed refresh. */
   branches: readonly SessionBranch[];
   query: { status: "loading" | "ready" } | { status: "error"; message: string };
   branchSwitchDisabledReason: string | null;
@@ -23,11 +21,9 @@ export type ChatSessionVersionsMobileProps = {
   onRetry?: () => void;
 };
 
-/** Interior only: the mobile host owns its header, navigation, retention and scrolling. */
 export function ChatSessionVersionsMobile(props: ChatSessionVersionsMobileProps) {
   const id = createUniqueId();
   const buttons = new Map<string, HTMLButtonElement>();
-  // Retain presentation order across active-first server responses, never branch facts.
   const order = createProjection<{ scopeKey: string; ids: string[] }>(
     (draft) => {
       const ids = props.branches.map((branch) => branch.leafEntryId);
@@ -101,7 +97,6 @@ export function ChatSessionVersionsMobile(props: ChatSessionVersionsMobileProps)
             if (!next) {
               return;
             }
-            // The sheet must not also scroll or switch panes on these keys.
             event.stopPropagation();
             event.preventDefault();
             if (props.branchSwitchDisabledReason) {

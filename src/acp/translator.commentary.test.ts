@@ -76,7 +76,6 @@ it("delivers the complete answer after two tool rounds", async () => {
     await h.chat(narration);
     await h.chat("", { replace: true });
     await h.preamble(`commentary-${round}`, narration);
-    // A completion echo must not retire another answer's baseline.
     await h.preamble(`commentary-${round}`, narration);
     await h.round(`read-${round}`);
     expected.push(narration, `read-${round}:in_progress`, `read-${round}:completed`);
@@ -329,7 +328,6 @@ it("replays tools completed offline from committed history without duplicating l
         ],
       };
     }
-    // The entire turn settled before reconnect, so there is no in-flight snapshot.
     return {};
   });
   h.agent.handleGatewayDisconnect("closed");

@@ -33,7 +33,6 @@ export const sessionStateRecordOperations = {
     const current = (db: OpenClawStateDatabase["db"], event: SessionStateEventInput) =>
       (!onlyIfWatched || hasSessionStateWatchersInDatabase(db, event.sessionKey)) &&
       (!expectedUpstream || isSessionStateUpstreamCurrentInDatabase(db, expectedUpstream));
-    // Unwatched human turns stay write-free; queued writes repeat the check under the lock.
     if (!events.some((event) => current(database.db, event))) {
       return { rows: [], notices: [] };
     }

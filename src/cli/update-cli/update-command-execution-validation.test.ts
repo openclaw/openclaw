@@ -1,4 +1,3 @@
-// Install the fixture mocks before loading the execution owner and its dependencies.
 import "./update-command-execution.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -64,7 +63,6 @@ registerExecutionPhaseReceiptTests({ executionParams, mocks, successfulUpdate, p
 it("leaves the checkout's artifact lock to the developer during a Git update", async () =>
   withTestDir({ prefix: "release-artifact-admission-" }, async (root) => {
     await fs.mkdir(path.join(root, ".git"));
-    // A developer build in the preserved checkout holds its artifact lock.
     const lock = path.join(root, ".artifacts", "dist-artifacts.lock");
     await fs.mkdir(lock, { recursive: true });
     await fs.writeFile(
@@ -103,7 +101,6 @@ it("continues the update with its recorded candidate advisory", async () => {
 });
 
 it("reports the post-stop activation checks as a timed step", async () => {
-  // Gateway readiness is outside this timed-step contract.
   vi.spyOn(readiness, "verifyPreviousGatewayForUpdate").mockResolvedValue(true);
   mocks.runPackageUpdate.mockImplementation(packageCandidate("/candidate"));
   const onStepComplete = vi.fn<NonNullable<UpdateStepProgress["onStepComplete"]>>();

@@ -1,27 +1,34 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  runSqliteImmediateTransactionSync,
+  sqliteStringSet,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
-import { claimDateWrite } from "./claim-date-write.js";
+import { claimCorrectionWrite } from "./claim-correction-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
+import { checkpointOriginal } from "./git-history.js";
 import { GroupOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
-import { Envelope, RecordAnnotations, type LoadedRecord } from "./model.js";
+import { Envelope, RecordAnnotations, type Evidence, type LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
   RelationshipInput,
   CorrectInput,
-  type ClaimDateWrite,
+  ClaimUserExcerpt,
+  type ClaimCorrectionWrite,
   type WriteInput,
   type WriteKind,
   type Receipt,
@@ -38,10 +45,10 @@ import {
   recordSourceDependencies,
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
+import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
-/** Validation and journaled acceptance of planned publications, plus single-record writes. */
 export class StoragePublication extends StorageJournal {
   save(input: SavePage, access: VaultAccess, actor: string) {
     return this.publish(input, "page", access, actor);
@@ -53,14 +60,14 @@ export class StoragePublication extends StorageJournal {
     return this.publish(input, "relationship", access, actor);
   }
   protected async publish(
-    input: WriteInput | ClaimDateWrite,
+    input: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
     correction?: CorrectInput,
+    authoredExcerpt?: string,
   ): Promise<Receipt> {
     const schema = kind === "page" ? SavePage : kind === "claim" ? ClaimInput : RelationshipInput;
-    // correct() has already validated the full replacement or the closed date-only form.
     if (!correction && !Check(schema, input)) {
       throw new Error("Invalid structured write input.");
     }
@@ -99,9 +106,16 @@ export class StoragePublication extends StorageJournal {
       this.checkReplay(prior, intent);
       return this.resume(access, input.requestId);
     }
+    let draft = input;
+    if ("userExcerpt" in input) {
+      if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
+        throw new Error(
+          "Nothing was corrected. Copy up to 500 characters directly from the current user's message. Keep the exact first letter, including lowercase mid-sentence. Retry the same verified target. If you cannot verify it, ask. Do not save a second claim.",
+        );
+      }
+      draft = { ...input, userExcerpt: authoredExcerpt };
+    }
     this.assertReadable();
-    // Old clients may still submit source text. Large values use the same file
-    // retention service; the page journal never needs to carry a large original.
     let sourceAttachment: import("./model.js").Evidence | undefined;
     if (page?.source && Buffer.byteLength(page.source.text) > 65536) {
       const bytes = Buffer.from(page.source.text);
@@ -123,13 +137,13 @@ export class StoragePublication extends StorageJournal {
       }
     }
     const prepared = await this.real.run(access, (vault) =>
-      this.prepare(vault, input, kind, access, actor, correction, sourceAttachment),
+      this.prepare(vault, draft, kind, access, actor, correction, sourceAttachment),
     );
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
   protected async prepare(
     vault: SampleVault,
-    draft: WriteInput | ClaimDateWrite,
+    draft: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
@@ -162,8 +176,8 @@ export class StoragePublication extends StorageJournal {
     }
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
-    // SAFETY: Full writes pass their schema. Date-only writes use fields from the revision-fenced claim.
-    const input = ("body" in draft ? draft : claimDateWrite(priorClaim!, draft)) as SavePage &
+    // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
+    const input = ("body" in draft ? draft : claimCorrectionWrite(priorClaim!, draft)) as SavePage &
       ClaimInput &
       RelationshipInput;
     const allowed = batch
@@ -185,7 +199,6 @@ export class StoragePublication extends StorageJournal {
     if (affected && references.some((id) => affected.has(id))) {
       throw new Error("Replacement cannot depend on its superseded original.");
     }
-    // A stale ID of a merged page must not quietly start a new fragment.
     const stale = [...references, ...(input.source_page ? [input.source_page] : [])].find((id) =>
       redirects.has(id),
     );
@@ -246,7 +259,6 @@ export class StoragePublication extends StorageJournal {
     }
     const now = new Date().toISOString(),
       id = previous?.id ?? batch?.id ?? randomUUID();
-    // Relative links in a corrected claim still resolve from its authored directory.
     const relative =
       previous?.path ??
       recordPath(
@@ -283,7 +295,6 @@ export class StoragePublication extends StorageJournal {
         request_id: correction.requestId,
       };
     }
-    // Legacy approval metadata has no meaning; remove it on the next journaled save.
     // SAFETY: record metadata is parsed frontmatter, a plain object keyed by field name.
     delete (metadata as Record<string, unknown>).acceptance;
     const portable = [
@@ -340,7 +351,6 @@ export class StoragePublication extends StorageJournal {
           end_line: input.source.text.split(/\r?\n/).length,
         },
       ];
-      // Attribution travels with the portable page, not only in the receipt.
       metadata.attribution = input.source.attribution;
     }
     const extra = annotationEvidence(metadata);
@@ -386,8 +396,6 @@ export class StoragePublication extends StorageJournal {
       yaml = stringify(metadata, { aliasDuplicateObjects: false });
     }
     const raw = `---\n${yaml}---\n${input.body}`;
-    // Validate the serialized representation too: annotation support may reuse
-    // evidence objects, but the portable reader deliberately rejects aliases.
     parseYaml(yaml);
     if (!Check(Envelope, metadata)) {
       throw new Error("Record has invalid metadata.");
@@ -458,8 +466,6 @@ export class StoragePublication extends StorageJournal {
     const scope = scopeKey(access.scope);
     this.hook("before-accept");
     access.assertCurrent();
-    // Every page-body write reaches this point, so the budget has one owner. The
-    // transaction below fences the same snapshot the budget was measured against.
     const rejection = pageBudgetRejection({
       changes: [
         { before: prepared.previous, after: prepared.record },
@@ -505,15 +511,11 @@ export class StoragePublication extends StorageJournal {
       if (files.snapshot(scope) !== prepared.snapshot) {
         throw new Error("Edit conflict: vault changed during validation.");
       }
-      // A descriptor already read during preparation cannot disappear and be recreated.
       for (const [p, raw] of Object.entries(prepared.requiredDescriptors ?? {})) {
         if (readSourceDescriptor(path.join(this.config.root, scope), p) !== raw) {
           throw new Error("Source descriptor changed during validation.");
         }
       }
-      // Fence the exact snapshot used for schema and reference validation. The
-      // equal snapshot already fences every settled record by its change stamp;
-      // only a record rewritten too recently to trust its stamp is compared by content.
       // SAFETY: the snapshot is the JSON [path, stamp] list PublicationFiles serialized.
       const stamps = new Map(JSON.parse(prepared.snapshot) as [string, string][]);
       for (const r of prepared.data.records) {
@@ -527,9 +529,17 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Ontology changed during validation.");
         }
       }
-      // Batches cite the same retained transcript many times; read each file once.
       const originals = prepared.claims ? new GroupOriginals(scope) : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
+      const retainedPaths: Record<string, string> = {};
+      const inspectOriginal = (evidence: Evidence) => {
+        const { size } = cited.inspect(evidence);
+        if (originals) {
+          originals.collect(evidence, size, cited);
+        } else if (evidence.path.startsWith("artifacts/") && checkpointOriginal(evidence, size)) {
+          retainedPaths[evidence.path] = evidence.sha256;
+        }
+      };
       const records =
         prepared.annotation ||
         prepared.metadataOnly ||
@@ -542,13 +552,29 @@ export class StoragePublication extends StorageJournal {
       for (const record of records) {
         for (const evidence of record.metadata.evidence ?? []) {
           if (!(evidence.path in prepared.artifacts)) {
-            const { size } = cited.inspect(evidence);
-            originals?.collect(evidence, size, cited);
+            inspectOriginal(evidence);
           }
         }
       }
       for (const evidence of prepared.annotationEvidence ?? []) {
-        cited.inspect(evidence);
+        inspectOriginal(evidence);
+      }
+      const paths = Object.keys(retainedPaths);
+      if (paths.length) {
+        const tracked = executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("git_files")
+            .select(["path", "hash"])
+            .where("scope", "=", scope)
+            .where("path", "in", sqliteStringSet(paths.map((p) => `${scope}/${p}`))),
+        );
+        for (const file of tracked.rows) {
+          const relative = file.path.slice(scope.length + 1);
+          if (file.hash === retainedPaths[relative]) {
+            delete retainedPaths[relative];
+          }
+        }
       }
       const references = prepared.batch
         ? []
@@ -566,8 +592,6 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Reference unavailable or inactive in this scope.");
         }
       }
-      // Bind every descriptor of every resulting record. New sidecars are
-      // journaled; reused sidecars remain explicit replay dependencies.
       const descriptors: Record<string, string> = {};
       const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
       const memberFiles: string[][] = [];
@@ -618,7 +642,9 @@ export class StoragePublication extends StorageJournal {
       }
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
-        originals: originals?.paths,
+        memoryImportRows: prepared.memoryImportRows,
+        originals:
+          originals?.paths ?? (Object.keys(retainedPaths).length ? retainedPaths : undefined),
         descriptors,
         activity: access.activity,
         rootIdentity: files.identity(),

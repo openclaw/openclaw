@@ -12,7 +12,6 @@ import { operatorRefusalText } from "../operator-refusal.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
-/** Refuses an agent outside the caller's role; every request that targets an agent asks here. */
 export function refuseAgentOutsideRole(
   client: GatewayClient | null,
   cfg: OpenClawConfig,

@@ -1,4 +1,3 @@
-// Legacy clawbot command namespace kept for QR/linking aliases.
 import type { Command } from "commander";
 import { formatDocsHelp } from "./help-format.js";
 import { registerQrCli } from "./qr-cli.js";

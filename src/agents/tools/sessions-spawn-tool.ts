@@ -16,6 +16,8 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
+import { resolveAgentConfig } from "../agent-scope.js";
+import { canDelegateToolAllowlist } from "../delegated-tool-policy.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -85,7 +87,6 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "reply_to",
 ] as const;
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
-// Tool discovery needs schemas, not the runtimes that create child sessions.
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
 );
@@ -181,6 +182,12 @@ export function createSessionsSpawnTool(
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
+          independent: opts?.independent,
+          delegateToolAllowlist: canDelegateToolAllowlist(
+            requesterAgentId
+              ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
+              : undefined,
+          ),
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
@@ -325,7 +332,6 @@ export function createSessionsSpawnTool(
         }
         const spawnVisible = async () => {
           const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
-          // Imports are shared; the original invocation must still own this call.
           assertActive();
           return maybeSpawnVisibleSession({
             raw: params,

@@ -75,7 +75,6 @@ export async function fetchCodexUsage(
       (window.limit_window_seconds || (primary ? 10800 : 86400)) / 3600,
     );
     const primaryResetAt = data.rate_limit?.primary_window?.reset_at;
-    // Codex occasionally reports 24h with weekly reset cadence.
     const label =
       primary || windowHours < 24
         ? `${windowHours}h`

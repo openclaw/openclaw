@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.ts"
 import type { ControlUiReadiness } from "../app/control-ui-readiness.ts";
 import { captureSidebarUiProof } from "../e2e/sidebar-customization.test-support.ts";
 import { createControlUiE2eArtifactDir } from "./control-ui-e2e-artifacts.ts";
+import { createMockGatewayControls } from "./control-ui-e2e-controls.ts";
 import {
   installControlUiE2ePageDiagnosticRing,
   recordControlUiE2eFailureFacts,
@@ -28,7 +29,6 @@ const readJson = (root: string, name: string) =>
 const readFiles = (root: string) =>
   readdirSync(root).map((name) => [name, readFileSync(path.join(root, name), "utf8")]);
 
-// This is the same minimal Page boundary for each capture; cases override only their failing I/O.
 function pageFixture(overrides: object) {
   return {
     frames: () => [],
@@ -59,6 +59,54 @@ describe("shared proof capture", () => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
   });
+
+  it.each([
+    { after: undefined, selected: "request-2", reset: false },
+    { after: 0, selected: "request-0", reset: false },
+    { after: 1, selected: "request-1", reset: false },
+    { after: 1, selected: "request-1", reset: true },
+  ])(
+    "transfers only the selected mock request after $after (context reset: $reset)",
+    async ({ after, selected, reset }) => {
+      const requests = Array.from({ length: 3 }, (_, index) => ({
+        id: `request-${index}`,
+        method: "fixture.request",
+        params: { target: "selected", index },
+      }));
+      const findRequests = vi.fn(() => requests);
+      vi.stubGlobal("window", { openclawControlUiE2eGateway: { findRequests } });
+      let transferred = 0;
+      let contextReset = reset;
+      const page = pageFixture({
+        waitForFunction: async (fn: (args: unknown) => unknown, args: unknown) => {
+          expect(fn(args)).toBe(true);
+        },
+        evaluate: async (fn: (args: unknown) => unknown, args: unknown) => {
+          if (contextReset) {
+            contextReset = false;
+            throw new Error("Execution context was destroyed");
+          }
+          const value = fn(args);
+          transferred += Array.isArray(value) ? value.length : value ? 1 : 0;
+          return structuredClone(value);
+        },
+      });
+      const controls = createMockGatewayControls(page, "fixture", [], {});
+      expect(
+        await controls.waitForRequest("fixture.request", {
+          after,
+          match: { target: "selected" },
+          exactParams: true,
+        }),
+      ).toEqual(requests.find(({ id }) => id === selected));
+      expect(findRequests).toHaveBeenCalledWith(
+        "fixture.request",
+        { target: "selected" },
+        { exactParams: true },
+      );
+      expect(transferred).toBe(1);
+    },
+  );
 
   it.each(["resolve", "reject", "throw", "late resolve", "late reject"] as const)(
     "preserves the original failure and bounded facts when a scenario read will %s",
@@ -105,7 +153,6 @@ describe("shared proof capture", () => {
           pending.reject(new Error("late diagnostic failure"));
         }
         await vi.runAllTimersAsync();
-        // Capture again: unchanged old artifact bytes alone cannot detect a late WeakMap write.
         expect(await capture()).toEqual(expected);
       }
       expect(vi.getTimerCount()).toBe(0);
@@ -130,7 +177,6 @@ describe("shared proof capture", () => {
           stage === "evaluation"
             ? pending.promise
             : new Promise((resolve) => {
-                // A slow read leaves only the remaining capture budget for the screenshot.
                 setTimeout(() => resolve({ failureSummary: { available: true } }), 4_000);
               }),
         screenshot,
@@ -705,7 +751,6 @@ describe("shared proof capture", () => {
       },
     };
     const screenshot = vi.fn(async (options: { path: string }) => {
-      // A broken caller must fail before it can write outside this test's owned directory.
       expect(options.path).toBe(path.join(owner.artifactDir, "state.png"));
       writeFileSync(options.path, "sidebar-proof");
       return Buffer.from("sidebar-proof");

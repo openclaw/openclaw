@@ -46,7 +46,8 @@ struct ChatModelPickerSheet: View {
     @State private var accounts = ChatModelAccountsOwner()
 
     var body: some View {
-        let catalog = self.viewModel.modelPickerCatalog(recentOrder: self.recentOrder)
+        let recentOrder = self.recentOrder ?? self.viewModel.modelPickerRecentIDs
+        let catalog = self.viewModel.modelPickerCatalog(recentOrder: recentOrder)
         NavigationStack(path: self.$path) {
             self.modelsRoot(catalog)
                 .toolbar {
@@ -110,7 +111,7 @@ struct ChatModelPickerSheet: View {
         }
         .tint(.primary)
         .accessibilityIdentifier("chat-model-picker")
-        .onAppear { self.recentOrder = self.recentOrder ?? self.viewModel.modelPickerRecentIDs }
+        .onAppear { self.recentOrder = recentOrder }
         // All pages share the same viewport, so Back reveals the laid-out list during the native pop.
         .presentationDetents([self.restingDetent, .large], selection: Binding(
             get: { self.detent == .large ? .large : self.restingDetent },

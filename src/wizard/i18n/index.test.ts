@@ -1,4 +1,3 @@
-// Wizard i18n tests cover locale lookup and fallback behavior through retained translators.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSetupTranslator, t } from "./index.js";
 import { en } from "./locales/en.js";

@@ -105,7 +105,6 @@ describe("plugin subagent profile registration", () => {
     { id: "undeclared" },
   ])("rejects widening and malformed profile input %j", (input) => {
     const { builder, register } = fixture();
-    // Exercise JavaScript callers, not only the compile-time SDK contract.
     expect(() => Reflect.apply(register, undefined, [input])).toThrow();
     expect(builder.registry.subagentProfiles).toEqual([]);
   });

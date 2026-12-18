@@ -390,7 +390,6 @@ describe("mutable file operand binding", () => {
       const command = { kind: "shell" as const, text: "sh first.sh && python3 second.py" };
       const binding = await bind(command, cwd);
 
-      // Writable interpreter prefixes also bind executables; assert scripts by path.
       expect(scriptPaths(binding)).toEqual([first, second]);
       await expectRevalidation(binding, cwd);
 
@@ -398,6 +397,27 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "binds a plain script payload behind a login shell and leaves other payloads unbound",
+    async () => {
+      await withTempDir("openclaw-system-run-login-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "report.sh");
+        fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+        const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
+        await expectRevalidation(binding, cwd, false);
+
+        for (const payload of ["rg x | head", "cd a && pnpm test", "pnpm test", "git status"]) {
+          const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
+          expect(scriptPaths(unbound), payload).toEqual([]);
+        }
+      });
+    },
+  );
 
   it.each([
     ["direct", "./direct.sh", "direct.sh", "direct.sh"],

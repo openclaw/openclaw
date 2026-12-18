@@ -83,7 +83,6 @@ describe.skipIf(!connection)("PostgreSQL binary vector schema", () => {
             }
           }
         });
-        // Override only the migration's catalog input; installed extensions and admission stay real.
         expect(() =>
           open({
             ...destination,

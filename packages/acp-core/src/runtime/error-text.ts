@@ -12,7 +12,6 @@ const ACP_RUNTIME_ERROR_NEXT_STEPS: Record<AcpRuntimeErrorCode, string> = {
   ACP_TURN_FAILED: "Retry, or use `/acp cancel` and send the message again.",
 };
 
-/** Formats ACP runtime errors with the operator next-step hint attached when known. */
 export function formatAcpRuntimeErrorText(error: AcpRuntimeError): string {
   const next = Object.hasOwn(ACP_RUNTIME_ERROR_NEXT_STEPS, error.code)
     ? ACP_RUNTIME_ERROR_NEXT_STEPS[error.code]
@@ -20,7 +19,6 @@ export function formatAcpRuntimeErrorText(error: AcpRuntimeError): string {
   return `ACP error (${error.code}): ${error.message}${next ? `\nnext: ${next}` : ""}`;
 }
 
-/** Normalizes unknown failures into ACP runtime error text for user-facing surfaces. */
 export function toAcpRuntimeErrorText(params: {
   error: unknown;
   fallbackCode: AcpRuntimeErrorCode;

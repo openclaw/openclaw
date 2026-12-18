@@ -13,7 +13,6 @@ import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
 registerEnglishCatalog(registerTemplatesEnglish);
 registerEnglishCatalog(registerTemplateCreatorEnglish);
 
-/** The install owner supplies reviewed facts; the shared card owns only navigation. */
 export function TemplateImportReview(props: {
   plan: TemplateAddReviewPlan;
   footer?: JSX.Element;
@@ -58,6 +57,7 @@ export function TemplateImportReview(props: {
               ]),
             ),
           url: server.proposed?.url,
+          ...server.headers,
           urlDigest: server.proposed?.urlDigest,
           queryParameterNames: server.proposed?.queryParameterNames,
           auth: server.proposed?.authentication,
@@ -82,7 +82,7 @@ export function TemplateImportReview(props: {
                         message: job.proposed.message,
                         schedule: job.proposed.schedule,
                         session: job.proposed.session,
-                        enabled: job.proposed.enabled,
+                        enabled: job.proposed.enabled && !facts.hasMissingHeaders,
                       },
                     }
                   : {}),

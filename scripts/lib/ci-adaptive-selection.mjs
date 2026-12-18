@@ -63,7 +63,6 @@ export function planAdaptiveSelection(observations, request, recommendations = n
         Array.isArray(row.dependencies) && row.dependencies.every(isObservationDependencyPath)
           ? row.dependencies
           : null;
-      // The exporter already includes terminal-run checks in each file's completeness.
       rows.push({
         complete: row.complete === true,
         outcome: row.outcome,
@@ -137,7 +136,6 @@ export function planAdaptiveSelection(observations, request, recommendations = n
     candidateFiles: candidates,
     scheduledCount: files.length,
     candidateCount: candidates.length,
-    // Count only; parallelism and setup prevent translating file count to saved time.
     candidateOmittedCount: files.length - candidates.length,
   };
 }

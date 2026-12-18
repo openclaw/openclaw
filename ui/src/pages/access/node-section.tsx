@@ -11,7 +11,6 @@ function NodeRow(props: {
   onRemove: (node: NodeRecord) => void;
 }) {
   const [confirming, setConfirming] = createSignal(false);
-  // A node carried by an owner device's approval belongs to that device.
   const ownerDevice = () =>
     props.node.ownerDevice
       ? props.link.ownerDevices?.find((device) => device.deviceFp === props.node.ownerDevice)

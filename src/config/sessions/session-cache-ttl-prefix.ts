@@ -21,7 +21,6 @@ import {
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
-/** Projection dependencies are metadata, separate from the byte-bounded model history. */
 export function readCacheTtlProjectionPrefix(
   projection: CurrentTranscriptProjection,
   anchor:
@@ -40,33 +39,33 @@ export function readCacheTtlProjectionPrefix(
     .select(["session_id", "seq", "event_type"])
     .where("session_id", "=", projection.resolved.sessionId);
   const candidates = projection.hasUnindexedPrefix
-    ? db.selectFrom("session_transcript_active_events as active").leftJoin(
-        indexed
-          .clearWhere()
-          // A covering type index otherwise scans the session once per legacy active row.
-          .modifyEnd(
-            engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
-          )
-          .as("identity"),
-        (join) =>
-          join
-            .onRef("identity.session_id", "=", "active.session_id")
-            .onRef("identity.seq", "=", "active.event_seq"),
-      )
+    ? db
+        .selectFrom("session_transcript_active_events as active")
+        .leftJoin(
+          indexed
+            .clearWhere()
+            .modifyEnd(
+              engineIndexHint(
+                projection.database.db,
+                "idx_agent_transcript_event_identity_sequence",
+              ),
+            )
+            .as("identity"),
+          (join) =>
+            join
+              .onRef("identity.session_id", "=", "active.session_id")
+              .onRef("identity.seq", "=", "active.event_seq"),
+        )
     : db
         .selectFrom(
           indexed
             .where("event_type", "in", ["custom", "reset"])
-            // Keep null-kind malformed rows selectable without turning the type seek into a scan.
             .unionAll(indexed.where("event_type", "is", null))
             .as("identity"),
         )
-        // Start with marker types; active-position order must not drive a full message scan.
         .crossJoin("session_transcript_active_events as active")
         .whereRef("identity.session_id", "=", "active.session_id")
         .whereRef("identity.seq", "=", "active.event_seq");
-  // SQLite's unbounded LIMIT keeps the identity sort ahead of payload lookups. Once the
-  // collector reaches a checkpoint, the iterator can leave older marker pages unread.
   const orderMarkersFirst =
     !projection.hasUnindexedPrefix &&
     !isPostgresSqlConnection(projection.database.db) &&
@@ -103,7 +102,6 @@ export function readCacheTtlProjectionPrefix(
         eb
           .case()
           .when(entryType, "=", "reset")
-          // Preserve the classified kind when legacy JSON starts with another duplicate type.
           .then(
             transcriptEventModelNavigationSql(projection.database.db, "event", sql.lit("reset")),
           )
@@ -152,8 +150,6 @@ export function readCacheTtlProjectionPrefix(
     (function* () {
       for (const row of rows) {
         assertTranscriptNavigationValid(row.navigation_valid);
-        // Sorting checkpoint payloads decompresses obsolete history before the first yield.
-        // Fetch only consumed payloads through the owner of this same projection snapshot.
         const eventJson =
           row.reset_json ?? readTranscriptPayload(readSnapshotEventRows(projection, [row.seq])[0]!);
         yield JSON.parse(eventJson) as unknown;
@@ -162,7 +158,6 @@ export function readCacheTtlProjectionPrefix(
   );
 }
 
-/** Bind hidden anchors while preserving every already-navigable retained boundary. */
 export function bindCacheTtlProjectionPrefixes(
   bounded: Pick<
     SessionTranscriptBoundedActiveContext,

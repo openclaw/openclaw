@@ -23,6 +23,7 @@ import {
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../plugins/hook-types.js";
@@ -44,7 +45,6 @@ export async function persistWorkerTurnUserMessage(params: {
   media: Pick<Awaited<ReturnType<typeof prepareWorkerTurnMedia>>, "images" | "imageFactIndexes">;
   assertRunCurrent?: () => void;
   isAuthorized: () => boolean;
-  /** Model-only text for this user row; display content stays the user's own text. */
   modelPromptProjection?: string;
 }): Promise<string | null> {
   const { turn, manager, transcriptTarget, media } = params;
@@ -173,7 +173,6 @@ export function createWorkerTurnInputAdmission(
     onBlockedResult: (result: NonNullable<Awaited<ReturnType<typeof gateWorkerTurnInput>>>) => void;
   },
 ) {
-  // The RPC retains the launching turn's transcript and plugin scopes.
   const runAdmission = AsyncLocalStorage.snapshot();
   let started = false;
   return (
@@ -193,8 +192,6 @@ export function createWorkerTurnInputAdmission(
         composeSessionSourceAssertion([params.assertSourceCurrent, assertCurrent]),
         async () => {
           const blocked = await withPluginRuntimeGenerationScope(params.runtime, () =>
-            // Host-local prompt bytes cannot be verified here. All other event fields
-            // come from the Gateway; plugins must not trust systemPrompt as authority.
             gateWorkerTurnInput(
               { ...params, assertCurrent },
               {
@@ -237,6 +234,11 @@ export async function gateWorkerTurnInput(
     return undefined;
   }
   assertCurrent();
+  const beforePrompt = scheduledNoticePrompt(turn.runId);
+  if (beforePrompt) {
+    await beforePrompt();
+    assertCurrent();
+  }
   const channel = buildAgentHookContextChannelFields(turn);
   const block = await runBeforeAgentRunGate(
     runner,
@@ -303,20 +305,17 @@ export async function readWorkerTurnInputContext(params: WorkerTurnInputParams) 
   const recorder = turn.userTurnTranscriptRecorder;
   const receipt = recorder?.getAdmissionReceipt();
   const admission = receipt ? { ...receipt } : undefined;
-  // Unpersisted input is admitted after the policy gate; persisted input must already be readable.
   if (recorder?.hasPersisted() && !admission) {
     throw new Error("Cloud worker turn has no readable canonical user admission");
   }
   const userMessageAlreadyPersisted =
     admission !== undefined || turn.suppressNextUserMessagePersistence === true;
-  // Validate context after reentrant phase callbacks have finished.
   turn.onExecutionPhase?.({
     phase: "model_resolution",
     backend: "cloud-worker",
     provider: modelRef.provider,
     model: modelRef.model,
   });
-  // Recorder-owned input writes through the recorder after policy approval, not this view.
   let manager =
     recorder || userMessageAlreadyPersisted
       ? await SessionManager.openModelContextAsync(transcriptTarget, {
@@ -328,7 +327,6 @@ export async function readWorkerTurnInputContext(params: WorkerTurnInputParams) 
         );
   assertCurrent();
   let baseLeafId = admission?.entryId ?? manager.getLeafId();
-  // Reuse the fenced read's source watermark. Later writes still face the commit fence.
   if (admission && manager.getTranscriptSnapshotVersion()?.rawSeq !== admission.rawSeq) {
     const current = await withoutSessionTranscriptReadFence(() =>
       SessionManager.openModelContextAsync(transcriptTarget, { signal: turn.abortSignal }),
@@ -356,7 +354,6 @@ export async function readWorkerTurnInputContext(params: WorkerTurnInputParams) 
           message.customType === "openclaw.system-update")
       );
     });
-    // Untagged runtime context may accompany this run's output, but cannot establish ownership.
     if (admittedIndex >= 0 && hasRunOutput && isRunContinuation) {
       manager = current;
       baseLeafId = current.getLeafId();

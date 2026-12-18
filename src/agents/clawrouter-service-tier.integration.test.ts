@@ -164,7 +164,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
             });
             const payload = requests.at(-1)?.body;
             if (
-              mode === "reject-tier" ||
+              (mode === "reject-tier" && payload?.service_tier !== "default") ||
               (payload?.model === "openai/key-limited" && payload.service_tier === "ultrafast") ||
               (payload?.model === "openai/standard-key" && payload.service_tier === "priority")
             ) {
@@ -461,14 +461,11 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     ]);
   });
 
-  it("preserves a direct Fast request even when the key only permits Standard", async () => {
+  it("uses Standard immediately when the key no longer permits Fast", async () => {
     const before = requests.length;
     const result = await call({ id: "openai/standard-key", override: { fastMode: true } });
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain("allowed tiers: default");
-    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
-      "priority",
-    ]);
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([undefined]);
   });
 
   it("uses Standard on fallback when it is the only permitted speed", async () => {
@@ -483,19 +480,37 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual(["default"]);
   });
 
-  it("rejects explicit Ultrafast when the model catalog does not declare it", async () => {
+  it("uses Fast for a direct Ultrafast request when the key permits Fast but not Ultrafast", async () => {
     const before = requests.length;
-    const result = await call({ override: { fastMode: "ultrafast" } });
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain(
-      "does not advertise ultrafast; supported tiers: default, flex, priority",
-    );
-    expect(requests).toHaveLength(before);
+    const result = await call({ id: "openai/key-limited", override: { fastMode: "ultrafast" } });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
   });
 
-  it("surfaces a disallowed requested tier with allowed tiers and never silently downgrades", async () => {
-    const request = await rejectedCall("reject-tier", { override: { fastMode: true } });
-    expect(request.body.service_tier).toBe("priority");
+  it("retries a stale Fast grant at Standard without changing the request or next turn", async () => {
+    const before = requests.length;
+    const params = { override: { fastMode: true } };
+    mode = "reject-tier";
+    try {
+      const result = await call(params);
+      expect(result.stopReason).toBe("stop");
+      expect(result.content).toMatchObject([{ type: "text", text: "fixture answer" }]);
+    } finally {
+      mode = "complete";
+    }
+    const first = requests[before]!;
+    expect(first.body.service_tier).toBe("priority");
+    expect(requests.slice(before + 1)).toEqual([
+      { ...first, body: { ...first.body, service_tier: "default" } },
+    ]);
+    expect((await call(params)).stopReason).toBe("stop");
+    expect(requests.at(-1)?.body.service_tier).toBe("priority");
+  });
+
+  it("does not promote a rejected Flex tier", async () => {
+    await rejectedCall("reject-tier", { configured: { serviceTier: "flex" } });
   });
 
   it.each([true, "ultrafast"] as const)(

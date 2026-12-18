@@ -13,7 +13,6 @@ type TranscriptEvent = Extract<
 type TranscriptCallback = (role: "user" | "assistant", text: string, final: boolean) => void;
 type PublicationTarget = { onTranscript?: TranscriptCallback; isCurrent?: () => boolean };
 
-/** Context eviction and immutable transcript publication have separate lifetimes. */
 export class OpenAIQuicksilverTranscript {
   private entries: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private pendingUserInput = "";
@@ -45,7 +44,6 @@ export class OpenAIQuicksilverTranscript {
       }
       const bytes = Buffer.byteLength(text, "utf8");
       if (this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES) {
-        // Detach the whole old batch before callbacks can close or replace its owner.
         this.publish(this.consumePublication(), target);
         if (!target.canAppend()) {
           return;

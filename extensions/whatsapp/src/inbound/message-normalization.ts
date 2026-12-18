@@ -32,8 +32,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   const { socketSession, groupMetadata } = options;
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });
   const logAccessDenial = (reasonCode: string) => {
-    // Key only by bounded policy reasons; repeated denials must not refresh the
-    // window indefinitely or retain sender identifiers and message content.
     if (denialLogs.peek(reasonCode)) {
       return;
     }
@@ -67,35 +65,37 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const group = isJidGroup(remoteJid) === true;
-    // Gateway-originated echoes must never become new inbound work, including
-    // self-chat replies that return on the same upsert stream.
     if (shouldSkipRecentOutboundEcho(msg)) {
       return null;
     }
-    // Receipts, presence, and protocol messages share the upsert stream. Gate
-    // access control on actual user content to avoid unsolicited pairing replies.
-    let groupEdit: { id: string; message: proto.IMessage } | undefined;
+    let revision: { id: string; message: proto.IMessage | null } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      const protocol = group
-        ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
-        : undefined;
-      if (
-        !protocol ||
-        protocol.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||
-        !protocol.key?.id ||
-        !protocol.editedMessage ||
-        !hasInboundUserContent(protocol.editedMessage)
-      ) {
+      const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
+      if (!protocol?.key?.id) {
         return null;
       }
-      groupEdit = { id: protocol.key.id, message: protocol.editedMessage };
+      const type = proto.Message.ProtocolMessage.fromObject({ type: protocol.type }).type;
+      if (type === proto.Message.ProtocolMessage.Type.REVOKE) {
+        revision = { id: protocol.key.id, message: null };
+      } else if (
+        type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT &&
+        protocol.editedMessage &&
+        hasInboundUserContent(protocol.editedMessage)
+      ) {
+        revision = { id: protocol.key.id, message: protocol.editedMessage };
+      } else {
+        return null;
+      }
     }
 
     const participantJid = msg.key?.participant ?? undefined;
-    const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
+    // A LID chat without a known phone mapping can still name the phone JID as its alternate.
+    const from = group
+      ? remoteJid
+      : ((await socketSession.resolveInboundJid(remoteJid)) ??
+        (await socketSession.resolveInboundJid(msg.key?.remoteJidAlt)));
     if (!from) {
       if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
-        // Missing LID mappings must retry instead of completing the durable claim.
         throw new Error("WhatsApp inbound LID identity unavailable");
       }
       return null;
@@ -105,6 +105,16 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         ? await socketSession.resolveInboundJid(participantJid)
         : null
       : from;
+    // Primary identity is the participant (groups) or the resolved phone (DMs), as admission uses.
+    // The provider's other addresses for the sender (never the group room) are aliases only.
+    const alternateJids = (
+      group ? [msg.key?.participantAlt] : [remoteJid, msg.key?.remoteJidAlt]
+    ).filter((jid): jid is string => Boolean(jid));
+    const sender = resolveComparableIdentity(
+      { jid: participantJid, e164: senderE164, alternateJids },
+      undefined,
+      false,
+    );
 
     let groupSubject: string | undefined;
     let groupParticipants: string[] | undefined;
@@ -136,15 +146,11 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       log: (message) => logWhatsAppVerbose(options.verbose, message),
     });
     const conversationId = group ? remoteJid : from;
-    const accessSenderId = group
-      ? (senderE164 ?? resolveComparableIdentity({ jid: participantJid }, undefined, false).lid)
-      : from;
+    const accessSenderId = group ? (sender.e164 ?? sender.lid) : from;
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
     ) => {
-      // A queued message keeps its authenticated receive identity. Its final
-      // context-bound decision admits a new turn under the current policy.
       const admissionCfg = contextBinding ? (options.loadConfig?.() ?? options.cfg) : cfg;
       const admissionPolicy = contextBinding
         ? resolveWhatsAppInboundPolicy({
@@ -182,6 +188,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         return null;
       }
       if (senderAccess.decision === "pairing" && !policy.isSamePhone(from)) {
+        if (revision) {
+          return null;
+        }
         const candidate = from;
         if (suppressPairingReply) {
           logWhatsAppVerbose(
@@ -242,11 +251,12 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     };
 
     return {
-      groupEdit,
+      revision,
       id,
       remoteJid,
       group,
       participantJid,
+      sender,
       from,
       senderE164,
       groupSubject,

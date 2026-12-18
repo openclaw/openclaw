@@ -21,11 +21,8 @@ import {
 } from "./workspace-path-exclusions.js";
 
 const MAX_TURN_ATTACHMENTS = 16;
-// Fill the command's stdin budget without splitting a base64 quartet.
 const ATTACHMENT_CHUNK_BYTES = Math.floor(NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES / 4) * 3;
 
-// Enter verified directories before mutation: process cwd pins the directory,
-// including when another process renames it. All following names are basenames.
 const STAGE_ATTACHMENT_SCRIPT = String.raw`
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -86,7 +83,6 @@ try {
 }
 `;
 
-/** Transfers only admitted managed originals; workspace synchronization owns everything else. */
 export async function prepareWorkerTurnAttachments(params: {
   turn: Pick<
     SessionPlacementTurnParams,
@@ -94,7 +90,6 @@ export async function prepareWorkerTurnAttachments(params: {
   >;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
-  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
   assertRunCurrent?: () => void;
 }): Promise<string | undefined> {
@@ -110,8 +105,6 @@ export async function prepareWorkerTurnAttachments(params: {
   const heldFacts = heldMessage && readPersistedMediaFacts(heldMessage);
   const message = heldFacts ? heldMessage : ((await recorder?.resolveMessage()) ?? heldMessage);
   check();
-  // The recorder retains originals for inline images and facts already staged
-  // locally. Runtime media alone omits those images or points at a host copy.
   const facts =
     heldFacts ?? (message ? readPersistedMediaFacts(message) : undefined) ?? turn.media ?? [];
   const files: Array<{ name: string; buffer: Buffer }> = [];
@@ -202,8 +195,6 @@ export async function prepareWorkerTurnAttachments(params: {
       timeoutMs,
       ...(!cleanup && turn.abortSignal ? { signal: turn.abortSignal } : {}),
     });
-    // Retain the created directory identity before checking run revocation so
-    // the catch path can clean it using the still-current placement claim.
     if (operation !== "init") {
       assertDispatchCurrent();
     }
@@ -250,6 +241,5 @@ export async function prepareWorkerTurnAttachments(params: {
     }
     throw error;
   }
-  // Only a fixed template and generated UUID enter model context, well below 2 KiB.
   return `Current attachment originals are available in this execution workspace at ${JSON.stringify(directory + "/")}. List that directory to find the attached files by name; use these copies when earlier attachment markers refer to Gateway-local storage.`;
 }

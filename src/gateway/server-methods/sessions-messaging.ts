@@ -179,8 +179,6 @@ async function handleSessionSend(
     allowPendingWorkspace: true,
   });
   if (archivedSessionError) {
-    // An explicit retry may already have a terminal chat.send result. Let the
-    // owning handler replay that result before it applies the archive guard.
     if (explicitIdempotencyKey) {
       await dispatchChatSend(respond);
       return;
@@ -201,7 +199,6 @@ async function handleSessionSend(
     }
   }
   if (!entry?.sessionId && queueMode !== "interrupt" && isAgentMainSessionKey(cfg, canonicalKey)) {
-    // Sending to an empty agent main session should create it; steering still requires an active row.
     const created = await createAgentMainSessionForSend(options, canonicalKey);
     if (!created.ok) {
       respond(false, undefined, created.error);

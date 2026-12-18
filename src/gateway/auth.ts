@@ -61,13 +61,10 @@ export type GatewayAuthResult = {
   user?: string;
   deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
   delegation?: GatewayDelegation;
-  /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;
-  /** Admitted OpenClaw ID tunnel device behind a `trusted-proxy` result; never from headers. */
   openclawId?: OpenClawIdTunnelPrincipal;
   reason?: string;
   rateLimited?: boolean;
-  /** Milliseconds the client should wait before retrying (when rate-limited). */
   retryAfterMs?: number;
 };
 
@@ -85,22 +82,12 @@ type AuthorizeGatewayConnectParams = {
   trustedProxies?: string[];
   tailscaleWhois?: Parameters<typeof prepareGatewayIngressAttribution>[0]["tailscaleWhois"];
   ingressAttribution?: GatewayIngressAttribution;
-  /**
-   * Explicit auth surface. HTTP keeps Tailscale forwarded-header auth disabled.
-   * WS Control UI enables it intentionally for tokenless trusted-host login.
-   */
   authSurface?: GatewayAuthSurface;
-  /** Optional rate limiter instance; when provided, failed attempts are tracked per IP. */
   rateLimiter?: AuthRateLimiter;
-  /** Client IP used for rate-limit tracking. Falls back to proxy-aware request IP resolution. */
   clientIp?: string;
-  /** Optional limiter scope; defaults to shared-secret auth scope. */
   rateLimitScope?: string;
-  /** Let an owner with credential fallbacks record the shared-secret failure after all fallbacks fail. */
   deferRateLimitFailure?: boolean;
-  /** Trust X-Real-IP only when explicitly enabled. */
   allowRealIpFallback?: boolean;
-  /** Optional browser-origin policy for HTTP requests that require Origin checks. */
   browserOriginPolicy?: BrowserOriginPolicy;
 };
 
@@ -141,7 +128,6 @@ export function resolveConnectSecret(
   mode: "token" | "password",
   connectAuth?: ConnectAuth | null,
 ): string | undefined {
-  // Either client field may carry the secret; the mode alone selects the configured value.
   return connectAuth?.[mode] ?? connectAuth?.[mode === "token" ? "password" : "token"];
 }
 
@@ -205,7 +191,6 @@ export function gatewayIngressPrincipalAuthError(
   cfg: OpenClawConfig,
   principal: GatewayIngressPrincipal,
 ): string | undefined {
-  // Delegated ID sources are validated against live membership before this check.
   if (principal.kind === "delegated-person") {
     return undefined;
   }
@@ -224,7 +209,6 @@ export function gatewayIngressPrincipalAuthError(
   return undefined;
 }
 
-/** Shared person-ingress policy; canonical emails are supplied after identity preparation. */
 export function gatewayPersonPrincipalAuthError(
   auth: ResolvedGatewayAuth,
   cfg: OpenClawConfig,
@@ -251,7 +235,6 @@ export function gatewayPersonPrincipalAuthError(
   return undefined;
 }
 
-/** Match the current trusted-proxy allowlist against an identity's canonical names. */
 function isTrustedProxyUserAllowed(
   trustedProxy: Pick<GatewayTrustedProxyConfig, "allowUsers"> | undefined,
   users: readonly string[],
@@ -309,8 +292,6 @@ async function authorizeTrustedProxy(params: {
 
   const accessJwt = trustedProxyConfig.cloudflareAccessJwt;
   if (accessJwt) {
-    // Opt-in: the signed assertion, not the header, names the user. Other readers
-    // still use the header, so it must agree with the verified claim.
     const verified = await verifyCloudflareAccessJwt(
       getHeader(req, "cf-access-jwt-assertion") ?? "",
       accessJwt,
@@ -406,7 +387,6 @@ async function authorizeSharedSecretAuth(params: {
     return { ok: false, reason: `${params.method}_missing_config` };
   }
   if (!params.providedSecret) {
-    // Missing credentials do not consume the wrong-credential rate limit.
     return { ok: false, reason: `${params.method}_missing` };
   }
   if (!safeEqualSecret(params.providedSecret, params.configuredSecret)) {
@@ -464,7 +444,6 @@ async function authorizeGatewayConnect(
     params.ingressAttribution?.kind === "remote-forwarded" ||
     (params.req && readGatewayIngressTransport(params.req)?.kind === "remote-forwarded");
   if (remoteForwarded) {
-    // Device credentials are verified by the HTTP/WS device owner, never as shared auth.
     return { ok: false, reason: "remote_control_ui_device_auth_required" };
   }
   if (auth.mode === "trusted-proxy") {
@@ -493,8 +472,6 @@ async function authorizeGatewayConnect(
   const { authSurface, limiter, subject, rateLimitScope } =
     resolveGatewayAuthRequestContext(preparedParams);
 
-  // Keep the limiter strict on the async Serve WhoIs branch by serializing
-  // attempts for the same {scope, ip} key across the pre-check and failure write.
   if (
     limiter &&
     shouldAllowTailscaleHeaderAuth(authSurface) &&
@@ -528,7 +505,6 @@ async function authorizeGatewayConnectCore(
   const allowTailscaleHeaderAuth = shouldAllowTailscaleHeaderAuth(authSurface);
   const explicitSharedSecretAuth = hasExplicitSharedSecretAuth(connectAuth);
 
-  // Explicit tunnel attribution uses its own peer admission, never ambient Serve auth.
   if (ingressAttribution?.kind === "openclaw-id-tunnel") {
     return await authorizeOpenClawIdTunnel(
       ingressAttribution.peerKey,
@@ -542,8 +518,6 @@ async function authorizeGatewayConnectCore(
     !localDirect &&
     !explicitSharedSecretAuth
   ) {
-    // Reject cross-origin ambient Control UI requests before the Tailscale WhoIs
-    // lookup. Explicit shared-secret auth is not subject to this browser gate.
     const originResult = authorizeHttpBrowserOrigin({
       authSurface,
       browserOriginPolicy: params.browserOriginPolicy,
@@ -673,15 +647,6 @@ async function authorizeGatewayConnectCore(
   return { ok: false, reason: "unauthorized" };
 }
 
-/**
- * Authenticates a request relayed by the OpenClaw ID tunnel from its
- * handshake-authenticated device key. The tunnel is the ingress that vouches
- * for the device, so an admitted key is a `trusted-proxy` principal in every
- * auth mode: owner devices act as the Gateway owner and members carry their
- * account as the user. A key the membership authority no longer admits is
- * refused outright, including while the service publishes no resolver. A tunnel
- * request never falls back to the Gateway's other authentication methods.
- */
 async function authorizeOpenClawIdTunnel(
   peerKey: string,
   allowNode: boolean,
@@ -690,7 +655,6 @@ async function authorizeOpenClawIdTunnel(
   if (!principal) {
     return { ok: false, reason: "openclaw_id_not_admitted" };
   }
-  // Worker transport routes use their own credentials, not operator HTTP auth.
   if (principal.kind === "node" && !allowNode) {
     return { ok: false, reason: "openclaw_id_node_role_required" };
   }
@@ -698,7 +662,6 @@ async function authorizeOpenClawIdTunnel(
   return { ok: true, method: "trusted-proxy", ...(user ? { user } : {}), openclawId: principal };
 }
 
-/** Authorize an HTTP gateway request with Tailscale forwarded-header auth disabled. */
 export async function authorizeHttpGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {
@@ -708,7 +671,6 @@ export async function authorizeHttpGatewayConnect(
   });
 }
 
-/** Authorize a read-only Control UI HTTP request, including verified Tailscale identity. */
 export async function authorizeControlUiReadHttpGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {
@@ -718,7 +680,6 @@ export async function authorizeControlUiReadHttpGatewayConnect(
   });
 }
 
-/** Authorize a Control UI websocket request with the WS-specific auth surface. */
 export async function authorizeWsControlUiGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {

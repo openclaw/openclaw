@@ -7,6 +7,7 @@ import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
 import type { AssistantErrorTranscript } from "../assistant-error-transcript.js";
 import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-outbox.js";
+import type { ModelFallbackProbeOptions } from "../model-fallback-attempt.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import type {
   FallbackAttempt,
@@ -15,6 +16,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
+import type { RunEntryGoalUsage } from "./run-entry-goal-usage.js";
 import type {
   RunEntryCandidatePlan,
   RunEntryCandidateRoute,
@@ -42,7 +44,7 @@ export type ResolvedRunEntryModelSelection = {
   modelId: string;
 } & Pick<PluginHookBeforeModelResolveResult, "fallbacksOverride">;
 
-export type RunEntryCandidateOptions = {
+export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
@@ -50,11 +52,10 @@ export type RunEntryCandidateOptions = {
   plan: RunEntryCandidatePlan;
   assistantErrorTranscript: AssistantErrorTranscript;
   authProfileFailurePolicy?: AuthProfileFailurePolicy;
-  /** Turn-local Access escalation; preserves the refused attempt's account. */
   cyberAccessProgram?: "daybreak_blue";
   authProfileId?: string;
+  observeMeteredPhase?: (phase: string) => void;
   classifyResult: (result: EmbeddedAgentRunResult) => ModelFallbackResultClassification;
-  allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
   isFallbackRetry: boolean;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -62,7 +63,7 @@ export type RunEntryCandidateOptions = {
   onContextEngineTurnCandidate: (facts: ContextEngineTurnAttemptFacts) => void;
 };
 
-export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = {
+export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = RunEntryGoalUsage & {
   outcome: "completed" | "exhausted";
   result: T;
   provider: string;
@@ -73,6 +74,7 @@ export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = {
 };
 
 export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
+  goalUsage?: RunEntryGoalUsage;
   preparedRunAdmission?: PreparedAgentRunAdmission;
   implicitChildSettlement?: "turn-end";
   modelResolve?: RunEntryModelResolve;
@@ -94,7 +96,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentId: string;
     sessionId: string;
     sessionKey?: string;
-    /** Original session owner revision; null means the owner had no revision. */
     sessionLifecycleRevision?: string | null;
     lane?: string;
   };
@@ -123,8 +124,9 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
         reconcile: (candidate: { provider: string; model: string }) => Promise<void>;
       };
   abortSignal?: AbortSignal;
+  /** Private completion exchanges stay in the model transcript but out of user-facing history. */
+  privateCompletion?: true;
   onFallbackStep?: (step: ModelFallbackStepFields) => void | Promise<void>;
-  /** Runs once after the successful winner is accepted, before post-turn context commit. */
   onAcceptedTerminal?: () => void | (() => void) | Promise<void | (() => void)>;
   runCandidate: (provider: string, model: string, options: RunEntryCandidateOptions) => Promise<T>;
 };

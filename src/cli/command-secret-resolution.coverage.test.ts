@@ -1,4 +1,3 @@
-// Command secret resolution coverage tests cover plugin secret resolution branches.
 import { describe, expect, it } from "vitest";
 import { readCommandSource } from "./command-source.test-helpers.js";
 

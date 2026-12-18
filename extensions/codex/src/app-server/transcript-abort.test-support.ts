@@ -9,7 +9,6 @@ import { prepareCodexServerNotification } from "./protocol-validators.js";
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { createTranscriptMirrorTestHarness } from "./transcript-mirror.test-harness.js";
 
-/** Exercises native projection and persistence without a provider process. */
 export function createCodexAbortTranscriptTestHarness() {
   registerCodexEventProjectorTestLifecycle();
   const { createSqliteMirrorTarget } = createTranscriptMirrorTestHarness();

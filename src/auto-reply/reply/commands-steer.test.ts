@@ -1,4 +1,3 @@
-// Tests explicit continuation commands, target capture, and prepared-path handoff.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -120,8 +119,6 @@ describe("handleSteerCommand", () => {
     expect(params.ctx.Body).toBe(message);
     expect(params.ctx.BodyForAgent).toBe(message);
     expect(params.command.commandBodyNormalized).toBe(message);
-    // Injection now happens only after the normal path has prepared durable
-    // transcript, identity, media, cancellation, and adoption ownership.
     expect(queueMessage).not.toHaveBeenCalled();
   });
 

@@ -21,7 +21,6 @@ export function observePayloadAcquisition(
   const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query) => {
     const statement = prepare(query);
     const iterate = statement.iterate.bind(statement);
-    // Observe SQLite result acquisition, including payloads rejected before JSON.parse.
     const iterateSpy = vi.spyOn(statement, "iterate").mockImplementation(function* (...params) {
       for (const row of iterate(...params)) {
         for (const value of Object.values(row)) {

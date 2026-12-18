@@ -36,7 +36,6 @@ async function installStartupGateway(page: Page) {
     sessionKey,
     sessions: [ownedSession(sessionKey, "Selected conversation")],
     historyMessages: [{ role: "assistant", content: historyText }],
-    // Keep replacement startup reads held across visibility changes.
     heldMethods: ["chat.startup", ...bulkMethods],
     featureMethods: [
       ...defaultControlUiFeatureMethods,
@@ -96,7 +95,6 @@ async function openPendingChat(page: Page, gateway: Gateway) {
 }
 
 async function expectBulkReadsHeld(gateway: Gateway) {
-  // Cover the event refresh debounce as well as immediate mount requests.
   const deadline = Date.now() + 500;
   do {
     await expectNoRequests(gateway, bulkMethods, "before chat startup settled");
@@ -180,9 +178,7 @@ suite.define(() => {
         if (pendingSnapshot) {
           await gateway.resolveDeferred("progressCard.get");
         }
-        // Sidebar hovercards mirror this markdown; verify the active pane's card.
         await expectProgress(page, "Resumed progress");
-        // One coalesced follow-up reconciles events received during the pending snapshot.
         expect(await gateway.getRequests("progressCard.get")).toHaveLength(2);
       });
     },
@@ -221,6 +217,30 @@ suite.define(() => {
         .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
         .waitFor();
       await settleStartup(page, gateway);
+    });
+  });
+
+  it("loads existing unread replies for inactive chips after the selected transcript", async () => {
+    await withPendingChat(async (page, gateway) => {
+      await expectBulkReadsHeld(gateway);
+      await settleStartup(page, gateway);
+      const chipQuery = { source: "agent-roster" };
+      const request = await gateway.waitForRequest("sessions.list", { match: chipQuery });
+      expect(request.params).not.toHaveProperty("includeLastMessage");
+      expect(request.params).toMatchObject({ unreadAgentsOnly: true });
+      await gateway.resolveDeferred(
+        "sessions.list",
+        {
+          ts: 3,
+          defaults: { model: null, modelProvider: null, contextTokens: null },
+          sessions: [],
+          unreadAgentIds: ["main"],
+        },
+        { match: chipQuery },
+      );
+      await page.locator(".sidebar-agent-card__menu-unread").waitFor();
+      await expectBulkReadsReleased(gateway);
+      expect(await gateway.getRequests("sessions.list", chipQuery)).toHaveLength(1);
     });
   });
 });

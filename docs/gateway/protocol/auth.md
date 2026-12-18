@@ -46,8 +46,9 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   downgrading requires signing in again instead of treating it as an owner token.
 - Ambient Tailscale or trusted-proxy identity alone grants Control UI session
   reads, not browser administration or standalone file access. Use the returned
-  personal device credential for the browser's approved permissions. The
-  `x-openclaw-scopes` header can narrow those ambient reads but cannot expand them.
+  personal device credential for the browser's approved permissions. Paired native
+  apps signed in through a trusted proxy use this credential to load plugin icons.
+  The `x-openclaw-scopes` header can narrow ambient reads but cannot expand them.
   Direct trusted-proxy HTTP APIs retain their documented scope-header contract.
 - `hello-ok.auth.scopes` is the current socket's live authority and matches the
   scopes enforced by RPC dispatch.

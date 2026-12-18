@@ -46,7 +46,6 @@ export type BeamUploadOperations = {
 function beamTimestampEpochNanoseconds(value: string): bigint {
   const match = /\.(\d{1,9})(?=Z|[+-]\d{2}:\d{2}$)/.exec(value);
   const fraction = (match?.[1] ?? "").padEnd(9, "0");
-  // Date.parse drops accepted fractional precision after milliseconds.
   const millisecondTimestamp = match
     ? `${value.slice(0, match.index)}.${fraction.slice(0, 3)}${value.slice(match.index + match[0].length)}`
     : value;
@@ -123,7 +122,6 @@ export const executeBeamUpload: PluginStateOperationHandler<BeamUploadOperations
             : { ...binding!, ready: true as const }
         : { id, agentId, sessionKey: `agent:${agentId}:dashboard:${id}` },
     };
-    // Binding is metadata, not a new upload: preserve the publication's actual expiry.
     const { items: _items, packetText: _text, presentationDigest: _image, ...handoff } = session;
     tx.set(1, beamId, handoff);
     if (snapshot) {
@@ -141,8 +139,6 @@ export const executeBeamUpload: PluginStateOperationHandler<BeamUploadOperations
   return persistBeamUpload(command.input, tx);
 };
 
-/** Both protocols share admission, quota, generation, and write ownership. V2
- * compares a strong precondition in the caller's transaction instead of a source clock. */
 export function persistBeamUpload(
   { upload, receivedAt, publisher }: BeamUploadOperations["upload"]["input"],
   tx: PluginStateOperationTransaction,
@@ -160,7 +156,6 @@ export function persistBeamUpload(
     return "forbidden";
   }
   if (publisher.kind === "guest") {
-    // Ownerless retained rows predate ownership or were published anonymously; never claim them.
     if (existing && existing.publisherProfileId !== publisher.profileId) {
       return "forbidden";
     }
@@ -172,14 +167,11 @@ export function persistBeamUpload(
       ) {
         return "publisher-full";
       }
-      // A guest cannot use the staff namespace's oldest-entry eviction to remove another snapshot.
       if (entries.length >= BEAM_MAX_SESSIONS) {
         return "catalog-full";
       }
     }
   }
-  // Release is irreversible within this publication. Return the recorded owner
-  // even to an old sender; neither a replay nor a fresh local turn may fork it.
   if (existing?.handoffId) {
     return {
       kind: "handoff",
@@ -196,7 +188,6 @@ export function persistBeamUpload(
   if (existing && !wire) {
     const incoming = beamTimestampEpochNanoseconds(upload.updatedAt);
     const current = beamTimestampEpochNanoseconds(existing.updatedAt);
-    // Completion is monotonic within one source revision; a newer revision may reopen it.
     if (incoming < current || (incoming === current && existing.completed && !upload.completed)) {
       return upload.handoffId
         ? "handoff-conflict"
@@ -222,20 +213,15 @@ export function persistBeamUpload(
     revision: randomUUID(),
     ...(existing?.continuation ? { continuation: existing.continuation } : {}),
     ...(publisherProfileId ? { publisherProfileId } : {}),
-    // Attribution describes this accepted upload, independently of the immutable initial owner.
     ...(uploaderProfileId ? { uploaderProfileId } : {}),
     createdAt: existing?.createdAt ?? receivedAt,
     receivedAt,
   } satisfies BeamStoredSession;
-  // Both upload protocols use store 2 for images. Evict the exact snapshot's image
-  // even when a text-only publication takes its last catalog slot.
   tx.set(0, upload.beamId, session, { evictSameKeysFrom: 2 });
   if (!wire && snapshot && "presentationDigest" in snapshot && snapshot.presentationDigest) {
-    // A committed legacy upload replaces the entire snapshot, including its preview.
     tx.delete(2, upload.beamId);
   }
   if (upload.handoffId) {
-    // Archive/expiry removes the snapshot, never this logical identity's release.
     const { items: _items, packetText: _text, presentationDigest: _image, ...ownership } = session;
     tx.set(1, upload.beamId, ownership);
   }

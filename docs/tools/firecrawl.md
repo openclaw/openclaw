@@ -17,6 +17,8 @@ OpenClaw can use [Firecrawl](https://www.firecrawl.dev/) in three ways:
 
 It is a hosted extraction/search service that supports bot circumvention and caching, which helps with JS-heavy sites or pages that block plain HTTP fetches.
 
+For structured data such as company filings or court records, see [Firecrawl Alexandria](https://alexandria.firecrawl.dev/). It uses the same Firecrawl API key but is separate from the OpenClaw plugin.
+
 ## Install plugin
 
 Install the official plugin:

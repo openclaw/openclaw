@@ -12,7 +12,6 @@ import type { ChatComposerProps } from "../chat/components/chat-composer-types.t
 import { ChatComposer, resetChatComposerState } from "../chat/components/chat-composer.tsx";
 import type { CreationComposer as CreationComposerOwner } from "./creation-composer.ts";
 
-/** This view has no Gateway client: it can compose and stage, never execute session controls. */
 export function CreationComposer(props: {
   composer: CreationComposerOwner | undefined;
   mobileComposer?: boolean;

@@ -225,7 +225,6 @@ function recordedOwner(pid: number, state: "live" | "dead" = "live", expired = t
 beforeEach(() => {
   vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation((pid) => pid);
   readProcessAncestry.mockReset().mockReturnValue(null);
-  // These liveness fixtures drive process.kill independently of a native process table.
   readProcessIdentity.mockReset().mockImplementation(() => {
     throw new ProcSafeError("helper-unavailable", "fixture uses signal probes");
   });
@@ -942,7 +941,6 @@ describe("stale Gateway process-group escalation", () => {
     });
     kill.mockReset().mockImplementation((pid, signal) => {
       if (pid === -leader && signal === "SIGTERM") {
-        // The child ignores TERM, and becomes reparented when the leader exits.
         starts.delete(leader);
       } else if (signal === "SIGKILL") {
         starts.delete(pid);

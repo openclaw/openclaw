@@ -34,7 +34,6 @@ export function inspectNostrIngressEvent(event: unknown): { eventId: string; lan
   };
 }
 
-/** Convert the retired persisted LRU seed into durable completion tombstones. */
 export async function migrateNostrLegacyRecentEventIds(params: {
   queue: ChannelIngressQueue<NostrIngressPayload>;
   eventIds: readonly string[];

@@ -17,7 +17,6 @@ export function YouTubeVideoCard(props: YouTubeVideoProps) {
   const canPlay = createMemo(() => props.enabled && wideEnough());
   const title = () => props.videoTitle.trim() || t("chat.youtube.video");
   const sourceUrl = createMemo(() => props.video?.watchUrl);
-  // Source and eligibility changes end playback; a restored policy never auto-plays.
   const [playing, setPlaying] = createSignal(() => {
     sourceUrl();
     canPlay();
@@ -53,7 +52,6 @@ export function YouTubeVideoCard(props: YouTubeVideoProps) {
   onSettled(() => {
     const stopResize = observeResize([host], ([entry]) => {
       if (entry) {
-        // YouTube requires a player viewport of at least 200 × 200 CSS pixels.
         setWideEnough(entry.contentRect.width >= 200);
       }
     });

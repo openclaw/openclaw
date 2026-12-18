@@ -7,17 +7,11 @@ read_when:
 title: LINE
 ---
 
-LINE connects to OpenClaw via the LINE Messaging API. The plugin runs as a webhook
-receiver on the Gateway and uses your channel access token + channel secret for
-authentication.
+LINE connects through the LINE Messaging API. The plugin receives webhooks on the Gateway and authenticates with your channel access token and channel secret.
 
-Status: official plugin, installed separately. Direct messages, group chats, media,
-locations, Flex messages, template messages, and quick replies are supported.
-Reactions and threads are not supported.
+Status: official plugin, installed separately. Supports direct messages, group chats, media, locations, Flex messages, template messages, quick replies, and quote replies (same chat only). Delivery receipts identify the conversation and each sent message. No reactions or threads.
 
 ## Install
-
-Install LINE before configuring the channel:
 
 ```bash
 openclaw plugins install @openclaw/line
@@ -42,99 +36,23 @@ openclaw plugins install ./path/to/local/line-plugin
 https://gateway-host/line/webhook
 ```
 
-The Gateway answers LINE's signed webhook verification request: a `POST` with an
-empty `events` list. Signed events in LINE's `standby` mode are acknowledged without
-queueing or replying, because another channel holds chat control. Other signed
-inbound events enter the durable ingress queue before `200`. Agent processing
-continues asynchronously.
-Failed delivery is retried from the queue, including after a Gateway restart, and
-poison events become failed queue records after bounded retries. If durable
-persistence fails, the request returns
-`500` instead of acknowledging an event that could be lost.
-Delivery is at least once across the queue-to-agent boundary: a Gateway shutdown or
-crash during an active delivery can replay the turn. Message events deduplicate by
-LINE message ID. Other event types use `webhookEventId`. Retained completion records
-suppress ordinary duplicate webhooks, but handlers that perform external side effects
-should still avoid duplicating their effects when retried.
-If you need a custom path, set `channels.line.webhookPath` or
-`channels.line.accounts.<id>.webhookPath` and update the URL accordingly.
+For a custom path, set `channels.line.webhookPath` or `channels.line.accounts.<id>.webhookPath` and update the URL.
 
-Security notes:
-
-- LINE signature verification is body-dependent (HMAC over the raw body), so OpenClaw applies a strict pre-auth body limit (64 KB) and read timeout before verification.
-- OpenClaw processes webhook events from the verified raw request bytes. Upstream middleware-transformed `req.body` values are ignored for signature-integrity safety.
+The Gateway answers LINE's webhook verification request. Events in LINE's `standby` mode (another channel holds chat control) are acknowledged without a reply. Webhook bodies are limited to 64 KB before signature verification.
 
 ## Inbound durability
 
-The [Setup](#setup) webhook contract acknowledges an event only after it is durably
-queued. The durable `200` carries `x-openclaw-delivery-accepted: durable`. Signed
-verification pings (empty event lists), standby-only batches, and error responses
-omit the marker, so
-reverse proxies can require it to distinguish durable acceptance from a generic
-`200`. From there, delivery runs through the core channel-ingress drain with
-LINE-specific settings:
+OpenClaw answers `200` only after an event is saved, and processes it afterwards. That `200` carries `x-openclaw-delivery-accepted: durable`; verification pings, standby-only batches, and errors omit it, so a reverse proxy can require it. If saving fails, the webhook returns `500`.
 
-- **Per-conversation ordering.** Events are serialized by source lane —
-  `group:<groupId>`, `room:<roomId>`, or `user:<userId>`. Events without a
-  conversation source use their own event-scoped lane. Within a lane, events
-  dispatch in received order, so a retrying event delays later events in the same
-  chat. One chat's backlog never blocks another chat's lane, but all lanes share
-  a cap of 8 concurrent deliveries: other chats progress independently while a
-  slot is free, and a 9th lane waits for one to open.
-- **Retries.** A failed delivery retries with exponential backoff starting at
-  1 second and doubling per attempt, roughly two minutes of cumulative backoff
-  across the window. After the 8th failed attempt the event dead-letters
-  (`retry-limit-exceeded`) immediately: LINE opts out of the generic 24-hour
-  dead-letter age floor so a poison event cannot block its conversation lane for
-  a day.
-- **Non-retryable failures.** These dead-letter immediately, with no further
-  retries regardless of the attempt count: stored payloads that no longer parse
-  (`invalid-event`), deliveries that already committed side effects
-  (`delivery-side-effects-committed`), and LINE API authentication failures
-  (`authentication-failed`, HTTP 401/403).
-- **Stall watchdog.** A claimed delivery that neither reaches agent-turn adoption
-  nor reports continued deferred progress for 5 minutes is aborted and released
-  back to its lane through the same retry policy as any other failure: the event
-  returns to pending with its attempt count incremented and `handler-timeout`
-  recorded as its last error, and it keeps its place at the head of its lane. A
-  stall is not itself a dead-letter — only the retry limit above ends the event,
-  as `retry-limit-exceeded`. The watchdog only covers the window between claim
-  and adoption: deferred progress re-arms it and adoption clears it, so a long
-  agent turn is never interrupted by it. Adoption that arrives after the
-  watchdog fires is fenced off, so a late turn cannot claim an event that has
-  already been handed back.
-- **Crash recovery.** Every drain pass opens with a recovery sweep that reclaims
-  any claim whose owning Gateway process is no longer running, so a delivery lost
-  to a hard crash is retried on the next sweep rather than after a timeout. The
-  30-minute claim lease is the fallback bound for the opposite case: without a
-  successful lease refresh, it caps how long a claim stays protected solely
-  because its owner PID still looks alive — including a reused PID whose process
-  identity cannot be verified. Events accepted while the Gateway is stopping are
-  still persisted and drain after the next start.
-- **Duplicate suppression window.** On every admission, LINE removes completed
-  and failed queue records older than 30 days, then keeps the most recently
-  updated 4096 records of each kind per account. Because pruning runs before the
-  new event is queued rather than on a timer, records can remain past 30 days on
-  an idle account, and a newly completed record can put the count above 4096 until
-  the next admission. While a record exists, a redelivered webhook for the same
-  event is acknowledged without a second dispatch. Once it is gone — by age or by
-  cap — a redelivery is admitted and dispatched again, so handlers with external
-  side effects should not treat this window as a substitute for their own
-  duplicate prevention.
+- Events in one chat (`group:<groupId>`, `room:<roomId>`, or `user:<userId>`) run in received order. A retrying event delays later events in that chat, not other chats.
+- Failed deliveries are retried with exponential backoff, including after a Gateway restart. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
+- These reasons dead-letter immediately: `invalid-event` (stored payload no longer parses), `delivery-side-effects-committed`, and `authentication-failed` (LINE API 401/403).
+- A delivery that does not start an agent turn within 5 minutes is retried with `handler-timeout` as its last error.
+- Delivery is at least once: a crash during delivery can replay the turn. Repeated webhooks for the same event (by message ID, else `webhookEventId`) are ignored for up to 30 days or 4096 records per account.
 
-The `500`-on-persistence-failure contract only helps if LINE re-sends the event.
-LINE redelivers a webhook when **Webhook redelivery** is enabled for the channel in
-the LINE Developers Console (Messaging API settings, alongside **Use webhook**) and
-the bot server did not answer `2xx`. Without that setting, an event refused with
-`500` is not re-sent. Even enabled, redelivery is best effort rather than a
-guarantee: LINE documents that it is not reliable, that the retry count and
-interval are undisclosed, and that redelivered events may arrive out of order or
-more than once (the duplicate suppression window above absorbs the repeats). See
-[Redeliver a webhook that failed to be received](https://developers.line.biz/en/docs/messaging-api/receiving-messages/#webhook-redelivery).
+A `500` helps only if LINE re-sends the event. Enable **Webhook redelivery** in the Messaging API settings of the LINE Developers Console. LINE documents redelivery as best effort; events may arrive late, out of order, or twice. See [Redeliver a webhook that failed to be received](https://developers.line.biz/en/docs/messaging-api/receiving-messages/#webhook-redelivery).
 
-Dead-lettered events stay inspectable and, depending on the failure reason,
-recoverable. See [Inbound dead letters](/cli/channels#inbound-dead-letters) and
-[Troubleshooting](#troubleshooting) below.
+Dead-lettered events can be inspected and, depending on the reason, recovered. See [Inbound dead letters](/cli/channels#inbound-dead-letters) and [Troubleshooting](#troubleshooting).
 
 ## Configure
 
@@ -226,87 +144,40 @@ Allowlists and policies:
 - `channels.line.groupAllowFrom`: allowlisted LINE user IDs for groups. DM `allowFrom` entries do not admit group senders
 - Per-group overrides: `channels.line.groups.<groupId>.allowFrom` (plus `enabled`, `requireMention`, `systemPrompt`, `skills`). With
   `groupPolicy: "allowlist"`, set `groupAllowFrom` or the per-group `allowFrom`. An empty group allowlist blocks group messages even when DMs are open.
-- `channels.line.groups."*"` is the defaults entry for every group and room, not a fallback that a named entry replaces. A named entry overrides `"*"` field by field, so each field the named entry omits is taken from `"*"`. This matches how `requireMention` already resolves through the shared group scope tree. See [Groups](/channels/groups).
-- Upgrade check: if you set `enabled` or `allowFrom` only on `channels.line.groups."*"` while also listing a named group or room, those wildcard values now apply to that named entry as well. Earlier releases returned the named entry alone, so wildcard-only fields never reached it. Before upgrading, review any `"*"` entry that sets `enabled: false` or narrows `allowFrom`, and repeat the value on a named entry that should keep its current access.
-- Quoting one of the bot's own messages counts as addressing it, so a group reply made with LINE's quote gesture reaches the agent without an explicit mention. Set `channels.defaults.implicitMentions.quotedBot: false` to stop it from bypassing the mention requirement. LINE reads that shared default and has no channel-scoped `implicitMentions` block of its own. See [Groups](/channels/groups). The bot recognizes a quote of its own message from the most recent ones it remembers sending (a few hundred per account), so quoting an older message, or one sent before the last Gateway restart, still needs a mention.
+- `channels.line.groups."*"` holds defaults for every group and room. A named entry overrides it field by field; fields the named entry omits (including `enabled` and `allowFrom`) come from `"*"`. See [Groups](/channels/groups).
+- Quoting one of the bot's recent messages counts as a mention. Set `channels.defaults.implicitMentions.quotedBot: false` to require an explicit mention (LINE has no channel-level `implicitMentions`). Quoting older messages, or ones sent before the last Gateway restart, still needs a mention.
+- Editing a skipped group message updates the history the bot sees but does not start a reply. Edits to a waiting question apply until the runtime submits it (Claude CLI may use the earlier text).
 - Static sender access groups can be referenced from `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` with `accessGroup:<name>`. See [Access groups](/channels/access-groups).
-- Runtime note: if `channels.line` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
+- If `channels.line` is missing entirely, group checks use `groupPolicy="allowlist"` (even if `channels.defaults.groupPolicy` is set).
 
-LINE IDs are case-sensitive. Valid IDs look like:
-
-- User: `U` + 32 hex chars
-- Group: `C` + 32 hex chars
-- Room: `R` + 32 hex chars
+LINE IDs are case-sensitive: users are `U` + 32 hex chars, groups `C` + 32 hex chars, rooms `R` + 32 hex chars.
 
 ## Directory
 
-`openclaw directory peers list --channel line` lists user IDs from the selected
-account's `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` entries.
-`openclaw directory groups list --channel line` lists configured group and room
-IDs. Prefixes normalize to sendable IDs, duplicates appear once, and `*` and
-`accessGroup:<name>` entries are omitted. Use `--account`, `--query`, `--limit`,
-and `--json` as described in [Directory](/cli/directory).
+`openclaw directory peers list --channel line` lists user IDs from the account's `allowFrom`, `groupAllowFrom`, and per-group `allowFrom`. `openclaw directory groups list --channel line` lists configured group and room IDs. `*` and `accessGroup:<name>` entries are omitted. Options: `--account`, `--query`, `--limit`, `--json` ([Directory](/cli/directory)).
 
-These lists read configuration. They do not fetch a live LINE contact roster or
-include approvals stored through pairing.
+Both lists read config only: no live LINE roster and no pairing approvals.
 
 ## Group join introductions
 
-When the bot joins an allowed group or multi-person room, it posts one
-introduction there. LINE exposes a group name through its group summary API, but
-no room name or topic for multi-person rooms. The Messaging API cannot read prior
-messages, so introductions use only available metadata and ask what the room
-wants the bot to take on rather than inventing activity.
+When the bot joins an allowed group or multi-person room, it posts one introduction using the group name (rooms have none) and asks what the room wants from it. LINE cannot read earlier messages.
 
-Introductions are enabled by default. Set `channels.line.joinIntro: false` to
-disable them, or use `channels.line.accounts.<accountId>.joinIntro` to override
-one account. They never run in one-to-one user chats or when another member joins.
-See [group join introductions](/channels#group-join-introductions) for room
-admission, once-per-room behavior, and the no-tools turn that treats room content
-as untrusted.
+Introductions are on by default. Set `channels.line.joinIntro: false` to disable them, or `channels.line.accounts.<accountId>.joinIntro` per account. They never run in one-to-one chats or when another member joins. See [group join introductions](/channels#group-join-introductions).
 
 ## Message behavior
 
 - Text is chunked at 5000 characters.
-- Markdown formatting is stripped. Code blocks and tables are converted into Flex
-  cards when possible.
-- Streaming responses are buffered. LINE receives full chunks. The loading
-  animation runs only in one-to-one chats — LINE's loading API accepts a user id
-  and rejects group and room ids — so a group reply arrives without one. Heartbeat
-  turns also show the loading animation while the reply is generated.
-- Media downloads are capped by `channels.line.mediaMaxMb` (default 10).
-- Inbound media is saved under `~/.openclaw/media/inbound/` before it is passed
-  to the agent, matching the shared media store used by other channel plugins.
-- LINE webhooks carry ids but no names, so the sender's display name and the
-  group's name are fetched once and cached for five minutes. Group and room
-  members are read through their conversation, which is the only way to see a
-  member who has not added the bot as a friend. If either lookup fails the raw
-  id is used and the message is still delivered. Multi-person rooms have no name
-  API, so they keep their room id.
-- LINE describes inline emoji with metadata and alternative text. Empty `()`
-  alternatives reach the agent as `[emoji]`. Meaningful alternatives such as
-  `(hello)` and parentheses typed by the sender are preserved.
-- LINE sends several images picked in one action as one webhook event per image,
-  out of order. They are held briefly and answered as a single turn carrying
-  every image, ordered by the index LINE reports; a sender whose client omits
-  that index - LINE 11.15 and earlier for Android - keeps the order the images
-  were delivered in. A set that never completes is delivered with whatever
-  arrived rather than being held indefinitely, a few seconds after its most
-  recent part - or after the chat's queue reaches it, if it is still waiting its
-  turn. Anything else arriving meanwhile - a message, or another set of
-  images - waits behind it, so replies keep the order the chat was sent in; in a
-  group that queue is the whole room, because LINE conversations are ordered per
-  chat rather than per member. A model without native vision reads only the
-  first image unless `tools.media.image.attachments` sets both `mode: "all"` and
-  `maxAttachments`; either key alone leaves the limit at one. A set whose parts do
-  not announce a total is delivered with whatever arrived and says nothing
-  about the rest, because nothing states how many there were.
+- `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200; `9007199254740991` selects the default of 50. `0` disables the extra context without erasing the transcript.
+- Markdown is stripped. Code blocks and tables become Flex cards when possible.
+- Streaming responses are buffered; LINE receives full chunks. The loading animation shows only in one-to-one chats (including heartbeat turns).
+- Media downloads are capped by `channels.line.mediaMaxMb` (default 10). Inbound media is saved under `~/.openclaw/media/inbound/`.
+- Sender and group names are looked up and cached for five minutes. If a lookup fails, the raw ID is used. Rooms keep their room ID.
+- Inline emoji with empty `()` alternative text reach the agent as `[emoji]`; other alternatives such as `(hello)` are kept.
+- Several images sent in one action are combined into one turn, in LINE's reported order (or arrival order on LINE 11.15 and earlier for Android). An incomplete set is delivered after a few seconds with what arrived. Later messages in the chat wait behind it. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
 
 ## Reply quoting
 
-`channels.line.replyToMode` controls native quote replies (an outbound reply
-visibly quotes the message it answers, which is how a group tells who the bot is
-talking to):
+`channels.line.replyToMode` controls native quote replies (the reply visibly quotes the message it answers):
 
 | Value             | Behavior                             |
 | ----------------- | ------------------------------------ |
@@ -314,49 +185,22 @@ talking to):
 | `"first"`         | Quote only the first reply of a turn |
 | `"all"`           | Quote every reply of a turn          |
 
-`"batched"`, which other channels accept, is rejected here: it distinguishes a
-reply to a coalesced turn from a reply to an immediate one, and nothing on the
-LINE path marks a turn as coalesced, so that distinction never arises.
-
-Per-account override: `channels.line.accounts.<id>.replyToMode`. There is no
-per-chat-type override: `replyToModeByChatType`, which Slack, Signal, and
-Mattermost accept, is rejected here, so one account quotes the same way in
-direct chats and groups.
+`"batched"` and `replyToModeByChatType` are rejected on LINE. Per-account override: `channels.line.accounts.<id>.replyToMode`.
 
 ```json5
 { channels: { line: { replyToMode: "all" } } }
 ```
 
-As on Telegram, `"off"` turns off automatic quoting only: an explicit reply tag
-the agent writes is still honoured. Replies quote inline and stay visible in the
-conversation, so nothing is hidden by threading them.
+`"off"` disables automatic quoting only; an explicit reply tag from the agent is still honored.
 
-LINE quotes by a token it issues with each inbound message rather than by message
-id, and OpenClaw can only quote a message it kept that token for. Quoting
-therefore has limits the setting cannot lift:
+A reply is sent unquoted when:
 
-- LINE issues a quote token only for text, image, video, and sticker messages.
-  A reply that answers any other kind is sent unquoted.
-- LINE rejects a quote on a Flex card, on media, and on a location pin, so one
-  reply quotes once, on the first message that can carry it. A reply made only of
-  those is sent unquoted.
-- A reply can only quote a message OpenClaw received. LINE also returns a quote
-  token for each message the bot itself sends, but those are not kept, so a reply
-  that answers one of the bot's own earlier messages is sent unquoted.
-- Only a message OpenClaw handed to the agent as its own turn is remembered. In
-  a group with `requireMention` on, a skipped message still reaches the agent as
-  a line of group history, but that line carries no id the reply can name, so it
-  cannot be quoted.
-- A turn a person started by tapping a button carries no message of its own,
-  so its reply is sent unquoted.
-- Tokens live in the running Gateway, the most recent 500 per account across all
-  of its chats. A reply that answers a message from before the last restart, one
-  a busier chat on the same account has since pushed out, or one sent by a
-  separate process such as `openclaw message send`, is sent unquoted.
-- If LINE rejects a request carrying a quote token with HTTP 400, OpenClaw
-  retries the same reply without the quote. Deleting or unsending the quoted
-  message does not itself invalidate its token; LINE may instead show the quoted
-  content as unavailable. See [LINE quote messages](https://developers.line.biz/en/docs/messaging-api/sending-messages/#send-quote-messages).
+- The quoted message is not text, image, video, or sticker.
+- The reply contains only Flex cards, media, or location pins (otherwise the first message that can carry a quote gets it).
+- It answers one of the bot's own messages, a skipped group-history message, or a button tap.
+- The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
+
+If LINE rejects a quote with HTTP 400, OpenClaw resends without it. See [LINE quote messages](https://developers.line.biz/en/docs/messaging-api/sending-messages/#send-quote-messages).
 
 ## Block streaming
 
@@ -376,62 +220,17 @@ instead of waiting for the whole reply. It is off by default, and
 | `streaming.block.coalesce`       | Merge small blocks before sending (`minChars`, `maxChars`, `idleMs`) |
 | `streaming.chunkMode`            | `length` (default) or `newline` to split on paragraph boundaries     |
 
-Per-account override: `channels.line.accounts.<id>.streaming`. These are the
-block-mode streaming controls shared across channels; see
-[Streaming](/concepts/streaming).
+Per-account override: `channels.line.accounts.<id>.streaming`. See [Streaming](/concepts/streaming).
 
-Each block LINE receives is a separate message, and LINE counts messages against
-the channel's monthly quota, so leaving this off keeps a long reply to the fewest
-messages. `coalesce.minChars` is the lever if you want blocks to arrive early but
-not one paragraph at a time — OpenClaw's own default is 800 characters.
-
-LINE cannot edit a message it has already sent, so it has no preview streaming
-mode: there is no `streaming.mode` or `streaming.preview` here, and a reply is
-never revised in place.
+Each block is a separate LINE message and counts against the monthly quota. Raise `coalesce.minChars` (default 800) to send fewer, larger blocks. LINE cannot edit sent messages, so there is no `streaming.mode` or `streaming.preview`.
 
 ## Structured rich messages
 
-Use the shared message presentation fields for portable choices. LINE renders
-`buttons` blocks as Flex controls and `select` blocks as quick replies. A two-button
-block is the portable confirm-style form.
+Use the shared presentation fields for portable choices. `buttons` blocks become a Flex card with the presentation's title and text; `select` blocks become quick replies. A two-button block is the portable confirm form. A presentation with only a `select` has no card; its title and text are added to the reply text. LINE shows at most 13 quick replies per message, across all `select` blocks; overflow options are listed in the text. Quick-reply labels are cut to 20 characters.
 
-A `buttons` block renders a Flex card that carries the presentation's title and
-text. A presentation whose only control is a `select` renders no card, because
-quick replies attach to the reply's own text message. Its title and text blocks
-are appended to that text instead. LINE draws at most 13 quick replies on one
-message, counted across every `select` block in the reply rather than per block.
-Each select keeps its prompt and any overflow options together in that text.
-Prompts and overflow option names remain complete. Only native quick-reply button
-labels are shortened to LINE's 20-character limit.
+LINE does not expose the built-in [`ask_user`](/tools/ask-user) tool; the agent asks in ordinary messages. In direct chats, a runtime-authored question with one single-select, non-secret question and two to four distinct options gets tappable options on the Flex card. Anything else, and all group and room questions, stays as text; reply with the option text. **Other…** is listed under `Actions:` in the card text, not as a button.
 
-LINE does not expose OpenClaw's built-in [`ask_user`](/tools/ask-user) tool.
-The agent asks in ordinary messages instead. Native agent runtimes can have
-their own question tools, whose behavior is separate from this availability rule.
-
-In direct chats, the options in a runtime-authored question become tappable controls
-on the same Flex card, and a tap answers the question directly. LINE carries the option
-index the Gateway assigned rather than the label, so a reply whose choices the Gateway no longer
-lists falls back to readable text instead of drawing a tap that answers the wrong
-option. The eligible shape is one single-select, non-secret question offering two to
-four distinct options — the same bound Telegram, Discord and Slack use; anything else
-stays readable text that a typed reply still answers. Groups, multi-person chats, and
-unrecognized destinations also use this readable fallback. LINE's group and room
-postbacks do not include the sender identity needed to admit a question answer;
-reply with the option text instead.
-
-The **Other…** free-text control is not drawn. Tapping it resolves nothing by itself, and LINE
-cannot take a control back off a card it already delivered, so the button would add a tap that
-changes nothing the question's own text does not already offer. Discord and Slack leave that
-route in text for the same reason. In eligible direct chats, each declared option keeps
-a native control, and **Other…** stays named in the card's text under `Actions:` whatever the option count.
-
-LINE cannot edit a message it already delivered, so the controls stay on screen after
-the question ends. A tap that arrives then is answered with `That question is no longer
-waiting for an answer.` Initial taps follow the channel's normal admission and
-pairing rules. If pairing is revoked while the question is being read, the answer
-is ignored without an answer notice or a new pairing challenge. The Gateway reports one
-terminal state for answered, cancelled and expired questions alike, so the notice does
-not claim which one it was.
+Controls stay visible after the question ends. A late tap gets `That question is no longer waiting for an answer.` Taps follow normal admission and pairing rules.
 
 ```json5
 {
@@ -460,9 +259,7 @@ not claim which one it was.
 }
 ```
 
-LINE-only output uses the schema-validated `channelData.line` fields on
-`message(action="send")`. Send one location and/or one `card`. The supported card
-types are `media_player`, `event`, `agenda`, `device`, and `appletv_remote`.
+LINE-only output uses `channelData.line` on `message(action="send")`: one location and/or one `card`. Card types: `media_player`, `event`, `agenda`, `device`, `appletv_remote`.
 
 ```json5
 {
@@ -507,111 +304,36 @@ The LINE plugin also ships a `/card` command for Flex message presets:
 /card info "Welcome" "Thanks for joining!"
 ```
 
-Card images and icons must use HTTPS. OpenClaw removes images with malformed or
-non-HTTPS URLs and adds an "Image unavailable" note when it fits within LINE's
-30 KB bubble and 50 KB carousel limits. Video
-heroes keep their required alternative content: an unusable video or preview URL
-falls back to that content, and an unusable alternative image becomes a text box.
-Invalid template thumbnails are removed. Carousel thumbnails are removed together
-so every column keeps the same image layout. Text and action buttons stay intact.
+Card images and icons must use HTTPS. Malformed or non-HTTPS images are removed, with an "Image unavailable" note when it fits LINE's 30 KB bubble and 50 KB carousel limits. Unusable video heroes fall back to their alternative content. Invalid thumbnails are removed (for carousels, from every column). Text and buttons stay.
 
-Quick replies discard malformed items before applying LINE’s 13-button limit and
-omit an empty button row. Message actions follow LINE’s surface rules: camera,
-photo-library, and location controls belong to quick replies; rich-menu switching
-does not belong to messages. Unsupported visible controls become an unavailable
-action, while invalid optional actions or desktop links are removed without
-disabling the rest of the card. Callback data is never truncated or rewritten.
+Malformed quick replies are dropped. Camera, photo-library, and location actions work only as quick replies; rich-menu switching is not allowed in messages. Unsupported controls show as unavailable. Callback data is never truncated.
 
 ## ACP support
 
-LINE supports ACP (Agent Communication Protocol) conversation bindings:
-
-- `/acp spawn <agent> --bind here` binds the current LINE chat to an ACP session without creating a child thread.
-- Configured ACP bindings and active conversation-bound ACP sessions work on LINE like other conversation channels.
-
-See [ACP agents](/tools/acp-agents) for details.
+`/acp spawn <agent> --bind here` binds the current LINE chat to an ACP session. Configured ACP bindings work as on other channels. See [ACP agents](/tools/acp-agents).
 
 ## Outbound media
 
-The LINE plugin sends images, videos, and audio through the agent message tool:
+- **Images**: the preview defaults to the media URL.
+- **Videos**: require `channelData.line.previewImageUrl`.
+- **Audio**: duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
 
-- **Images**: sent as LINE image messages. The preview image defaults to the media URL.
-- **Videos**: require a preview image. Set `channelData.line.previewImageUrl` to an image URL.
-- **Audio**: sent as LINE audio messages. Duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
+Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links.
 
-When `mediaKind` is omitted, LINE infers it from LINE-specific options or the URL
-suffix. Native suffix inference supports JPEG/PNG, MP4, and MP3/M4A. Suffixless URLs
-retain the image fallback. Other suffixed URLs and inferred MP4 without a preview
-become text links. Explicit video still requires `previewImageUrl`.
+Media URLs must be public HTTPS, at most 2000 characters. Loopback, link-local, and private-network hosts are rejected.
 
-Outbound media URLs must be public HTTPS URLs of at most 2000 characters. OpenClaw
-validates the target hostname before handing the URL to LINE and rejects loopback,
-link-local, and private-network targets.
-
-To send local images, video, or audio, set `gateway.publicOrigin` to the public HTTPS
-origin that reaches your Gateway. LINE publishes only the attachment selected for
-the send, using the same authorized file access as other channels. Its temporary,
-secret-bearing URL expires after 10 minutes; anyone with that URL can fetch it
-until then. The reverse proxy must forward `/line/media/` to the Gateway.
-CLI local-media sends run through the configured Gateway so it publishes and serves
-the same attachment. The Gateway must be running. Text and existing public HTTPS
-media URLs can still be sent directly without it.
-Local video previews can also be supplied in `channelData.line.previewImageUrl`.
-`channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
-plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when
-full, a new send fails rather than invalidating an earlier attachment's URL.
-Without a public HTTPS origin, local sends fail with configuration guidance.
+To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS origin and forward `/line/media/` to the Gateway. Each file gets a secret URL that anyone holding it can fetch for 10 minutes. CLI local-media sends need the Gateway running. `channels.line.mediaMaxMb` limits each file (default 10 MB). At most 64 files and 64 MiB are held at once; beyond that a send fails. Without a public origin, local sends fail with setup guidance.
 
 ## Troubleshooting
 
 - **Webhook verification fails:** check that the webhook URL is HTTPS and the
   `channelSecret` matches the LINE console.
-- **No inbound events:** run `openclaw channels status --probe`. LINE only delivers
-  events while the channel's webhook URL is registered and **Use webhook** is on in
-  the Messaging API tab of the LINE Developers Console, and the check reports both —
-  a channel whose webhook is off or unregistered is named with the setting to change.
-  OpenClaw does not set either for you: the URL has an API but depends on a public
-  address OpenClaw does not know, and the **Use webhook** switch has no API at all.
-  The webhook state comes from the check, so
-  `openclaw channels status` without `--probe` does not report it. If the check
-  reports the webhook as on, confirm the webhook path matches
-  `channels.line.webhookPath` and that the Gateway is reachable from LINE.
+- **No inbound events:** run `openclaw channels status --probe` (without `--probe` the webhook state is not checked). It reports whether the webhook URL is registered and **Use webhook** is on in the LINE Developers Console; OpenClaw does not set either. If both are on, confirm the path matches `channels.line.webhookPath` and LINE can reach the Gateway.
 - **Media download errors:** raise `channels.line.mediaMaxMb` if media exceeds the
   default limit.
-- **Pushes refused with HTTP 429:** Run
-  `openclaw channels status --channel line --probe --json`. For a limited allowance,
-  the account’s `quota` contains `used` and `limit`. Missing quota is unknown, not unlimited.
-  A healthy bot identity can coexist with an exhausted push allowance. Check the
-  account allowance or plan in LINE Official Account Manager before retrying.
-  429 can also reflect rate limits or temporary message reservations. Ordinary
-  reply-token messages do not consume this monthly allowance, unlike pushes.
-  See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
-- **Bot silently skips messages (events dead-lettered):** `openclaw logs` shows
-  `line: spooled update <id> ... dead-lettered` lines with the failure reason.
-  Inspect with `openclaw channels dead-letters list --channel line --account default`
-  and check the failure reason before recovering: `resubmit` re-enqueues by event
-  id without checking why the event failed. After fixing the cause of a failure
-  with no committed side effects (for example `retry-limit-exceeded` after a
-  provider outage), re-enqueue one event with
-  `openclaw channels dead-letters resubmit <event-id> --channel line --account default`.
-  Never resubmit a `delivery-side-effects-committed` event: that reason means the
-  delivery already adopted an agent turn or consumed its reply token, so
-  re-enqueuing repeats the committed work — for example a second visible reply.
-  `openclaw health` reports dead-letter counts and `openclaw doctor` names
-  affected accounts.
-- **`handler-timeout` retries:** the delivery was claimed but neither reached
-  agent-turn adoption nor reported deferred progress for 5 minutes. This is a
-  stall _before_ the turn starts —
-  adoption clears the watchdog, so a turn that is already running is never the
-  cause and is never cut off by it. Look at the dispatch path instead: the
-  delivery preparation that runs between claim and adoption, such as inbound
-  media download or a Gateway that is not accepting new work. This does not
-  dead-letter the event. `openclaw logs` shows
-  `applying retry policy (handler-timeout)` and the event waits out its backoff
-  with `handler-timeout` as its last error. A stall that keeps repeating is what
-  eventually exhausts the retry limit, so an event that stalls its way to a dead
-  letter lands under `retry-limit-exceeded`, not under a timeout reason. Check
-  `openclaw logs --follow` around the affected event id.
+- **Pushes refused with HTTP 429:** run `openclaw channels status --channel line --probe --json`. The account's `quota` shows `used` and `limit`; missing quota means unknown, not unlimited. Check the plan in LINE Official Account Manager. 429 can also mean rate limits. Replies do not use the monthly push allowance. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- **Bot silently skips messages (events dead-lettered):** `openclaw logs` shows `line: spooled update <id> ... dead-lettered` with the reason. List with `openclaw channels dead-letters list --channel line --account default`. `resubmit` does not check the reason. After fixing the cause (for example `retry-limit-exceeded` after a provider outage), run `openclaw channels dead-letters resubmit <event-id> --channel line --account default`. Never resubmit `delivery-side-effects-committed`: it repeats work already done, such as a second reply. `openclaw health` reports dead-letter counts and `openclaw doctor` names affected accounts.
+- **`handler-timeout` retries:** delivery stalled before the agent turn started, usually during inbound media download or while the Gateway was not accepting work. Running turns are never cut off. Logs show `applying retry policy (handler-timeout)`. Repeated stalls end as `retry-limit-exceeded`. Check `openclaw logs --follow` around the event id.
 
 ## Related
 

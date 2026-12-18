@@ -4,7 +4,6 @@
   min-height: 0;
 }
 
-/* Embedded transcripts must fit panels narrower than the main conversation. */
 .chat-subagent-detail .chat-main {
   min-width: 0;
 }

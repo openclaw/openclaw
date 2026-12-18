@@ -46,7 +46,6 @@ let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
-      // afterEach precedes onTestFinished, including while a timed-out body unwinds.
       await cleanupFixture?.();
     } finally {
       cleanupFixture = undefined;
@@ -88,8 +87,6 @@ function workerOptions(root: string, signal: AbortSignal) {
   return { nodeRunner: process.execPath, sourceEnv: {}, stagingRoot: root, signal };
 }
 
-// Receipts and command settlement travel independently. The fixture publishes the
-// complete marker before it can reply, so that record decides a settlement race.
 async function fixtureEventBeforeSettlement(
   file: string,
   receipt: Promise<void>,
@@ -106,10 +103,11 @@ async function fixtureEventBeforeSettlement(
   await Promise.race([receipt, settled]);
 }
 
-it("keeps one-shot state worker stdout parseable with SQLite debug logging enabled", async ({
+it("keeps state workers usable with debug logging and a missing temporary directory", async ({
   signal,
 }) => {
   const root = await fs.realpath(tempDirs.make("state-worker-json-"));
+  vi.spyOn(os, "tmpdir").mockReturnValue(path.join(root, "missing"));
   const stateDir = path.join(root, "source");
   const database = path.join(stateDir, "state", "openclaw.sqlite");
   await fs.mkdir(path.dirname(database), { recursive: true });
@@ -128,7 +126,7 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_LOG_LEVEL: "debug",
     },
-    databases: [{ path: database, sizeBytes: (await fs.stat(database, { bigint: true })).size }],
+    databases: await readUpdateStateDatabaseSizes([database], workerOptions(root, signal)),
   };
   const inspectionPlan = parseUpdateStateInspectionWorker(
     await runUpdateStateInspectionWorker({
@@ -148,8 +146,6 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       stagingRoot: root,
       backupRoot,
       inspectionPlan,
-      // Manual original capture still needs the engine snapshot; automatic capture
-      // reuses its generation image and need not emit this worker diagnostic.
       originalCaptureSourcePaths: [database],
     },
   });
@@ -167,7 +163,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
   "settles automatic backup with two retained images after %s",
   { timeout: 30_000 },
   async (outcome, { signal, onTestFinished }) => {
-    // Retention must survive the enclosing Vitest process owner's namespace cleanup.
     const releaseFixture = findVitestResourceOwner()?.claim();
     // openclaw-temp-dir: allow native cleanup uncertainty must retain worker inputs.
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "backup-retained-")));
@@ -220,7 +215,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
         if (entry.name !== "openclaw" || !entry.isDirectory()) {
           throw unexpectedEntry("worker cache", entry);
         }
-        // The canonical cache root may remain, but no snapshot work may survive the joined worker.
         const remaining = await fs.readdir(path.join(workerCacheRoot, entry.name), {
           withFileTypes: true,
         });
@@ -240,7 +234,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
           throw new Error("Snapshot retirement refused", { cause });
         }
       } catch (error) {
-        // Native refusal keeps its recovery inputs; later test cleanup must not retry or unlink them.
         retirementFailure = new Error("Snapshot retirement unverified; fixture retained", {
           cause: error,
         });
@@ -305,13 +298,11 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
         HOME: root,
         OPENCLAW_HOME: root,
         OPENCLAW_STATE_DIR: stateDir,
-        // Match the held-worker preload policy so Bun's compiler cache is not SQLite scratch.
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       };
       const worker = {
         nodeRunner: process.execPath,
         sourceEnv,
-        // Worker cache ownership is separate from the explicit retained-image input below.
         stagingRoot: workerCacheRoot,
         signal: AbortSignal.any([signal, controller.signal]),
         databases: await Promise.all(
@@ -321,7 +312,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
           })),
         ),
       };
-      // Maintenance preserves source artifacts; a stopped service does not select stopped capture.
       const input = {
         stateDir,
         config: {},
@@ -462,7 +452,6 @@ fs.writeSync = function(...args) {
         controller.abort(cancellation);
         expect(await operation).toEqual({ error: cancellation });
         expect(isProcessAlive(pid)).toBe(false);
-        // Forced termination can retain scratch; only the existing token owner may retire it.
         for (const location of retained) {
           retireSnapshot(location);
         }
@@ -483,7 +472,6 @@ fs.writeSync = function(...args) {
           expect(backup.sourceGenerations[file]).toEqual(expect.any(String));
         }
       }
-      // Schema publication metadata outlives backup image settlement in this shared staging root.
       expect(await fs.readdir(stagingRoot)).toEqual(["schema-discovery-ownership.json"]);
       await assertWorkerCacheEmpty();
       expect(await fs.readFile(sentinel, "utf8")).toBe("preserved");
@@ -541,8 +529,6 @@ it.for([undefined, 600_000])(
     };
   `,
     );
-    // The stat hook blocks its event loop; synchronous stderr still reaches the
-    // command's existing output observer without waiting for a socket connection.
     const readyReceipt = createDeferred();
     const run = commands.runUtf8CommandWithTimeout;
     vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) => {
@@ -578,7 +564,6 @@ it.for([undefined, 600_000])(
       try {
         await fs.writeFile(release, "continue");
       } finally {
-        // A failed release must still cancel and join the blocked stat worker.
         controller.abort();
         await operation;
       }
@@ -593,8 +578,6 @@ it.for([undefined, 600_000])(
         delay !== undefined && delay >= 30_000 ? [{ callback, delay, args, index }] : [],
       );
       expect(deadlines).toHaveLength(1);
-      // Advance only the inspection allowance. Native signal delivery and
-      // process-group cleanup must retain their real clock and grace periods.
       for (const deadline of deadlines) {
         if (deadline.delay > 400_000) {
           continue;
@@ -606,7 +589,6 @@ it.for([undefined, 600_000])(
         clearTimeout(timer.value);
         deadline.callback(...deadline.args);
       }
-      // Keep the default worker blocked until the deferred timeout decision settles.
       if (timeoutMs === undefined) {
         const outcome = await operation;
         expect(outcome).toHaveProperty(
@@ -784,8 +766,6 @@ it.each([false, true])(
   },
 );
 
-// Insert fixture code behind the real executable, preserving argv-based Windows
-// launch and the actual process/output/cleanup owners.
 function useRehearsalWorkerFixture(runner: string): void {
   const run = commands.runUtf8CommandWithTimeout;
   vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) =>
@@ -835,7 +815,6 @@ it.each(["stdout", "stderr"] as const)(
       });
       expect(createUpdateErrorFact("candidate-state-snapshot", failure).code).toBe("output-limit");
       expect(deadlineReached).toBe(false);
-      // Snapshot rejection follows the command owner's process-tree settlement.
       const pid = Number(await fs.readFile(pidPath, "utf8"));
       expect(isProcessAlive(pid)).toBe(false);
       expect(await rehearsalScratch(root)).toEqual([]);
@@ -870,8 +849,6 @@ it.for([false, true])(
     expect(result).toMatchObject({ termination: "signal", outputLimitExceeded: true });
     let failure: unknown;
     try {
-      // Separate pipes have no observation order. Keep the real process outcome,
-      // then supply captured warnings at the parser boundary deterministically.
       parseUpdateStateInspectionWorker(
         {
           ...result,
@@ -902,7 +879,6 @@ it("preserves an inventory worker output limit without blaming the process super
     if (typeof options === "number") {
       throw new Error("Expected inventory capture options");
     }
-    // Exercise the real inventory child and runner without a megabyte of paths.
     return run(argv, { ...options, maxOutputBytes: { stdout: 1, stderr: 20_000 } });
   });
   const failure = await readUpdateStateDatabaseSizes([file], workerOptions(root, signal)).catch(
@@ -942,7 +918,6 @@ it("refuses a grown WAL family at the post-inventory capacity gate", async () =>
       }
       expect(JSON.parse(options.input)).toMatchObject({ mode: "inventory" });
       const result = await run(...args);
-      // Grow the real WAL after inventory settles, before the parent remeasures it.
       if (result.code === 0 && result.termination === "exit") {
         db.exec("INSERT INTO payload VALUES (zeroblob(2097152));");
       }

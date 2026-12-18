@@ -9,7 +9,6 @@ import {
 } from "./providers/env.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-// Exercise preparation without starting a Gateway or staging the full repository.
 export function createQaGatewaySetupHarness() {
   const dirs = createTempDirHarness();
   const lifetimes: QaGatewayChildLifecycle[] = [];

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+import { createEnteredGate } from "../../entered-gate.test-support.js";
+
 // oxfmt-ignore
 import { makeRegistryRun, useSubagentRegistryFixture } from "./subagent-registry-live.test-support.js";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   appendTranscriptMessage,
   loadExactSessionEntry,
@@ -131,20 +131,17 @@ describe("subagent steer cleanup", () => {
       if (!parent) {
         throw new Error("expected an admitted replacement parent");
       }
-      const entered = createDeferred();
-      const released = createDeferred();
-      // Hold the real FIFO without leaving a SQLite transaction open.
+      const gate = createEnteredGate();
       const blocker = patchSessionEntryCore(
         visible,
         async () => {
-          entered.resolve();
-          await released.promise;
+          await gate.hold();
           return null;
         },
         { skipMaintenance: true },
       );
       try {
-        await entered.promise;
+        await gate.entered;
         await parent.run(async () => {
           if (restartFenced) {
             markGatewayRestartDraining();
@@ -162,11 +159,10 @@ describe("subagent steer cleanup", () => {
         expect(getActiveGatewayRootWorkCount()).toBe(1);
       } finally {
         parent.release();
-        released.resolve();
+        gate.release();
         try {
           await blocker;
           await fixture.settle();
-          // Settle the original untracked deletion too when the ownership assertion fails.
           await vi.waitFor(() => expect(loadExactSessionEntry(retired)).toBeUndefined());
         } finally {
           if (getActiveGatewayRootWorkCount() === 0) {

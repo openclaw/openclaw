@@ -1,12 +1,14 @@
 import type { AssistantMessage, Model } from "@openclaw/llm-core";
+import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
-/** Canonical empty aborted/error assistant recorded when a run ends without output. */
 export function createFailureMessage(
   model: Model,
   error: unknown,
   aborted: boolean,
 ): AssistantMessage {
+  const errorCode = aborted ? undefined : extractErrorCode(error);
   return {
     role: "assistant",
     content: [{ type: "text", text: "" }],
@@ -14,7 +16,8 @@ export function createFailureMessage(
     provider: model.provider,
     model: model.id,
     stopReason: aborted ? "aborted" : "error",
-    errorMessage: error instanceof Error ? error.message : String(error),
+    errorMessage: coerceErrorMessage(error),
+    ...(temporaryAuthorizationFailureKind(errorCode) ? { errorCode } : {}),
     timestamp: Date.now(),
     usage: {
       input: 0,
@@ -27,18 +30,10 @@ export function createFailureMessage(
   };
 }
 
-// Not re-exported from the package barrel on purpose: these helpers are
-// internal loop/harness plumbing, not public agent-core API surface.
 const INTERRUPTED_TURN_GUIDANCE = `<turn_aborted>
 The previous turn was interrupted. Any running background processes may still be active. If any tools or commands were aborted, they may have partially executed.
 </turn_aborted>`;
 
-/**
- * Aborts that end a turn as an intentional handoff (e.g. yield-style tools)
- * mark it with an abort reason carrying `turnHandoff: true`. Interruption
- * guidance is skipped for them: the next turn would otherwise be told tools
- * may have partially executed after a clean, deliberate stop.
- */
 export function isTurnHandoffAbort(signal: AbortSignal | undefined): boolean {
   if (!signal?.aborted) {
     return false;

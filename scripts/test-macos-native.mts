@@ -1,4 +1,3 @@
-// CI resource owner; the disposable credentialless runner is the isolation boundary.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +28,6 @@ function validateSwiftTestingCompletion(eventStreamPath: string, expectedFilter?
     if (typeof record !== "object" || record === null || !("kind" in record)) {
       throw new Error("Invalid Swift Testing event record");
     }
-    // Swift Testing permits new record and event kinds without a schema change.
     if (record.kind !== "event" && record.kind !== "test") {
       continue;
     }
@@ -95,7 +93,6 @@ function validateSwiftTestingCompletion(eventStreamPath: string, expectedFilter?
 
 await runWithFailedTrailer("macos-native", async () => {
   const env = process.env;
-  // Invocation checks prevent accidental local use; these markers are not a sandbox.
   if (
     env.CI !== "true" ||
     env.GITHUB_ACTIONS !== "true" ||
@@ -239,11 +236,8 @@ await runWithFailedTrailer("macos-native", async () => {
     );
   }
 
-  // Keep paths short for tools honoring TMPDIR, independently of RUNNER_TEMP's length.
-  // Foundation's Darwin temp directory belongs to the disposable OS worker instead.
   const root = fs.realpathSync(fs.mkdtempSync("/tmp/oc-test-"));
   let canRemove = true;
-  // Joined launchctl children do not establish that the Gateway service retired.
   let appHostServiceRetired = !appHost;
   let ownedProfileState: string | undefined;
   try {
@@ -275,7 +269,6 @@ await runWithFailedTrailer("macos-native", async () => {
       "LLVM_PROFILE_FILE",
       "SWIFTPM_MODULECACHE_OVERRIDE",
       "CLANG_MODULE_CACHE_PATH",
-      // Preserve Actions' orphan-cleanup correlation through the isolated child env.
       "RUNNER_TRACKING_ID",
     ]) {
       if (env[key] !== undefined) {
@@ -289,24 +282,18 @@ await runWithFailedTrailer("macos-native", async () => {
       TMPDIR: `${tmp}/`,
       TMP: tmp,
       TEMP: tmp,
-      // macOS defaults to terminal-only backtraces; CI must never wait for crash interaction.
       SWIFT_BACKTRACE:
         "enable=yes,interactive=no,color=no,sanitize=yes,threads=crashed,registers=none,images=mentioned",
-      // SwiftPM forwards test output through buffered print calls, including stalled diagnostics.
       NSUnbufferedIO: "YES",
-      // The full suite protects default-profile lifecycle behavior. Named-profile
-      // construction is exercised separately; both use the disposable runner's account.
       OPENCLAW_PROFILE: profile,
       OPENCLAW_STATE_DIR: state,
       OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
       OPENCLAW_TEST_MENU_CAPTURE_DIR: menuCaptures,
     });
     if (appHost) {
-      // Preserve primary CLI failure reasons from disposable recovery commands in native diagnostics.
       childEnv.OPENCLAW_DEBUG = "1";
     }
 
-    // Keep SwiftPM's build cache available without inheriting the runner's app state.
     const cache = path.join(resourceHome, "Library/Caches");
     fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
     fs.symlinkSync(
@@ -314,7 +301,6 @@ await runWithFailedTrailer("macos-native", async () => {
       path.join(cache, "org.swift.swiftpm"),
     );
     const keychain = path.join(resourceHome, "Library/Keychains/native-tests.keychain-db");
-    // Security writes its user preferences beneath HOME but does not create the parent.
     for (const dir of [path.dirname(keychain), path.join(home, "Library/Preferences")]) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
@@ -390,8 +376,6 @@ await runWithFailedTrailer("macos-native", async () => {
     const eventStreamPath = path.join(root, "swift-testing-events.jsonl");
     const finishSnapshot =
       settings || appHost ? undefined : watchSwiftTestStall(eventStreamPath, env.RUNNER_TEMP);
-    // Empty test-only password prevents prompts; no automatic locking while the suite runs.
-    // Only the user domain changes. Common/dynamic Keychains still require a disposable host.
     try {
       for (const command of [
         ["create-keychain", "-p", "", keychain],
@@ -520,7 +504,6 @@ await runWithFailedTrailer("macos-native", async () => {
           fs.appendFileSync(env.GITHUB_OUTPUT, `recovery-artifact-path=${diagnostics}\n`);
         }
         let phase = 0;
-        // Relaunch changes process-wide singletons while retaining this owned profile and state.
         for (const filter of appHostConfiguration.filters) {
           process.exitCode = await run(appHostConfiguration.executable, [
             "--test-bundle-path",
@@ -534,7 +517,6 @@ await runWithFailedTrailer("macos-native", async () => {
             "--event-stream-version",
             "6.3",
           ]);
-          // Preserve the real event stream even when a host fails or the next launch overwrites it.
           if (fs.existsSync(eventStreamPath)) {
             fs.copyFileSync(eventStreamPath, path.join(diagnostics, `phase-${phase}-events.jsonl`));
           }
@@ -546,11 +528,8 @@ await runWithFailedTrailer("macos-native", async () => {
           await inspectService();
         }
       } else {
-        // AppKit window animations need display refreshes to release their dispatch workers.
-        // Wake the disposable display and keep it awake for the lifetime of this Swift run.
         process.exitCode = await run("caffeinate", [
           "-du",
-          // macOS strips DYLD_* when entering a system binary. Restore the allowed paths for Swift.
           "/usr/bin/env",
           ...Object.entries(childEnv)
             .filter(([key]) => key.startsWith("DYLD_"))
@@ -564,7 +543,6 @@ await runWithFailedTrailer("macos-native", async () => {
           "6.3",
         ]);
       }
-      // Export synthetic images after every child/output closes and before resource cleanup.
       try {
         const exported = fs.mkdtempSync(
           path.join(env.RUNNER_TEMP, `openclaw-menu-${profileMode}-`),
@@ -675,8 +653,6 @@ await runWithFailedTrailer("macos-native", async () => {
       }
     } finally {
       await finishSnapshot?.();
-      // A joined cleanup child retires only its process. Physical removal also
-      // requires BOTH resource facts, including exceptions between these stages.
       if (settings && canRemove) {
         try {
           const cleanupEvents = path.join(root, "settings-cleanup-events.jsonl");
@@ -737,7 +713,6 @@ await runWithFailedTrailer("macos-native", async () => {
           console.error(`[macos-native] test Gateway retirement is unverified: ${serviceTarget}`);
         }
       }
-      // A completed failed create may leave a database. Never delete it until every child closed.
       if (canRemove && fs.existsSync(keychain)) {
         try {
           const cleanupCode = await run("security", ["delete-keychain", keychain], 30_000, {
@@ -774,7 +749,6 @@ await runWithFailedTrailer("macos-native", async () => {
       }
     }
   } finally {
-    // Resource state remains pending even if run() has joined its last child.
     const resourcesRetired =
       canRemove &&
       appHostServiceRetired &&

@@ -79,7 +79,6 @@ it.each(["openclaw.mjs", "dist/index.js"])(
     });
     expect(wrapped.programArguments).toEqual([process.execPath, "gateway", "--port", "18789"]);
 
-    // The resident Gateway does not own the separate node service.
     await withEnvAsync({ OPENCLAW_STATE_DIR: state }, async () => {
       const node = await resolveNodeProgramArguments({
         runtime: "node",

@@ -15,7 +15,6 @@ import {
   completedResponse as completedFrame,
 } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
-// Installs the same transport host as the runtime.
 import "../../../llm/stream.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -57,7 +56,6 @@ type Frame = Record<string, unknown>;
 class ControlledWebSocket extends EventTarget {
   static instances: ControlledWebSocket[] = [];
   static onSend?: (socket: ControlledWebSocket, payload: string) => void;
-  static onOpen?: () => void;
   readyState = 1;
   sent: string[] = [];
   closeCalls: Array<[number | undefined, string | undefined]> = [];
@@ -66,7 +64,6 @@ class ControlledWebSocket extends EventTarget {
     super();
     ControlledWebSocket.instances.push(this);
     queueMicrotask(() => {
-      ControlledWebSocket.onOpen?.();
       this.dispatchEvent(new Event("open"));
     });
   }
@@ -83,10 +80,6 @@ class ControlledWebSocket extends EventTarget {
 
   deliver(frame: Frame): void {
     this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify(frame) }));
-  }
-
-  fail(): void {
-    this.dispatchEvent(Object.assign(new Event("error"), { message: "WebSocket error" }));
   }
 }
 
@@ -109,7 +102,6 @@ function startWatchdog(label: string) {
     resolvedApiKey: apiKey,
     authProfileId: "openai:default",
   });
-  // The writer's attempt owns the session socket, as attempt-stream-settle supplies in a run.
   const base: StreamFn = (streamModel, streamContext, options) =>
     resolved(streamModel, streamContext, {
       ...options,
@@ -222,7 +214,6 @@ describe("codex websocket idle watchdog through the embedded runner chain", () =
     cleanupSessionResources();
     ControlledWebSocket.instances = [];
     ControlledWebSocket.onSend = undefined;
-    ControlledWebSocket.onOpen = undefined;
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -308,8 +299,6 @@ describe("codex websocket idle watchdog through the embedded runner chain", () =
       await vi.advanceTimersByTimeAsync(10);
       await entered;
       const socket = ControlledWebSocket.instances[0];
-      // Both kinds arrive inside the connection's 120s window. Only genuine
-      // reasoning is allowed to extend the independent 15-minute progress deadline.
       const progress = setInterval(() => {
         socket?.deliver(
           activity === "bookkeeping"

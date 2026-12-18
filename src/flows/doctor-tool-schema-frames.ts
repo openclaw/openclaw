@@ -48,7 +48,6 @@ function modelContextFinding(agentId: string, reason: string, deferred = false):
   };
 }
 
-/** Prepare each agent's local facts before acquiring the operation's tool registrations. */
 export async function prepareDoctorToolSchemaFrames(
   cfg: OpenClawConfig,
   options: DoctorToolSchemaOptions = {},
@@ -72,7 +71,6 @@ export async function prepareDoctorToolSchemaFrames(
         allowPluginNormalization: !standalone,
       });
       if (!modelRef) {
-        // An agent without a model sends no tool schemas to inspect.
         return;
       }
       let model: ProviderRuntimeModel;
@@ -100,7 +98,6 @@ export async function prepareDoctorToolSchemaFrames(
         }
         model = resolution.model;
       } else {
-        // Lint and shipped updater passes retain their saved, read-only catalog contract.
         const catalog = await readPreparedModelCatalog({
           config: cfg,
           agentId,

@@ -1,4 +1,3 @@
-// Covers voice wake routing normalization and resolution.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readVoiceWakeMachineState } from "../state/config-machine-state-async.js";
 import { loadVoiceWakeRoutingConfig, resolveVoiceWakeRouteByTrigger } from "./voicewake-routing.js";

@@ -5,8 +5,6 @@ export type EmojiTarget = { start: number; end: number; query: string };
 const emojiNames = Object.keys(emojiDefinitions).toSorted();
 const maxShortcodeLength = emojiNames.reduce((longest, name) => Math.max(longest, name.length), 0);
 
-// Markdown owns block indentation, nesting, and fence rules. The draft may still
-// contain unfinished inline code or a link destination, which stays literal too.
 let contextParser: MarkdownParser | undefined;
 function isLiteralContext(value: string, start: number, caret: number): boolean {
   if (value.trimStart().startsWith("/")) {
@@ -16,7 +14,6 @@ function isLiteralContext(value: string, start: number, caret: number): boolean 
   const line = draft.split("\n").length - 1;
   let activeLine = false;
   let inline: string | undefined;
-  // Only block maps and raw inline text are needed, not inline rendering of earlier paragraphs.
   contextParser ??= new MarkdownIt().disable([
     "inline",
     "linkify",
@@ -34,7 +31,6 @@ function isLiteralContext(value: string, start: number, caret: number): boolean 
     if (["fence", "code_block", "html_block"].includes(token.type)) {
       return true;
     }
-    // Table cells inherit their row map; parser-filled empty cells are not the caret cell.
     if (token.type === "inline" && token.content) {
       inline = token.content;
     }
@@ -139,11 +135,9 @@ function isLiteralContext(value: string, start: number, caret: number): boolean 
     begin -= 1;
   }
   const tail = inline.slice(begin, end);
-  // Paths, queries, and fragments stay literal even when their URL has no scheme.
   if (tail.toLowerCase().includes("www.") || /[/?#]/u.test(tail)) {
     return true;
   }
-  // A single pass avoids regex retries at every letter in long pasted tokens.
   let scheme = false;
   for (let index = 0; index < tail.length; index += 1) {
     const code = tail.charCodeAt(index);
@@ -175,7 +169,6 @@ function emojiPrefixIndex(query: string): number {
   return lower;
 }
 
-/** One active draft context; changing its preceding text invalidates Markdown work. */
 export class EmojiTargetResolver {
   private context: { prefix: string; literal: boolean } | null = null;
   private snapshot: { value: string; caret: number; target: EmojiTarget | null } | null = null;
@@ -195,7 +188,6 @@ export class EmojiTargetResolver {
   }
 
   private resolve(value: string, caret: number): EmojiTarget | null {
-    // Only a catalog-sized tail can be an emoji name, even in a megabyte draft.
     const before = value.slice(Math.max(0, caret - maxShortcodeLength - 1), caret);
     const match = /:([a-z0-9_+-]+)$/u.exec(before);
     if (!match || !emojiNames[emojiPrefixIndex(match[1]!)]?.startsWith(match[1]!)) {
@@ -217,7 +209,6 @@ export class EmojiTargetResolver {
       end += 1;
     }
     const prefix = value.slice(0, start);
-    // Extending a shortcode name does not change its preceding code/URL context.
     if (this.context?.prefix !== prefix) {
       this.context = { prefix, literal: isLiteralContext(value, start, caret) };
     }

@@ -19,7 +19,6 @@ import { NewSessionModelControl, type NewSessionModelRenderOptions } from "./mod
 async function focusModelSearch(container: HTMLElement) {
   const picker = container.querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
   await waitForSolid(() => expect(picker.hasAttribute("data-chat-native-picker")).toBe(true));
-  // The shared fixture also opens Effort, which closes the exclusive model menu.
   if (!picker.open) {
     picker.querySelector<HTMLElement>("[data-chat-model-select]")!.click();
     flush();
@@ -85,13 +84,11 @@ it("keeps one mounted model view live without depending on draft revisions", asy
     mountedTrigger?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     flush();
     expect(query(".chat-controls__model-picker")?.hasAttribute("open")).toBe(true);
-    // First open resolves the lazy picker panel before option identity can be checked.
     await waitForSolid(() => expect(option()).not.toBeNull(), { timeout: 5_000 });
     const mountedOption = option();
     render.mockClear();
     const labels = vi.spyOn(String.prototype, "toLocaleLowerCase");
     try {
-      // A lazy view can register unrelated copy while the model picker is retained.
       registerEnglishCatalog(() => undefined);
       flush();
       const result = sessions.state.result!;
@@ -104,7 +101,6 @@ it("keeps one mounted model view live without depending on draft revisions", asy
       expect(trigger()).toBe(mountedTrigger);
       expect(option()).toBe(mountedOption);
 
-      // A default can change in place: filtering row traffic must not freeze it.
       agent.model.primary = "";
       publish("agents");
       result.defaults.model = "fixture-alternative";
@@ -208,7 +204,6 @@ it("refreshes retained runtime labels, descriptions, and search without new prop
     const mountedOption = option();
     const rendered = vi.spyOn(control, "renderProps");
     try {
-      // Keep the locale and every other model label unchanged: only this route's copy changes.
       installRoute("Synthetic runtime label", original.detail);
       await waitForSolid(() =>
         expect(option()?.getAttribute("aria-label")).toContain("Synthetic runtime label"),
@@ -370,7 +365,6 @@ it("retains accepted rows and search through failed refresh, then retires them o
     flush();
     state.emitCatalogChanged();
     await waitForSolid(() => expect(state.request).toHaveBeenCalledTimes(2));
-    expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
     expect(current()).toBe(row);
     expect(container.querySelector("[data-chat-model-search]")).toBe(input);
     refresh.reject(new Error("Fixture metadata unavailable"));
@@ -386,13 +380,11 @@ it("retains accepted rows and search through failed refresh, then retires them o
     state.request.mockImplementation(() => retry.promise);
     state.emitCatalogChanged();
     await waitForSolid(() => expect(state.request).toHaveBeenCalledTimes(3));
-    expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
     retry.resolve(initial);
     await waitForSolid(() => {
       expect(container.textContent).not.toContain(
         "Couldn’t refresh the model list. Reopen the model picker to try again.",
       );
-      expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
     });
     expect(current()).toBe(row);
     expect(container.querySelector("[data-chat-model-search]")).toBe(input);

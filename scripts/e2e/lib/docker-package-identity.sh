@@ -83,8 +83,8 @@ for index in "${!MANAGERS[@]}"; do
   PARSED_VERSIONS+=("$parsed_version")
 done
 
-# The legacy contract intentionally skips native verification; evidence must not
-# present that omission as an executed native proof.
+
+
 MUSL_FS_SAFE_NATIVE_OUTCOME="passed"
 if [[ "${OPENCLAW_FS_SAFE_NATIVE_CONTRACT:-required}" == "not-applicable" ]]; then
   MUSL_FS_SAFE_NATIVE_OUTCOME="not-applicable"

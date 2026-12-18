@@ -76,7 +76,6 @@ function mockMountCommand(output: string): void {
     throw new Error("no proc mountinfo");
   });
   vi.spyOn(childProcess, "execFileSync").mockReturnValue(Buffer.from(output));
-  // Mount fixtures describe non-APFS volumes even when the temp directory is on APFS.
   vi.mocked(probeTreeClone).mockReturnValue(undefined);
 }
 
@@ -193,7 +192,6 @@ describe("sqlite WAL maintenance", () => {
 
     const sizeLimit = Number(db.prepare("PRAGMA journal_size_limit;").get()?.journal_size_limit);
     expect(sizeLimit).toBe(64 * 1024 * 1024);
-    // A sparse extension models a retained high-water WAL without writing a 65 MiB fixture.
     fs.truncateSync(walPath, sizeLimit + 1024 * 1024);
 
     db.prepare("INSERT INTO payload (value) VALUES (?)").run("after-checkpoint");
@@ -315,7 +313,6 @@ describe("sqlite WAL maintenance", () => {
           maintenance = configureSqliteWalMaintenance(db, { checkpointIntervalMs: 5 });
           expect(requestScope.getStore()).toBe(request);
           expect(sessionScope.getStore()).toBe(session);
-          // The native resource must be detached at allocation, not only when its callback runs.
           expect(timerContexts).toEqual([[undefined, undefined]]);
           await vi.advanceTimersByTimeAsync(5);
           expect(await periodic.promise).toEqual([undefined, undefined]);
@@ -375,16 +372,25 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.each([false, true])(
-    "holds checkpoint ticks and explicit maintenance behind sidecar inspection (tracked: %s)",
-    async (tracked) => {
+  it.each([
+    { tracked: false, invalidated: false },
+    { tracked: false, invalidated: true },
+    { tracked: true, invalidated: false },
+    { tracked: true, invalidated: true },
+  ])(
+    "reports reclamation exclusion and recovery (tracked: $tracked, invalidated: $invalidated)",
+    async ({ tracked, invalidated }) => {
       const clock = sqliteSchedulerClock();
       const databasePath = resources.file();
       const db = resources.open(databasePath, {}, tracked);
       vi.spyOn(process, "platform", "get").mockReturnValue("linux");
       vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
+      configureSqlitePreSchemaPragmas(db);
       const maintenance = resources.maintain(db, { databasePath, checkpointIntervalMs: 60_000 });
-      db.exec("CREATE TABLE entries (value TEXT);");
+      db.exec(`CREATE TABLE entries (value TEXT);
+        INSERT INTO entries VALUES (zeroblob(4194304));
+        DELETE FROM entries;`);
+      const reclaim = () => maintenance.reclaimFreePages({ maxPages: 5 });
       await clock.advanceBy(50_000);
       db.prepare("INSERT INTO entries VALUES ('pending');").run();
       const prepare = vi.spyOn(db, "prepare");
@@ -413,20 +419,40 @@ describe("sqlite WAL maintenance", () => {
         await inspecting.promise;
         expect(prepare).not.toHaveBeenCalled();
         expect(maintenance.checkpoint()).toBe(false);
-        expect(() => maintenance.reclaimFreePages()).toThrow("owner is unavailable");
-        expect(maintenance.close()).toBe(false);
+        expect
+          .soft(reclaim)
+          .toThrow(
+            "SQLite page reclamation is paused while WAL sidecars are being inspected; retry after inspection finishes.",
+          );
+        if (invalidated) {
+          expect(maintenance.close()).toBe(false);
+        }
         expect(() => db.close()).toThrow("SQLite WAL inspection is pending");
         expect(db.isOpen).toBe(true);
         expect(disposeDependent).not.toHaveBeenCalled();
         close.mockClear();
         expect(prepare).not.toHaveBeenCalled();
       } finally {
-        inspected.resolve({ dev: 10n, ino: 21n } as fs.BigIntStats);
+        inspected.resolve({ dev: 10n, ino: invalidated ? 21n : 20n } as fs.BigIntStats);
         await running;
       }
-      expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
-      expect(prepare).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
+      if (invalidated) {
+        expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
+        expect
+          .soft(reclaim)
+          .toThrow(
+            "SQLite page reclamation is blocked by a sidecar mismatch; a new database connection is required.",
+          );
+        expect(prepare).not.toHaveBeenCalled();
+      } else {
+        expect(kill).not.toHaveBeenCalled();
+        const freePages = () => Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+        const before = freePages();
+        expect(reclaim()).toMatchObject({ checkpointCompleted: true, vacuumPasses: 1 });
+        expect(before - freePages()).toBeGreaterThan(0);
+        expect(before - freePages()).toBeLessThanOrEqual(5);
+      }
     },
   );
 

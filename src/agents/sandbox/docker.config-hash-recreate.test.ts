@@ -179,6 +179,32 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(spawnState.calls.some((call) => call.command === "docker")).toBe(false);
   });
 
+  it("restarts a stopped container only while its bind sources pass the creation check", async () => {
+    const outside = fs.realpathSync(tempDirs.make("openclaw-container-outside-"));
+    const source = path.join(workspaceDir, "cache");
+    fs.mkdirSync(path.join(workspaceDir, "data"));
+    fs.symlinkSync("data", source);
+    cfg = createSandboxConfig([], [`${source}:/cache:rw`]);
+    prepareCreation(true);
+    await ensure();
+    registryMocks.readRegistryEntry.mockResolvedValue(
+      registryMocks.updateRegistry.mock.calls.at(-1)?.[0],
+    );
+    spawnState.inspectRunning = false;
+    await expect(ensure()).resolves.toMatchObject({ currentConfig: true });
+    expect(calls("start")).toHaveLength(2);
+
+    fs.unlinkSync(source);
+    fs.symlinkSync(outside, source);
+    spawnState.inspectRunning = false;
+    const restart = ensure();
+    await expect(restart).rejects.toThrow('Sandbox container "oc-test-shared" was not restarted.');
+    await expect(restart).rejects.toThrow(`bind mount "${source}:/cache:rw"`);
+    await expect(restart).rejects.toThrow("put the original directory back at that path");
+    expect(calls("start")).toHaveLength(2);
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it("serializes provisioning and inspects each admitted container once", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);
@@ -240,7 +266,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(resumedEntry).toMatchObject({ workspaceDir });
       expect(resumedEntry.idleStoppedAtLastUsedMs).toBeUndefined();
 
-      // Replacing an immutable generation cannot reuse its configured mount snapshot.
       spawnState.inspectRunning = false;
       cfg.docker.image = "fixture:replacement";
       const inspections = calls("inspect").length;
@@ -249,7 +274,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(calls("create")).toHaveLength(2);
       expect(calls("inspect")).toHaveLength(inspections + 2);
 
-      // An override of a built-in ID still relies on the generic publisher.
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
       await createSandboxBackend(params);
@@ -749,7 +773,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         lastUsedAtMs: Date.now() - 2_000,
         configHash: spawnState.labelHash,
       });
-      // The old release omitted absent roots; the upgrade prepares them before admission.
       await ensureReadOnlyWorkspaceSkillMountSources({
         ...params,
         workdir: cfg.docker.workdir,

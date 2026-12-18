@@ -29,7 +29,6 @@ export type NodeBootstrapPluginSelection = {
   executionMode?: WorkerExecutionMode;
 };
 
-/** Selects node runtime packages from the Gateway's already validated plugin generation. */
 export function resolveNodeBootstrapPlugins(
   params: NodeBootstrapPluginSelection,
 ): Array<{ id: string; root: string }> {
@@ -41,8 +40,6 @@ export function resolveNodeBootstrapPlugins(
       .filter((plugin) => plugin.enabled && plugin.status === "loaded")
       .map((plugin) => [plugin.id, plugin]),
   );
-  // Environments persist execution mode, not harness identity. Install the union
-  // of that mode's requirements; placement and node policy still authorize use.
   const requiredCommands = new Set(
     params.registry.agentHarnesses.flatMap(({ pluginId, harness }) =>
       availablePlugins.has(pluginId) && harness.cloudPlacement?.mode === params.executionMode

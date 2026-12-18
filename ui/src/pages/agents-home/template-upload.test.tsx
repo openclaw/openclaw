@@ -89,12 +89,21 @@ function mountUpload(render = () => <TemplateUpload />) {
       ) as HTMLButtonElement,
   };
 }
-const consentDialog = async () =>
-  within(
-    await waitFor(() =>
-      within(document.body).getByRole("dialog", { name: "Import Example briefing?" }),
-    ),
+
+async function submitReviewedUpload() {
+  const view = mountUpload();
+  view.choose();
+  await waitFor(() => expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy());
+  view.button("Import").click();
+  return view;
+}
+
+async function consentDialog() {
+  await vi.dynamicImportSettled();
+  return within(
+    await within(document.body).findByRole("dialog", { name: "Import Example briefing?" }),
   );
+}
 
 describe("TemplateUpload", () => {
   it("uses the mobile header, confirms reviewed consent, and opens the installed chat automatically", async ({
@@ -187,31 +196,30 @@ describe("TemplateUpload", () => {
     expect(slot.querySelector("button")).toBeNull();
   });
 
-  it("retries opening the saved chat without applying the archive again", async () => {
+  it.each([false, true])("opens the saved chat (late reply %s)", async (pending) => {
     gateway.plan.mockResolvedValue(plan);
     gateway.apply.mockResolvedValue({
       status: "complete",
+      greetingPending: pending || undefined,
       agentId: "example-2",
       sessionKey: "agent:example-2:welcome",
     });
-    gateway.refreshList
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(
-        makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
-      );
-    const view = mountUpload();
-    view.choose();
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy(),
+    if (!pending) {
+      gateway.refreshList.mockResolvedValueOnce(null);
+    }
+    gateway.refreshList.mockResolvedValueOnce(
+      makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
     );
-    view.button("Import").click();
+    const view = await submitReviewedUpload();
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+      expect(view.getByRole(pending ? "status" : "alert").textContent).toBe(
+        pending
+          ? "Your agent was added. Its first reply is taking longer than usual."
+          : "The agent was added, but its chat didn’t open. Select Retry opening chat.",
       ),
     );
     expect(gateway.navigate).not.toHaveBeenCalled();
-    view.button("Retry opening chat").click();
+    view.button(pending ? "Open chat" : "Retry opening chat").click();
     await waitFor(() =>
       expect(gateway.navigate).toHaveBeenCalledWith("chat", {
         pathname: "/chat/example-2/welcome",
@@ -265,12 +273,7 @@ describe("TemplateUpload", () => {
   it("does not offer Change file or another apply after an uncertain installation failure", async () => {
     gateway.plan.mockResolvedValue(plan);
     gateway.apply.mockRejectedValue(new Error("Connection lost after submission"));
-    const view = mountUpload();
-    view.choose();
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy(),
-    );
-    view.button("Import").click();
+    const view = await submitReviewedUpload();
     await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Connection lost"));
     expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
     expect(
@@ -287,12 +290,7 @@ describe("TemplateUpload", () => {
       riskAcknowledgementRequired: true,
       trustWarning: "Package warning",
     });
-    const view = mountUpload();
-    view.choose();
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy(),
-    );
-    view.button("Import").click();
+    await submitReviewedUpload();
     const consent = await consentDialog();
     if (outcome === "stale") {
       consent.getByRole("checkbox").click();

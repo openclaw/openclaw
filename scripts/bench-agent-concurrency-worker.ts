@@ -346,8 +346,6 @@ async function runSpawnSample(
         `spawn ${mode} settlement invariant failed: ${JSON.stringify({ fanout, settledRuns, outstandingWaits: barrier.outstanding })}`,
       );
     }
-    // Terminal rows can settle before detached cleanup and requester-wake roots.
-    // Drain before reset so leaked work stays visible and cannot reach the next sample.
     const postTeardownActiveRootWork = await drainSpawnSampleActiveWork();
     result = {
       durationMs,
@@ -510,7 +508,6 @@ async function runSweepSample(childCount: number): Promise<Sample> {
       lostContextCompletions += 1;
     },
     resumeRequesterSettleWake: () => {},
-    // These synthetic rows suppress session effects and carry no requester delivery obligations.
     resumePendingRequesterSettlements: () => false,
     startSubagentAnnounceCleanupFlow: () => true,
     callGateway: async () => {
@@ -528,6 +525,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     retireObligations: async () => {
       retiredObligations += 1;
     },
+    detachRequester: async () => {},
     getRunsForChildSession: getSubagentRunsForChildSession,
     getRunsForCollectorGroup: () => [],
     warn: () => {},

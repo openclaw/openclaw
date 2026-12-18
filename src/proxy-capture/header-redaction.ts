@@ -1,4 +1,3 @@
-// Fetch capture and the standalone proxy share the same per-exchange redaction policy.
 import { isHeadersLike, type HeadersLike } from "../infra/fetch-headers.js";
 import {
   collectRequestHeaderSecretValues,

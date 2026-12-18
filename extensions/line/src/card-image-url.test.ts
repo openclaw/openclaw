@@ -531,7 +531,6 @@ describe("LINE card shape on the actual push and reply wire", () => {
   });
 
   for (const operation of ["push", "reply"] as const) {
-    // Push owns the shared normalizer matrix; reply verifies its transport wiring.
     const operationCases =
       operation === "push"
         ? cases
