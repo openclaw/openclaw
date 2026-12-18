@@ -144,6 +144,7 @@ export function createVeniceStreamWrapper(
             ? historicalCall.thoughtSignature
             : undefined;
         delete toolCallRecord.provider_specific_fields;
+        delete toolCallRecord.extra_content;
         if (signature) {
           toolCallRecord.thought_signature = signature;
         } else if (requiresUnsignedCallFallback) {

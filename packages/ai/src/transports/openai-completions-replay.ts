@@ -38,7 +38,7 @@ function injectToolCallThoughtSignatures(
   model: OpenAIModeModel,
 ): void {
   const google = isGoogleOpenAICompatModel(model);
-  const sigById = new Map<string, string>();
+  const sigById = new Map<string, { sig: string; field?: "extra_content" }>();
   const fallbackSig =
     google && isGoogleGemini3ThinkingLevelModel(model.id)
       ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
@@ -62,7 +62,10 @@ function injectToolCallThoughtSignatures(
         if ((!isSameRoute && !fallbackSig) || (!google && sig.trimStart().startsWith("{"))) {
           continue;
         }
-        sigById.set(id, isSameRoute ? sig : (fallbackSig ?? sig));
+        sigById.set(id, {
+          sig: isSameRoute ? sig : (fallbackSig ?? sig),
+          field: block.thoughtSignatureField,
+        });
       }
     }
   }
@@ -75,7 +78,8 @@ function injectToolCallThoughtSignatures(
       continue;
     }
     for (const toolCall of toolCalls) {
-      let sig = sigById.get(toolCall.id) ?? fallbackSig;
+      const replay = sigById.get(toolCall.id);
+      let sig = replay?.sig ?? fallbackSig;
       if (sig) {
         const trimmed = sig.trim();
         if (hasGoogleCompatThoughtSignatureTruncationFootprint(trimmed)) {
@@ -87,7 +91,7 @@ function injectToolCallThoughtSignatures(
       }
       Object.assign(
         toolCall,
-        google
+        google || replay?.field === "extra_content"
           ? { extra_content: { google: { thought_signature: sig } } }
           : { provider_specific_fields: { thought_signature: sig } },
       );

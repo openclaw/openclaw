@@ -77,7 +77,9 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
   } | null;
 };
 
-function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
+function extractToolCallThoughtSignature(
+  toolCall: unknown,
+): Pick<ToolCall, "thoughtSignature" | "thoughtSignatureField"> | undefined {
   const tc = toolCall as Record<string, unknown> | undefined;
   if (!tc) {
     return undefined;
@@ -85,16 +87,19 @@ function extractToolCallThoughtSignature(toolCall: unknown): string | undefined 
   const extra = (tc.extra_content as Record<string, unknown> | undefined)?.google as
     | Record<string, unknown>
     | undefined;
-  return (
-    readNonEmptyStringPreservingWhitespace(extra?.thought_signature) ??
+  const extraSignature = readNonEmptyStringPreservingWhitespace(extra?.thought_signature);
+  if (extraSignature) {
+    return { thoughtSignature: extraSignature, thoughtSignatureField: "extra_content" };
+  }
+  const thoughtSignature =
     readNonEmptyStringPreservingWhitespace(
       (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
     ) ??
     readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
     readNonEmptyStringPreservingWhitespace(
       asOptionalRecord(tc.provider_specific_fields)?.thought_signature,
-    )
-  );
+    );
+  return thoughtSignature ? { thoughtSignature } : undefined;
 }
 
 function usageCounters(usage: ChatCompletionChunk["usage"]) {
@@ -550,7 +555,7 @@ export async function processCompletionsStream(
               name: toolCall.function?.name || "",
               arguments: {},
               partialJson: "",
-              ...(deltaSig ? { thoughtSignature: deltaSig } : {}),
+              ...deltaSig,
             };
             encryptedReasoning.rememberToolCall(block.id, block);
             toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
@@ -573,7 +578,7 @@ export async function processCompletionsStream(
             block.name = toolCall.function.name;
           }
           if (deltaSig) {
-            block.thoughtSignature = deltaSig;
+            Object.assign(block, deltaSig);
           }
           const toolArgumentsDelta = toolCall.function?.arguments;
           if (toolArgumentsDelta) {

@@ -38,6 +38,7 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
     name: part.name,
     arguments: structuredClone(part.arguments),
     ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+    ...(part.thoughtSignatureField ? { thoughtSignatureField: part.thoughtSignatureField } : {}),
     ...(part.executionMode ? { executionMode: part.executionMode } : {}),
   };
 }
