@@ -12,8 +12,8 @@ describe("PostgreSQL runtime constants", () => {
     (_name, runtime) => {
       const first = Object.create(runtime) as typeof runtime;
       const second = Object.create(runtime) as typeof runtime;
-      const getter = Object.getOwnPropertyDescriptor(runtime, "expectedCatalog")?.get;
-      expect(getter).toBeTypeOf("function");
+      const descriptor = Object.getOwnPropertyDescriptor(runtime, "expectedCatalog");
+      expect(descriptor).toHaveProperty("get", expect.any(Function));
       const facts = first.expectedCatalog;
       expect(Object.getOwnPropertyDescriptor(first, "expectedCatalog")).toEqual({
         value: facts,
@@ -21,7 +21,7 @@ describe("PostgreSQL runtime constants", () => {
         enumerable: true,
         writable: true,
       });
-      expect(Object.getOwnPropertyDescriptor(runtime, "expectedCatalog")?.get).toBe(getter);
+      expect(Object.getOwnPropertyDescriptor(runtime, "expectedCatalog")).toEqual(descriptor);
       expect(Object.hasOwn(second, "expectedCatalog")).toBe(false);
       expect(first.expectedCatalog).toBe(facts);
       expect(second.expectedCatalog).toEqual(facts);
