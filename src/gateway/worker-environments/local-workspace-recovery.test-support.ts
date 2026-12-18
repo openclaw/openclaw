@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { sha256File } from "../../infra/directory-durability.js";
@@ -378,19 +379,15 @@ export async function proveRecurrentWorkspaceOmission(
   expect(await readNotices()).toEqual(firstNotices);
   const writes = await import("../../config/sessions/session-accessor.sqlite-scope.js");
   const { prepareSqliteScope, runExclusiveSqliteSessionWrite } = writes;
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const queued = createDeferred();
   const holder = runExclusiveSqliteSessionWrite(
     await prepareSqliteScope(scope),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    gate.wait,
     "session.transcript.batch",
   );
   try {
-    await withinTest(entered.promise, signal);
+    await withinTest(gate.entered, signal);
     await withinTest(prepared!.checkpoint(), signal);
     await fs.writeFile(source, original);
     await withinTest(prepared!.checkpoint(), signal);
@@ -419,7 +416,7 @@ export async function proveRecurrentWorkspaceOmission(
       },
     );
   } finally {
-    release.resolve();
+    gate.release();
     await holder;
   }
   await expect

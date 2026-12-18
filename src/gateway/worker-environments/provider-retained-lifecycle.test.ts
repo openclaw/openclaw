@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { WorkerLeaseStatus, WorkerResourceReceipt } from "../../plugins/types.js";
 import type {
   WorkerRetentionObservation,
   WorkerRetentionOperation,
 } from "../../plugins/worker-retention.types.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { createWorkerPreparationIdentity } from "./preparation-identity.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as support from "./service.test-support.js";
@@ -343,15 +343,13 @@ describe("retained lifecycle through the environment service", () => {
       events.push("node-repaired");
     });
     f.provider.resumeNode = resumeNode;
-    const connected = createDeferredCore();
-    const waiting = createDeferredCore();
+    const gate = createEnteredGate();
     f.waitForRetainedNode.mockImplementationOnce(async (node, args) => {
       expect(node).toBe("node-original");
       expect(resumeNode).toHaveBeenCalledTimes(1);
       args.assertCurrent();
       events.push("node-wait");
-      waiting.resolve();
-      await connected.promise;
+      await gate.hold();
       args.assertCurrent();
     });
     const service = f.service();
@@ -360,12 +358,12 @@ describe("retained lifecycle through the environment service", () => {
     const completed = vi.fn();
     const wake = service.ensureRetainedRunning(request).then(completed);
     try {
-      await Promise.race([waiting.promise, wake]);
+      await Promise.race([gate.entered, wake]);
       expect(events).toEqual(["node-repaired", "node-wait"]);
       expect(completed).not.toHaveBeenCalled();
       expect(f.ensureNodeWorkerBundle).not.toHaveBeenCalled();
     } finally {
-      connected.resolve();
+      gate.release();
     }
     await wake;
     expect(service.get(request.environmentId)).toMatchObject({
@@ -437,23 +435,21 @@ describe("retained lifecycle through the environment service", () => {
       });
     await expect(service.ensureRetainedRunning(request)).rejects.toThrow("resume reply lost");
     const resume = support.testState.store.get(request.environmentId)!.retention!.operation!;
-    const connected = createDeferredCore();
-    const waiting = createDeferredCore();
+    const gate = createEnteredGate();
     f.waitForRetainedNode.mockImplementationOnce(async (node, args) => {
       expect(node).toBe("node-original");
-      waiting.resolve();
-      await connected.promise;
+      await gate.hold();
       args.assertCurrent();
     });
     const completed = vi.fn();
     const wake = service.ensureRetainedRunning(request).then(completed);
     try {
-      await waiting.promise;
+      await gate.entered;
       expect(completed).not.toHaveBeenCalled();
       expect(f.ensureNodeWorkerBundle).not.toHaveBeenCalled();
       expect(service.get(request.environmentId)?.retention?.runtimeReady).toBe(false);
     } finally {
-      connected.resolve();
+      gate.release();
     }
     await wake;
     expect(service.get(request.environmentId)?.retention?.runtimeReady).toBe(true);
