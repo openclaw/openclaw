@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
+import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import type { MessagePresentationButton } from "openclaw/plugin-sdk/interactive-runtime";
 import {
@@ -636,6 +638,82 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         const receipt = asNullableRecord(asNullableRecord(result.details)?.receipt);
         expect([receipt?.threadId, receipt?.replyToId]).toEqual([observedThread, "456"]);
         expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it.each(["renewed", "replacement", "unattributed"] as const)(
+      "replays a queued Telegram recap with a %s bot identity",
+      async (identity) => {
+        using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
+          adapterAvailable: true,
+          bindSupported: true,
+          unbindSupported: true,
+          placements: ["current"],
+        });
+        const prepare = telegramPlugin.conversationBindings?.prepareFork;
+        assert(prepare);
+        const prepared = await prepare({
+          cfg: actionCfg,
+          accountId: "default",
+          source: { conversationId: "123:topic:7" },
+          channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+          isGroup: false,
+          senderId: "123",
+          assertCurrent() {},
+        });
+        assert(prepared.ok);
+        expect(capability).toHaveBeenCalledOnce();
+        const payload = prepared.formatRecap!("Private copy");
+        if (identity === "unattributed") {
+          payload.channelData = { telegram: { linkPreview: false } };
+        }
+        // Exercise recovery of an existing queue-owned row. A live fork has
+        // its own authority check and owns its pre-dispatch failure.
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to: "123",
+          threadId: 89,
+          payloads: [payload],
+          onPlatformSendDispatch: async () => {
+            throw new PlatformMessageNotDispatchedError("transport busy", {
+              cause: new Error("not sent"),
+              retryable: true,
+            });
+          },
+        });
+        expect(result.status).toBe("failed");
+        expect(requests).toEqual([]);
+        const entries = readQueuedDeliveryEntriesForTest(state.stateDir);
+        expect(entries).toMatchObject([
+          { preparedBatch: { entries: [{ payload: { channelData: payload.channelData } }] } },
+        ]);
+        const ownerPath = "preparedBatch.entries.0.payload.channelData.telegram.expectedBotUserId";
+        if (identity === "unattributed") {
+          expect(entries[0]).not.toHaveProperty(ownerPath);
+        } else {
+          expect(entries[0]).toHaveProperty(ownerPath, 123456);
+        }
+        actionCfg.channels!.telegram!.botToken =
+          identity === "renewed" ? "123456:renewed" : "654321:replacement";
+        const warn = vi.fn();
+        await drainPendingDeliveries({
+          drainKey: "telegram:recap",
+          logLabel: "queued Telegram recap",
+          stateDir: state.stateDir,
+          cfg: actionCfg,
+          log: { info: () => {}, warn, error: () => {} },
+          selectEntry: () => ({ match: true, bypassBackoff: true }),
+        });
+        if (identity === "replacement") {
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("Telegram bot changed"));
+          expect(requests).toEqual([]);
+        } else {
+          expectMethods("sendMessage");
+          expectFields({ chat_id: "123", message_thread_id: 89 });
+          expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+        }
       },
     );
 

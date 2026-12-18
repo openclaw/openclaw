@@ -187,6 +187,53 @@ describe("Telegram conversation fork", () => {
     },
   );
 
+  it.each(["inherited", "account"] as const)(
+    "settles an accepted fork after the %s creation switch closes",
+    async (source) => {
+      const request = params();
+      const config = (allowed: boolean, sendMessage = true) => ({
+        channels: {
+          telegram: {
+            actions: { createForumTopic: allowed },
+            accounts: {
+              work: {
+                ...request.cfg.channels.telegram.accounts.work,
+                actions: {
+                  sendMessage,
+                  ...(source === "account" ? { createForumTopic: allowed } : {}),
+                },
+              },
+            },
+          },
+        },
+      });
+      const cfg = config(true);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const prepared = await prepareTelegramConversationFork({ ...request, cfg });
+        if (!prepared.ok) {
+          throw new Error(prepared.reason);
+        }
+        mocks.create.mockImplementationOnce(async (chatId, _name, options) => {
+          options.assertPlatformSendAuthorized();
+          setRuntimeConfigSnapshot(config(false));
+          return { chatId, topicId: 89 };
+        });
+        const result = await prepared.create("agent:main:fork:accepted");
+        expect(result.binding.conversation.conversationId).toBe("-1012345678901:topic:89");
+        expect(mocks.bind).toHaveBeenCalledOnce();
+        mocks.bind.mock.calls[0]![0].assertCurrent();
+        prepared.assertCurrent!();
+        await expect(prepared.create("second")).rejects.toThrow(/already exists/);
+        expect(mocks.create).toHaveBeenCalledOnce();
+        setRuntimeConfigSnapshot(config(false, false));
+        expect(() => prepared.assertCurrent!()).toThrow(/account or policy changed/);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("honors the topic creation switch and never binds a different chat", async () => {
     const request = params();
     const disabled = await prepareTelegramConversationFork({
