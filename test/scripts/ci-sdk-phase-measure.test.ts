@@ -1,11 +1,27 @@
 import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 import {
+  countSdkOperations,
   parsePhaseTime,
   processFamilyRss,
   sdkPhaseCommand,
 } from "../../scripts/perf/ci-sdk-phase-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+it("distinguishes a validated restore from a permissive cache rejection", async () => {
+  expect(
+    await countSdkOperations([
+      "Prepared SDK cache unavailable: stale receipt; native preparation will run",
+    ]),
+  ).toEqual({ sdkEmits: [], sdkFreshChecks: 0, sdkRestores: 0 });
+  expect(
+    await countSdkOperations([
+      "Prepared SDK restored and validated: 15363 files",
+      "[plugin-sdk boundary dts] fresh; skipping",
+      "[plugin-sdk boundary dts] emitted 15363 files",
+    ]),
+  ).toEqual({ sdkEmits: [15363], sdkFreshChecks: 1, sdkRestores: 1 });
+});
 
 it("counts descendants without including unrelated runner processes", () => {
   expect(

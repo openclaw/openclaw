@@ -86,6 +86,26 @@ export function parsePhaseTime(text) {
   };
 }
 
+/** @param {Iterable<string> | AsyncIterable<string>} lines */
+export async function countSdkOperations(lines) {
+  const sdkEmits = [];
+  let sdkFreshChecks = 0;
+  let sdkRestores = 0;
+  for await (const line of lines) {
+    const emitted = /^\[plugin-sdk boundary dts\] emitted (\d+) files$/u.exec(line);
+    if (emitted) {
+      sdkEmits.push(Number(emitted[1]));
+    }
+    if (line === "[plugin-sdk boundary dts] fresh; skipping") {
+      sdkFreshChecks++;
+    }
+    if (/^Prepared SDK restored and validated: \d+ files$/u.test(line)) {
+      sdkRestores++;
+    }
+  }
+  return { sdkEmits, sdkFreshChecks, sdkRestores };
+}
+
 /** @param {string[]} args */
 export async function measureSdkPhase(args) {
   const [phase, stripeText, sample] = args;
@@ -147,6 +167,8 @@ export async function measureSdkPhase(args) {
   let timer;
   let status;
   const abort = new AbortController();
+  let startedAt;
+  let finishedAt;
   try {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
     status = await runManagedCommand({
@@ -165,6 +187,10 @@ export async function measureSdkPhase(args) {
           abort.abort(monitorError);
           return;
         }
+        startedAt = new Date().toISOString();
+        child.once("exit", () => {
+          finishedAt = new Date().toISOString();
+        });
         const sampleMemory = () => {
           try {
             sampledFamilyRssBytes = Math.max(sampledFamilyRssBytes, readProcessFamilyRss(pid));
@@ -195,26 +221,25 @@ export async function measureSdkPhase(args) {
   if (monitorError) {
     throw new Error("SDK phase resource capture failed", { cause: monitorError });
   }
-  const sdkEmits = [];
-  let sdkFreshChecks = 0;
-  for await (const line of createInterface({
-    input: fs.createReadStream(logPath),
-    crlfDelay: Infinity,
-  })) {
-    const emitted = /^\[plugin-sdk boundary dts\] emitted (\d+) files$/u.exec(line);
-    if (emitted) {
-      sdkEmits.push(Number(emitted[1]));
-    }
-    if (line === "[plugin-sdk boundary dts] fresh; skipping") {
-      sdkFreshChecks++;
-    }
+  if (!startedAt || !finishedAt) {
+    throw new Error("SDK phase did not record a complete native process interval");
   }
+  const operations = await countSdkOperations(
+    createInterface({
+      input: fs.createReadStream(logPath),
+      crlfDelay: Infinity,
+    }),
+  );
+  const receiptValid = phase !== "restore" || operations.sdkRestores === 1;
   const metrics = {
     version: 1,
     sample,
     phase,
     stripe,
     status,
+    receiptValid,
+    startedAt,
+    finishedAt,
     sourceSha,
     lockSha256,
     node: process.version,
@@ -232,10 +257,13 @@ export async function measureSdkPhase(args) {
     sampledFamilyRssBytes,
     familySamples,
     sampleIntervalMs: 50,
-    sdkEmits,
-    sdkFreshChecks,
+    ...operations,
   };
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
   console.log(`CI_SDK_PHASE ${JSON.stringify(metrics)}`);
+  if (!receiptValid) {
+    console.error("SDK restore benchmark requires one native validated restore receipt");
+    return 1;
+  }
   return status;
 }

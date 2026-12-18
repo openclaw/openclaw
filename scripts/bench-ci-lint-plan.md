@@ -16,11 +16,18 @@ workload and native process owner.
 Phases are `key`, `restore`, `prepare`, `pack`, `validate`, `core`, and
 `extensions`. The stripe must be 1–5. The sample name contains lowercase
 letters, digits, underscores, or hyphens. Each phase can run once per sample.
+The measured `restore` phase requires the native validated-restore receipt;
+a permissive cache rejection fails the benchmark. Do not add a second
+`validate` phase after a successful restore: native restoration already validates
+the receipt, and repeating that scan changes the measured workload.
 
 Results live under `.artifacts/ci-sdk-benchmark/<sample>/`:
 
 - `<phase>.json`: exit status, source and lockfile identity, runtime, observed
-  resource limits, elapsed/CPU time, memory measurements, and SDK emission counts.
+  resource limits, start/end timestamps, elapsed/CPU time, memory measurements,
+  and SDK emission counts. Timestamps bracket the admitted native process through
+  its exit, excluding wrapper admission and cleanup. They identify overlapping
+  process lifetimes, not simultaneous CPU execution.
 - `<phase>.log`: complete native output.
 - `<phase>.time`: GNU time output.
 
