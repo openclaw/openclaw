@@ -16,7 +16,7 @@ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
   placementDispatch?: PlacementNodeDispatch;
 };
 
-export type PlacementNodeDispatch = {
+type PlacementNodeDispatch = {
   /** Runs an approval resolved after the tool returned; resolves with the finished command. */
   deferred(): Promise<{
     stdout?: string;
