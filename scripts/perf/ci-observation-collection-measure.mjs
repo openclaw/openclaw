@@ -110,15 +110,14 @@ const encodingInput = (() => {
   } else if (values.scenario === "mixed" || values.scenario === "mixed-long") {
     const prefix = makePaths(values.scenario === "mixed" ? 2048 : 4096);
     const groups = Array.from({ length: 32 }, (_, index) => [...prefix, `src/tail-${index}.ts`]);
-    lists = Array.from(
-      { length: values.scenario === "mixed" ? 2048 : 1024 },
-      (_, index) => groups[index % groups.length],
+    lists = Array.from({ length: values.scenario === "mixed" ? 2048 : 1024 }, (_, index) =>
+      groups[index % groups.length].slice(),
     );
   } else {
     const inputs = makePaths(16509);
     lists =
       values.scenario === "shared"
-        ? Array(500).fill(inputs)
+        ? Array.from({ length: 500 }, () => inputs.slice())
         : Array.from({ length: 400 }, (_, index) => [...inputs, `src/tail-${index}.ts`]);
   }
   return {
@@ -142,7 +141,7 @@ const encodingInput = (() => {
           outcome: "passed",
           cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
           durationMs: 12,
-          dependencies: dependencies?.slice() ?? null,
+          dependencies,
         })),
       },
     ],
@@ -170,6 +169,9 @@ function measure(phase) {
         if (encodingPhase) {
           encoding.sorts++;
           encoding.sortedLists += this.length;
+          if (typeof compare !== "function") {
+            encoding.sortComparisons = null;
+          }
         } else {
           collectionSorts.calls++;
           collectionSorts.elements += this.length;
@@ -177,7 +179,9 @@ function measure(phase) {
         const counted =
           encodingPhase && typeof compare === "function"
             ? (left, right) => {
-                encoding.sortComparisons++;
+                if (encoding.sortComparisons !== null) {
+                  encoding.sortComparisons++;
+                }
                 return compare(left, right);
               }
             : compare;
