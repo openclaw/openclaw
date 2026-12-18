@@ -7,10 +7,13 @@ import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "@openclaw/retry";
 import { beginCleanupStep, finishCleanupStep } from "../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-type CleanupFailure = "rejected" | "timeout" | "unknown";
+type CleanupFailure =
+  | "rejected"
+  | "unknown"
+  | { timedOut: ReturnType<typeof AsyncWorkScope.trackPending> };
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
@@ -31,16 +34,19 @@ export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
 }
 
 export function createAgentCleanupScope(options?: { ownsOfflineState: boolean }) {
-  let failure: CleanupFailure | undefined;
+  let failed = false;
+  let unclassified = false;
   const admission = new AbortController();
   const timeout = new AbortController();
+  const pending = new WeakSet<Promise<unknown>>();
   const recordFailure = (kind: CleanupFailure = "unknown") => {
-    if (!failure || failure === "rejected") {
-      failure = kind;
-    }
-    // A timed-out cleanup can hold its own root even after the command
-    // starts draining. A settled failure must let healthy siblings finish.
-    if (kind === "timeout") {
+    failed = true;
+    if (kind === "unknown") {
+      unclassified = true;
+    } else if (typeof kind === "object") {
+      // Keep the real Gateway hold. Only this command can skip the cleanup,
+      // including when a sibling shares the same detached root.
+      kind.timedOut(pending);
       timeout.abort();
     }
     if (options?.ownsOfflineState) {
@@ -49,13 +55,13 @@ export function createAgentCleanupScope(options?: { ownsOfflineState: boolean })
   };
   return {
     recordFailure,
-    cleanupTimeout: timeout.signal,
+    cleanupTimeout: { signal: timeout.signal, pending },
     stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
-      return failure ? "uncertain" : "closed";
+      return failed ? "uncertain" : "closed";
     },
-    get mayHavePendingCleanup(): boolean {
-      return failure === "unknown" || failure === "timeout";
+    get hasUnclassifiedFailure(): boolean {
+      return unclassified;
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
@@ -142,10 +148,6 @@ export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promi
 
 type AgentCleanupStepOutcome = "done" | "timeout" | { error: unknown };
 
-function trackCleanupPromise(promise: Promise<AgentCleanupStepOutcome>): void {
-  void trackAsyncWork(() => promise).catch(() => {});
-}
-
 async function settleAgentCleanupStep(
   params: AgentCleanupStepParams,
 ): Promise<AgentCleanupStepOutcome> {
@@ -176,7 +178,7 @@ async function settleAgentCleanupStep(
       );
       return { error };
     });
-  trackCleanupPromise(observedCleanupPromise);
+  const excludeFromWait = AsyncWorkScope.trackPending(observedCleanupPromise);
   const result = await raceWithTimeout(
     observedCleanupPromise,
     timeoutMs,
@@ -190,7 +192,7 @@ async function settleAgentCleanupStep(
     { ref: false },
   );
   if (result === "timeout") {
-    oneShotCleanup.getStore()?.fail("timeout");
+    oneShotCleanup.getStore()?.fail({ timedOut: excludeFromWait });
     const getTimeoutDetails = params.getTimeoutDetails;
     let details: string;
     try {

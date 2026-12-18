@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
 import { MODEL_RUN_OUTPUT } from "../gateway/events.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -68,14 +69,12 @@ class LocalStateOwnerError extends Error {
 export async function waitForLocalBackgroundWork(
   signal: AbortSignal | undefined,
   stopBackgroundAdmission: () => void,
-  cleanupTimeout?: AbortSignal,
+  cleanupTimeout?: { signal: AbortSignal; pending: WeakSet<Promise<unknown>> },
 ): Promise<void> {
   await waitForGatewayRootWorkIdle({
     onWaitEnd: stopBackgroundAdmission,
-    signal:
-      signal && cleanupTimeout
-        ? AbortSignal.any([signal, cleanupTimeout])
-        : (signal ?? cleanupTimeout),
+    signal,
+    excludeWork: cleanupTimeout?.pending,
     onWaiting: (count) =>
       process.stderr.write(
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
@@ -83,9 +82,23 @@ export async function waitForLocalBackgroundWork(
   });
   const { peekSessionMcpRuntimeManager } =
     await import("../agents/agent-bundle-mcp-manager-cleanup.js");
-  // A pending MCP disposal may be the very cleanup that timed out.
-  if (!cleanupTimeout?.aborted) {
-    await peekSessionMcpRuntimeManager()?.disposeAll();
+  const manager = peekSessionMcpRuntimeManager();
+  if (!manager || cleanupTimeout?.signal.aborted) {
+    return;
+  }
+  // Ctrl-C can end the root wait while MCP still holds the same cleanup.
+  // Stop joining at its deadline without swallowing disposal errors.
+  const timedOut = new Error("Agent cleanup timed out");
+  try {
+    await racePromiseWithAbortSignal(
+      () => manager.disposeAll(),
+      cleanupTimeout?.signal,
+      () => timedOut,
+    );
+  } catch (error) {
+    if (error !== timedOut) {
+      throw error;
+    }
   }
 }
 

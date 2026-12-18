@@ -34,7 +34,36 @@ export class AsyncWorkScope {
   private phase: "open" | "closing" | "closed" = "open";
   private closedWithReason = false;
 
-  constructor(private readonly failures?: Set<unknown>) {}
+  constructor(
+    private readonly failures?: Set<unknown>,
+    private readonly notifyWaiters?: () => void,
+  ) {}
+
+  // A caller can stop waiting for one operation without releasing it from
+  // this scope. The actual drain still owns the promise until it settles.
+  static trackPending(promise: Promise<unknown>) {
+    const scope = currentWorkScope.getStore();
+    const tracked = scope ? scope.track(() => promise) : promise;
+    void tracked.catch(() => {});
+    return (excluded: WeakSet<Promise<unknown>>) => {
+      excluded.add(tracked);
+      scope?.notifyWaiters?.();
+    };
+  }
+
+  hasOnlyExcludedWork(excluded: WeakSet<Promise<unknown>>): boolean {
+    for (const work of this.pending) {
+      if (!excluded.has(work)) {
+        return false;
+      }
+    }
+    return this.pending.size > 0;
+  }
+
+  private finish(work: Promise<unknown>): void {
+    this.pending.delete(work);
+    this.notifyWaiters?.();
+  }
 
   get signal(): AbortSignal {
     if (!this.controller) {
@@ -85,7 +114,7 @@ export class AsyncWorkScope {
       return this.enter(run);
     } finally {
       operation.resolve();
-      this.pending.delete(operation.promise);
+      this.finish(operation.promise);
     }
   }
 
@@ -96,9 +125,9 @@ export class AsyncWorkScope {
     const operation = createDeferredCore<T>();
     this.pending.add(operation.promise);
     void operation.promise.then(
-      () => this.pending.delete(operation.promise),
+      () => this.finish(operation.promise),
       (error: unknown) => {
-        this.pending.delete(operation.promise);
+        this.finish(operation.promise);
         if (this.failures) {
           materializeErrorStack(error);
           this.failures.add(error);

@@ -296,7 +296,8 @@ it("records cleanup failure as the final outcome after successful CLI output", a
     "fixture cleanup failed",
   );
   expect(scope.outcome).toBe("uncertain");
-  expect(scope.mayHavePendingCleanup).toBe(false);
+  expect(scope.hasUnclassifiedFailure).toBe(false);
+  expect(scope.cleanupTimeout.signal.aborted).toBe(false);
   const recorded = await events();
   expect(recorded.find((event) => event.type === "model.completed")?.data).toMatchObject({
     assistantTexts: ["fixture reply"],

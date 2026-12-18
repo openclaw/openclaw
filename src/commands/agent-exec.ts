@@ -350,7 +350,7 @@ export async function agentExecCommand(
     });
   }
 
-  if (temporaryDatabaseScope && !runtimeCleanup.mayHavePendingCleanup) {
+  if (temporaryDatabaseScope && !runtimeCleanup.hasUnclassifiedFailure) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
     await waitForLocalBackgroundWork(
       abortSignal,

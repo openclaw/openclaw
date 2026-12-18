@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -29,6 +30,7 @@ import { createSqliteAuditRecordWriter } from "../infra/sqlite-audit-record-stor
 import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as admission from "../process/gateway-work-admission.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   withOpenClawAgentDatabaseAsync,
@@ -229,8 +231,7 @@ describe("agent exec retained-state ownership", () => {
           waiting.promise.then(() => "waiting"),
           command.then(() => "returned"),
         ]);
-        const reportedEarly =
-          !retained && !late && (!thrown || rejected === "timeout" || rejected === "mixed");
+        const reportedEarly = !retained && !late && (!thrown || rejected === "mixed");
         expect.soft(first).toBe(reportedEarly ? "returned" : "waiting");
         expect(process.env.OPENCLAW_STATE_DIR).toBe(reportedEarly ? previousStateDir : stateDir);
         if (late) {
@@ -292,45 +293,181 @@ describe("agent exec retained-state ownership", () => {
     },
   );
 
-  it("retains temporary state when a detached cleanup times out during the drain", async () => {
+  it.each(["independent", "shared", "continuation", "none", "early"])(
+    "keeps healthy work running through a detached cleanup timeout (%s)",
+    async (kind) => {
+      const held = createDeferred();
+      const waiting = createDeferred();
+      const finish = createDeferred();
+      const idle = admission.waitForGatewayRootWorkIdle;
+      const ended = vi.fn();
+      vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
+        const drain = idle({
+          ...params,
+          onWaitEnd() {
+            ended();
+            params.onWaitEnd?.();
+          },
+        });
+        waiting.resolve();
+        return drain;
+      });
+      let detached: Promise<void> | undefined;
+      let healthy: Promise<void> | undefined;
+      let stateDir = "";
+      const command = runExec("inspect", {}, createTestRuntime(), async () => {
+        stateDir = process.env.OPENCLAW_STATE_DIR!;
+        const save = async () => {
+          await finish.promise;
+          expect(process.env.OPENCLAW_STATE_DIR).toBe(stateDir);
+          await fs.writeFile(path.join(stateDir, "reply"), "delivered");
+        };
+        if (kind === "independent" || kind === "early") {
+          healthy = admission.runWithGatewayDetachedWorkAdmission(save, "test:healthy");
+        }
+        const root = admission.tryBeginGatewayIndependentRootWorkAdmission("test:held-cleanup", {
+          detachedWork: true,
+        });
+        assert.ok(root);
+        const info = {
+          runId: "sibling",
+          sessionId: "test",
+          step: "cleanup",
+          log: { warn: vi.fn() },
+        };
+        detached = root
+          .run(async () => {
+            if (kind === "shared") {
+              healthy = trackAsyncWork(save);
+            } else if (kind === "continuation") {
+              healthy = admission.runWithRetainedGatewayRootWork(save);
+            }
+            if (kind !== "early") {
+              await waiting.promise;
+            }
+            await runAgentCleanupStep({ ...info, timeoutMs: 1, cleanup: () => held.promise });
+          })
+          .finally(root.release);
+        if (kind === "early") {
+          await detached;
+        }
+        throw cleanupError;
+      });
+      try {
+        await Promise.race([waiting.promise, command]);
+        assert.ok(detached && stateDir);
+        await detached;
+        if (kind !== "none") {
+          assert.ok(healthy);
+          await nextTurn();
+          expect(ended).not.toHaveBeenCalled();
+          expect(process.env.OPENCLAW_STATE_DIR).toBe(stateDir);
+          finish.resolve();
+          await healthy;
+          expect(await fs.readFile(path.join(stateDir, "reply"), "utf8")).toBe("delivered");
+        }
+        expect((await command).exitCode).toBe(1);
+        expect(ended).toHaveBeenCalledTimes(1);
+        expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
+        expect((await fs.stat(stateDir)).isDirectory()).toBe(true);
+      } finally {
+        held.resolve();
+        finish.resolve();
+        await Promise.allSettled([detached, healthy, command]);
+        await idle({});
+        if (stateDir) {
+          await fs.rm(stateDir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it("exits on Ctrl-C when cleanup times out during the final MCP wait", async () => {
+    const { createSessionMcpRuntimeManager, makeManagerRuntime, unopenedMcpConfig } =
+      await import("../agents/agent-bundle-mcp-manager.test-support.js");
+    const cleanup = await import("../agents/agent-bundle-mcp-manager-cleanup.js");
+    const { createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js");
+    const scheduler = createTestGatewayScheduler();
+    const started = createDeferred();
     const held = createDeferred();
-    const waiting = createDeferred<AbortSignal | undefined>();
+    const joined = createDeferred();
+    const manager = createSessionMcpRuntimeManager({
+      scheduler,
+      createRuntime: async (input) =>
+        makeManagerRuntime(input, undefined, {
+          joinCleanup: async () => {
+            started.resolve();
+            await held.promise;
+          },
+        }),
+    });
+    vi.spyOn(cleanup, "peekSessionMcpRuntimeManager").mockReturnValue(manager);
+    const close = manager.disposeAll;
+    vi.spyOn(manager, "disposeAll").mockImplementationOnce(() => {
+      const join = close();
+      joined.resolve();
+      return join;
+    });
+    const signals = captureNativeSignalBridge(createSignalBridge);
+    signalCaptures.push(signals);
+    vi.spyOn(processSignalBridge, "createProcessSignalBridge").mockImplementationOnce(
+      signals.create,
+    );
+    const runtime = createTestRuntime();
+    let stateDir = "";
+    let retirement: Promise<void> | undefined;
+    const command = runExec("inspect", {}, runtime, async () => {
+      stateDir = process.env.OPENCLAW_STATE_DIR!;
+      await manager.getOrCreate({
+        sessionId: "held",
+        workspaceDir: stateDir,
+        cfg: unopenedMcpConfig,
+        manifestRegistry: { plugins: [] },
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      retirement = admission.runWithGatewayDetachedWorkAdmission(
+        () =>
+          runAgentCleanupStep({
+            runId: "sibling",
+            sessionId: "held",
+            step: "cleanup",
+            log: { warn: vi.fn() },
+            timeoutMs: 10,
+            cleanup: () => manager.disposeSession("held"),
+          }),
+        "test:mcp-retire",
+      );
+      await started.promise;
+      throw cleanupError;
+    });
+    const waiting = createDeferred();
     const idle = admission.waitForGatewayRootWorkIdle;
     vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
       const drain = idle(params);
-      waiting.resolve(params.signal);
+      waiting.resolve();
       return drain;
     });
-    let detached: Promise<void> | undefined;
-    let stateDir: string | undefined;
-    const command = runExec("inspect", {}, createTestRuntime(), async () => {
-      stateDir = process.env.OPENCLAW_STATE_DIR!;
-      const sibling = admission.tryBeginGatewayIndependentRootWorkAdmission("test:held-cleanup", {
-        detachedWork: true,
-      });
-      assert.ok(sibling);
-      const info = { runId: "sibling", sessionId: "test", step: "cleanup", log: { warn: vi.fn() } };
-      detached = sibling
-        .run(async () => {
-          await waiting.promise;
-          await runAgentCleanupStep({ ...info, timeoutMs: 1, cleanup: () => held.promise });
-        })
-        .finally(sibling.release);
-      throw cleanupError;
-    });
     try {
-      const signal = await Promise.race([waiting.promise, command.then(() => undefined)]);
-      assert.ok(signal && detached && stateDir);
-      await detached;
-      expect(signal.aborted).toBe(true);
-      expect((await command).exitCode).toBe(1);
-      expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
-      expect((await fs.stat(stateDir)).isDirectory()).toBe(true);
-    } finally {
-      held.resolve();
-      await detached;
+      await Promise.race([waiting.promise, command]);
+      assert.ok(retirement);
+      signals.emit("SIGINT");
+      await Promise.race([joined.promise, command]);
+      expect(manager.disposeAll).toHaveBeenCalledTimes(1);
+      expect(runtime.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10);
+      await retirement;
+      await nextTurn();
+      expect(runtime.exit).toHaveBeenCalledWith(130, { resetStream: process.stderr });
       await command;
+      expect((await fs.stat(stateDir)).isDirectory()).toBe(true);
+      expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      held.resolve();
+      await Promise.allSettled([retirement, command]);
       await idle({});
+      await close();
+      await scheduler.stop();
       if (stateDir) {
         await fs.rm(stateDir, { recursive: true, force: true });
       }
