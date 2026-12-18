@@ -22,7 +22,6 @@ import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
 import {
   finishBrowserLogin,
-  nextBrowserLoginForm,
   resolveBrowserPanelSessionKey,
 } from "../browser-login.js";
 import {
@@ -184,6 +183,7 @@ export async function handleBrowserGatewayRequest({
     }
     return {
       login: login && login.viewer === connectionSignal ? { id: login.id, tab: login.tab } : null,
+      ...(login && !login.sending && login.viewer !== connectionSignal && { pendingLoginId: login.id }),
     };
   };
 
@@ -364,7 +364,6 @@ export async function handleBrowserGatewayRequest({
       methodRaw !== "POST" ||
       login.closed ||
       login.sending ||
-      login.submitting ||
       login.id !== asNullableRecord(body)?.id
     ) {
       reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
@@ -378,68 +377,6 @@ export async function handleBrowserGatewayRequest({
       });
     }
     respond(true, { ok: true });
-    return;
-  }
-  if (path === "/login/form") {
-    if (
-      !panelSessionKey ||
-      explicitNode ||
-      (methodRaw !== "GET" && methodRaw !== "POST") ||
-      (methodRaw === "POST" && !body)
-    ) {
-      reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in card in this chat.");
-      return;
-    }
-    try {
-      assertRequesterCurrent();
-      const { browserLoginForm } = await import("../browser-login-form.js");
-      const login = browserLoginForSession(panelSessionKey);
-      if (methodRaw === "POST" && !login?.form?.fields) {
-        reject(ErrorCodes.INVALID_REQUEST, "This form is no longer available.");
-        return;
-      }
-      const form = await browserLoginForm(
-        panelSessionKey,
-        methodRaw === "POST" ? body : undefined,
-        assertRequesterCurrent,
-        requestSignal,
-      );
-      assertRequesterCurrent();
-      if (form && "submitted" in form && form.submitted) {
-        const finished = await finishBrowserLogin(
-          panelSessionKey,
-          form.id,
-          false,
-          assertRequesterCurrent,
-        );
-        respond(true, { form: finished ? null : { id: form.id } });
-        return;
-      }
-      if (form && "inputs" in form && form.inputs && form.publicKey && form.origin) {
-        if (!login || login.id !== form.id || login.form?.origin !== form.origin) {
-          respond(true, { form: { id: form.id } });
-          return;
-        }
-        if (methodRaw === "POST") {
-          await nextBrowserLoginForm(login, {
-            inputs: form.inputs,
-            origin: form.origin,
-            publicKey: form.publicKey,
-          });
-          assertRequesterCurrent();
-        }
-        const fields = login.form?.publicKey === form.publicKey ? login.form.fields : undefined;
-        respond(true, {
-          form: fields
-            ? { id: form.id, origin: form.origin, publicKey: form.publicKey, fields }
-            : { id: form.id, waiting: login.form?.publicKey === form.publicKey },
-        });
-        return;
-      }
-      respond(true, { form });
-    } catch {
-      reject(ErrorCodes.UNAVAILABLE, "Open the tab to continue signing in.");
-    }
     return;
   }
   if (path === "/login") {

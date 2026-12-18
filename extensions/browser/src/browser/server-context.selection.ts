@@ -11,7 +11,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -180,9 +180,7 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
-    const scope = getBrowserRequestScope();
     if (
-      scope?.observed?.signInForm !== "probe" &&
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
     ) {

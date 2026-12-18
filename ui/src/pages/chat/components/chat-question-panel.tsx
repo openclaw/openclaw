@@ -3,7 +3,6 @@ import {
   createMemo,
   createOptimistic,
   createSignal,
-  For,
   onSettled,
   Show,
   untrack,
@@ -62,22 +61,16 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const collapsed = () =>
     props.panel.onCollapsedChange ? model().collapsed : uncontrolledCollapsed();
   const question = () => model().questions[currentQuestionIndex()];
-  const draft = (field = question()) => {
+  const draft = () => {
     draftRevision();
-    return model().drafts.get(field?.questionId ?? "");
+    return model().drafts.get(question()?.questionId ?? "");
   };
   const disabled = () =>
     pendingKind() !== null || model().disabled || (model().submitting ?? false);
   const answerValues = (value: QuestionPanelViewModel, item: QuestionPanelQuestion) =>
     questionDraftValues(value.drafts.get(item.questionId), item);
-  const complete = (value: QuestionPanelViewModel) =>
-    value.questions.every((item) => item.allowEmpty || answerValues(value, item).length > 0);
-  const together = () => props.panel.layout === "fields";
   const canAdvance = () => {
     draftRevision();
-    if (together()) {
-      return complete(model());
-    }
     const item = question();
     return item && (item.allowEmpty || answerValues(model(), item).length > 0);
   };
@@ -144,7 +137,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     let run: () => void | Promise<void>;
     if (kind === "submit") {
       const onSubmit = props.panel.onSubmit;
-      if (!onSubmit || !complete(value)) {
+      if (
+        !onSubmit ||
+        !value.questions.every((item) => item.allowEmpty || answerValues(value, item).length > 0)
+      ) {
         return;
       }
       const answers = Object.fromEntries(
@@ -172,7 +168,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     if (!item.allowEmpty && answerValues(model(), item).length === 0) {
       return;
     }
-    if (!together() && currentQuestionIndex() < model().questions.length - 1) {
+    if (currentQuestionIndex() < model().questions.length - 1) {
       setCurrentQuestionIndex((index) => index + 1);
     } else {
       void resolve("submit");
@@ -299,9 +295,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     </button>
   );
   const progress = () => `${currentQuestionIndex() + 1}/${model().questions.length}`;
-  const showProgress = () => !props.panel.layout;
   const skipLabel = () =>
-    props.panel.skipLabel ??
     t(
       model().nonBlocking
         ? pendingKind() === "skip"
@@ -312,16 +306,13 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
           : "chat.questions.skip",
     );
   const advanceLabel = () =>
-    (together() || currentQuestionIndex() === model().questions.length - 1) &&
-    props.panel.submitLabel
-      ? props.panel.submitLabel
-      : t(
-          pendingKind() === "submit" || model().submitting
-            ? "chat.questions.submitting"
-            : currentQuestionIndex() === model().questions.length - 1
-              ? "chat.questions.submit"
-              : "chat.questions.next",
-        );
+    t(
+      pendingKind() === "submit" || model().submitting
+        ? "chat.questions.submitting"
+        : currentQuestionIndex() === model().questions.length - 1
+          ? "chat.questions.submit"
+          : "chat.questions.next",
+    );
   return (
     <Show when={question()}>
       {(item) => (
@@ -342,15 +333,14 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                 <span>
                   {!model().nonBlocking && (
                     <>
-                      <strong>{model().title}</strong>
-                      {!props.panel.layout && " · "}
+                      <strong>{model().title}</strong> ·{" "}
                     </>
                   )}
                   {model().collapsedLabel
                     ? `${model().collapsedLabel} · ${item().question}`
-                    : !props.panel.layout && item().header}
+                    : item().header}
                 </span>
-                {!model().collapsedLabel && showProgress() && (
+                {!model().collapsedLabel && (
                   <span class="chat-question-panel__progress">{progress()}</span>
                 )}
                 <span class="chat-question-panel__chevron">
@@ -367,7 +357,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               aria-label={model().title}
               tabindex={0}
               data-chat-autotype-shortcuts="active"
-              data-chat-autotype-exempt={together() || item().isSecret ? "" : undefined}
               onKeyDown={(event) => handleKeyDown(event, item())}
             >
               <div class="chat-question-panel__header">
@@ -383,18 +372,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                       message={item().question}
                     />
                   ) : (
-                    <div
-                      class={
-                        together() ? "chat-question-panel__prompt" : "chat-question-panel__title"
-                      }
-                    >
-                      {model().title}
-                    </div>
+                    <div class="chat-question-panel__title">{model().title}</div>
                   )}
                   {requestNavigation()}
-                  <Show when={showProgress()}>
-                    <span class="chat-question-panel__progress">{progress()}</span>
-                  </Show>
+                  <span class="chat-question-panel__progress">{progress()}</span>
                   <button
                     class="chat-question-panel__collapse"
                     type="button"
@@ -419,7 +400,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                 )}
               </div>
               <QuestionMessage message={model().message} />
-              {!model().nonBlocking && item().question && item().question !== model().message && (
+              {!model().nonBlocking && item().question !== model().message && (
                 <div class="chat-question-panel__heading">
                   <QuestionMessage
                     class="chat-question-message chat-question-panel__prompt"
@@ -515,28 +496,19 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   )}
                 </div>
               )}
-              <For
-                each={
-                  props.panel.layout === "action" ? [] : together() ? model().questions : [item()]
-                }
-                keyed={false}
-              >
-                {(field) => (
-                  <QuestionFreeText
-                    getTranscriptElement={props.panel.getTranscriptElement}
-                    question={field()}
-                    value={draft(field())?.freeText ?? ""}
-                    selected={Boolean(
-                      questionPreservesWhitespace(field())
-                        ? draft(field())?.freeText
-                        : draft(field())?.freeText.trim(),
-                    )}
-                    disabled={disabled()}
-                    onInput={(value) => setFreeText(field(), value)}
-                    inputRef={(element) => (answerControl = element)}
-                  />
+              <QuestionFreeText
+                getTranscriptElement={props.panel.getTranscriptElement}
+                question={item()}
+                value={draft()?.freeText ?? ""}
+                selected={Boolean(
+                  questionPreservesWhitespace(item())
+                    ? draft()?.freeText
+                    : draft()?.freeText.trim(),
                 )}
-              </For>
+                disabled={disabled()}
+                onInput={(value) => setFreeText(item(), value)}
+                inputRef={(element) => (answerControl = element)}
+              />
               {item().resource && (
                 <ChatQuestionResource
                   question={item()}
@@ -571,18 +543,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                     )}
                   </span>
                 )}
-                <Show when={props.panel.alternative}>
-                  {(alternative) => (
-                    <button
-                      type="button"
-                      class="btn btn--sm"
-                      disabled={disabled()}
-                      onClick={() => alternative().run()}
-                    >
-                      {alternative().label}
-                    </button>
-                  )}
-                </Show>
                 {currentQuestionIndex() > 0 && (
                   <Action
                     name="back"

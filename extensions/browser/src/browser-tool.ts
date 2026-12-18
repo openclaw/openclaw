@@ -20,7 +20,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
-import { privateFormInstruction, resolveBrowserPanelSessionKey } from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
@@ -51,11 +50,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import {
-  type BrowserPageObservation,
-  completedPageReads,
-  withBrowserRequestScope,
-} from "./browser/request-scope.js";
+import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -100,9 +95,6 @@ function isBrowserRouteIdentifier(value: unknown, maxChars: number): value is st
 function withBrowserTabDetails(
   result: AgentToolResult<unknown>,
   identity: BrowserTabIdentity | undefined,
-  canRequestLogin: boolean,
-  signInForm: boolean,
-  inputTypes?: string[],
 ): AgentToolResult<unknown> {
   const details = asNullableRecord(result.details);
   if (
@@ -119,25 +111,8 @@ function withBrowserTabDetails(
   const url = readStringValue(details.url);
   const protocol = url ? URL.parse(url)?.protocol : undefined;
   const title = readStringValue(details.title);
-  const needsText =
-    details.reused === true || details.pageState !== undefined || details.interactive === true;
-  const nextStep =
-    canRequestLogin &&
-    (signInForm || needsText) &&
-    !details.download &&
-    identity.target === "host" &&
-    (protocol === "http:" || protocol === "https:") &&
-    /^[a-zA-Z0-9_-]+$/.test(identity.targetId) &&
-    /^[a-zA-Z0-9_.-]+$/.test(identity.profile)
-      ? signInForm
-        ? `If sign-in blocks this task, ${privateFormInstruction(identity, inputTypes)}`
-        : `Read the page text on this tab. Call browser with ${JSON.stringify({ action: "text", ...identity })}.`
-      : undefined;
   return {
     ...result,
-    ...(nextStep && {
-      content: [...result.content, { type: "text" as const, text: nextStep }],
-    }),
     details: {
       ...details,
       browserTab: {
@@ -603,14 +578,6 @@ export function createBrowserTool(
             throw new Error(`Unknown action: ${String(action)}`);
         }
       }
-      const canRequestLogin = Boolean(
-        !browserDashboard &&
-        capabilities.actions.includes("requestLogin") &&
-        opts?.agentId &&
-        resolveBrowserPanelSessionKey(opts.agentSessionKey) &&
-        (profileCapabilities?.mode === "local-managed" ||
-          profileCapabilities?.mode === "remote-cdp"),
-      );
       let tabIdentity: BrowserTabIdentity | undefined;
       if (browserDashboard) {
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
@@ -634,7 +601,6 @@ export function createBrowserTool(
           signal,
           opts,
           defaultProfile: resolvedBrowser.defaultProfile,
-          canRequestLogin,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -677,15 +643,7 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
-      const observed: BrowserPageObservation = { read: false, startedOrOpened: false };
-      if (
-        canRequestLogin &&
-        !baseUrl &&
-        !proxyRequest &&
-        ["open", "text", "snapshot", "navigate"].includes(action)
-      ) {
-        observed.signInForm = action === "open" ? "probe" : "check";
-      }
+      const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
       try {
         result = await withBrowserRequestScope(
@@ -725,7 +683,7 @@ export function createBrowserTool(
       } catch (error) {
         return userHasControlResult(error);
       }
-      if (!baseUrl && !proxyRequest) {
+      if (action !== "requestLogin" && !baseUrl && !proxyRequest) {
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
       }
       if (browserDashboard) {
@@ -746,13 +704,7 @@ export function createBrowserTool(
         "emulate",
         "act",
       ].includes(action)
-        ? withBrowserTabDetails(
-            result,
-            tabIdentity,
-            canRequestLogin && ["open", "text", "snapshot", "navigate"].includes(action),
-            observed.signInForm === true,
-            observed.inputTypes,
-          )
+        ? withBrowserTabDetails(result, tabIdentity)
         : result;
       if (
         (action === "snapshot" || action === "text") &&

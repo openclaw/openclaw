@@ -83,18 +83,10 @@ Use a regular Chromium tab on the browser host. Dashboard tabs and connections
 that can change a tab's identity on reconnect, such as Chrome MCP, don't
 support sign-in requests.
 
-Check the site on the card in chat. Your agent names the fields for the
-current step. Fill them in and choose **Send**. The card encrypts your answers for the page
-and sends them separately from chat.
-Never put passwords or codes in a chat message.
-
-If the page needs more information, the agent can ask again. When the account
-page opens, the agent can resume on the same tab.
-
-For single sign-on, passkeys, a captcha or an unsupported form, choose
-**Open in browser**. Use the same option if the card stays open after you
-send your answers. Check the site for an error or another step, then choose
-**I’m done** when you finish. If you took control, choose **Release control** first.
+Choose **Open in browser** in chat. Check the address, sign in on the
+website, then choose **I’m done**. If you took control, choose **Release
+control** first. Your agent can then check the page and continue on the same tab.
+Never put passwords or codes in chat.
 
 Choose **Cancel** to stop the request. Closing the tab also cancels sign-in.
 If you close it outside OpenClaw, the panel detects that change when it next
@@ -106,15 +98,13 @@ Anyone watching can see what the site displays, including anything you type
 directly on the site. **Take control** pauses clicks and typing across the
 profile, but the page stays visible.
 
-Sign-in does not stop a recording. Stop any Playwright trace before submitting
-the card. The browser tool leaves network requests, console messages and page
-errors from the sign-in step out of its history.
+Sign-in does not stop a recording. The browser tool leaves network requests,
+console messages and page errors from this step out of its history.
 
 ### When to use it
 
 For passwords, passkeys, and one-time codes, ask the agent to
 [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
-Use the **Sign in** card or open the requested tab to sign in on the site.
 
 Use **Take control** to solve a CAPTCHA or review a form before submitting it.
 The agent can still see the page while you have control.

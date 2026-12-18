@@ -15,7 +15,6 @@ import { resolveProfile } from "./config.js";
 import { BrowserError, BrowserTargetAmbiguousError } from "./errors.js";
 import { InvalidBrowserNavigationUrlError } from "./navigation-guard.js";
 import { takeBrowserOperatorControl } from "./operator-control.js";
-import { withBrowserRequestScope } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -822,16 +821,6 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
   }
   await finishBrowserLogin(sessionKey, "request", false);
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
-});
-
-it("keeps the active tab when checking another tab for a sign-in form", async () => {
-  const { openclaw } = await labeled();
-  await openclaw.ensureTabAvailable("ABCDEF123456");
-  await withBrowserRequestScope(
-    { observed: { read: false, startedOrOpened: false, signInForm: "probe" } },
-    () => openclaw.ensureTabAvailable("ABC999"),
-  );
-  expect((await openclaw.ensureTabAvailable()).targetId).toBe("ABCDEF123456");
 });
 
 it("keeps the reservation on an uncertain close and cancels once Chromium confirms it", async () => {

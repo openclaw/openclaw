@@ -60,10 +60,6 @@ import {
 } from "./browser/constants.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
-import { getBrowserRequestScope } from "./browser/request-scope.js";
-import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
-import { filterTrackedSessionBrowserTabs } from "./browser/session-tab-registry.js";
-import { normalizeTabLabel } from "./browser/target-id.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -190,7 +186,6 @@ export async function executeBrowserTabAction(context: {
   signal?: AbortSignal;
   opts?: BrowserScreenshotOptions & { agentSessionKey?: string };
   defaultProfile?: string;
-  canRequestLogin?: boolean;
   judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
@@ -224,60 +219,6 @@ export async function executeBrowserTabAction(context: {
   const target = proxyRequest ?? baseUrl;
   const actionOptions = { input: params, target, profile, signal, getConfig };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
-
-  async function existingSessionTab(targetUrl: string, label?: string) {
-    const url = URL.parse(targetUrl);
-    const sessionKey = resolveBrowserSessionKey(opts?.agentSessionKey, opts?.agentId);
-    const hostProfile = profile ?? context.defaultProfile;
-    if (!url || !/^https?:$/.test(url.protocol) || !sessionKey || !hostProfile) {
-      return undefined;
-    }
-    const listed = await browserTabs(undefined, { ...clientOptions, profile: hostProfile });
-    const matches = listed.tabs.filter(
-      (tab) => !tab.crashed && !tab.urlUnavailableReason && URL.parse(tab.url)?.href === url.href,
-    );
-    if (!matches.length) {
-      return undefined;
-    }
-    const available = await filterTrackedSessionBrowserTabs({
-      action: "open",
-      sessionKey,
-      profile: hostProfile,
-      tabs: matches,
-    });
-    if (available.length > 1) {
-      if (label) {
-        return undefined;
-      }
-      throw new Error(
-        "Several tabs in this conversation have that URL. List the tabs and choose one by targetId.",
-      );
-    }
-    const existing = available[0];
-    if (!existing) {
-      return undefined;
-    }
-    const scope = getBrowserRequestScope();
-    try {
-      await browserPageText(undefined, {
-        targetId: existing.targetId,
-        profile: hostProfile,
-        maxChars: 1,
-        signal,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        throw error;
-      }
-    }
-    signal?.throwIfAborted();
-    scope?.assertInvocationCurrent?.();
-    if (label && scope?.observed?.signInForm !== true) {
-      return undefined;
-    }
-    return existing;
-  }
-
   async function executeTabsAction(): Promise<AgentToolResult<unknown>> {
     const result = await browserTabs(target, {
       profile,
@@ -553,7 +494,6 @@ export async function executeBrowserTabAction(context: {
         throw new Error("Request sign-in on a host browser tab in this conversation.");
       }
       const result = await requestBrowserLogin({
-        fields: params.fields,
         agentId: opts.agentId,
         sessionKey: opts.agentSessionKey,
         profile: selectedProfile,
@@ -570,20 +510,6 @@ export async function executeBrowserTabAction(context: {
     case "open": {
       const targetUrl = readTargetUrlParam(params);
       const label = normalizeOptionalString(params.label);
-      if (!target && context.canRequestLogin) {
-        if (label) {
-          normalizeTabLabel(label);
-        }
-        const existing = await existingSessionTab(targetUrl, label);
-        if (existing) {
-          await browserFocusTab(undefined, existing.targetId, clientOptions);
-          await touchTab(existing.targetId);
-          return formatBrowserExternalToolResult({
-            kind: "tabs",
-            payload: { ...formatAgentTab(existing), reused: true },
-          });
-        }
-      }
       const opened = await browserOpenTab(target, targetUrl, {
         ...clientOptions,
         muted: true,

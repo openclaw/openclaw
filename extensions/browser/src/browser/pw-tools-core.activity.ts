@@ -15,7 +15,6 @@ import type {
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js";
-import { getBrowserRequestScope } from "./request-scope.js";
 
 export async function getPageTextViaPlaywright(
   opts: CurrentDocumentPolicy & {
@@ -49,9 +48,6 @@ export async function getPageTextViaPlaywright(
           frame: page.mainFrame(),
           signal,
           run: async (assertCurrent) => {
-            if (getBrowserRequestScope()?.observed?.signInForm === "probe") {
-              return "";
-            }
             let locator = page.locator(opts.selector ?? "body").first();
             if (!opts.selector) {
               for (const selector of ["article", "main"]) {

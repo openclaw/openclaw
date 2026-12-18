@@ -20,7 +20,6 @@ import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
-import { getBrowserRequestScope } from "./browser/request-scope.js";
 import type { BrowserSessionTabRoute } from "./browser/session-tab-route.js";
 
 const {
@@ -2202,45 +2201,6 @@ function registeredTool(context: OpenClawPluginToolContext) {
   return tool;
 }
 
-it("offers sign-in on the original tab and opens a labeled copy of an ordinary page", async () => {
-  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
-  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
-  const tab = { targetId: "original", url: "https://example.test/", title: "Report" };
-  const open = () =>
-    tool.execute("open", { action: "open", target: "host", targetUrl: tab.url, label: "copy" });
-  const listed = () => {
-    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-    sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  };
-  listed();
-  actions.browserPageText.mockImplementationOnce(async () => {
-    const observed = getBrowserRequestScope()?.observed;
-    if (observed) {
-      observed.signInForm = true;
-      observed.inputTypes = ["email", "one-time-code"];
-    }
-    return { ok: true, targetId: tab.targetId, url: tab.url, text: "" };
-  });
-  const login = await open();
-  expect(login.details).toMatchObject({ targetId: tab.targetId, reused: true });
-  const hint = login.content.at(-1);
-  const text = hint?.type === "text" ? hint.text : "";
-  expect(JSON.parse(text.slice(text.indexOf("{")))).toMatchObject({
-    action: "requestLogin",
-    targetId: "original",
-    fields: [
-      { label: "Email", type: "email", secret: false },
-      { label: "One-time code", type: "text", secret: true },
-    ],
-  });
-  expect(client.browserOpenTab).not.toHaveBeenCalled();
-  listed();
-  actions.browserPageText.mockRejectedValueOnce(new Error("Document changed"));
-  client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "new" });
-  expect((await open()).details).toMatchObject({ targetId: "new" });
-  expect(client.browserSnapshot).not.toHaveBeenCalled();
-});
-
 it("rejects a login outside an addressable panel session", async () => {
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey: "global" });
@@ -2265,12 +2225,10 @@ it("releases the reservation if stopped before the card opens", async () => {
   browserState.gatewayEvents = { emit: vi.fn(), onSessionsChanged: () => () => {} };
   const controller = new AbortController();
   const targetId = "interrupted";
-  vi.spyOn(await import("./browser-login-form.js"), "browserLoginForm").mockImplementationOnce(
-    async () => {
-      controller.abort();
-      return null;
-    },
-  );
+  loginEvents.captureSessionEventTarget.mockImplementationOnce(async () => {
+    controller.abort();
+    return Object.freeze({});
+  });
   client.browserTabs.mockResolvedValueOnce({
     running: true,
     tabs: [{ targetId, url: "https://example.test/" }],
@@ -2306,26 +2264,8 @@ it("keeps the sign-in tab accessible and wakes only the requesting conversation"
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   const listed = await call("tabs");
   expect(listed.details).toMatchObject({ tabs });
-  login.form = {
-    origin: "https://example.test",
-    publicKey: "fixture",
-    inputs: ["text", "password"],
-  };
-  const fields = [
-    { label: "Team", type: "text", secret: false },
-    { label: "Access phrase", type: "password", secret: false },
-  ];
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
-  await expect(
-    tool.execute("wrong", { action: "requestLogin", target: "host", targetId: "other", fields }),
-  ).rejects.toThrow("already");
-  await expect(
-    tool.execute("continue", { action: "requestLogin", target: "host", fields }),
-  ).resolves.toMatchObject({ details: { status: "login_requested", targetId: "raw" } });
-  expect(login.form.fields).toMatchObject([
-    { label: "Team", secret: false },
-    { label: "Access phrase", secret: true },
-  ]);
+  await expect(call("requestLogin", "other")).rejects.toThrow("already");
   await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");
   expect(enqueue).not.toHaveBeenCalled();
   const accepted = createDeferred<{ ok: true }>();

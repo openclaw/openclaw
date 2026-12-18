@@ -505,6 +505,9 @@ describe("session tab scope", () => {
     policy("manual", "disconnected");
     const { respond } = await runRequest("/login", { tabScope }, undefined, [], { client });
     expect(reply(respond)).toEqual([true, { login: { id: "request", tab: login.tab } }]);
+    const peer = { ...client, connectionSignal: new AbortController().signal };
+    const pending = await runRequest("/login", { tabScope }, undefined, [], { client: peer });
+    expect(reply(pending.respond)).toEqual([true, { login: null, pendingLoginId: login.id }]);
   });
 
   it.each(["host", "node"] as const)(

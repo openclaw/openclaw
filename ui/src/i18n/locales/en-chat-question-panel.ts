@@ -5,8 +5,6 @@ import { en } from "./en.ts";
 const enChatQuestionPanel = {
   chat: {
     questions: {
-      showField: "Show {field}",
-      hideField: "Hide {field}",
       showSecret: en.chat.questions.showSecret,
       hideSecret: en.chat.questions.hideSecret,
       resourcePreview: "Preview resource",

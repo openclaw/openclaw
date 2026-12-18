@@ -3,20 +3,13 @@ import type { BrowserRequest } from "./routes/types.js";
 
 export const completedPageReads = new WeakSet<object>();
 
-export type BrowserPageObservation = {
-  read: boolean;
-  startedOrOpened: boolean;
-  signInForm?: "check" | "probe" | boolean;
-  inputTypes?: string[];
-};
-
 type BrowserRequestScope = {
   managedOnly?: true;
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
-  observed?: BrowserPageObservation;
+  observed?: { read: boolean; startedOrOpened: boolean };
 };
 const requestScope = new AsyncLocalStorage<{ scope: BrowserRequestScope; active: boolean }>();
 

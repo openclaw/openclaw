@@ -428,38 +428,6 @@ describe("shared question panel", () => {
     expect(onSubmit).toHaveBeenCalledWith({ api_key: [fakeSecret] });
   });
 
-  it("sends the fields on one page together only when all required values are present", async () => {
-    const onSubmit = vi.fn();
-    const questions = [
-      { ...freeTextQuestion({ questionId: "email", header: "Work email" }), inputType: "email" },
-      {
-        ...freeTextQuestion({ questionId: "password", header: "Pickup phrase", isSecret: true }),
-        inputType: "text",
-      },
-    ];
-    drawPanel({
-      ...createGatewayQuestionPanelProps(gatewayPrompt({ questions }), { onSubmit }),
-      layout: "fields",
-      submitLabel: "Send",
-    });
-    const panel = await panelIn(container);
-    const inputs = panel.querySelectorAll<HTMLInputElement>("input");
-    expect(Array.from(inputs, (input) => input.type)).toEqual(["email", "password"]);
-    const send = panel.querySelector<HTMLButtonElement>(".chat-question-panel__advance")!;
-    for (const [i, value] of ["member@example.test", "sample"].entries()) {
-      expect(send.disabled).toBe(true);
-      const input = inputs.item(i);
-      input.value = value;
-      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      flush();
-    }
-    send.click();
-    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
-      email: ["member@example.test"],
-      password: ["sample"],
-    });
-  });
-
   it("remasks secrets when moving to another question or request", async () => {
     const prompt = gatewayPrompt({
       questions: [

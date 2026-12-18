@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import { z } from "zod";
 import {
   type BrowserLoginRequest,
   browserLoginForTab,
@@ -11,7 +10,6 @@ import {
   getPendingBrowserDashboardRegistrations,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
-import { PRIVATE_INPUT_TYPES } from "./browser-tool-action-facts.js";
 import { isBrowserInputPaused } from "./browser-tool.operator-control.js";
 import type { BrowserTab, BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
@@ -29,132 +27,7 @@ export function resolveBrowserPanelSessionKey(key?: string) {
   return key && key.trim().length <= 512 ? resolveBrowserSessionKey(key) : undefined;
 }
 
-const privateFields = z
-  .array(
-    z.strictObject({
-      label: z
-        .string()
-        .trim()
-        .min(1)
-        .max(80)
-        .regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u),
-      type: z.enum(PRIVATE_INPUT_TYPES),
-      secret: z.boolean(),
-    }),
-  )
-  .min(1);
-
-export function privateFormInstruction(
-  tab: { profile: string; targetId?: string },
-  inputs?: string[],
-) {
-  const fields = inputs?.map((input) => ({
-    label:
-      input === "one-time-code" ? "One-time code" : input.charAt(0).toUpperCase() + input.slice(1),
-    type: input === "one-time-code" ? "text" : input,
-    secret: input === "password" || input === "one-time-code",
-  }));
-  const call = {
-    action: "requestLogin",
-    target: "host",
-    profile: tab.profile,
-    targetId: tab.targetId,
-    fields,
-  };
-  return `open the private card before replying. Ask for sign-in details only through this card, never in chat. Name the fields for this page without including answers. Call browser with ${JSON.stringify(call)}`;
-}
-
-function fieldRequest(login: BrowserLoginRequest, inputs: string[]) {
-  return (
-    "For the next step on the reserved tab, " +
-    privateFormInstruction({ profile: login.tab.profile }, inputs)
-  );
-}
-
-function presentLogin(login: BrowserLoginRequest, fields: unknown) {
-  const step = login.form;
-  const alreadyShown = Boolean(step?.fields);
-  if (step && !step.fields) {
-    const parsed = privateFields.safeParse(fields);
-    if (
-      parsed.success &&
-      parsed.data.length === step.inputs.length &&
-      parsed.data.every((field, i) => {
-        const input = step.inputs[i];
-        return (
-          input === "text" ||
-          input === "one-time-code" ||
-          input === "password" ||
-          field.type === input ||
-          field.type === "text"
-        );
-      })
-    ) {
-      step.fields = parsed.data.map((field, index) => ({
-        label: field.label,
-        type: field.type,
-        secret:
-          field.secret ||
-          field.type === "password" ||
-          step.inputs[index] === "password" ||
-          step.inputs[index] === "one-time-code",
-      }));
-    }
-  }
-  try {
-    if (!alreadyShown) {
-      getBrowserStateRuntime().gatewayEvents?.emit("login_requested", login.sessionKey, {
-        scope: "operator.admin",
-      });
-    }
-  } catch {
-    logger.warn("Could not show the sign-in request in chat.");
-  }
-  if (step && !step.fields) {
-    return {
-      status: "login_fields_required",
-      targetId: login.tab.targetId,
-      message: fieldRequest(login, step.inputs),
-    };
-  }
-  return {
-    status: "login_requested",
-    targetId: login.tab.targetId,
-    profile: login.tab.profile,
-    message:
-      "The user has the sign-in request. Do not look at or use this tab until the browser returns it to you. Work elsewhere or end your turn. The browser will notify you of the next step or return the tab. Never ask for sign-in details or confirmation in chat.",
-  };
-}
-
-export async function nextBrowserLoginForm(
-  login: BrowserLoginRequest,
-  step: NonNullable<BrowserLoginRequest["form"]>,
-) {
-  const system = getBrowserStateRuntime().system;
-  if (
-    !system ||
-    login.closed ||
-    login.sending ||
-    browserLoginForSession(login.sessionKey) !== login
-  ) {
-    throw new Error("This sign-in request has ended.");
-  }
-  login.form = step;
-  const receipt = system.enqueueSessionEvent(fieldRequest(login, step.inputs), {
-    agentId: login.agentId,
-    sessionKey: login.sessionKey,
-    expectedTarget: login.expectedTarget,
-    idempotencyKey: randomUUID(),
-    presentation: "internal",
-  });
-  const accepted = await receipt.accepted;
-  if (!accepted.ok) {
-    throw new Error("Couldn’t continue sign-in.");
-  }
-}
-
 export async function requestBrowserLogin(params: {
-  fields?: unknown;
   agentId: string;
   sessionKey: string;
   profile: string;
@@ -171,24 +44,6 @@ export async function requestBrowserLogin(params: {
     throw new Error("Ask for sign-in from a conversation with the Browser panel.");
   }
   const previous = browserLoginForSession(sessionKey, runtime);
-  if (
-    previous &&
-    previous.tab.profile === profile &&
-    (previous.tab.targetId === targetId || (!targetId && previous.form && !previous.form.fields)) &&
-    !params.targetUrl
-  ) {
-    signal?.throwIfAborted();
-    getBrowserRequestScope()?.assertInvocationCurrent?.();
-    if (
-      previous.closed ||
-      previous.sending ||
-      previous.submitting ||
-      previous.agentId !== agentId
-    ) {
-      throw new Error("This sign-in request is unavailable.");
-    }
-    return presentLogin(previous, params.fields);
-  }
   const { tabs } = await params.listTabs(profile);
   const url = params.targetUrl && URL.parse(params.targetUrl)?.href;
   let tab: BrowserTab | undefined;
@@ -237,7 +92,7 @@ export async function requestBrowserLogin(params: {
   const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
-    (pending.closed || pending.tab.targetId !== tab.targetId || pending.tab.profile !== profile)
+    (pending.closed || pending.sending || pending.agentId !== agentId || pending.tab.targetId !== tab.targetId || pending.tab.profile !== profile)
   ) {
     throw new Error(
       "There’s already a sign-in request in this conversation. Continue other work until it finishes.",
@@ -253,38 +108,23 @@ export async function requestBrowserLogin(params: {
     expectedTarget,
     tab: { target: "host" as const, profile, targetId: tab.targetId },
   };
-  requests.set(tab.targetId, login);
-  if (!pending && runtime.gatewayEvents) {
+  if (!pending) {
+    requests.set(tab.targetId, login);
     try {
-      const { browserLoginForm } = await import("./browser-login-form.js");
-      const step = await browserLoginForm(
-        sessionKey,
-        undefined,
-        () => getBrowserRequestScope()?.assertInvocationCurrent?.(),
-        signal,
-      );
-      signal?.throwIfAborted();
-      if (browserLoginForSession(sessionKey) !== login || login.closed || login.sending) {
-        throw new Error("This sign-in request has ended.");
-      }
-      if (
-        step &&
-        "inputs" in step &&
-        step.inputs &&
-        step.publicKey &&
-        step.origin &&
-        step.origin === URL.parse(tab.url)?.origin
-      ) {
-        login.form = { inputs: step.inputs, origin: step.origin, publicKey: step.publicKey };
-      }
-    } catch (error) {
-      if (!login.viewer && !login.submitting && !login.sending && !login.closed) {
-        settleBrowserLogin(runtime, login);
-      }
-      throw error;
+      runtime.gatewayEvents?.emit("login_requested", sessionKey, { scope: "operator.admin" });
+    } catch {
+      logger.warn("Could not show the sign-in request in chat.");
     }
   }
-  return { ...presentLogin(login, params.fields), tabId: tab.tabId, label: tab.label };
+  return {
+    status: "login_requested",
+    targetId: tab.targetId,
+    tabId: tab.tabId,
+    label: tab.label,
+    profile,
+    message:
+      "Sign-in requested. Leave this tab alone until the user chooses I’m done or cancels. Work elsewhere or end your turn. The browser will notify you automatically. Never ask for passwords or codes in chat.",
+  };
 }
 
 export async function finishBrowserLogin(
@@ -297,9 +137,6 @@ export async function finishBrowserLogin(
   const login = browserLoginForSession(sessionKey, runtime);
   if (!login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
     throw new Error("This sign-in request has ended.");
-  }
-  if (login.submitting) {
-    throw new Error("Sign-in is still in progress.");
   }
   if (login.sending) {
     throw new Error("The agent is already being notified.");
@@ -361,7 +198,7 @@ export async function closeBrowserLogin(targetId: string) {
   const login = browserLoginForTab(targetId);
   if (login) {
     login.closed = true;
-    if (login.sending || login.submitting) {
+    if (login.sending) {
       return;
     }
     try {

@@ -13,23 +13,11 @@ The agent gets **one tool** for browser automation:
 
 How it maps:
 
-- For an open tab, use `tabs` to match its URL or label and pass its
-  `suggestedTargetId` as `targetId`. A URL alone doesn't select a tab for a read.
-  On a managed host browser, `open` reuses a single matching web address in this
-  conversation unless you give the new tab a label. A visible password field or
-  a field marked for a username, current password or one-time code keeps sign-in
-  on the original tab. An email or phone field alone allows a labeled copy.
-  To [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in),
-  use `requestLogin` with `target: "host"` and either the tab's `targetId` or its
-  exact `targetUrl`. If multiple tabs share that URL, use `targetId`.
-  For a private form, set `fields` to an array of `{ label, type, secret }`
-  in page order. Never supply values. The agent can request another set of
-  fields when the next form has a password field or a field marked for a
-  username, current password or one-time code. Omit the tab ID and URL for
-  that follow-up. Only the input types are sent back for that step. Users
-  can finish other steps in the browser.
-  The site receives the answers even when `secret` is false. This flag only
-  controls masking. Passwords and one-time codes always stay masked by default.
+- If a site requires sign-in, call `requestLogin` on the host browser with the
+  existing tab's `targetId`. The user can [open the tab from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
+  Leave the tab alone until the browser returns it. You can work on other tabs
+  or end your turn. Never ask for passwords or codes in chat.
+
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
   navigation, capped at 120 seconds, with a 30-second default. If the load event times
   out after a page commits, `open` returns the usable tab after navigation safety

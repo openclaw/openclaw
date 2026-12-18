@@ -1,4 +1,4 @@
-import { createSignal, onSettled } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
@@ -6,211 +6,46 @@ import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-con
 import { registerBrowserEnglish } from "../../../i18n/locales/en-browser.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
-import { ComposerQuestionDock } from "./chat-composer-question.tsx";
-import type { QuestionPanelProps } from "./chat-question-types.ts";
+import { ChatActionCard } from "./chat-action-card.tsx";
 
 registerEnglishCatalog(registerBrowserEnglish);
-
-type Form = {
-  id: string;
-  origin?: string;
-  fields?: { label: string; type: string; secret: boolean }[];
-  waiting?: boolean;
-  publicKey?: string;
-  recording?: boolean;
-};
-
-async function seal(form: Form, answers: Record<string, string[]>) {
-  const key = await crypto.subtle.importKey(
-    "jwk",
-    { kty: "RSA", n: form.publicKey, e: "AQAB" },
-    { name: "RSA-OAEP", hash: "SHA-256" },
-    false,
-    ["encrypt"],
-  );
-  const encoder = new TextEncoder();
-  return Promise.all(
-    (form.fields ?? []).map(async (_, index) => {
-      const value = answers[String(index)]?.[0];
-      if (!value) {
-        throw new Error("Missing answer");
-      }
-      const bytes = await crypto.subtle.encrypt(
-        { name: "RSA-OAEP", label: encoder.encode(String(index)) },
-        key,
-        encoder.encode(value),
-      );
-      return btoa(String.fromCharCode(...new Uint8Array(bytes)));
-    }),
-  );
-}
 
 export function BrowserSignIn(props: {
   client: GatewayBrowserClient;
   source: ApplicationGateway;
   sessionKey: string;
 }) {
-  const [panel, setPanel] = createSignal<QuestionPanelProps | null>(null);
+  const { client, source, sessionKey } = props;
+  const [pending, setPending] = createSignal<string | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let revision = 0;
+  const request = (method: "GET" | "POST" | "DELETE", id?: string) =>
+    client.request<{ login?: { id: string } | null; pendingLoginId?: string }>("browser.request", {
+      method,
+      path: method === "POST" ? "/login/view" : "/login",
+      tabScope: { sessionKey },
+      ...(id && { body: { id } }),
+    });
+
+  function display(id: string | null) {
+    revision++;
+    setBusy(false);
+    setError("");
+    setPending(id);
+  }
+
   onSettled(() => {
-    const { client, sessionKey, source } = props;
-    let revision = 0;
-    let activeId: string | undefined;
-    const drafts: QuestionPanelProps["model"]["drafts"] = new Map();
     let ended: Set<string> | undefined;
-    const request = (method: string, path: string, body?: unknown) =>
-      client.request<{ form: Form | null }>("browser.request", {
-        method,
-        path,
-        tabScope: { sessionKey },
-        ...(body ? { body } : {}),
-      });
-    function display(form: Form | null, problem?: "submit" | "notify" | "view") {
-      drafts.clear();
-      activeId = form?.id;
-      const version = ++revision;
-      if (!form) {
-        setPanel(null);
-        return;
-      }
-      const current = () =>
-        version === revision &&
-        source.snapshot.client === client &&
-        source.snapshot.phase === "connected";
-      const { id, origin } = form;
-      const fields =
-        globalThis.isSecureContext && form.publicKey && origin ? form.fields : undefined;
-      const open = async () => {
-        if (!current()) {
-          return;
-        }
-        try {
-          await request("POST", "/login/view", { id });
-        } catch {
-          if (current()) {
-            display({ id }, "view");
-          }
-          return;
-        }
-        if (!current()) {
-          return;
-        }
-        if (fields) {
-          display({ id });
-        }
-        window.dispatchEvent(
-          new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail: { open: true, sessionKey } }),
-        );
-      };
-      const cancel = async () => {
-        if (!current()) {
-          return;
-        }
-        if (
-          !(await showConfirmDialog({
-            title: t("browser.cancelSignInTitle"),
-            message: t("browser.cancelSignInMessage"),
-            confirmLabel: t("browser.cancelSignIn"),
-            cancelLabel: t("browser.keepSigningIn"),
-            canConfirm: current,
-          }))
-        ) {
-          return;
-        }
-        if (!current()) {
-          return;
-        }
-        try {
-          await request("DELETE", "/login", { id });
-          if (current()) {
-            display(null);
-          }
-        } catch {
-          if (current()) {
-            display({ id }, "notify");
-          }
-        }
-      };
-      const title =
-        fields && origin
-          ? t("browser.signInTo", { site: origin })
-          : form.waiting
-            ? t("browser.signInWaiting")
-            : form.recording
-              ? t("browser.signInRecording")
-              : problem === "view"
-                ? t("browser.signInViewFailed")
-                : problem === "submit"
-                  ? t("browser.signInUnconfirmed")
-                  : problem === "notify"
-                    ? t("browser.signInNotifyFailed")
-                    : t("browser.signInInTab");
-      setPanel({
-        model: {
-          requestKey: id + "-" + version,
-          title,
-          drafts,
-          disabled: false,
-          collapsed: false,
-          autoFocus: false,
-          questions: fields
-            ? fields.map((field, index) => ({
-                questionId: String(index),
-                header: field.label,
-                inputType: field.type,
-                presentation: "form" as const,
-                question: "",
-                options: [],
-                isSecret: field.secret,
-              }))
-            : [{ questionId: "continue", header: "", question: "", options: [], allowEmpty: true }],
-        },
-        layout: fields ? "fields" : "action",
-        submitLabel: t(
-          fields ? "chat.runControls.send" : form.recording ? "common.retry" : "browser.signInOpen",
-        ),
-        skipLabel: t("common.cancel"),
-        alternative: fields
-          ? { label: t("browser.signInOpen"), run: () => void open() }
-          : undefined,
-        onSkip: cancel,
-        onSubmit: async (answers) => {
-          if (!current()) {
-            return;
-          }
-          if (form.recording) {
-            await read();
-            return;
-          }
-          if (!fields) {
-            await open();
-            return;
-          }
-          drafts.clear();
-          try {
-            const sealed = await seal(form, answers);
-            if (!current()) {
-              return;
-            }
-            const response = await request("POST", "/login/form", { id, answers: sealed });
-            if (current()) {
-              display(response.form);
-            }
-          } catch {
-            if (current()) {
-              display({ id }, "submit");
-            }
-          }
-        },
-      });
-    }
     async function read() {
       const version = ++revision;
       const ignored = new Set<string>();
       ended = ignored;
       try {
-        const response = await request("GET", "/login/form");
+        const response = await request("GET");
         if (version === revision) {
-          display(response.form && !ignored.has(response.form.id) ? response.form : null);
+          const id = response.pendingLoginId ?? response.login?.id;
+          display(id && !ignored.has(id) ? id : null);
         }
       } catch {
         if (version === revision) {
@@ -223,15 +58,14 @@ export function BrowserSignIn(props: {
       }
     }
     const stop = source.subscribeEvents(({ event, payload }) => {
-      if (
-        event === "plugin.browser.login_requested" &&
-        typeof payload === "string" &&
-        areUiSessionKeysEquivalent(payload, sessionKey)
-      ) {
+      if (typeof payload !== "string") {
+        return;
+      }
+      if (event === "plugin.browser.login_requested" && areUiSessionKeysEquivalent(payload, sessionKey)) {
         void read();
-      } else if (event === "plugin.browser.login_ended" && typeof payload === "string") {
+      } else if (event === "plugin.browser.login_ended") {
         ended?.add(payload);
-        if (activeId === payload) {
+        if (pending() === payload) {
           display(null);
         }
       }
@@ -240,8 +74,61 @@ export function BrowserSignIn(props: {
     return () => {
       revision++;
       stop();
-      drafts.clear();
     };
   });
-  return <ComposerQuestionDock panel={panel()} />;
+
+  async function act(cancel: boolean) {
+    const id = pending();
+    if (!id || busy()) {
+      return;
+    }
+    const version = revision;
+    const current = () =>
+      version === revision && source.snapshot.client === client && source.snapshot.phase === "connected";
+    setBusy(true);
+    try {
+      if (cancel && !(await showConfirmDialog({
+        title: t("browser.cancelSignInTitle"),
+        message: t("browser.cancelSignInMessage"),
+        confirmLabel: t("browser.cancelSignIn"),
+        cancelLabel: t("browser.keepSigningIn"),
+        canConfirm: current,
+      }))) {
+        return;
+      }
+      if (!current()) {
+        return;
+      }
+      await request(cancel ? "DELETE" : "POST", id);
+      if (current()) {
+        if (cancel) {
+          display(null);
+        } else {
+          setError("");
+          window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail: { open: true, sessionKey } }));
+        }
+      }
+    } catch {
+      if (current()) {
+        setError(t(cancel ? "browser.signInNotifyFailed" : "browser.signInViewFailed"));
+      }
+    } finally {
+      if (current()) {
+        setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <Show when={pending()}>
+      <ChatActionCard icon="lock" title={t("browser.signInInTab")} subtitle={error()} inline>
+        <button type="button" class="btn btn--sm" disabled={busy()} onClick={() => void act(true)}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" class="btn primary btn--sm" disabled={busy()} onClick={() => void act(false)}>
+          {t("browser.signInOpen")}
+        </button>
+      </ChatActionCard>
+    </Show>
+  );
 }

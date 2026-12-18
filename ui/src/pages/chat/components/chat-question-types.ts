@@ -1,8 +1,6 @@
 import type { QuestionDraft, QuestionPrompt } from "../../../app/question-prompt.ts";
 
-export type QuestionPanelQuestion = QuestionPrompt["questions"][number] & {
-  inputType?: string;
-};
+export type QuestionPanelQuestion = QuestionPrompt["questions"][number];
 
 export type QuestionPanelViewModel = {
   requestKey: string;
@@ -29,10 +27,6 @@ export type QuestionPanelViewModel = {
 export type QuestionPanelProps = {
   getTranscriptElement?: () => HTMLElement | null;
   model: QuestionPanelViewModel;
-  layout?: "fields" | "action";
-  submitLabel?: string;
-  skipLabel?: string;
-  alternative?: { label: string; run: () => void };
   onSubmit?: (answersById: Record<string, string[]>) => void | Promise<void>;
   onSkip?: () => void | Promise<void>;
   onChange?: () => void;

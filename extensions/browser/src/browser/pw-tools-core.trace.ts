@@ -14,23 +14,15 @@ export async function traceStartViaPlaywright(opts: {
   const page = await getPageForTargetId(opts);
   const context = page.context();
   const ctxState = ensureContextState(context);
-  if (ctxState.traceActive || ctxState.traceStarting) {
+  if (ctxState.traceActive) {
     throw new Error("Trace already running. Stop the current trace before starting a new one.");
   }
-  ctxState.traceStarting = true;
-  try {
-    if (ctxState.submissions?.size) {
-      await Promise.allSettled(ctxState.submissions);
-    }
-    await context.tracing.start({
-      screenshots: opts.screenshots ?? true,
-      snapshots: opts.snapshots ?? true,
-      sources: opts.sources ?? false,
-    });
-    ctxState.traceActive = true;
-  } finally {
-    ctxState.traceStarting = false;
-  }
+  await context.tracing.start({
+    screenshots: opts.screenshots ?? true,
+    snapshots: opts.snapshots ?? true,
+    sources: opts.sources ?? false,
+  });
+  ctxState.traceActive = true;
 }
 
 export async function traceStopViaPlaywright(opts: {
