@@ -521,8 +521,11 @@ export function createSessionActivity(notify: () => void) {
     } as const;
     const queryKey = JSON.stringify(request);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
+    const needsFilterComparison = !available || !pageActive || forbidden || !sameQuery;
     const sameFilters =
-      currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
+      needsFilterComparison &&
+      currentClient === client &&
+      JSON.stringify(currentFilters) === JSON.stringify(filters);
     const deferRead =
       available &&
       !pageActive &&
