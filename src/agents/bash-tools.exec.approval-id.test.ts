@@ -683,6 +683,25 @@ describe("placed device sessions", () => {
     },
   );
 
+  it("reviews a plain device command as its argv, as a local chat would prompt for it", async () => {
+    const node = nodeFixture();
+    const prepared: unknown[] = [];
+    mockApproval("allow-once", {
+      "node.invoke": (params: unknown) => {
+        const invoke = requireRecord(params, "node invoke");
+        if (invoke.command === "system.run.prepare") {
+          prepared.push(requireRecord(invoke.params, "prepare params").command);
+        }
+        return node.handle(params);
+      },
+    });
+    const { tool, buildExecSpec } = placedTool("node-1");
+    expectCompleted(await tool.execute("placed-argv", { command: "node --version" }), "ok");
+    expect(prepared).toEqual([["node", "--version"]]);
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
+
   it("runs a device command approved after the tool returned in the placement", async () => {
     const node = nodeFixture();
     const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
