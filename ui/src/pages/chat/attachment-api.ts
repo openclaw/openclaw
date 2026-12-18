@@ -33,7 +33,7 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
         return {
           type:
             attachment.recordedAudio && parsed.mimeType === "audio/wav"
-              ? "audio"
+              ? "native-audio"
               : parsed.mimeType.startsWith("image/")
                 ? "image"
                 : "file",

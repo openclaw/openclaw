@@ -43,10 +43,12 @@ it("requires native audio only for recorded WAVs, including after draft recovery
     content: "UklGRg==",
   };
   expect(submitted).toEqual([
-    { ...payload, type: "audio" },
+    { ...payload, type: "native-audio" },
     { ...payload, type: "file" },
   ]);
   expect(buildChatApiAttachments(restoreChatApiAttachments(submitted))).toEqual(submitted);
+  const voiceNote = restoreChatApiAttachments([{ ...payload, type: "audio" }]);
+  expect(buildChatApiAttachments(voiceNote)).toEqual([{ ...payload, type: "file" }]);
 });
 
 it("preserves a headerless CSV through upload serialization and draft recovery", () => {

@@ -108,7 +108,7 @@ export async function prepareChatSendAttachments(params: {
           const parsedSupportsImages = imageSupport.value !== false;
           offloadedRefs = parsed.offloadedRefs;
           const recordings = normalizedAttachments.flatMap((item, index) =>
-            item.type === "audio" ? [index] : [],
+            item.type === "native-audio" ? [index] : [],
           );
           if (recordings.length) {
             const model =

@@ -1,6 +1,6 @@
 import { MIMEType } from "node:util";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
-import { MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
 import {
   extensionForMime,
   getFileExtension,
@@ -403,7 +403,7 @@ export async function parseMessageWithAttachments(
       }
       const prepared = await prepareMediaAttachment(
         { base64: b64, label, mime, imageStorage: opts?.imageStorage },
-        maxBytes,
+        att.type === "native-audio" ? Math.min(maxBytes, MAX_AUDIO_BYTES) : maxBytes,
         opts?.signal,
       );
       const { sizeBytes, mime: finalMime } = prepared;
