@@ -117,7 +117,6 @@ export async function prepareGit(params: {
     runCommand(gitCommandArgv(cwd, args), {
       cwd,
       env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-      timeoutMs: remaining(),
     });
   const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
     name,
@@ -167,7 +166,6 @@ export async function prepareGit(params: {
       const result = await runCommand(["pnpm", name, ...args], {
         cwd: releaseRoot,
         env: commandEnv,
-        timeoutMs: remaining(),
       });
       if (result.code !== 0 || result.killed || result.signal) {
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);

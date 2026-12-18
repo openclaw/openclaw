@@ -121,6 +121,12 @@ describe("Google transport thinking config", () => {
       options: { maxTokens: 128 },
       expected: { thinkingLevel: "MINIMAL" },
     },
+    {
+      name: "aliased Gemini 4 Helium keeps minimal floor from its thinking map",
+      model: { id: "gemini-4-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { reasoning: "minimal" },
+      expected: { includeThoughts: true, thinkingLevel: "MINIMAL" },
+    },
     ...[
       ["minimal", "MINIMAL"],
       ["low", "LOW"],
@@ -284,6 +290,39 @@ describe("google thinking policy", () => {
     expect(payload.generationConfig.thinkingConfig).toEqual({
       includeThoughts: true,
       thinkingLevel: "MEDIUM",
+    });
+  });
+
+  it("strips thinkingBudget and maps levels for catalogued Gemini Helium", () => {
+    const budgetPayload = {
+      generationConfig: {
+        thinkingConfig: { thinkingBudget: 2048, includeThoughts: true },
+      },
+    };
+    sanitizeGoogleThinkingPayload({
+      payload: budgetPayload,
+      modelId: "gemini-helium",
+      thinkingLevel: "off",
+      thinkingLevelMap: heliumRow?.thinkingLevelMap,
+    });
+    expect(budgetPayload.generationConfig.thinkingConfig).toEqual({
+      includeThoughts: true,
+      thinkingLevel: "MINIMAL",
+    });
+
+    const adaptivePayload = {
+      generationConfig: {
+        thinkingConfig: { thinkingBudget: 8192, thinkingLevel: "HIGH", includeThoughts: true },
+      },
+    };
+    sanitizeGoogleThinkingPayload({
+      payload: adaptivePayload,
+      modelId: "gemini-helium",
+      thinkingLevel: "adaptive",
+      thinkingLevelMap: heliumRow?.thinkingLevelMap,
+    });
+    expect(adaptivePayload.generationConfig.thinkingConfig).toEqual({
+      includeThoughts: true,
     });
   });
 });

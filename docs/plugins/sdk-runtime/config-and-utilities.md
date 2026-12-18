@@ -299,6 +299,12 @@ an owner claim.
 fallbacks, and tool policy then apply as they do for a typed message. The default
 `runner: "embedded"` runs `runEmbeddedAgent` on the given provider and model.
 
+Pass `senderIsOwner: false` to keep a consult on guest permissions even when
+`senderId` matches `commands.ownerAllowFrom`. Omit `senderIsOwner` to let
+OpenClaw look up the sender in the configured owner list. Set it to `true`
+only for an authenticated owner. Keep passing `senderId` for `toolsBySender`
+rules.
+
 Model-picker integrations use two focused runtime subpaths. Import the typed
 `ModelPickerAction` and `ModelPickerCapabilityProfile` contracts from
 `openclaw/plugin-sdk/interactive-runtime`. Import
