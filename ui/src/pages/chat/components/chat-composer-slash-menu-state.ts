@@ -368,7 +368,9 @@ export function createSlashMenu() {
       })
       .catch(() => {
         if (!pick.signal.aborted) {
-          cancel();
+          setState((draft) => {
+            draft.slashMenuOpen = true;
+          });
         }
       });
   }
@@ -570,6 +572,12 @@ export function createSlashMenu() {
       return open;
     },
     reset: () => setState(resetSlashMenuState),
+    dismiss: (reason: "outside" | "escape") =>
+      setState((draft) => {
+        if (reason === "escape" || !draft.pendingSkillPick) {
+          resetSlashMenuState(draft);
+        }
+      }),
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;
@@ -626,7 +634,9 @@ export function createSlashMenu() {
       setState((draft) => selectSlashArg(arg, draft, host, true)),
     hover: (index: number) =>
       setState((draft) => {
-        draft.slashMenuIndex = index;
+        if (!draft.pendingSkillPick) {
+          draft.slashMenuIndex = index;
+        }
       }),
   };
 }

@@ -541,7 +541,10 @@ export function NewSessionComposer(props: {
             "agent-chat__input--dictating": options().dictationActive,
           },
         ]}
-        onOpenclaw-composer-dismiss-invocations={() => {
+        onOpenclaw-composer-dismiss-invocations={(event) => {
+          if (textarea.slashMenu.state.pendingSkillPick) {
+            textarea.slashMenu.dismiss(event.detail);
+          }
           textarea.mentionMenu.close();
           textarea.emojiMenu.dismiss(textarea.getTextarea());
           options().onChange();

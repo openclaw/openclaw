@@ -91,11 +91,20 @@ suite.define(() => {
     );
   });
 
-  it.each(["cancel", "commit"])(
+  it.each(["cancel", "commit", "retry"])(
     "keeps a cold slash skill pick safe through %s and restores its canonical draft",
     async (settlement) => {
       await suite.withPage({ viewport: { width: 1200, height: 720 } }, async ({ page }) => {
-        const editor = await holdModuleResponse(page, /\/composer-editor-references\.ts(?:\?|$)/u);
+        const module = /\/composer-editor-references\.ts(?:\?|$)/u;
+        let rejectEditor = settlement === "retry";
+        const editor = rejectEditor ? null : await holdModuleResponse(page, module);
+        if (rejectEditor) {
+          await page.route(module, (route) =>
+            rejectEditor
+              ? route.fulfill({ status: 503, contentType: "text/javascript", body: "" })
+              : route.continue(),
+          );
+        }
         const other = {
           ...skill,
           name: "other_skill",
@@ -135,7 +144,10 @@ suite.define(() => {
           .boundingBox();
         expect(otherRow).not.toBeNull();
         await option.click();
-        const editorUrl = await editor.request;
+        const editorUrl = await editor?.request;
+        if (!editor) {
+          await option.waitFor();
+        }
         expect(await native.inputValue()).toBe("/transcript");
         await expect.poll(() => send.isDisabled()).toBe(true);
         await page.mouse.move(
@@ -160,8 +172,14 @@ suite.define(() => {
           expect(await native.inputValue()).toBe("/transcript");
           await expect.poll(() => send.isEnabled()).toBe(true);
         }
-        editor.release();
-        await page.evaluate(`import(${JSON.stringify(editorUrl)})`);
+        if (editor) {
+          editor.release();
+          await page.evaluate(`import(${JSON.stringify(editorUrl)})`);
+        } else {
+          await option.waitFor();
+          rejectEditor = false;
+          await option.click();
+        }
         await page.evaluate(() => new Promise<number>(requestAnimationFrame));
         if (settlement === "cancel") {
           expect(await native.isVisible()).toBe(true);
