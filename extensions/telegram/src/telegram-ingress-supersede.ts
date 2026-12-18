@@ -12,6 +12,7 @@ import { resolveTelegramCommandText } from "./ingress.js";
 import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 import {
   isTelegramAmbientSpooledUpdate,
+  isTelegramSpooledDmTopic,
   isTelegramSpooledUpdateSenderAuthorized,
   type TelegramSupersedeAuthContext,
 } from "./telegram-ingress-supersede-auth.js";
@@ -87,6 +88,11 @@ export function createShouldSupersedeTelegramSpooledPending(
       !isAbortRequestText(text, abortCommandOptions) &&
       !isTelegramSessionResetCommand(text, auth.botUsername)
     ) {
+      return false;
+    }
+    // The scheduling lane can contain a reply chain and a private topic
+    // with the same numeric ID. A reset only supersedes its own scope.
+    if (isTelegramSpooledDmTopic(newEvent.payload) !== isTelegramSpooledDmTopic(pendingEvent.payload)) {
       return false;
     }
     return await authorize(newUpdate);

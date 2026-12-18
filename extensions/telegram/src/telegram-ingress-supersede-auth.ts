@@ -3,6 +3,7 @@ import { resolveChannelGroupPolicy } from "openclaw/plugin-sdk/channel-policy";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
+import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import {
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -13,6 +14,7 @@ import {
 } from "./group-access.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 
 function extractUpdateSenderFacts(update: unknown) {
   if (!update || typeof update !== "object") {
@@ -51,6 +53,11 @@ function extractUpdateSenderFacts(update: unknown) {
     isGroup: chatType !== "private",
     message,
   };
+}
+
+export function isTelegramSpooledDmTopic(payload: TelegramSpooledUpdatePayload): boolean {
+  const facts = extractUpdateSenderFacts(payload.update);
+  return isTelegramDmTopicMessage(facts?.message, payload.adoptedDmThreadId);
 }
 
 export function isTelegramAmbientSpooledUpdate(update: unknown): boolean {

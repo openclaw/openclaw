@@ -584,6 +584,91 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it.each([false, true])(
+    "buffers private replies separately from a same-ID topic, topic first %s",
+    async (topicFirst) => {
+      installTelegramTopicStateForTest();
+      configureOpenDm({ debounceMs: 300, userTimezone: "UTC" });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(1736380800000);
+      replySpy.mockResolvedValue(undefined);
+      const work: Promise<unknown>[] = [];
+      try {
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+        const handler = getMessageHandler();
+        const enqueue = async (text: string, topic: boolean) => {
+          const id = 340 + work.length;
+          const replay = await dispatchSpooledPrivateText(handler, {
+            chatId: 42,
+            messageId: id,
+            updateId: id,
+            text,
+            message: { message_thread_id: 77, ...(topic && { is_topic_message: true }) },
+            replayUpdate: "full",
+          });
+          work.push(requireValue(replay.deferredWork, "private replay participant").task);
+        };
+        if (!topicFirst) {
+          await enqueue("ordinary reply", false);
+        }
+        await enqueue("topic A", true);
+        await enqueue("topic B", true);
+        if (topicFirst) {
+          await enqueue("ordinary reply", false);
+        }
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(Promise.all(work)).resolves.toEqual([
+          { kind: "completed" }, { kind: "completed" }, { kind: "completed" },
+        ]);
+        expect(replySpy).toHaveBeenCalledTimes(2);
+        expect(replySpy.mock.calls.map(([ctx]) => [ctx.RawBody, ctx.ConversationRoutePeerId, ctx.MessageSid])).toEqual(
+          expect.arrayContaining([
+            ["ordinary reply", "42", topicFirst ? "342" : "340"],
+            ["topic A\ntopic B", "42:topic:77", topicFirst ? "341" : "342"],
+          ]),
+        );
+      } finally {
+        await vi.advanceTimersByTimeAsync(300);
+        await Promise.all(work);
+        vi.useRealTimers();
+        clearTelegramRuntimeForTest();
+        resetTelegramTopicNameCacheForTest();
+      }
+    },
+  );
+
+  it("stops only the private topic batch when an ordinary reply shares its ID", async () => {
+    installTelegramTopicStateForTest();
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    const work: Promise<unknown>[] = [];
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const handler = getMessageHandler();
+      const reply = { message_thread_id: 77 };
+      const topic = { ...reply, is_topic_message: true };
+      for (const [messageId, text, message] of [[350, "keep", reply], [351, "cancel", topic]] as const) {
+        const replay = await dispatchSpooledPrivateText(handler, {
+          chatId: 42, updateId: messageId, messageId, text, message, replayUpdate: "full",
+        });
+        work.push(requireValue(replay.deferredWork, "pending private turn").task);
+      }
+      await dispatchPrivateText(handler, {
+        chatId: 42, updateId: 352, messageId: 352, text: "/stop@openclaw_bot", message: topic,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(Promise.all(work)).resolves.toEqual([{ kind: "completed" }, { kind: "skipped" }]);
+      expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["352", "350"]);
+    } finally {
+      await vi.advanceTimersByTimeAsync(3000);
+      await Promise.all(work);
+      vi.useRealTimers();
+      clearTelegramRuntimeForTest();
+      resetTelegramTopicNameCacheForTest();
+    }
+  });
+
   it("assembles a default short-long-short burst despite intervening message IDs", async () => {
     loadConfig.mockReturnValue({
       agents: { defaults: { userTimezone: "UTC" } },
