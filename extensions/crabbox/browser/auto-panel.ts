@@ -45,7 +45,8 @@ export function watchCrabboxCalls(
   lookup?: (key: string) => Promise<unknown>,
 ) {
   const handled = new Map<string, Generation>();
-  let latest: Activity | undefined;
+  const candidates = new Set<Activity>();
+  let accepted: Activity | undefined;
   let resolution: { run: string; generation: Generation; response: Promise<unknown> } | undefined;
   function wasHandled(run: string, generation: Generation) {
     const previous = handled.get(run);
@@ -65,6 +66,13 @@ export function watchCrabboxCalls(
   }
   function show(item: Activity) {
     const { sessionKey, agentId, run } = item;
+    for (const candidate of candidates) {
+      candidates.delete(candidate);
+      if (candidate === item) {
+        break;
+      }
+    }
+    accepted = item.state === "running" ? item : undefined;
     report(item);
     if (!wasHandled(run, item)) {
       remember(run, item);
@@ -113,11 +121,16 @@ export function watchCrabboxCalls(
       lifecycleRevision: lifecycleRevision ?? supplied.lifecycleRevision,
     };
     if (data.phase !== "start") {
-      if (latest?.run === run && latest.call === call && sameGeneration(latest, generation)) {
-        latest.state = data.isError === true ? "failed" : "finished";
-        if (wasHandled(run, latest)) {
-          report(latest);
-          latest = undefined;
+      const state = data.isError === true ? "failed" : "finished";
+      const matches = (item: Activity) =>
+        item.run === run && item.call === call && sameGeneration(item, generation);
+      if (accepted && matches(accepted)) {
+        report({ ...accepted, state });
+        accepted = undefined;
+      }
+      for (const candidate of candidates) {
+        if (matches(candidate)) {
+          candidate.state = state;
         }
       }
       return;
@@ -135,7 +148,11 @@ export function watchCrabboxCalls(
       args.presentation === "portal"
     ) {
       remember(run, generation);
-      latest = undefined;
+      for (const candidate of candidates) {
+        if (candidate.run === run && sameGeneration(candidate, generation)) {
+          candidates.delete(candidate);
+        }
+      }
       return;
     }
     const item: Activity = {
@@ -151,20 +168,25 @@ export function watchCrabboxCalls(
     const verifyIdentity =
       (!sessionId && supplied.sessionId) || (!lifecycleRevision && supplied.lifecycleRevision);
     if ((active(placement) || explicit) && !verifyIdentity) {
-      latest = item;
       show(item);
       return;
     }
     if ((placement && !active(placement) && !explicit) || !lookup || wasHandled(run, generation)) {
       return;
     }
-    latest = item;
+    candidates.add(item);
+    if (candidates.size > 64) {
+      const oldest = candidates.values().next();
+      if (!oldest.done) {
+        candidates.delete(oldest.value);
+      }
+    }
     if (resolution?.run !== run || !sameGeneration(resolution.generation, generation)) {
       resolution = { run, generation, response: lookup(sessionKey) };
     }
     void resolution.response
       .then((value) => {
-        if (latest !== item || wasHandled(run, item) || !record(value) || !record(value.session)) {
+        if (!candidates.has(item) || !record(value) || !record(value.session)) {
           return;
         }
         const view = current();
@@ -195,6 +217,9 @@ export function watchCrabboxCalls(
           show(item);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        candidates.delete(item);
+      });
   };
 }

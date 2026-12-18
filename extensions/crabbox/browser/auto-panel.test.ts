@@ -83,6 +83,99 @@ describe("automatic Crabbox panel", () => {
       expect.objectContaining({ sessionId: "same", lifecycleRevision: "current", name: "exec" }),
     );
   });
+  it.each(["before", "after"])(
+    "retains a running call when a stale start resolves %s its completion",
+    async (order) => {
+      const { current, open, tool } = setup();
+      const row = {
+        ...current,
+        sessionId: "current",
+        lifecycleRevision: "live",
+        placement: { providerId: "crabbox", state: "active" },
+      };
+      const notify = vi.fn();
+      const lookup = Promise.withResolvers<unknown>();
+      let filtered = false;
+      const receive = watchCrabboxCalls(
+        () => (filtered ? current : row),
+        open,
+        notify,
+        () => lookup.promise,
+      );
+      const active = tool("exec", "current-run");
+      receive(active);
+      filtered = true;
+      receive({ ...tool("crabbox_run", "old-run"), sessionId: "old" });
+      const finish = () => receive({ ...active, data: { ...active.data, phase: "result" } });
+      if (order === "after") {
+        finish();
+      }
+      lookup.resolve({ session: { ...row, key: row.sessionKey } });
+      await lookup.promise;
+      if (order === "before") {
+        finish();
+      }
+      filtered = false;
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(activityForSession(notify.mock.calls.at(-1)?.[0], row)).toMatchObject({
+        name: "exec",
+        state: "finished",
+        sessionId: "current",
+      });
+    },
+  );
+  it("retains a candidate's terminal state when it finishes before placement verification", async () => {
+    const { current, open, tool } = setup();
+    const notify = vi.fn();
+    const lookup = Promise.withResolvers<unknown>();
+    const receive = watchCrabboxCalls(
+      () => current,
+      open,
+      notify,
+      () => lookup.promise,
+    );
+    const call = tool("exec");
+    receive(call);
+    receive({ ...call, data: { ...call.data, phase: "result", isError: true } });
+    expect(notify).not.toHaveBeenCalled();
+    lookup.resolve({
+      session: {
+        key: current.sessionKey,
+        sessionId: "same",
+        lifecycleRevision: "first",
+        placement: { providerId: "crabbox", state: "active" },
+      },
+    });
+    await lookup.promise;
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "exec", state: "failed" }),
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+  it("does not discard a pending current call when a later lookup rejects an old conversation", async () => {
+    const { current, open, tool } = setup();
+    const notify = vi.fn();
+    const first = Promise.withResolvers<unknown>();
+    const row = {
+      session: {
+        sessionId: "live",
+        lifecycleRevision: "current",
+        placement: { providerId: "crabbox", state: "active" },
+      },
+    };
+    const read = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(row);
+    const receive = watchCrabboxCalls(() => current, open, notify, read);
+    receive({ ...tool("exec", "one"), sessionId: "live" });
+    receive({ ...tool("crabbox_run", "two"), sessionId: "old" });
+    await Promise.resolve();
+    first.resolve(row);
+    await first.promise;
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "exec", sessionId: "live" }),
+    );
+  });
   it("keeps tool status and dismissal isolated across a reset of the same conversation", () => {
     const { current, open, tool } = setup();
     let sessionId = "first";
