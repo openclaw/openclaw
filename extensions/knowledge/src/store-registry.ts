@@ -26,7 +26,11 @@ import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { registerIdentity, SqliteIdentityStore } from "./identity-store.js";
 import { personGrantKey, type PersonGrant, type PersonGrants } from "./person-grants-contract.js";
 import { registrySchema, type RegistryTables } from "./registry-schema.js";
-import { ensureKnowledgeSchema, UnrecognizedSchema } from "./storage-schema.js";
+import {
+  ensureKnowledgeSchema,
+  isKnowledgeSchemaCurrent,
+  UnrecognizedSchema,
+} from "./storage-schema.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import {
   canonicalJson,
@@ -79,9 +83,15 @@ export class StoreRegistry {
   readonly stateRoot: string;
   constructor(
     requestedRoot: string,
-    private readonly options: { converting?: boolean; assertGrantCurrent?: () => void } = {},
+    private readonly options: {
+      readOnly?: boolean;
+      converting?: boolean;
+      assertGrantCurrent?: () => void;
+    } = {},
   ) {
-    mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+    if (!options.readOnly) {
+      mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+    }
     const stateRoot = realpathSync(requestedRoot);
     this.stateRoot = stateRoot;
     const { registry, stores, sentinel } = registryPaths(stateRoot);
@@ -94,9 +104,21 @@ export class StoreRegistry {
         "Knowledge store registry is missing or empty while stores exist; restore registry.sqlite from backup.",
       );
     }
-    this.db = openNodeSqliteDatabase(registry, { timeout: BUSY_TIMEOUT_MS });
+    if (options.readOnly && (!hadRegistry || !isFile(sentinel))) {
+      throw new RegistryRecoveryRequired("Missing Knowledge registry or identity.");
+    }
+    this.db = openNodeSqliteDatabase(registry, {
+      timeout: BUSY_TIMEOUT_MS,
+      readOnly: options.readOnly ?? false,
+    });
     try {
-      ensureKnowledgeSchema(this.db, registrySchema);
+      if (options.readOnly) {
+        if (!isKnowledgeSchemaCurrent(this.db, registrySchema)) {
+          throw new UnrecognizedSchema("Unrecognized Knowledge registry schema.");
+        }
+      } else {
+        ensureKnowledgeSchema(this.db, registrySchema);
+      }
     } catch (e) {
       this.db.close();
       if (e instanceof UnrecognizedSchema) {
@@ -107,7 +129,7 @@ export class StoreRegistry {
       throw e;
     }
     const id = this.meta("registry_id")!;
-    if (writeOnce(sentinel, id + "\n")) {
+    if (!options.readOnly && writeOnce(sentinel, id + "\n")) {
       syncKnowledgeDirectory(stateRoot);
     }
     if (readFileSync(sentinel, "utf8").trim() !== id) {
