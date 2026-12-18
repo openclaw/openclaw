@@ -28,3 +28,89 @@ if (
     attachStoragePeer(JSON.parse(process.env.OPENCLAW_QA_ORIGINAL_POST));
   }
 }
+
+const healthyConfig = process.env.OPENCLAW_QA_HEALTHY_ANSWER;
+if (
+  healthyConfig &&
+  isMainThread &&
+  process.platform === "linux" &&
+  process.env.OPENCLAW_BUILD_PRIVATE_QA === "1" &&
+  process.env.OPENCLAW_NO_RESPAWN === "1" &&
+  !owner &&
+  !process.env.OPENCLAW_QA_ORIGINAL_POST &&
+  process.argv[1] === fileURLToPath(new URL("../../../dist/index.js", import.meta.url)) &&
+  process.argv[2] === "gateway" &&
+  process.argv[3] === "run"
+) {
+  delete process.env.OPENCLAW_QA_HEALTHY_ANSWER;
+  const config = JSON.parse(healthyConfig);
+  if (config.parent === process.ppid) {
+    const { Socket } = await import("node:net");
+    const { createHash } = await import("node:crypto");
+    const { tsImport } = await import("tsx/esm/api");
+    const options = {
+      parentURL: import.meta.url,
+      tsconfig: fileURLToPath(new URL("../../../tsconfig.json", import.meta.url)),
+    };
+    const { srHealthyAnswerCarrier } = await tsImport(
+      "../../../src/infra/sqlite-append-witness.ts",
+      options,
+    );
+    const { wire } = await tsImport("./storage-gateway-wire.ts", options);
+    const pipe = new Socket({ fd: 3, readable: true, writable: true });
+    let carrier,
+      state = "warm";
+    const lost = () => {
+      state = "lost";
+      try {
+        carrier?.close();
+      } catch {
+        /* unqualified, never change application settlement */
+      }
+      pipe.destroy();
+    };
+    try {
+      carrier = srHealthyAnswerCarrier(config.attempt, config.key, config.digest);
+      const link = wire(
+        pipe,
+        config.attempt,
+        (m) => {
+          if (state === "warm" && m.kind === "arm") {
+            const arm = carrier.arm(m.session, m.mainFile),
+              rows = arm.prefix;
+            state = "armed";
+            void link
+              .send("armed", {
+                pid: process.pid,
+                session: m.session,
+                mainFile: m.mainFile,
+                key: config.key,
+                digest: config.digest,
+                count: rows.length,
+                source: arm.source,
+                readySlot: arm.readySlot,
+                routeSlot: arm.routeSlot,
+                prefix: createHash("sha256").update(JSON.stringify(rows)).digest("hex"),
+              })
+              .catch(lost);
+          } else if (state === "armed" && m.kind === "seal") {
+            state = "sealing";
+            const packet = carrier.close();
+            void (async () => {
+              for (const row of packet.rows) await link.send("row", { row });
+              await link.send("sealed", {
+                complete: packet.complete,
+                count: packet.count,
+                digest: createHash("sha256").update(JSON.stringify(packet.rows)).digest("hex"),
+              });
+              state = "done";
+            })().catch(lost);
+          } else lost();
+        },
+        lost,
+      );
+    } catch {
+      lost();
+    }
+  }
+}

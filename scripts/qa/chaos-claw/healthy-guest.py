@@ -122,7 +122,7 @@ def owned_digest(p):
 def capture(*, live=False):
     folder=evidence/("one-chat-"+trial)
     # Open the application receipts as the isolated UID. Never follow links.
-    common=("observation.json","answer.png","live-ready.json")
+    common=("observation.json","answer.png","live-ready.json","writer-arm.json")
     for name in common if live else (*common,"terminal.json","read-incomplete.json","live-joined.json"):
         result=as_user("/usr/bin/python3","-I","-S","-c",r"""
 import os,stat,sys,pathlib
@@ -274,10 +274,13 @@ def opened():
     return matches
 common=opened() & opened()
 require(common and birth==owner() and os.path.samestat(st,main.lstat()) and os.path.samestat(st,in_service.stat()) and not poll.poll(0))
-print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles=len(common))))
+names={k:os.readlink(proc/"ns"/ns) for k,ns in (("pidNs","pid"),("mountNs","mnt"))}
+boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+require(not poll.poll(0) and owner()==birth)
+print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles=len(common),boot=boot,**names)))
 """,str(pid),cgroup,main_file,str(node),state,stdout=subprocess.PIPE,timeout=5)
     seen=json.loads(result.stdout)
-    need(set(seen)=={"pid","startTicks","mainFile","writeHandles"} and
+    need(set(seen)=={"pid","startTicks","mainFile","writeHandles","pidNs","mountNs","boot"} and
          seen["pid"]==pid and seen["mainFile"]==main_file and
          type(seen["startTicks"]) is str and re.fullmatch(r"[1-9][0-9]*",seen["startTicks"]) and
          type(seen["writeHandles"]) is int and seen["writeHandles"]>0,
@@ -304,7 +307,7 @@ def live_check(line,started):
     need(live["opening"]["startTicks"]==seen["startTicks"],"Gateway changed")
     allocation("live")
     record("store-live.json",{**seen,"readySha256":challenge})
-    call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--live",timeout=7)
+    call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--live","--writer",timeout=7)
     report=out/"healthy-live-known-cuts.json"
     result=json.loads(report.read_bytes())
     need(result["missingJoins"]==[] and result["admittedMenu"]==[] and
@@ -520,7 +523,7 @@ os.close(parent)
     need(not list(evidence.iterdir()),"reused evidence")
     allocation("before")
     trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],
-                        extra=dict(CC_LIVE_CHECKPOINT="1",OPENCLAW_QA_KEEP_TEMP="1",CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
+                        extra=dict(CC_HEALTHY_ANSWER_WITNESS="1",CC_LIVE_CHECKPOINT="1",OPENCLAW_QA_KEEP_TEMP="1",CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
     capture()
     allocation("after")
     if trial_result.returncode==0:
@@ -554,4 +557,4 @@ finally:
             root("userdel",user)
     record("cleanup.json",dict(joined=joined,removed=made,detached=bool(loop),attempt=trial))
 phase("verify")
-call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--require-live")
+call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--require-live","--writer")

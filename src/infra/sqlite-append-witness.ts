@@ -186,7 +186,8 @@ function ready(bus: SR01Bus, role: "gateway" | "shared-host" | "thread") {
   });
 }
 export function sr01SubscribeHost(bus: SR01Bus) {
-  if (!validSR01Bus(bus) || local.host) throw new Error("invalid or busy QA witness");
+  if (!validSR01Bus(bus) || local.host || answers.carrier)
+    throw new Error("invalid or busy QA witness");
   const source = ready(bus, "gateway");
   if (!source) throw new Error("no local witness readiness");
   local.host = source;
@@ -198,7 +199,7 @@ export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?
   if (isMainThread) return;
   try {
     const value: unknown = offered ?? getEnvironmentData(SR01_KEY);
-    if (validSR01Bus(value) && !Atomics.load(meta(value), 2)) {
+    if ((validSR01Bus(value) || healthyBus(value)) && !Atomics.load(meta(value), 2)) {
       const host = sr01Read(value, 0);
       if (!host || host.kind !== "ready" || host.role !== "gateway" || !uuid(host.source)) return;
       if (existing && !Atomics.load(meta(existing.bus), 2)) {
@@ -217,7 +218,7 @@ export function sr01HostEnabled() {
   return local.host !== undefined;
 }
 export function sr01Offer() {
-  return local.host?.bus;
+  return local.host?.bus ?? answers.carrier;
 }
 
 function selected(plan: SR01Plan, msg: unknown) {
@@ -281,6 +282,8 @@ function envelopeDigest(value: unknown): string {
     .update(JSON.stringify(canonicalEnvelope(value)))
     .digest("hex");
 }
+
+export { envelopeDigest as sr01EnvelopeDigest };
 
 function permittedStorage(snapshot: Record<string, unknown>, run: string) {
   const meta = snapshot.__openclaw;
@@ -533,6 +536,11 @@ export function sr01Enter(
   local.flight = undefined;
   safely(s.bus, () => {
     if (Atomics.load(meta(s.bus), 2) || !isRecord(raw) || !isRecord(raw.input)) return;
+    if (healthyBus(s.bus)) {
+      if (raw.type === "session.actor.appendTranscriptEvent")
+        local.flight = { source: s, actor, request, owner, control: true };
+      return; // A healthy bus never selects appendToolResult or opens its observer.
+    }
     const c = raw.input;
     if (!isRecord(c.append) || c.append.kind !== "metadata" || !isRecord(c.append.input)) return;
     const a = c.append.input;
@@ -630,6 +638,17 @@ export function sr01AfterGrant(
       (f.control ? "session.actor.appendTranscriptEvent" : "session.actor.appendToolResult")
     )
       return;
+    const healthy = healthyBus(f.source.bus);
+    const af = answers.flight;
+    if (
+      healthy &&
+      (!af ||
+        !af.healthy ||
+        af.s.source !== f.source.source ||
+        af.facts.actor !== f.actor ||
+        af.facts.request !== f.request)
+    )
+      return;
     const { owner, opened, granted } = read(),
       a = owner?.databaseIdentity,
       auth = owner?.executionAuthority;
@@ -640,7 +659,7 @@ export function sr01AfterGrant(
       !opened ||
       !granted ||
       !a ||
-      opened.identity !== f.source.bus.plan.mainFile ||
+      opened.identity !== (healthy ? af?.facts.mainFile : f.source.bus.plan.mainFile) ||
       !uuid(opened.incarnation) ||
       a.key !== "file:" + opened.identity ||
       a.birthtime !== opened.birthtime ||
@@ -662,6 +681,22 @@ export function sr01AfterGrant(
       generation: opened.incarnation,
       openedRole: "main",
     };
+    if (healthy && af) {
+      if (
+        !af.outer ||
+        af.db !== db ||
+        !af.tx ||
+        af.generation ||
+        af.applied ||
+        (af.requestedBirth !== undefined && af.requestedBirth !== opened.birthtime)
+      ) {
+        af.bad = true;
+        return;
+      }
+      af.generation = opened.incarnation;
+      afEmit(af, "granted", { openedRole: "main" });
+      return;
+    }
     if (f.control) {
       emit(
         f.source,
@@ -763,8 +798,16 @@ export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" |
 
 // Independent, bounded, answer-only capture. Not registered as an F host or writer endpoint.
 // Its own header[3] counts dispatched execute/execute-start credits plus a close bit. No writer waits.
-export type SR01Answers = { bus: SR01Bus; key: string; digests: readonly string[] };
+export type SR01Answers = {
+  bus: SR01Bus;
+  key: string;
+  digests: readonly string[];
+  readyThrough?: number;
+  selectedReadySlot?: number;
+  selectedSource?: string;
+};
 type AF = {
+  healthy?: boolean;
   s: Source;
   facts: SR01Facts;
   requestedBirth?: string;
@@ -780,11 +823,154 @@ type AF = {
   bad?: boolean;
 };
 const answers = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.answer-locals.v1"), () => ({
+  carrier: undefined as SR01Bus | undefined,
   offer: undefined as SR01Answers | undefined,
   flight: undefined as AF | undefined,
 }));
 const hash64 = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
 const ANSWER_CLOSED = 0x40000000;
+// Empty tool selectors are deliberately INVALID for validSR01Bus/sr01SubscribeHost.
+function healthyBus(v: unknown): v is SR01Bus & { plan: SR01Plan & { lane: "healthy-answer" } } {
+  if (
+    !isRecord(v) ||
+    !isRecord(v.plan) ||
+    !(v.data instanceof SharedArrayBuffer) ||
+    v.data.byteLength !== SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE
+  )
+    return false;
+  const p = v.plan;
+  return (
+    p.lane === "healthy-answer" &&
+    token(p.attempt) &&
+    uuid(p.nonce) &&
+    p.call === "" &&
+    p.account === "" &&
+    p.room === "" &&
+    hash64(p.controlAnswerDigest) &&
+    ((p.session === "" && p.mainFile === "") ||
+      (token(p.session) &&
+        typeof p.mainFile === "string" &&
+        /^\d{1,20}:\d{1,20}$/u.test(p.mainFile)))
+  );
+}
+
+export function srHealthyAnswerCarrier(attempt: string, key: string, digest: string) {
+  if (
+    !isMainThread ||
+    process.platform !== "linux" ||
+    !token(attempt) ||
+    !token(key) ||
+    !hash64(digest) ||
+    local.host ||
+    answers.offer ||
+    answers.carrier
+  )
+    throw new Error("unavailable healthy witness");
+  const plan = Object.freeze({
+    lane: "healthy-answer",
+    attempt,
+    session: "",
+    mainFile: "",
+    account: "",
+    room: "",
+    call: "",
+    nonce: randomUUID(),
+    controlAnswerDigest: digest,
+  });
+  const bus = { plan, data: new SharedArrayBuffer(SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE) };
+  const host = ready(bus, "gateway");
+  if (!host || host.readySlot !== 0) throw new Error("no healthy Gateway readiness");
+  const m = meta(bus),
+    digests = Object.freeze([digest]);
+  answers.carrier = bus;
+  answers.offer = { bus, key, digests }; // Warming requests participate in in-flight accounting too.
+  let armed = false,
+    closed = false;
+  const snapshot = (n: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const row = sr01Read(bus, i);
+      if (!row) throw new Error("unpublished healthy slot");
+      return row;
+    });
+  return {
+    arm(session: string, mainFile: string) {
+      if (
+        closed ||
+        armed ||
+        answers.carrier !== bus ||
+        !token(session) ||
+        !/^\d{1,20}:\d{1,20}$/u.test(mainFile)
+      )
+        throw new Error("invalid healthy arm");
+      const n = Atomics.load(m, 0);
+      if (n < 2 || n >= 32 || Atomics.load(m, 1) || Atomics.load(m, 2) || Atomics.load(m, 3))
+        throw new Error("no writer readiness");
+      const prefix = snapshot(n);
+      if (prefix.some((row) => row.kind !== "ready" && row.kind !== "endpoint-target"))
+        throw new Error("unexpected pre-send slot");
+      const readyRows = prefix.filter((row) => row.kind === "ready");
+      const routes = prefix.filter((row) => row.kind === "endpoint-target");
+      const route = routes[0];
+      // One completed empty-session creation, not a census of plausible writers.
+      if (
+        routes.length !== 1 ||
+        !route ||
+        route.operation !== "creation-replace" ||
+        route.key !== key ||
+        route.session !== session ||
+        route.mainFile !== mainFile ||
+        !uuid(route.source) ||
+        typeof route.readySlot !== "number" ||
+        !Number.isSafeInteger(route.readySlot) ||
+        typeof route.seq !== "number" ||
+        route.readySlot <= 0 ||
+        route.readySlot >= route.seq ||
+        typeof route.actor !== "number" ||
+        !Number.isSafeInteger(route.actor) ||
+        route.actor < 0 ||
+        typeof route.request !== "number" ||
+        !Number.isSafeInteger(route.request) ||
+        route.request < 0 ||
+        new Set(readyRows.map((row) => row.source)).size !== readyRows.length
+      )
+        throw new Error("no unique pre-send creation route");
+      const selected = prefix[route.readySlot];
+      if (
+        !selected ||
+        selected.kind !== "ready" ||
+        selected.seq !== route.readySlot ||
+        (selected.role !== "thread" && selected.role !== "shared-host") ||
+        selected.source !== route.source
+      )
+        throw new Error("creation route has no matching ready writer");
+      const scoped = { data: bus.data, plan: Object.freeze({ ...plan, session, mainFile }) };
+      armed = true;
+      answers.offer = {
+        bus: scoped,
+        key,
+        digests,
+        readyThrough: n - 1,
+        selectedSource: route.source,
+        selectedReadySlot: route.readySlot,
+      };
+      return { prefix, source: route.source, readySlot: route.readySlot, routeSlot: route.seq };
+    },
+    close() {
+      if (closed || answers.carrier !== bus) throw new Error("healthy seal reused");
+      closed = true;
+      answers.offer = undefined;
+      answers.carrier = undefined;
+      const pending = Atomics.or(m, 3, ANSWER_CLOSED);
+      Atomics.store(m, 2, 1);
+      const n = Atomics.load(m, 0);
+      if (!armed || pending !== 0 || n < 2 || n > 32 || Atomics.load(m, 1))
+        throw new Error("incomplete healthy seal");
+      const rows = snapshot(n);
+      if (Atomics.load(m, 0) !== n || Atomics.load(m, 1)) throw new Error("changed healthy seal");
+      return { complete: true, count: n, rows };
+    },
+  };
+}
 export function srAnswerOffer() {
   const o = answers.offer;
   if (!o) return;
@@ -857,10 +1043,10 @@ export function srAnswerEnter(
   if (!offer) return restore;
   try {
     if (
-      !validSR01Bus(offer.bus) ||
+      !(validSR01Bus(offer.bus) || healthyBus(offer.bus)) ||
       !token(offer.key) ||
       !Array.isArray(offer.digests) ||
-      offer.digests.length !== 3
+      offer.digests.length !== (healthyBus(offer.bus) ? 1 : 3)
     )
       return restore;
   } catch {
@@ -869,7 +1055,72 @@ export function srAnswerEnter(
   const b = offer.bus,
     m = meta(b);
   let thisFlight: AF | undefined;
+  let warmReturn: ((returned: boolean, outcome: unknown) => void) | undefined;
   safely(b, () => {
+    if (healthyBus(b) && offer.readyThrough === undefined) {
+      // Observe the already-required empty-session creation. No additional database request.
+      if (
+        !readySource ||
+        readySource.readySlot === undefined ||
+        !healthyBus(readySource.bus) ||
+        readySource.bus.plan.nonce !== b.plan.nonce ||
+        sr01Read(readySource.bus, 0)?.source !== sr01Read(b, 0)?.source ||
+        !isRecord(raw) ||
+        raw.type !== "session.entries.replace" ||
+        !isRecord(raw.input)
+      )
+        return;
+      const init = raw.input.initializeTranscript,
+        replacements = raw.input.replacements;
+      if (!isRecord(init) || init.sessionKey !== offer.key) return;
+      const item =
+        Array.isArray(replacements) && replacements.length === 1 ? replacements[0] : undefined;
+      if (
+        !token(init.sessionId) ||
+        !isRecord(item) ||
+        item.sessionKey !== init.sessionKey ||
+        !isRecord(item.entry) ||
+        item.entry.sessionId !== init.sessionId
+      ) {
+        lost(b);
+        return;
+      }
+      const key = init.sessionKey,
+        session = init.sessionId,
+        source = readySource.source,
+        readySlot = readySource.readySlot;
+      warmReturn = (returned, value) => {
+        if (!returned || !isRecord(value) || !isRecord(value.publication)) {
+          lost(b);
+          return;
+        }
+        const pub = value.publication;
+        const entry: unknown = pub.current instanceof Map ? pub.current.get(key) : undefined;
+        if (
+          pub.kind !== "session-entry-replacements" ||
+          !(pub.previous instanceof Map) ||
+          pub.previous.has(key) ||
+          !isRecord(entry) ||
+          entry.sessionId !== session ||
+          !isRecord(pub.source) ||
+          typeof pub.source.identity !== "string" ||
+          !/^\d{1,20}:\d{1,20}$/u.test(pub.source.identity)
+        ) {
+          lost(b);
+          return;
+        }
+        emit({ bus: b, source }, "endpoint-target", {
+          operation: "creation-replace",
+          key,
+          session,
+          mainFile: pub.source.identity,
+          readySlot,
+          actor,
+          request,
+        });
+      };
+      return;
+    }
     if (
       Atomics.load(m, 2) ||
       !isRecord(raw) ||
@@ -921,7 +1172,10 @@ export function srAnswerEnter(
       return;
     const digest = createHash("sha256").update(msg.content[0].text, "utf8").digest("hex"),
       i = offer.digests.indexOf(digest);
-    if (i < 0) return;
+    if (i < 0) {
+      if (healthyBus(b)) lost(b); // Another final assistant append in the armed session.
+      return;
+    }
     if (Atomics.load(m, 2)) {
       lost(b);
       return;
@@ -938,7 +1192,15 @@ export function srAnswerEnter(
       rr.kind !== "ready" ||
       rr.source !== readySource.source ||
       rr.attempt !== b.plan.attempt ||
-      readySource.bus.plan.mainFile !== b.plan.mainFile ||
+      (healthyBus(b)
+        ? !healthyBus(readySource.bus) ||
+          readySource.bus.plan.nonce !== b.plan.nonce ||
+          sr01Read(b, 0)?.source !== sr01Read(readySource.bus, 0)?.source ||
+          offer.readyThrough === undefined ||
+          readySource.readySlot! > offer.readyThrough ||
+          readySource.source !== offer.selectedSource ||
+          readySource.readySlot !== offer.selectedReadySlot
+        : readySource.bus.plan.mainFile !== b.plan.mainFile) ||
       rr.pid !== process.pid ||
       rr.nodeThreadId !== threadId ||
       (rr.role !== "thread" && rr.role !== "shared-host")
@@ -964,21 +1226,39 @@ export function srAnswerEnter(
       readySlot: readySource.readySlot!,
     };
     const f: AF = {
+      healthy: healthyBus(b),
       s: { bus: b, source: readySource.source },
-      facts,
+      facts: healthyBus(b) ? { ...facts, messageDigest: envelopeDigest(msg) } : facts,
       requestedBirth: typeof t.database.birthtime === "string" ? t.database.birthtime : undefined,
     };
     thisFlight = f;
     answers.flight = f;
     afEmit(f, "candidate");
   });
-  return () => {
+  return (returned?: boolean, outcome?: unknown) => {
     try {
+      if (warmReturn) safely(b, () => warmReturn!(returned === true, outcome));
       if (thisFlight)
         safely(b, () => {
           afEmit(thisFlight!, "end", {
             installed: thisFlight!.installed ? 1 : 0,
             bad: thisFlight!.bad ? 1 : 0,
+            ...(thisFlight!.healthy
+              ? {
+                  executeReturned: returned === true ? 1 : 0,
+                  outcome: !returned
+                    ? "threw"
+                    : !isRecord(outcome)
+                      ? "unknown"
+                      : outcome.kind === "committed"
+                        ? Object.hasOwn(outcome, "failure")
+                          ? "committed-failure"
+                          : "committed"
+                        : outcome.kind === "rolled-back"
+                          ? "rolled-back"
+                          : "unknown",
+                }
+              : {}),
           });
         });
     } finally {
@@ -1080,6 +1360,7 @@ export function srAnswerFresh(
     const opened = identity();
     if (
       opened.identity !== f.facts.mainFile ||
+      (f.healthy && f.generation !== opened.incarnation) ||
       !uuid(opened.incarnation) ||
       (f.requestedBirth !== undefined && f.requestedBirth !== opened.birthtime) ||
       (target.database.birthtime !== undefined && target.database.birthtime !== opened.birthtime)
@@ -1087,10 +1368,11 @@ export function srAnswerFresh(
       return;
     f.generation = opened.incarnation;
     f.applied = true;
-    afEmit(f, "fresh");
+    afEmit(f, "fresh", f.healthy ? { appended: 1 } : {});
     // Called from THIS staged state's actual commit() only. Do not use callback time for COMMIT.
-    return () =>
-      safely(f.s.bus, () => {
+    return (afterRemember = false) => {
+      if (!!f.healthy !== afterRemember) return;
+      return safely(f.s.bus, () => {
         if (f.bad || f.installed || answers.flight !== f || !db.isOpen || db.isTransaction) {
           f.bad = true;
           return;
@@ -1102,6 +1384,7 @@ export function srAnswerFresh(
         }
         afEmit(f, "installed", { nativeSlot: f.nativeSlot });
       });
+    };
   });
 }
 // Arm only the exact outer managed step. A savepoint release, ad-hoc SQL COMMIT, and another

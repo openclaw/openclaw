@@ -389,10 +389,15 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                     answerOffer || srAnswerActive()
                       ? srAnswerEnter(answerOffer, sr01, typedCommand, request.actor, request.id)
                       : undefined;
+                  let returned = false,
+                    outcome: unknown;
                   try {
-                    return { result: backend.execute(typedCommand) };
+                    const result = backend.execute(typedCommand);
+                    returned = true;
+                    outcome = result;
+                    return { result };
                   } finally {
-                    leaveAnswer?.();
+                    leaveAnswer?.(returned, outcome);
                     leave?.();
                   }
                 }).result;

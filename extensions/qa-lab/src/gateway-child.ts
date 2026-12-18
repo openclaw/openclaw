@@ -23,6 +23,7 @@ import {
 import {
   prepareQaGatewayChild,
   type QaGatewayChildParams,
+  type QaHealthyChildSnapshot,
   type QaGatewayChildStateMutationContext,
 } from "./gateway-child-setup.js";
 import { startQaGatewayRpcClient } from "./gateway-rpc-client.js";
@@ -30,7 +31,10 @@ import { readProcessTreeCpuMs, readProcessTreeRssBytes } from "./process-tree-cp
 
 export type { QaGatewayChildCommand } from "./gateway-child-command.js";
 export type { QaGatewayStopResult, QaGatewayStopOptions } from "./gateway-child-lifecycle.js";
-export type { QaGatewayChildListeningContext } from "./gateway-child-setup.js";
+export type {
+  QaGatewayChildListeningContext,
+  QaHealthyChildSnapshot,
+} from "./gateway-child-setup.js";
 export type { QaCliBackendAuthMode } from "./providers/env.js";
 export type QaGatewayChild = Awaited<ReturnType<typeof startOwnedGatewayChild>>;
 
@@ -143,6 +147,34 @@ async function startOwnedGatewayChild(
       launchEnv.OPENCLAW_QA_STORAGE_OWNER = String(process.pid);
       launchEnv.TSX_DISABLE_CACHE = "1";
     }
+    const healthy = params.healthyAnswer;
+    if (healthy) {
+      if (
+        writer ||
+        capture ||
+        params.providerMode !== "mock-openai" ||
+        !initial ||
+        attempt !== 1 ||
+        process.platform !== "linux" ||
+        lifetime.controller ||
+        nodeExecPath !== process.execPath ||
+        gatewayArgs[2] !== path.join(params.repoRoot, "dist/index.js") ||
+        gatewayArgs[3] !== "gateway" ||
+        gatewayArgs[4] !== "run" ||
+        params.runtimePreloads?.length ||
+        params.command?.argsSuffix?.length ||
+        params.command?.processBoundary ||
+        launchEnv.OPENCLAW_BUILD_PRIVATE_QA !== "1" ||
+        launchEnv.OPENCLAW_NO_RESPAWN !== "1"
+      )
+        throw new Error("unsupported healthy writer attachment");
+      launchEnv.OPENCLAW_QA_HEALTHY_ANSWER = JSON.stringify({
+        parent: process.pid,
+        attempt: healthy.attempt,
+        key: healthy.key,
+        digest: healthy.digest,
+      });
+    }
     const prepared = lifetime.controller
       ? await lifetime.controller.prepare({ args: gatewayArgs, cwd: gatewayCwd, env: launchEnv })
       : null;
@@ -154,6 +186,7 @@ async function startOwnedGatewayChild(
     const stdio: ["pipe", "pipe", "pipe", ...("pipe" | number)[]] = ["pipe", "pipe", "pipe"];
     if (capture && env.OPENCLAW_QA_ORIGINAL_POST === launchEnv.OPENCLAW_QA_ORIGINAL_POST)
       stdio.push("pipe");
+    if (healthy) stdio.push("pipe");
     if (writer) {
       if (stdio.length !== 4 || sinkFd === undefined) throw new Error("missing SR-01 descriptors");
       stdio.push("pipe", sinkFd);
@@ -165,6 +198,59 @@ async function startOwnedGatewayChild(
       stdio,
     });
     const owned = (active = lifetime.register(child, prepared));
+    getChildFailure = monitorQaGatewayChildFailure(
+      child,
+      output,
+      () => owned.ready && !lifetime.signal.aborted && owned.settlement === undefined,
+    );
+    active.checkFailure = () => throwQaGatewayChildFailure(getChildFailure, logs);
+    if (healthy) {
+      // Registration, error and close listeners share one synchronous stack, before any attach check.
+      let nativeError: Error | null = null;
+      let close: QaHealthyChildSnapshot["close"] = null;
+      let attachment: QaHealthyChildSnapshot["attachment"] = "pending";
+      const registeredPid = child.pid ?? null;
+      child.on("error", (error) => {
+        nativeError ??= error;
+      });
+      child.once("close", (code, signal) => {
+        close = { code, signal };
+      });
+      const snapshot = (): QaHealthyChildSnapshot => ({
+        pid: registeredPid,
+        nativeError,
+        attachment,
+        close,
+        stopResult: owned.stopResult
+          ? { process: owned.stopResult.process, errors: owned.stopResult.errors.length }
+          : null,
+      });
+      healthy.registered(snapshot);
+      try {
+        if (!child.pid) {
+          attachment = "missing-pid";
+          throw new Error("healthy writer child has no PID");
+        }
+        const pipe = child.stdio[3];
+        if (!(pipe instanceof Duplex)) {
+          attachment = "missing-pipe";
+          throw new Error("healthy writer control pipe unavailable");
+        }
+        healthy.attach(child.pid, pipe);
+        attachment = "attached";
+      } catch (checkError) {
+        if (attachment === "pending") attachment = "attach-threw";
+        // The lifecycle already owns the exact child and bounded tree-stop + close wait.
+        // Observe the native error even if it arrives after the immediate attachment failure.
+        const stopped = await lifetime.stopProcess(owned);
+        const actual = snapshot().nativeError;
+        throw new AggregateError(
+          [...(actual ? [actual] : []), checkError, ...stopped.errors],
+          "healthy writer startup incomplete",
+          { cause: actual ?? checkError },
+        );
+      }
+    }
     if (writer) {
       const channel = child.stdio[4];
       if (!child.pid || !(channel instanceof Duplex))
@@ -213,12 +299,6 @@ async function startOwnedGatewayChild(
         log.write(buffer);
       });
     }
-    getChildFailure = monitorQaGatewayChildFailure(
-      child,
-      output,
-      () => owned.ready && !lifetime.signal.aborted && owned.settlement === undefined,
-    );
-    active.checkFailure = () => throwQaGatewayChildFailure(getChildFailure, logs);
     try {
       if (prepared && lifetime.controller) {
         active.identity = await lifetime.controller.accept({ child, prepared });
@@ -271,6 +351,7 @@ async function startOwnedGatewayChild(
     const attemptLogs = output.readRedactedSince(attemptLogMark);
     if (
       params.storageWriter ||
+      params.healthyAnswer ||
       !needsQaGatewayMigrationRestart(attemptLogs.trim() ? attemptLogs : formatErrorMessage(error))
     ) {
       throw error;
@@ -346,12 +427,12 @@ async function startOwnedGatewayChild(
       });
     },
     async signalProcess(signal: NodeJS.Signals) {
-      if (params.storageWriter) throw new Error("no SR-01 restart");
+      if (params.storageWriter || params.healthyAnswer) throw new Error("no SR-01 restart");
       throwActiveChildFailure();
       await signalActiveProcess(signal);
     },
     async restart(signal: NodeJS.Signals = "SIGUSR2") {
-      if (params.storageWriter) throw new Error("no SR-01 restart");
+      if (params.storageWriter || params.healthyAnswer) throw new Error("no SR-01 restart");
       throwActiveChildFailure();
       const restartLogMark = output.mark();
       await signalActiveProcess(signal);
@@ -373,7 +454,8 @@ async function startOwnedGatewayChild(
       mutateState: (context: QaGatewayChildStateMutationContext) => Promise<void>,
     ) {
       return lifetime.run(async () => {
-        if (params.storageWriter) throw new Error("no SR-01 process replacement");
+        if (params.storageWriter || params.healthyAnswer)
+          throw new Error("no SR-01 process replacement");
         await stopAttempt();
         await mutateState({ configPath, runtimeEnv: runningEnv, stateDir, tempRoot });
         await closeQaRuntimeStores(tempRoot);

@@ -567,6 +567,7 @@ export function createSessionActorWorker(
                   committed = true;
                   witness?.();
                   residents.remember(state);
+                  witness?.(true); // Healthy-only evidence of the completed installation, not entry into it.
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);

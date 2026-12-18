@@ -2,10 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { fstatSync } from "node:fs";
 import { mkdir, open, readFile, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type WebSocket as PageSocket } from "playwright";
 import { authenticateControlUi } from "../../../extensions/qa-lab/src/control-ui-gateway.e2e.test-support.ts";
-import { createQaGatewayChild } from "../../../extensions/qa-lab/src/gateway-child.ts";
+import {
+  createQaGatewayChild,
+  type QaHealthyChildSnapshot,
+} from "../../../extensions/qa-lab/src/gateway-child.ts";
 import {
   extractAllUserTexts,
   extractUserTurnTexts,
@@ -18,8 +22,11 @@ import { stableStringify } from "../../../packages/normalization-core/src/stable
 import { resolveUserTimezone } from "../../../src/agents/date-time.ts";
 import { normalizeCurrentPromptTextForLlmBoundary } from "../../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts";
 import { parseSystemPromptRouteKey } from "../../../src/agents/embedded-agent-runner/session-prompt-state.ts";
+import { readTranscriptIdentityByEventId } from "../../../src/config/sessions/session-accessor.sqlite-read.ts";
 import { readTranscriptEventAtSeqInTransaction } from "../../../src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts";
+import { readActiveTranscriptPathInTransaction } from "../../../src/config/sessions/session-accessor.sqlite-transcript-parent.ts";
 import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.ts";
+import { sr01EnvelopeDigest } from "../../../src/infra/sqlite-append-witness.ts";
 import {
   isUserMessage,
   readModelPromptProjection,
@@ -34,6 +41,7 @@ import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/contr
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
 import { watchChatSocket } from "./mounted-chat.ts";
 import { captureStorage } from "./storage-fresh-reader.ts";
+import { defer, wire as answerWire, type Frame } from "./storage-gateway-wire.ts";
 
 // The external owner verifies checkout ancestry and tracked source hashes before this process starts.
 const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -146,6 +154,11 @@ async function once() {
   need(attempt && /^cbx_[0-9a-f]{12}$/.test(attempt), "attempt");
   const live = process.env.CC_LIVE_CHECKPOINT === "1";
   need(process.env.CC_LIVE_CHECKPOINT === undefined || live, "live-mode");
+  const witness = process.env.CC_HEALTHY_ANSWER_WITNESS === "1";
+  need(
+    process.env.CC_HEALTHY_ANSWER_WITNESS === undefined || (witness && live),
+    "answer-witness-mode",
+  );
   if (live) {
     for (const fd of [0, 1]) {
       const f = fstatSync(fd);
@@ -239,9 +252,127 @@ async function once() {
     gatewayStarted = false,
     closed = false;
   const cleanup: Record<string, string> = {};
+  let registeredChild: (() => QaHealthyChildSnapshot) | undefined;
+  function registerChild(snapshot: () => QaHealthyChildSnapshot) {
+    need(!registeredChild, "writer-child-already-registered");
+    registeredChild = snapshot;
+  }
+  function childReceipt() {
+    const r = registeredChild?.();
+    if (!r) return { registered: false };
+    const { nativeError, ...fields } = r;
+    // Preserve the Error object at the owner. Export only a bounded system error code, never argv/paths.
+    const errno: unknown = (nativeError as NodeJS.ErrnoException | null)?.code;
+    return {
+      registered: true,
+      ...fields,
+      nativeError:
+        nativeError === null
+          ? null
+          : {
+              observed: true,
+              code: typeof errno === "string" && /^E[A-Z0-9_]{1,32}$/.test(errno) ? errno : null,
+            },
+    };
+  }
   let clickState = "not-attempted";
   let counts = () => ({ sends: 0, ordinary: 0, selected: 0, replies: 0, terminals: 0, gaps: 0 });
   let verdictCut: ReturnType<typeof counts> | undefined;
+  const armAck = defer<Frame>(),
+    sealAck = defer<Frame>();
+  const writerRows: Frame[] = [];
+  let peer: ReturnType<typeof answerWire> | undefined, pipePid: number | undefined;
+  let linkState: "new" | "attached" | "arming" | "armed" | "sealing" | "sealed" | "lost" = "new";
+  function attachAnswer(pid: number, pipe: Duplex) {
+    need(!peer && linkState === "new", "answer-peer-reused");
+    pipePid = pid;
+    linkState = "attached";
+    peer = answerWire(
+      pipe,
+      attempt!,
+      (m) => {
+        if (linkState === "arming" && m.kind === "armed" && m.pid === pipePid) {
+          linkState = "armed";
+          armAck.resolve(m);
+        } else if (
+          linkState === "sealing" &&
+          m.kind === "row" &&
+          obj(m.row) &&
+          m.row.attempt === attempt &&
+          m.row.seq === writerRows.length &&
+          writerRows.length < 32
+        ) {
+          const allowed = new Set([
+            "kind",
+            "attempt",
+            "source",
+            "seq",
+            "monoNs",
+            "role",
+            "boot",
+            "pidNs",
+            "mountNs",
+            "pid",
+            "processBirth",
+            "tid",
+            "taskBirth",
+            "nodeThreadId",
+            "turn",
+            "session",
+            "run",
+            "event",
+            "command",
+            "digest",
+            "actor",
+            "request",
+            "key",
+            "mainFile",
+            "readySlot",
+            "operation",
+            "messageDigest",
+            "transaction",
+            "generation",
+            "openedRole",
+            "appended",
+            "loNs",
+            "hiNs",
+            "nativeSlot",
+            "installed",
+            "bad",
+            "executeReturned",
+            "outcome",
+          ]);
+          need(
+            Object.entries(m.row).every(
+              ([k, v]) =>
+                allowed.has(k) &&
+                ((typeof v === "number" && Number.isSafeInteger(v)) ||
+                  (typeof v === "string" && /^[a-zA-Z0-9_:\[\]-]{1,128}$/.test(v))),
+            ),
+            "unexpected-answer-slot",
+          );
+          writerRows.push(m.row);
+        } else if (
+          linkState === "sealing" &&
+          m.kind === "sealed" &&
+          m.complete === true &&
+          m.count === writerRows.length &&
+          m.digest === hash(JSON.stringify(writerRows))
+        ) {
+          linkState = "sealed";
+          sealAck.resolve(m);
+        } else throw new BaselineGap("answer-peer-order");
+      },
+      () => {
+        linkState = "lost";
+        const why = new BaselineGap("answer-peer-lost");
+        armAck.reject(why);
+        sealAck.reject(why);
+      },
+    );
+  }
+  let armRef: string | undefined;
+  let sendStartNs: string | undefined;
   let captureComplete = () => false;
   let browserStep = "not-started",
     browserStarted = false;
@@ -269,6 +400,15 @@ async function once() {
         transportBaseUrl: "http://127.0.0.1",
         providerMode: "mock-openai",
         providerBaseUrl: mock.baseUrl + "/v1",
+        ...(witness && {
+          healthyAnswer: {
+            attempt,
+            key,
+            digest: hash(answer),
+            registered: registerChild,
+            attach: attachAnswer,
+          },
+        }),
         primaryModel: model,
         alternateModel: model,
         forcedRuntime: "openclaw",
@@ -542,8 +682,60 @@ async function once() {
         wire[0].epoch === 1,
       "wire-not-pristine",
     );
+    if (witness) {
+      need(
+        peer &&
+          pipePid === pid &&
+          gateway.pid === pid &&
+          (await work(gatewayStartTicks(pid))) === originalTicks,
+        "no-owned-answer-peer",
+      );
+      linkState = "arming";
+      await work(peer.send("arm", { session, mainFile }));
+      const ack = await work(armAck.promise);
+      need(
+        ack.session === session &&
+          ack.key === key &&
+          ack.mainFile === mainFile &&
+          ack.digest === hash(answer) &&
+          typeof ack.count === "number" &&
+          Number.isInteger(ack.count) &&
+          ack.count >= 2 &&
+          ack.count < 32 &&
+          id(ack.source) &&
+          Number.isSafeInteger(ack.readySlot) &&
+          Number(ack.readySlot) > 0 &&
+          Number.isSafeInteger(ack.routeSlot) &&
+          Number(ack.readySlot) < Number(ack.routeSlot) &&
+          Number(ack.routeSlot) < ack.count &&
+          typeof ack.prefix === "string" &&
+          /^[a-f0-9]{64}$/.test(ack.prefix),
+        "unbound-pre-send-arm",
+      );
+      armRef = await work(
+        save("writer-arm.json", {
+          schema: "healthy-answer-arm-v1",
+          attempt,
+          pin,
+          pid,
+          processBirth: originalTicks,
+          key,
+          session,
+          mainFile,
+          source: ack.source,
+          readySlot: ack.readySlot,
+          routeSlot: ack.routeSlot,
+          prefix: ack.prefix,
+          count: ack.count,
+          answerDigest: ack.digest,
+          armedNs: process.hrtime.bigint().toString(),
+        }),
+      );
+      need(total === 0 && gateway.pid === pid, "send-before-arm");
+    }
     phase = "one-send";
     const clickMs = Math.min(left(), 10_000);
+    sendStartNs = process.hrtime.bigint().toString();
     clickState = "attempted";
     await work(send.click({ timeout: clickMs }));
     clickState = "returned";
@@ -1011,8 +1203,95 @@ async function once() {
         verdictCut.gaps === 0,
       "send-census-drift",
     );
+    let writer;
+    if (witness) {
+      need(
+        peer && armRef && sendStartNs && pipePid === pid && gateway.pid === pid,
+        "lost-answer-arm",
+      );
+      linkState = "sealing";
+      await work(peer.send("seal"));
+      const seal = await work(sealAck.promise);
+      const expected = snap.control.answers[0];
+      const cutBegin = process.hrtime.bigint().toString();
+      const lookup = withFreshOpenClawAgentDatabaseReadOnly(
+        (h) => {
+          const ident = readOpenClawAgentDatabaseIdentity(h);
+          need(ident.identity === mainFile && ident.canonicalPath === db, "answer-db");
+          const match = readTranscriptIdentityByEventId(h, session, expected.event);
+          need(
+            match && match.seq === expected.seq && match.eventId === expected.event,
+            "answer-key",
+          );
+          const raw = readTranscriptEventAtSeqInTransaction(h, session, match.seq);
+          const active = readActiveTranscriptPathInTransaction(h, session);
+          const e = raw?.event;
+          need(
+            raw?.seq === expected.seq &&
+              obj(e) &&
+              e.type === "message" &&
+              e.id === expected.event &&
+              e.parentId === match.parentId &&
+              obj(e.message) &&
+              e.message.role === "assistant" &&
+              e.message.stopReason === "stop" &&
+              obj(e.message.__openclaw) &&
+              e.message.__openclaw.runId === run &&
+              Array.isArray(e.message.content) &&
+              e.message.content.length === 1 &&
+              obj(e.message.content[0]) &&
+              e.message.content[0].type === "text" &&
+              typeof e.message.content[0].text === "string" &&
+              hash(e.message.content[0].text) === expected.textDigest &&
+              active.length === snap.lineage.length &&
+              active.every(
+                (n, i) => n.id === snap.lineage[i].event && n.parentId === snap.lineage[i].parent,
+              ) &&
+              active.at(-1)?.id === e.id &&
+              isOpenClawAgentDatabasePathCurrent(h),
+            "answer-read-not-current",
+          );
+          return {
+            session,
+            run,
+            mainFile: ident.identity,
+            event: e.id,
+            seq: raw.seq,
+            leaf: active.at(-1)!.id,
+            digest: hash(e.message.content[0].text),
+            messageDigest: sr01EnvelopeDigest(e.message),
+            eventDigest: sr01EnvelopeDigest(e),
+            begin: cutBegin,
+            end: process.hrtime.bigint().toString(),
+          };
+        },
+        { agentId: "qa", path: db },
+        { snapshot: true },
+      );
+      need(
+        lookup.found &&
+          (await work(gatewayStartTicks(pid))) === originalTicks &&
+          gateway.pid === pid,
+        "answer-read-missing",
+      );
+      writer = {
+        schema: "healthy-answer-seal-v1",
+        scope: "retrospective",
+        armSha256: armRef,
+        sendStartNs,
+        pid: pipePid,
+        processBirth: originalTicks,
+        complete: seal.complete,
+        count: seal.count,
+        rowsSha256: seal.digest,
+        rows: writerRows,
+        read: lookup.value,
+      };
+      peer.end();
+    }
     proof = await save("observation.json", {
       schema: "one-chat-observation-v2",
+      ...(writer && { answerWriter: writer }),
       pin,
       attempt,
       pid,
@@ -1221,6 +1500,7 @@ async function once() {
           ? "work-cut"
           : (reason ?? "fixture-operation-incomplete");
   } finally {
+    peer?.drop();
     clearTimeout(alarm);
     const cleanupBegin = performance.now();
     const end = Math.min(deadline, stoppedAt ?? cleanupBegin) + 45_000;
@@ -1236,6 +1516,19 @@ async function once() {
     const joining = Promise.all([
       settle("gateway", async () => {
         const r = await owner.stop();
+        const child = registeredChild?.();
+        if (child) {
+          // Never reduce a registered handle to "never-spawned" just because Node supplied no PID.
+          if (
+            child.pid === null ||
+            child.close === null ||
+            child.stopResult?.process !== "confirmed-stopped" ||
+            child.stopResult.errors !== 0 ||
+            (child.close.code === null && child.close.signal === null)
+          )
+            return "unconfirmed";
+          return r.process === "confirmed-stopped" && !r.errors.length ? r.process : "unconfirmed";
+        }
         return r.process === "confirmed-stopped" && !r.errors.length
           ? r.process
           : !gatewayStarted && r.process === "never-spawned" && !r.errors.length
@@ -1305,6 +1598,7 @@ async function once() {
       observationSha256: proof ?? null,
       ...(live ? { liveCheckpoint: liveJoin ?? null } : {}),
       ...(browserFailure ? { browserFailure } : {}),
+      ...(witness ? { writerChild: childReceipt() } : {}),
       clickState,
       wireCounts: counts(),
       cleanup: { ...cleanup },

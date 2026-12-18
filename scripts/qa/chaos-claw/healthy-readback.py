@@ -2,6 +2,8 @@
 import hashlib,json,os,pathlib,re,stat,struct,sys
 import time
 mode=sys.argv[2:] if len(sys.argv)>=2 else ['invalid']
+want_writer=mode in (['--live','--writer'],['--require-live','--writer'])
+if want_writer: mode=mode[:-1]
 if mode not in ([],['--live'],['--require-live']): raise SystemExit("usage: healthy-readback.py OUT [--live|--require-live]")
 live=mode==['--live']
 A=pathlib.Path(sys.argv[1]).resolve(strict=True)
@@ -48,6 +50,14 @@ else:
  check(t['schema']=='one-chat-terminal-v2' and t['pin']==head and 0<t['workMs']<=160000 and 0<=t['cleanupMs']<=45000 and 0<t['elapsedMs']<=205000,'terminal')
  check(t['clickState']=='returned' and t['wireCounts']==o['wireCounts'],'single send and final')
  check(t['cleanup']==dict(gateway='confirmed-stopped',browser='closed',mock='closed'),'close')
+ if want_writer:
+  child=t['writerChild'];c=child.get('close')
+  check(child.get('registered') is True and type(child.get('pid')) is int and child['pid']==o['pid'] and
+        child.get('attachment')=='attached' and 'nativeError' in child and child['nativeError'] is None and
+        child.get('stopResult')==dict(process='confirmed-stopped',errors=0) and type(c) is dict and
+        set(c)=={'code','signal'} and ((type(c['code']) is int and c['signal'] is None) or
+        (c['code'] is None and type(c['signal']) is str and re.fullmatch(r'SIG[A-Z0-9]+',c['signal']))),
+        'registered gateway lacks a clean owned stop and observed close')
 check(o['domJoin']==('entry-id-and-content' if o['domEntry'] else 'session-and-unique-content'),'DOM claim')
 check(o['schema']=='one-chat-observation-v2' and o['pin']==head and o['ack']=='started' and o['final']=='final' and o['pid']>0 and o['epoch']==1,'wire')
 check(o['stateDev']==storage['stateDev'] and o['evidenceDev']==storage['evidenceDev'] and
@@ -133,6 +143,88 @@ if not live:
 def ns(s):
  check(isinstance(s,str) and re.fullmatch(r'[1-9][0-9]{0,19}',s),'monotonic ns')
  return int(s)
+def check_answer_writer(held,opening,ready):
+ import uuid
+ def uid(value):
+  try:return type(value) is str and str(uuid.UUID(value))==value
+  except ValueError:return False
+ def nonneg(value):return type(value) is int and value>=0
+ def line_hash(value):return sha(json.dumps(value,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode('ascii'))
+ arm=js('writer-arm'); packet=o['answerWriter']; rows=packet['rows']
+ check(arm['schema']=='healthy-answer-arm-v1' and packet['schema']=='healthy-answer-seal-v1' and
+       packet['scope']=='retrospective' and packet['complete'] is True and
+       packet['armSha256']==member_hashes['writer-arm.json'] and arm['attempt']==trial and arm['pin']==head and
+       arm['session']==o['session'] and arm['key']==o['key'] and arm['answerDigest']==o['renderDigest'] and
+       arm['mainFile']==held['mainFile']==r['mainFile'] and held['fsid']==storage['fsid'] and
+       arm['pid']==packet['pid']==held['pid']==o['pid'] and
+       arm['processBirth']==packet['processBirth']==held['startTicks']==opening['startTicks'],
+       'independent later supervisor and arm binding')
+ check(isinstance(rows,list) and nonneg(packet['count']) and 1<=len(rows)==packet['count']<=32 and
+       line_hash(rows)==packet['rowsSha256'] and nonneg(arm['count']) and 2<=arm['count']<len(rows) and
+       line_hash(rows[:arm['count']])==arm['prefix'] and
+       ns(arm['armedNs'])<ns(packet['sendStartNs']), 'pre-send prefix and sealed loss-free writer census')
+ check(all(nonneg(x['seq']) and x['seq']==i and x['attempt']==trial and uid(x['source']) and ns(x['monoNs'])>0
+           for i,x in enumerate(rows)), 'writer sequence')
+ ready_rows=[x for x in rows if x['kind']=='ready']
+ check(rows[0]['kind']=='ready' and rows[0]['role']=='gateway' and
+       all(x['kind'] in ('ready','endpoint-target') and ns(x['monoNs'])<=ns(arm['armedNs']) for x in rows[:arm['count']]) and
+       len({x['source'] for x in ready_rows})==len(ready_rows) and
+       sum(x['role']=='gateway' for x in ready_rows)==1,'unique pre-send endpoint prefix')
+ warm=rows[:arm['count']]
+ routes=[x for x in warm if x['kind']=='endpoint-target']
+ check(len(routes)==1,'missing or competing pre-send creation route')
+ route=routes[0]
+ check(nonneg(arm['routeSlot']) and nonneg(arm['readySlot']) and
+       nonneg(route['readySlot']) and 0<route['readySlot']<route['seq'] and
+       route['seq']==arm['routeSlot'] and route['readySlot']==arm['readySlot'] and
+       route['operation']=='creation-replace' and route['session']==arm['session'] and
+       route['key']==arm['key'] and route['mainFile']==arm['mainFile'] and
+       nonneg(route['actor']) and nonneg(route['request']), 'creation receipt for exact key, session and file')
+ selected=warm[route['readySlot']]
+ check(selected['kind']=='ready' and selected['role'] in ('thread','shared-host') and
+       selected['source']==route['source']==arm['source'] and selected['seq']==route['readySlot'] and
+       ns(selected['monoNs'])<=ns(route['monoNs'])<=ns(arm['armedNs']), 'creation receipt and ready slot disagree')
+ chain=[x for x in rows[arm['count']:] if x['kind']!='ready']
+ check([x['kind'] for x in chain]==['candidate','granted','fresh','native-commit','installed','end'],
+       'missing, unconfirmed or competing selected write')
+ dec,grant,fresh,native,install,end=chain
+ check(all(all(x[k]==dec[k] for k in ('attempt','source','actor','request','readySlot','turn','command',
+       'session','key','run','event','mainFile','digest','messageDigest')) for x in chain) and
+       nonneg(dec['actor']) and nonneg(dec['request']) and nonneg(dec['readySlot']) and
+       0<dec['readySlot']<arm['count'] and dec['turn']=='C' and uid(dec['command']) and
+       dec['session']==arm['session'] and dec['key']==arm['key'] and dec['run']==o['send']['run'] and
+       dec['event']==v['event']==opening['domEntry']==ready['opening']['read']['leaf'] and
+       dec['mainFile']==arm['mainFile'] and dec['digest']==v['textDigest']==o['renderDigest'] and
+       re.fullmatch('[a-f0-9]{64}',dec['messageDigest']), 'one decoded real answer')
+ src=rows[dec['readySlot']];host=rows[0]
+ check(src['kind']=='ready' and src['role'] in ('thread','shared-host') and src['source']==arm['source']==dec['source'] and arm['readySlot']==dec['readySlot'] and
+       src['source']!=host['source'] and src['pid']==host['pid']==held['pid'] and
+       src['processBirth']==host['processBirth']==held['startTicks'] and src['tid']!=src['pid'] and
+       nonneg(src['nodeThreadId']) and src['nodeThreadId']>0 and nonneg(src['tid']) and src['tid']>0 and
+       ns(src['taskBirth']) and uid(src['boot']) and
+       all(src[k]==host[k]==held[k] for k in ('pidNs','mountNs','boot')), 'actual ready writer isolate and process birth')
+ check('transaction' not in dec and 'generation' not in dec and uid(grant['transaction']) and
+       uid(grant['generation']) and grant['openedRole']=='main' and
+       all(x['transaction']==grant['transaction'] and x['generation']==grant['generation'] for x in chain[1:]) and
+       type(fresh['appended']) is int and fresh['appended']==1 and
+       nonneg(install['nativeSlot']) and install['nativeSlot']==native['seq'] and
+       type(end['installed']) is int and end['installed']==1 and type(end['bad']) is int and end['bad']==0 and
+       type(end['executeReturned']) is int and end['executeReturned']==1 and end['outcome']=='committed' and
+       ns(packet['sendStartNs'])<=ns(dec['monoNs'])<=ns(grant['monoNs'])<=ns(fresh['monoNs'])<=ns(native['loNs'])
+       <=ns(native['hiNs'])<=ns(native['monoNs'])<=ns(install['monoNs'])<=ns(end['monoNs']),
+       'post-grant pre-write, appended:true, outer COMMIT and actual actor installation')
+ rr=packet['read']; ix=next((n for n in path if n['event']==dec['event'] and n['seq']==v['seq']),None)
+ check(ix and rr['session']==dec['session'] and rr['run']==dec['run'] and rr['mainFile']==held['mainFile'] and
+       rr['event']==rr['leaf']==r['leaf']==dec['event'] and rr['seq']==v['seq'] and rr['digest']==dec['digest'] and
+       rr['messageDigest']==dec['messageDigest'] and rr['eventDigest']==ix['eventDigest'] and
+       ns(end['monoNs'])<=ns(rr['begin'])<=ns(rr['end'])<=ns(opening['read']['begin']) and
+       ns(rr['end'])<=held['begin'], 'fresh exact-key read and independent later writable inode observation')
+ return {'writerSource':src['source'],'readySlot':src['seq'],'routeSlot':route['seq'],
+         'creationActor':route['actor'],'creationRequest':route['request'],'actor':dec['actor'],'request':dec['request'],
+         'command':dec['command'],'event':dec['event'],'transaction':grant['transaction'],'generation':grant['generation'],
+         'armSha256':packet['armSha256'],'slotsSha256':packet['rowsSha256'],'grantNs':grant['monoNs'],
+         'commitEndNs':native['hiNs'],'laterOpenSampleBeginNs':str(held['begin']),'pendingAtLiveCut':'not-established'}
+
 def equal_sample(sample,older):
  rr=sample['read']
  check(all(rr[k]==r[k] for k in ('kind','coverage','phase','session','sessionKey','attempt','mainFile',
@@ -164,6 +256,8 @@ if has_live:
  check(type(held_db['begin']) is int and type(held_db['end']) is int and
        ns(opening['sampledNs'])<=held_db['begin']<=held_db['end']<ns(ready['untilNs']) and
        0<ns(ready['untilNs'])-ns(opening['sampledNs'])<=20_000_000_000,'live observation window')
+ if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists():
+  writer_join=check_answer_writer(held_db,opening,ready)
  if live: check(time.monotonic_ns()<ns(ready['untilNs']),'expired live checkpoint')
  else:
   done=js('live-joined'); live_report=js('healthy-live-known-cuts')
@@ -178,6 +272,7 @@ if has_live:
         all(ending[k]==opening[k] for k in ('startTicks','bootSequence')),'live receipt brackets')
   live_inputs=('scope.json','storage.json','observation.json','answer.png','allocation-initial.json',
                'allocation-before.json','live-ready.json','store-live.json','job')
+  if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists(): live_inputs+=('writer-arm.json',)
   for name in live_inputs: read(name)
   check(live_report['schema']=='sr01-live-healthy-known-cuts-v1' and live_report['readySha256']==ready_sha and
         live_report['observationSha256']==sha(ob) and live_report['admittedMenu']==[] and
@@ -277,6 +372,9 @@ def retain_known_cuts():
          'limits':['One snapshot and final DOM sample, not history reconciliation or physical causation.',
                    'Post-close identity and volume counters do not prove continuous inode identity or reservation causation.',
                    'No separate intervention admission or independently matched write target, syscall or metadata allocator receipt.']}
+ if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists():
+  report['healthyWriterJoin']=writer_join
+  if not live: check(live_report.get('healthyWriterJoin')==writer_join,'writer join changed after close')
  if live:
   check(family and not missing and projection['scope']=='known-only' and
         sorted(projection['cuts'])==[[member] for member in family[0]],'live known-only complete')
