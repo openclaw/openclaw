@@ -582,7 +582,7 @@ or failure. Package installation itself runs without a download deadline.
 
 The WebKit project requires every selected assertion to pass, with no expected-failure exceptions. Shared fixtures wait for usable overlay content, inspect native adopted stylesheets, and establish keyboard traversal independently of Safari's pointer-focus behavior.
 
-Linux baseline ratchets and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
+Linux repository checks and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
 
 Browser extension CI launches the installed, patched Chrome MCP dependency directly, on Node and on the pinned Bun fork.
 
@@ -784,11 +784,11 @@ The complete [startup corpus](/ci/pipeline) uses eight state test files so exist
 | [Watch a CI run](/ci/watching-runs)                            | Wait on one pull request head, recover a stuck run, and pass the evidence gate.                                     |
 | [CI checkout ownership](/ci/checkout)                          | Shared checkout anchors, fetch retry budgets, and trusted action policy.                                            |
 | [CI scope and routing](/ci/scope-and-routing)                  | Why a job did or did not run: changed-scope detection and manual dispatch.                                          |
-| [CI runner classes](/ci/runners)                               | Trust-based runner routing, preflight and ratchet admission, Blacksmith classes, and runner backend modes.          |
+| [CI runner classes](/ci/runners)                               | Trust-based runner routing, preflight and repository check admission, Blacksmith classes, and runner backend modes. |
 | [CI capacity and shard weights](/ci/capacity)                  | Runner registration, bounded PR concurrency, and measured shard packing.                                            |
 | [Release validation workflows](/ci/release-validation)         | Full Release Validation, live and E2E shards, Package Acceptance, install smoke, Docker E2E, and Plugin Prerelease. |
 | [Scheduled and maintenance workflows](/ci/scheduled-workflows) | OpenClaw Performance, QA Lab, CodeQL, the maintenance jobs, and ClawSweeper activity forwarding.                    |
-| [Local checks and Testbox](/ci/local-proof)                    | Reproduce a lane locally, keep the shrink-only ratchets, and run Crabbox or Testbox proof.                          |
+| [Local checks and Testbox](/ci/local-proof)                    | Reproduce a lane locally, run repository checks, and collect Crabbox or Testbox proof.                              |
 
 ## Where each section moved
 
@@ -810,7 +810,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="blacksmith-runner-capacity" />[Blacksmith runner capacity](/ci/runners#blacksmith-runner-capacity)
 - <a id="runner-backend-modes" />[Runner backend modes](/ci/runners#runner-backend-modes)
 - <a id="runner-registration-budget" />[Runner registration budget](/ci/capacity#runner-registration-budget)
-- <a id="surface-ratchets" />[Surface ratchets](/ci/local-proof#surface-ratchets)
+- <a id="surface-ratchets" />[Repository checks](/ci/local-proof#repository-checks)
 - <a id="local-equivalents" />[Local equivalents](/ci/local-proof#local-equivalents)
 - <a id="openclaw-performance" />[OpenClaw Performance](/ci/scheduled-workflows#openclaw-performance)
 - <a id="vitest-paired-benchmark" />[Vitest paired benchmark](/ci/scheduled-workflows#vitest-paired-benchmark)
@@ -838,7 +838,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="docs-agent" />[Docs Agent](/ci/scheduled-workflows#docs-agent)
 - <a id="duplicate-prs-after-merge" />[Duplicate PRs After Merge](/ci/scheduled-workflows#duplicate-prs-after-merge)
 - <a id="local-check-gates-and-changed-routing" />[Local check gates and changed routing](/ci/local-proof#local-check-gates-and-changed-routing)
-- <a id="config-baseline-count-ratchet" />[Config baseline count ratchet](/ci/local-proof#config-baseline-count-ratchet)
+- <a id="config-baseline-count-ratchet" />[Config schema hash](/ci/local-proof#config-schema-hash)
 - <a id="testbox-validation" />[Testbox validation](/ci/local-proof#testbox-validation)
 
 ## Related

@@ -271,7 +271,9 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <a id="param-deep"></a>
 
 <ParamField path="--deep" type="boolean">
-  Scan system-level services too.
+  Scan system-level services too. For local checks, the CLI can read the shared
+  SQLite schema from an active write-ahead log without copying the database.
+  If the read needs a private snapshot, the CLI still stages one.
 </ParamField>
 <a id="param-runtime-intent-only"></a>
 
