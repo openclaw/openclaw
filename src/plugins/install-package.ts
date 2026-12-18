@@ -126,6 +126,7 @@ async function installBundleFromSourceDir(
     pluginId,
     extensionsDir: params.extensionsDir,
     requestedMode: mode,
+    sourceDir: params.sourceDir,
   });
   if (!targetResult.ok) {
     return { ok: false, error: targetResult.error };
@@ -164,6 +165,7 @@ async function installBundleFromSourceDir(
       extensions: [],
       targetDir: targetResult.target.targetPath,
       extensionsDir: params.extensionsDir,
+      sourceArchivePath: params.sourceArchivePath,
       logger,
       timeoutMs,
       workTimeoutMs,
@@ -238,6 +240,7 @@ async function installPluginFromPackageDir(
         extensionsDir: params.extensionsDir,
         requestedMode: mode,
         nameEncoder: encodePluginInstallDirName,
+        sourceDir: params.packageDir,
       });
       if (!targetResult.ok) {
         throw new Error(targetResult.error);
@@ -284,6 +287,7 @@ async function installPluginFromPackageDir(
       setup: plugin.setup,
       targetDir: preparedTarget.targetPath,
       extensionsDir: params.extensionsDir,
+      sourceArchivePath: params.sourceArchivePath,
       logger,
       timeoutMs,
       workTimeoutMs,
@@ -373,6 +377,7 @@ async function processPluginArchive<
       await installPluginFromSourceDir(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
+          sourceArchivePath: archivePath,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,

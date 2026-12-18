@@ -681,4 +681,119 @@ describe("installPackageDir", () => {
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it("rejects a source directory nested inside the update target before mutating it", async () => {
+    await fixtureRootTracker.setup();
+    const fixtureRoot = await fixtureRootTracker.make("nested-source");
+    const targetDir = path.join(fixtureRoot, "plugins", "demo");
+    const sourceDir = path.join(targetDir, "v2");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "marker.txt"), "old");
+    await fs.writeFile(path.join(targetDir, "sibling.txt"), "keep");
+    await fs.writeFile(path.join(sourceDir, "marker.txt"), "new");
+
+    const result = await installPackageDir(updateOptions(sourceDir, targetDir));
+
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) {
+      expect(result.error).toContain("overlaps the install target");
+    }
+    await expectText(targetDir, "old");
+    await expectText(sourceDir, "new");
+    await expectText(targetDir, "keep", "sibling.txt");
+    await expect(fs.readdir(path.join(fixtureRoot, "plugins"))).resolves.toEqual(["demo"]);
+  });
+
+  it("rejects a symlinked source directory aliasing the update target", async () => {
+    await fixtureRootTracker.setup();
+    const fixtureRoot = await fixtureRootTracker.make("symlinked-source");
+    const targetDir = path.join(fixtureRoot, "plugins", "demo");
+    const sourceDir = path.join(targetDir, "v2");
+    const aliasDir = path.join(fixtureRoot, "alias");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "marker.txt"), "old");
+    await fs.writeFile(path.join(sourceDir, "marker.txt"), "new");
+    await fs.symlink(targetDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
+
+    const result = await installPackageDir(updateOptions(path.join(aliasDir, "v2"), targetDir));
+
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) {
+      expect(result.error).toContain("overlaps the install target");
+    }
+    await expectText(targetDir, "old");
+    await expectText(sourceDir, "new");
+  });
+
+  it("rejects a source directory containing the staging parent before creating it", async () => {
+    await fixtureRootTracker.setup();
+    const fixtureRoot = await fixtureRootTracker.make("source-contains-stage");
+    const sourceDir = path.join(fixtureRoot, "repo");
+    const targetDir = path.join(sourceDir, ".openclaw", "extensions", "demo");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.writeFile(path.join(sourceDir, "marker.txt"), "source");
+
+    const result = await installPackageDir(updateOptions(sourceDir, targetDir));
+
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) {
+      expect(result.error).toContain("contains the install staging directory");
+    }
+    await expectMissingPath(path.join(sourceDir, ".openclaw"));
+    await expectText(sourceDir, "source");
+  });
+
+  it("rejects a source archive inside the update target without deleting it", async () => {
+    await fixtureRootTracker.setup();
+    const fixtureRoot = await fixtureRootTracker.make("archive-inside-target");
+    const targetDir = path.join(fixtureRoot, "plugins", "demo");
+    const extractedDir = path.join(fixtureRoot, "extracted");
+    const archivePath = path.join(targetDir, "release.tgz");
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.mkdir(extractedDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "marker.txt"), "old");
+    await fs.writeFile(path.join(targetDir, "notes.txt"), "keep");
+    await fs.writeFile(archivePath, "archive-bytes");
+    await fs.writeFile(path.join(extractedDir, "marker.txt"), "new");
+
+    const result = await installPackageDir({
+      ...updateOptions(extractedDir, targetDir),
+      sourceArchivePath: archivePath,
+    });
+
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) {
+      expect(result.error).toContain("install archive");
+      expect(result.error).toContain("overlaps the install target");
+    }
+    await expectText(targetDir, "old");
+    await expectText(targetDir, "archive-bytes", "release.tgz");
+    await expectText(targetDir, "keep", "notes.txt");
+  });
+
+  it("still allows dependency-only repair where the source is the plugin root", async () => {
+    await fixtureRootTracker.setup();
+    const fixtureRoot = await fixtureRootTracker.make("dependency-repair");
+    const pluginDir = path.join(fixtureRoot, "extensions", "demo");
+    await fs.mkdir(path.join(pluginDir, "dist"), { recursive: true });
+    await fs.writeFile(path.join(pluginDir, "marker.txt"), "plugin");
+
+    const result = await installPackageDir({
+      sourceDir: pluginDir,
+      targetDir: path.join(pluginDir, "node_modules"),
+      mode: "update",
+      timeoutMs: 1_000,
+      copyErrorPrefix: "failed to copy plugin",
+      hasDeps: false,
+      depsLogMessage: "",
+      publishDependenciesOnly: true,
+      afterCopy: async (stagedDir: string) => {
+        await fs.mkdir(path.join(stagedDir, "node_modules"), { recursive: true });
+      },
+    });
+
+    expect(result).toEqual({ ok: true });
+    await expect(fs.readdir(path.join(pluginDir, "node_modules"))).resolves.toEqual([]);
+    await expectText(pluginDir, "plugin");
+  });
 });
