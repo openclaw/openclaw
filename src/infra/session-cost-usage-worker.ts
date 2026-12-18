@@ -534,7 +534,6 @@ export async function executeUsageCostWorker(
           )
         : sqliteCheckpoints
       : undefined;
-  // Selected refreshes read timestamps alone. A full refresh already has them in its checkpoints.
   const archiveUpdatedAt = (entry: number | { updatedAt: number }) =>
     typeof entry === "number" ? entry : entry.updatedAt;
   if (archiveUpdates) {

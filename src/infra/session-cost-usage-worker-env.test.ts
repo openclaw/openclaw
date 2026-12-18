@@ -241,7 +241,6 @@ it("inventories retained usage by transcript recency and logical agent after wri
     inventory(["old", 4000], ["first", 2000], ["second", 2000]),
   );
 
-  // A missing checkpoint takes priority over a newer transcript with an existing checkpoint.
   appendUsage("unseen", 2500);
   appendUsage("first", 5000);
   await expect(run(prepared, { kind: "refresh", maxFiles: 1 })).resolves.toMatchObject({
