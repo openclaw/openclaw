@@ -7,7 +7,7 @@ title: "Install smoke and Docker E2E"
 sidebarTitle: "Install smoke and Docker E2E"
 ---
 
-Install Smoke coverage, the local Docker E2E aggregate and its tunables, the reusable live/E2E workflow, and release-path chunks. Part of the [Release validation workflows](/ci/release-validation) index.
+Install Smoke coverage, the local Docker E2E aggregate and its tunables, the reusable live/E2E workflow, and release-path chunks. Part of the [Release validation workflows](../release-validation.md) index.
 
 ## Install smoke
 

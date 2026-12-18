@@ -7,7 +7,7 @@ title: "Live and E2E shards"
 sidebarTitle: "Live and E2E shards"
 ---
 
-The named live and E2E shards the release live/E2E child runs, and what each shard covers. Part of the [Release validation workflows](/ci/release-validation) index.
+The named live and E2E shards the release live/E2E child runs, and what each shard covers. Part of the [Release validation workflows](../release-validation.md) index.
 
 ## Live and E2E shards
 

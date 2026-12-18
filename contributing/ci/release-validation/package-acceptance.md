@@ -7,7 +7,7 @@ title: "Package Acceptance"
 sidebarTitle: "Package Acceptance"
 ---
 
-Package Acceptance jobs, candidate sources, suite profiles, compatibility windows, and dispatch examples. Part of the [Release validation workflows](/ci/release-validation) index.
+Package Acceptance jobs, candidate sources, suite profiles, compatibility windows, and dispatch examples. Part of the [Release validation workflows](../release-validation.md) index.
 
 ## Package Acceptance
 
