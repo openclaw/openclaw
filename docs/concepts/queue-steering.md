@@ -18,18 +18,19 @@ In chat, ordinary sends keep their order. Only an explicit **Steer** can pass wa
 
 ## Runtime boundary
 
-In the Control UI, **Queue** waits until the turn ends. **Steer** lets
-the current model response and running tools finish. The next model
-request includes the correction after the tool results. A command
-already running continues to completion.
+In the Control UI, **Queue** waits until the turn ends. **Steer** ends
+a wait for subagents or a background process. The work continues and
+the agent can collect the result later. A foreground command and the
+current model response still finish normally. The next model request
+includes the correction after the tool results.
 
-Other clients and channels can end an interruptible wait by steering.
-The tool reports `Interrupted by a new message.` and the command or child
-continues in the background. The following rules govern tool batches.
+Other clients and channels can also end the wait for a foreground
+command. The command continues in the background. The following rules
+govern tool batches.
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
-3. A running call finishes. If a steer is waiting afterward, the unstarted sequential tail is skipped.
+3. A running call finishes or returns early from an interruptible wait. If a steer is waiting afterward, the unstarted sequential tail is skipped.
 4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. If a steer is already waiting when the batch would launch, OpenClaw runs that batch sequentially instead: the first executable call still starts, and the unstarted tail can be skipped as in step 3. A steer the live model response already took does not count as waiting, and neither does a steer queued behind it while that taken steer is still being delivered; both reach the model after the batch. A steer that arrives after a parallel batch launched never skips it.
 5. Every skipped call receives paired tool start/end events and a synthetic result (`Skipped to process an incoming message.`), in assistant source order. The result tells the model that the tool did not run, and the Control UI labels it **Skipped**.
 6. After either kind of batch settles, OpenClaw checks steering before stop hooks or the next model call. It appends the exact drained steering messages after the tool results, before the next LLM call.
@@ -42,9 +43,10 @@ extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
 A Control UI correction appears in the conversation while it waits.
-It also waits through a Code Mode cell. For other sources, a cell waiting
-solely on shell commands or process polls can yield to steering. The
-original work continues, and `wait` collects its result.
+A Code Mode cell waiting only for subagents or process polls can yield
+to steering. The original work continues, and `wait` collects its result.
+A cell still executing a foreground command waits for it to finish
+before applying a Control UI correction.
 
 Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
 

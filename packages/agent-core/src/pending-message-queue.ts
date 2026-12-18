@@ -4,7 +4,9 @@ import type { AgentMessage, QueueMode } from "./types.js";
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<(message: AgentMessage) => void>();
+  private readonly inputListeners = new Set<
+    (message: AgentMessage, timing?: "after-tool") => void
+  >();
   private readonly afterTool = new WeakSet<AgentMessage>();
   private readonly submitted = new Set<AgentMessage>();
   private inFlight: AgentMessage[] = [];
@@ -23,17 +25,18 @@ export class PendingMessageQueue {
     this.messages.push(message);
     if (timing === "after-tool") {
       this.afterTool.add(message);
-      return () => {};
+    } else {
+      this.afterTool.delete(message);
     }
-    this.afterTool.delete(message);
     return () => {
       const errors: unknown[] = [];
-      const listeners = this.onChange
-        ? [this.onChange, ...this.inputListeners]
-        : [...this.inputListeners];
+      const listeners =
+        !timing && this.onChange
+          ? [this.onChange, ...this.inputListeners]
+          : [...this.inputListeners];
       for (const listener of listeners) {
         try {
-          listener(message);
+          listener(message, timing);
         } catch (error) {
           errors.push(error);
         }
@@ -47,7 +50,7 @@ export class PendingMessageQueue {
     };
   }
 
-  subscribe(listener: (message: AgentMessage) => void): () => void {
+  subscribe(listener: (message: AgentMessage, timing?: "after-tool") => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);

@@ -512,7 +512,9 @@ During a reply, **Queue** saves your message for the next turn. Ordinary
 sends stay in order. Choose **Steer** to send a correction first, even
 if you already queued it.
 
-The current command or reply finishes its step. The agent sees the
+If the agent is waiting for a subagent or background command, it stops
+waiting and the work continues. A foreground command or model response
+finishes normally. The agent sees the
 correction with the tool result before deciding what to do next. If the
 correction needs its own turn, it goes first when the current turn ends.
 You don't need to send it again. Use **Stop** to interrupt work.

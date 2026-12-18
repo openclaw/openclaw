@@ -185,12 +185,12 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
-    this.steeringQueue.subscribe((message) => {
+    this.steeringQueue.subscribe((message, timing) => {
       if (
         !isOpenClawSystemUpdateMessage(message) &&
         this.steeringQueue.hasPending((pending) => pending === message)
       ) {
-        this.toolInterruptions.interrupt();
+        this.toolInterruptions.interrupt(timing);
       }
     });
     this.sessionId = options.sessionId;

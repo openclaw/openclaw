@@ -45,12 +45,10 @@ Turn cancellation, admitted-run closure, or loss of the exact placement claim ca
 
 Attachment staging uses the existing workspace-result transfer limits (25,000 files and 256 MiB total), with a 6 MiB per-file media read limit. Encoded launch, inference, and chat-history frames must also fit within 25 MiB; JSON and base64 encoding count toward those frame limits. A single assistant message can use that frame budget for text, thinking, signatures, and tool calls. Provider tool-call IDs travel unchanged within the 64 KiB control-frame budget; internal identifiers keep their smaller limits. Opaque provider replay data retains its separate 64 KiB limit. Update the Gateway and its managed worker bundle together to use these limits.
 
-In the Control UI, **Queue** waits for the turn to end. **Steer** lets
-the current tool finish and sends the correction with its result to
-the worker's next model request. The running command and model response
-continue. On older workers the correction starts the next turn.
-Other clients can still steer an active worker turn and end a supported
-wait early. See [queue steering](/concepts/queue-steering#runtime-boundary).
+In the Control UI, **Queue** waits for the turn to end. **Steer** can
+end an interruptible wait while the underlying work continues. Foreground
+commands and model responses finish normally. The correction goes to
+the worker's next model request. On older workers it starts the next turn. See [queue steering](/concepts/queue-steering#runtime-boundary).
 
 Messages with images or attachments stay queued as the next turn with their images and media metadata. Stopping a steered message's own run removes it from the worker turn before the model uses it; the turn keeps running. A sender that sets an explicit delivery deadline, such as a subagent completion announcement, has its message removed the same way when the deadline passes; it returns to the queue only if the worker confirms the model never used it. A message the model has already used stays in the turn. If the turn finishes, or is stopped, without using a steered message, the message returns to the queue once. The exception is an admission-only send, such as `sessions_send` with `timeoutSeconds: 0`: it returns as soon as the worker queues the message, and if the worker later removes that message unused, it is not queued again. If the worker disconnects before it confirms the message, it is not sent again. A delivered steered message appears once in the session history, including after reload. Workers from an older bundle cannot be steered, and workers that do not report receipts keep the earlier rules (a stopped turn does not return unused messages); update the Gateway and its managed worker bundle together.
 

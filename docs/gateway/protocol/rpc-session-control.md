@@ -274,7 +274,7 @@ submission `runId`. The method requires current session write access
 (`operator.write`, or `operator.sessions.write` for the caller's own session).
 It targets the exact run that accepted that input; a replaced session is rejected.
 Omit `retryQueued` to request tool interruption on an eligible input.
-Control UI steers wait for the running tool. They do not offer this action.
+Control UI steers end supported waits automatically and let foreground commands finish. The UI does not offer this action.
 
 Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
 safe interruption was requested for the captured tool calls; their recorded
@@ -296,8 +296,9 @@ For **Steer** on a queued followup, add `retryQueued: true` to the same request.
 The current reply, including a later turn, can accept the original submission
 with its attachments and its own question policy. A steered message uses the
 active reply’s model, including a fallback model, rather than the queued
-message’s model selection. This does not change the session’s model selection
-or interrupt tools.
+message’s model selection. The session’s model selection stays the same.
+Control UI steering can end a wait for subagents or a process poll.
+The subagents and processes continue running.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 

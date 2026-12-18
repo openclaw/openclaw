@@ -440,7 +440,7 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll", "queued exec"])(
+  it.for(["exec", "process poll", "queued exec", "queued process poll"])(
     "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
@@ -458,7 +458,8 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-      const queued = waitKind === "queued exec";
+      const waitForCommand = waitKind === "queued exec";
+      const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";
       let session!: AgentSession;
       const observed: Context[] = [];
@@ -466,10 +467,9 @@ describe("Code Mode agent-loop error recovery", () => {
         hiddenTools: [shell, processTool],
         embeddedSession: true,
         execInput: {
-          code:
-            waitKind !== "process poll"
-              ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
-              : `let result = await exec({command:${JSON.stringify(command)}, background:true});
+          code: !polling
+            ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+            : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
              while (result.status === "running") {
                result = await process({action:"poll", sessionId, timeout:1000});
@@ -481,7 +481,7 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
-            if (queued) {
+            if (waitForCommand) {
               return undefined;
             }
             await writeFile(release, "finish");
@@ -503,22 +503,24 @@ describe("Code Mode agent-loop error recovery", () => {
       await vi.waitFor(async () => expect(await readFile(started, "utf8")).toBe("started"), {
         timeout: 15000,
       });
-      if (waitKind === "process poll") {
+      if (polling) {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const accepted = createDeferred<boolean>();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
-        ...(queued ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve } : {}),
+        ...(waitKind.startsWith("queued")
+          ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve }
+          : {}),
       });
-      if (queued) {
+      if (waitForCommand) {
         expect(await accepted.promise).toBe(true);
         await writeFile(release, "finish");
       }
       const { agent } = await run;
       await receipt;
       expect(observed[0]?.messages.slice(-2)).toMatchObject([
-        { role: "toolResult", details: { status: queued ? "completed" : "waiting" } },
+        { role: "toolResult", details: { status: waitForCommand ? "completed" : "waiting" } },
         { role: "user", content: [{ type: "text", text: correction }] },
       ]);
       expect(
