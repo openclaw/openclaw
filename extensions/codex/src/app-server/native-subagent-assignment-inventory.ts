@@ -1137,7 +1137,7 @@ export class CodexNativeSubagentAssignmentInventory {
         batch.failed = failed;
         batch.detachedRetries = detachedRetries;
       } while (batch.refresh && active());
-      if (active() && this.canRetry(state, batch)) {
+      if (!batch.deliveryOnly && active() && this.canRetry(state, batch)) {
         batch.resumeExecution = batch.custody.pauseExecution?.();
         if (!active()) {
           return;

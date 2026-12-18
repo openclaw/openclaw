@@ -2861,15 +2861,18 @@ it.each([
       await expect(capture("other-thread")).resolves.toBeUndefined();
       expect(custody.executions.size).toBeGreaterThan(0);
     } else if (mode !== "deferred model") {
-      await vi.advanceTimersByTimeAsync(mode === "temporarily closed" ? 5_000 : 2_000);
-      expect(activeReads).toHaveLength(1);
-      expect(activeReads[0]).toBeGreaterThan(0);
-      expect(custody.executions.size).toBe(0);
       if (mode === "temporarily closed") {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(activeReads).toEqual([]);
         open.resolve();
         await vi.advanceTimersByTimeAsync(0);
         expect(custody.executions.size).toBeGreaterThan(0);
+      } else {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(custody.executions.size).toBe(0);
       }
+      expect(activeReads).toHaveLength(1);
+      expect(activeReads[0]).toBeGreaterThan(0);
     }
     if (mode === "history" || mode === "unloaded") {
       if (mode === "unloaded") {
@@ -2898,6 +2901,61 @@ it.each([
       expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
     );
     expect(consume).toHaveBeenCalledOnce();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["reopen", "dispose", "drain"] as const)(
+  "resumes a suspended receipt poll without spending retries (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    const wait = vi.fn((_signal?: AbortSignal) => open.promise);
+    let closed = true;
+    const custody = createCustody(() => (closed ? wait : true));
+    const { client, submit, submissionStore, runtime } = await createSubmissionFixture(
+      true,
+      custody.root,
+    );
+    await submit("turn-b");
+    const receipt = await submissionStore.read();
+    const history = threadRead({
+      turnId: "turn-b",
+      result: "result B",
+      resultPhase: "final_answer",
+    });
+    history.thread.turns?.unshift(
+      ...(threadRead({ turnId: "turn-a", result: "result A" }).thread.turns ?? []),
+    );
+    const read = vi.fn(() => history);
+    client.setThreadReadFactory("child-thread", read);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(read).not.toHaveBeenCalled();
+    expect(custody.executions.size).toBe(0);
+    expect(wait).toHaveBeenCalledOnce();
+    if (mode === "dispose") {
+      client.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wait.mock.calls[0]?.[0]?.aborted).toBe(true);
+    }
+    closed = false;
+    if (mode === "drain") {
+      open.reject(new Error("Gateway retired"));
+    } else {
+      open.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === "reopen") {
+      expect(read).toHaveBeenCalledOnce();
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ childSessionKey: followupRunId, result: "result B" }),
+      );
+      expect(await submissionStore.read()).toEqual([]);
+    } else {
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(read).not.toHaveBeenCalled();
+      expect(await submissionStore.read()).toEqual(receipt);
+    }
     expect(custody.live()).toEqual([]);
   },
 );

@@ -3980,6 +3980,58 @@ describe("native pending assignment inventory through registered monitor admissi
       });
     },
   );
+  it("delivers a receipt after its assignment-only predecessor loses execution", async () => {
+    const f = await fixture({ sqlite: true });
+    const { second, submission, save } = submittedReply(f);
+    expect(await f.record({ ...second, submission })).toBe(true);
+    const next = { ...submission, callId: "another", submissionId: "third-turn" };
+    expect(await save(next)).toBe(true);
+    expect(storedReceipts(f)).toEqual([next]);
+    const client = createClient();
+    const first = finalHistory("first-turn", "First reply");
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(
+        threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+        first,
+      ),
+    );
+    const parent = await f.register(client);
+    await parent.ready;
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    await parent.unregister();
+    onTestFinished(() => {
+      client.close();
+      parent.closeCaller();
+    });
+    expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+    const stopped = prependHistory(
+      threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+      first,
+    );
+    client.setThreadRead("child-thread", stopped);
+    await client.completeTurn({ turnId: second.nativeTurnId, status: "interrupted" });
+    expect(workerRoster(f, client)).toEqual([["child-thread", "interrupted"]]);
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(finalHistory("third-turn", "Third reply"), stopped),
+    );
+    await completeChild(client, "Third reply", "third-turn");
+    await vi.advanceTimersByTimeAsync(7000);
+    await vi.waitFor(() =>
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: "codex-thread:child-thread:turn:third-turn",
+          result: "Third reply",
+        }),
+      ),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+
   async function queueBehindInterruptedTurn(chained = false) {
     const { f, client, parent, first } = await startQueuedTurns(chained);
     const stopped = prependHistory(

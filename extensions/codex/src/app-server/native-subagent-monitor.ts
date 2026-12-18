@@ -578,7 +578,7 @@ class Monitor {
           recovery.nativeTurnId === assignment.nativeTurnId &&
           !recovery.resumable
         ) {
-          this.submissions.restoreAssignment(state, assignment.submission);
+          this.submissions.restoreAssignment(state, assignment.submission, custody);
         }
         this.recordRecoveredChildTurn(state, child, recovery);
         if (recovery.resumable) {

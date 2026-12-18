@@ -447,8 +447,16 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  restoreAssignment(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
-    this.registerSubmission(state, receipt, { assignmentOnly: true });
+  restoreAssignment(
+    state: ParentState,
+    receipt: CodexNativeSubagentSubmission,
+    completionCustody: AgentHarnessCompletionCustody,
+  ): void {
+    const restored = this.registerSubmission(state, receipt, {
+      assignmentOnly: true,
+      completionCustody,
+    });
+    restored?.completionCustody?.settleExecution();
   }
 
   private registerSubmission(
@@ -696,6 +704,22 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
+  private async awaitAdmission(
+    state: ParentState,
+    custody: SubmissionCustody,
+    wait: (signal?: AbortSignal) => Promise<void>,
+  ): Promise<boolean> {
+    try {
+      await wait(custody.completionCustody?.signal);
+      return true;
+    } catch {
+      if (this.isObserving(state, custody)) {
+        this.finishCustody(state, custody);
+      }
+      return false;
+    }
+  }
+
   private async replayWhenOpen(
     state: ParentState,
     known: KnownChild,
@@ -707,12 +731,7 @@ export class CodexNativeSubagentSubmissionOwner {
     try {
       let admission: boolean | (() => Promise<void>) = wait;
       while (typeof admission === "function") {
-        try {
-          await admission();
-        } catch {
-          if (this.isObserving(state, custody)) {
-            this.finishCustody(state, custody);
-          }
+        if (!(await this.awaitAdmission(state, custody, admission))) {
           return;
         }
         if (
@@ -934,7 +953,6 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const result = custody.resumeExecution?.();
     if (typeof result === "function") {
-      this.scheduleRetry(state, custody);
       return result;
     }
     if (result === false) {
@@ -1163,11 +1181,18 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
-    if (custody.deferred?.completion) {
-      this.scheduleRetry(state, custody);
+    let admission = this.beginObservation(state, custody);
+    while (typeof admission === "function") {
+      if (!(await this.awaitAdmission(state, custody, admission))) {
+        return;
+      }
+      admission = this.beginObservation(state, custody);
+    }
+    if (!admission) {
       return;
     }
-    if (this.beginObservation(state, custody) !== true) {
+    if (custody.deferred?.completion) {
+      this.scheduleRetry(state, custody);
       return;
     }
     try {
