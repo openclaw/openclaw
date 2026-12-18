@@ -13,6 +13,7 @@ enum ShellExecutor {
         var success: Bool
         var errorMessage: String?
         var preflightError: String?
+        var terminationSignal: Int? = nil
     }
 
     /// A background descendant may inherit stdout after its parent exits.
@@ -115,6 +116,12 @@ enum ShellExecutor {
         case let .exited(code), let .signaled(code):
             Int(code)
         }
+        let terminationSignal: Int?
+        if case let .signaled(signal) = terminationStatus {
+            terminationSignal = Int(signal)
+        } else {
+            terminationSignal = nil
+        }
         return ShellResult(
             stdout: captured.stdout,
             stderr: captured.stderr,
@@ -122,7 +129,8 @@ enum ShellExecutor {
             timedOut: false,
             success: terminationStatus.isSuccess,
             errorMessage: terminationStatus.isSuccess ? nil : "exit \(status)",
-            preflightError: nil)
+            preflightError: nil,
+            terminationSignal: terminationSignal)
     }
 
     private static func timedOutResult(captured: (stdout: String, stderr: String)) -> ShellResult {

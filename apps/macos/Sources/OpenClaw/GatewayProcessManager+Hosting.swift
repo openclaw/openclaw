@@ -329,10 +329,17 @@ extension GatewayProcessManager {
         return try await BundledRuntime.seed()
     }
 
-    func startAppHostedGateway(startGeneration: UInt64, runtime selectedRuntime: BundledRuntime? = nil) async {
-        guard self.isCurrentGatewayStart(startGeneration) else { return }
-        guard self.installation == .managed else {
-            let reason = self.installation == .unreadable
+    func startAppHostedGateway(
+        startGeneration: UInt64,
+        port: Int = GatewayEnvironment.gatewayPort(),
+        runtime selectedRuntime: BundledRuntime? = nil) async
+    {
+        // Preparation and the supervisor's stop drain can both suspend before a child starts.
+        defer { self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: port) }
+        guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+        let installation = self.installation(for: port, whenMissing: .managed)
+        guard installation == .managed else {
+            let reason = installation == .unreadable
                 ? Installation.ownershipFailure
                 : "This Gateway is externally managed. Start it with its installation owner."
             self.fail(reason)
@@ -341,6 +348,7 @@ extension GatewayProcessManager {
         do {
             let pin = try await GatewayLaunchAgentManager.runtimePinRecord(
                 stateDirectory: AppProfile.current.stateDirectoryURL(), profile: .current)
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             let runtime: BundledRuntime = if let selectedRuntime {
                 selectedRuntime
             } else if pin?.status == .migrationPending {
@@ -348,29 +356,75 @@ extension GatewayProcessManager {
             } else {
                 try await BundledRuntime.seed()
             }
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
-            let port = GatewayEnvironment.gatewayPort()
-            if await PortGuardian.shared.describe(port: port) != nil {
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            let presence = await self.recoveryListenerPresence(port)
+            if presence == .unknown, self.childSupervisor.processIdentifier != nil {
+                // The supervisor retains the PID, not its launch port. Even if the configured port
+                // changed during inspection, we can report uncertainty without acting on either port.
+                let currentPort = GatewayEnvironment.gatewayPort()
+                guard self.status == .starting, !self.hostingChangeInProgress,
+                      self.permitsAppHostedChildStart(generation: startGeneration, port: currentPort) else { return }
+                self.fail("Could not verify the existing app-hosted Gateway on port \(currentPort). " +
+                    "No new Gateway was started. Stop the existing Gateway, then Retry.")
+                return
+            }
+            guard self.status == .starting,
+                  self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            switch presence {
+            case .present:
                 _ = await self.attachExistingGatewayIfAvailable(port: port, startGeneration: startGeneration)
                 return
+            case .unknown:
+                if !self.hasAppHostedGateway {
+                    self.fail("Could not verify that port \(port) is clear. " +
+                        "No app-hosted Gateway was started. Retry to check the port.")
+                }
+                return
+            case .absent:
+                break
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let environment = try self.bundledGatewayEnvironment(runtime: runtime, hosting: .app)
             try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
-            let pid = try await self.childSupervisor.start(configuration: .init(
-                bun: runtime.bun,
-                packageRoot: runtime.packageRoot,
-                environment: environment,
-                logPath: GatewayLaunchAgentManager.launchdGatewayLogPath(),
-                port: port,
-                allowUnconfigured: self.hostsLocalGatewayWithRemotePrimary))
+            var launchedForThisPort = false
+            let pid = try await self.childSupervisor.start(
+                configuration: .init(
+                    bun: runtime.bun,
+                    packageRoot: runtime.packageRoot,
+                    environment: environment,
+                    logPath: GatewayLaunchAgentManager.launchdGatewayLogPath(),
+                    port: port,
+                    allowUnconfigured: self.hostsLocalGatewayWithRemotePrimary),
+                mayLaunch: {
+                    // The supervisor skips admission when returning an already-owned PID.
+                    launchedForThisPort = self.permitsAppHostedChildStart(generation: startGeneration, port: port)
+                    return launchedForThisPort
+                })
             { [weak self] event in
                 self?.handleChildEvent(event, port: port)
             }
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
+            guard !Task.isCancelled, self.isCurrentGatewayStart(startGeneration),
+                  self.childSupervisor.processIdentifier == pid, self.gatewayHosting == .app,
+                  !AppStateStore.shared.isPaused,
+                  !CommandResolver.connectionModeIsRemote() || self.hostsLocalGatewayWithRemotePrimary
+            else { return }
+            let currentPort = GatewayEnvironment.gatewayPort()
+            guard currentPort == port else {
+                if launchedForThisPort {
+                    await self.childSupervisor.stop()
+                    // If the port moved again during the drain, even back to the original, Retry is still needed.
+                    self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: currentPort)
+                } else if self.status == .starting, !self.hostingChangeInProgress {
+                    self.fail("The Gateway port changed from \(port) to \(currentPort) during startup. " +
+                        "Stop the existing app-hosted Gateway, then Retry on the configured port.")
+                }
+                return
+            }
             await self.observeChildReadiness(pid: pid, port: port, generation: startGeneration)
+        } catch is CancellationError {
+            return
         } catch {
-            guard self.isCurrentGatewayStart(startGeneration) else { return }
+            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
             self.fail(error.localizedDescription)
             self.appendLog("[gateway] \(error.localizedDescription)\n")
             self.logger.error("gateway child launch failed: \(error.localizedDescription, privacy: .public)")

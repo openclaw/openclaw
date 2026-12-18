@@ -102,11 +102,13 @@ final class GatewayChildSupervisor {
 
     func start(
         configuration: Configuration,
+        mayLaunch: @MainActor () -> Bool = { true },
         onEvent: @escaping @MainActor (Event) -> Void) async throws -> Int32
     {
         if let stopTask { await stopTask.value }
         if let processIdentifier { return processIdentifier }
         guard self.child == nil, self.monitorTask == nil else { throw CancellationError() }
+        guard mayLaunch() else { throw CancellationError() }
         self.generation &+= 1
         let generation = self.generation
         let child = try self.launcher(configuration)

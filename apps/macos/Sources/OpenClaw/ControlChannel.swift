@@ -172,6 +172,7 @@ final class ControlChannel {
 
     private let logger = Logger(subsystem: "ai.openclaw", category: "control")
     let gateway: GatewayConnection
+    private let processManager: GatewayProcessManager
     private let endpointRevision: @Sendable () -> UInt64
 
     private var eventTask: Task<Void, Never>?
@@ -243,9 +244,11 @@ final class ControlChannel {
 
     init(
         gateway: GatewayConnection = .shared,
+        processManager: GatewayProcessManager = .shared,
         endpointRevision: @escaping @Sendable () -> UInt64 = { GatewayEndpointStore.shared.routeRevision })
     {
         self.gateway = gateway
+        self.processManager = processManager
         self.endpointRevision = endpointRevision
         self.startEventStream()
     }
@@ -320,14 +323,37 @@ final class ControlChannel {
     {
         let generation = self.synchronizeRouteGeneration()
         let start = Date()
-        let params = timeout.map { ["timeout": AnyHashable(Int($0 * 1000))] }
+        let params = timeout.map { ["timeout": OpenClawKit.AnyCodable(Int($0 * 1000))] }
         let timeoutMs = (timeout ?? 15) * 1000
-        let payload = try await self.request(
-            method: "health", params: params, timeoutMs: timeoutMs, ifCurrentServerLease: lease)
+        let startGeneration = self.processManager.gatewayStartGeneration
+        let payload = try await self.performRequest(ifCurrentServerLease: lease, consumeCurrentFailure: { error in
+            guard let lease, lease.endpointRevision == self.endpointRevision() else { return false }
+            // Even the same socket can outlive the activation that dispatched this read.
+            guard startGeneration == self.processManager.gatewayStartGeneration else { throw CancellationError() }
+            let failure = error as NSError
+            let rejected = (error as? GatewayResponseError)?.method == "health"
+            let transportFailed = failure.domain == NSURLErrorDomain && failure.code != NSURLErrorCancelled
+            let timedOut = failure.domain == "Gateway" && failure.code == 5
+            guard rejected || transportFailed || timedOut else { return false }
+            // A rejection is readiness evidence from a live server, not a reason to reconnect.
+            let pending = self.processManager.invalidateExternalGatewayHealth(
+                lease, connection: self.gateway, responded: rejected)
+            return pending && rejected
+        }) {
+            if let lease {
+                return try await self.gateway.request(
+                    method: "health", params: params, timeoutMs: timeoutMs, ifCurrentServerLease: lease)
+            }
+            return try await self.gateway.request(method: "health", params: params, timeoutMs: timeoutMs)
+        }
         if lease.map(self.gateway.serverLeaseMatchesCurrentState) != false,
            self.reconcileCurrentConnection(generation: generation)
         {
             self.lastPingMs = Date().timeIntervalSince(start) * 1000
+            if let lease, startGeneration == self.processManager.gatewayStartGeneration {
+                // Reuse the same-socket health receipt without another RPC or timer.
+                self.processManager.reconcileExternalGatewayHealth(payload, lease: lease, connection: self.gateway)
+            }
         }
         return payload
     }
@@ -377,6 +403,7 @@ final class ControlChannel {
 
     private func performRequest<Result: Sendable>(
         ifCurrentServerLease lease: GatewayConnection.ServerLease? = nil,
+        consumeCurrentFailure: (Error) throws -> Bool = { _ in false },
         _ operation: () async throws -> Result) async throws -> Result
     {
         try Task.checkCancellation()
@@ -395,6 +422,9 @@ final class ControlChannel {
             // A retired read cannot change status, ping, or start recovery on its replacement.
             guard !(error is CancellationError),
                   lease.map(self.gateway.serverLeaseMatchesCurrentState) != false else { throw CancellationError() }
+            if generation == self.synchronizeRouteGeneration(), try consumeCurrentFailure(error) {
+                throw ControlChannelError.badResponse(error.localizedDescription)
+            }
             let message = self.reportFailure(error, generation: generation)
             throw ControlChannelError.badResponse(message)
         }
@@ -615,7 +645,7 @@ final class ControlChannel {
                     "mode=\(String(describing: mode), privacy: .public) " +
                     "reason=\(reasonText, privacy: .public)")
             if mode == .local {
-                GatewayProcessManager.shared.setActive(true, source: .recovery)
+                self.processManager.setActive(true, source: .recovery)
             }
             if mode == .remote {
                 do {
@@ -721,7 +751,9 @@ final class ControlChannel {
         case let .event(evt) where evt.event == "config.changed":
             self.refreshGatewayAccent(delivery: delivery)
         case .snapshot:
-            self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
+            if self.reconcileCurrentConnection(generation: generation) {
+                self.processManager.reconcileExternalGatewaySnapshot(delivery.serverLease, connection: self.gateway)
+            }
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
         default:

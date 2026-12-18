@@ -57,6 +57,8 @@ actor GatewayConnection: Observable {
         let routeAuthority: UInt64?
         let deviceAuthGatewayID: String?
         let revision: UInt64?
+        /// The store's immediately preceding ready revision, never carried across endpoint loss or source replacement.
+        let previousReadyRevision: UInt64?
         let browserSession: GatewayBrowserSession?
         /// The OpenClaw ID operator tunnel serving this route; its generation is `routeAuthority`.
         let openClawIDSession: WebSocketSessionBox?
@@ -64,6 +66,7 @@ actor GatewayConnection: Observable {
         init(
             config: Config,
             tls: GatewayTLSRoute? = nil,
+            previousReadyRevision: UInt64? = nil,
             routeAuthority: UInt64?,
             deviceAuthGatewayID: String? = nil,
             revision: UInt64? = nil,
@@ -75,8 +78,17 @@ actor GatewayConnection: Observable {
             self.routeAuthority = routeAuthority
             self.deviceAuthGatewayID = deviceAuthGatewayID
             self.revision = revision
+            self.previousReadyRevision = previousReadyRevision
             self.browserSession = browserSession
             self.openClawIDSession = openClawIDSession
+        }
+
+        fileprivate func continuesAfterPinRenewal(from previous: EndpointSnapshot) -> Bool {
+            if self.revision == previous.revision { return true }
+            guard let oldRevision = previous.revision,
+                  self.tls?.params.expectedFingerprint != previous.tls?.params.expectedFingerprint
+            else { return false }
+            return self.previousReadyRevision == oldRevision && self.revision == oldRevision &+ 1
         }
     }
 
@@ -117,16 +129,34 @@ actor GatewayConnection: Observable {
                 key: activationBindingKey)
         }
 
+        func hasSameConfiguredIdentity(as other: Route) -> Bool {
+            self.generation == other.generation && self.authority == other.authority && self.url == other.url
+        }
+
+        /// A repaired endpoint can have the same settings without owning the previous activation.
+        func hasSameEndpointSettings(as other: Route) -> Bool {
+            self.authority == other.authority &&
+                self.url == other.url &&
+                self.token == other.token &&
+                self.password == other.password &&
+                GatewayTLSRoute.hasSameConnectionIdentity(self.tls, other.tls) &&
+                self.deviceAuthGatewayID == other.deviceAuthGatewayID &&
+                self.browserSession == other.browserSession
+        }
+
         func matches(config: Config) -> Bool {
             self.url == config.url && self.token == config.token && self.password == config.password
         }
 
-        fileprivate func matches(_ endpoint: EndpointSnapshot) -> Bool {
+        fileprivate func matchesSelection(_ endpoint: EndpointSnapshot) -> Bool {
             self.authority == endpoint.routeAuthority &&
                 self.matches(config: endpoint.config) &&
-                GatewayTLSRoute.hasSameConnectionIdentity(self.tls, endpoint.tls) &&
                 self.deviceAuthGatewayID == endpoint.deviceAuthGatewayID &&
                 self.browserSession == endpoint.browserSession
+        }
+
+        fileprivate func matches(_ endpoint: EndpointSnapshot) -> Bool {
+            self.matchesSelection(endpoint) && GatewayTLSRoute.hasSameConnectionIdentity(self.tls, endpoint.tls)
         }
     }
 
@@ -180,6 +210,7 @@ actor GatewayConnection: Observable {
     private struct AdmittedConnection: Sendable {
         let lease: ServerLease
         let mainSessionKey: String?
+        let learnedPinPredecessor: Route?
     }
 
     private enum ConnectionPublication: Sendable {
@@ -223,6 +254,7 @@ actor GatewayConnection: Observable {
     private let clientShutdown: @Sendable (GatewayChannelActor) async -> Void
     private let decoder = JSONDecoder()
     private var browserSessionExpiryTask: Task<Void, Never>?
+    private var reconnectRenewal: (repair: LearnedPinRepair, task: Task<Void, Never>)?
     var sourceResources: (lease: ServerLease, revision: UInt64, loader: OpenClawChatSourceResources)?
     var sourceResourceRevision: UInt64 = 0
     var managedMediaTransfers: [UUID: Task<(Data, URLResponse), Error>] = [:]
@@ -233,6 +265,7 @@ actor GatewayConnection: Observable {
         let tlsMetadataProvider: (any GatewayTLSRouteMetadataProviding)?
         let shutdownGeneration: UInt64
         let activationBindingKey: SymmetricKey?
+        let learnedPinPredecessor: Route?
 
         func matches(endpoint: EndpointSnapshot, shutdownGeneration: UInt64) -> Bool {
             self.endpoint.config.url == endpoint.config.url &&
@@ -307,7 +340,9 @@ actor GatewayConnection: Observable {
             socketGeneration: socketGeneration,
             endpointRevision: endpoint.revision,
             client: connection.client)
-        let admitted = AdmittedConnection(lease: lease, mainSessionKey: self.cachedMainSessionKey())
+        let admitted = AdmittedConnection(
+            lease: lease, mainSessionKey: self.cachedMainSessionKey(),
+            learnedPinPredecessor: connection.learnedPinPredecessor)
         self.connectionPublication.withValue { $0 = .connected(admitted) }
     }
 
@@ -445,7 +480,8 @@ actor GatewayConnection: Observable {
             if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
-                   after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
+                   after: tlsError.failure, on: client, route: route, shutdownGeneration: shutdownGeneration,
+                   forUnboundHealth: method == Method.health.rawValue && preflightRoute == nil)
             {
                 // The typed handshake failure precedes dispatch. Retry it once;
                 // never recursively discover a different endpoint or repair again.
@@ -532,16 +568,117 @@ actor GatewayConnection: Observable {
     /// changed while the handshake was in flight. Returns the renewed route's client.
     private func renewLearnedPin(
         after failure: GatewayTLSValidationFailure,
+        on client: GatewayChannelActor,
         route: Route,
-        shutdownGeneration: UInt64) async throws -> GatewayChannelActor?
+        shutdownGeneration: UInt64,
+        forUnboundHealth: Bool) async throws -> GatewayChannelActor?
     {
         let current = try await self.currentEndpoint()
-        try self.requireCurrentPreflightRoute(route, endpoint: current, shutdownGeneration: shutdownGeneration)
-        guard GatewayTLSRepairCoordinator.repairOnCurrentExecutor(route: route.tls, url: route.url, failure: failure)
+        guard self.configuredConnection?.client === client else { throw CancellationError() }
+        guard let repair = try self.repairLearnedPin(
+            after: failure, route: route, current: current, shutdownGeneration: shutdownGeneration)
         else { return nil }
+        if forUnboundHealth, let predecessor = repair.predecessor {
+            // Control's health request and automatic reconnect can share the failed handshake.
+            // Whoever replaced the pin must reserve the handoff before another endpoint read retires it.
+            await self.startLearnedPinReconnect(repair, shutdownGeneration: shutdownGeneration)?.value
+            try Task.checkCancellation()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+            guard case let .connected(current) = self.connectionPublication.value,
+                  self.serverLease(current.lease, isLearnedPinRenewalOf: predecessor)
+            else { throw CancellationError() }
+            return current.lease.client
+        }
         let refreshed = try await self.currentEndpoint()
         try self.requireCurrentPreflightRoute(route, endpoint: refreshed, shutdownGeneration: shutdownGeneration)
+        guard refreshed.tls?.params.expectedFingerprint == repair.fingerprint,
+              refreshed.tls?.params.allowTOFU == false else { throw CancellationError() }
         return try await self.configure(endpoint: refreshed, shutdownGeneration: shutdownGeneration)
+    }
+
+    private struct LearnedPinRepair {
+        let route: Route
+        let previous: EndpointSnapshot
+        let fingerprint: String
+        let predecessor: Route?
+
+        func accepts(_ endpoint: EndpointSnapshot) -> Bool {
+            endpoint.continuesAfterPinRenewal(from: self.previous) && self.route.matchesSelection(endpoint) &&
+                GatewayTLSRoute.hasSameTrustPolicy(self.previous.tls, endpoint.tls) &&
+                endpoint.tls?.params.allowTOFU == false && endpoint.tls?.params.expectedFingerprint == self.fingerprint
+        }
+    }
+
+    private func repairLearnedPin(
+        after failure: GatewayTLSValidationFailure,
+        route: Route,
+        current: EndpointSnapshot,
+        shutdownGeneration: UInt64) throws -> LearnedPinRepair?
+    {
+        try self.requireCurrentPreflightRoute(route, endpoint: current, shutdownGeneration: shutdownGeneration)
+        guard let connection = self.configuredConnection, connection.endpoint.revision == current.revision,
+              self.currentEndpointRevision.map({ $0() == current.revision }) ?? true
+        else { throw CancellationError() }
+        guard let tls = current.tls, !tls.params.allowTOFU, let learned = tls.params.expectedFingerprint,
+              let failed = failure.expectedFingerprint, let observed = failure.observedFingerprint,
+              learned == failed || learned == observed,
+              let original = route.tls
+        else { return nil }
+        let enforced = original.params.expectedFingerprint ?? original.params.storeKey.flatMap {
+            original.params.allowTOFU ? GatewayTLSStore.claimedFirstUseFingerprint(stableID: $0) : nil
+        }
+        guard enforced == failed else { return nil }
+        let outcome = GatewayTLSRepairCoordinator.repairOutcomeOnCurrentExecutor(
+            route: tls, url: current.config.url, failure: failure)
+        if case .declined = outcome { return nil }
+        let predecessor: Route?
+        if outcome == .replacedByThisCall, case let .disconnected(lease) = self.connectionPublication.value,
+           lease.client === connection.client, lease.route.hasSameConfiguredIdentity(as: route)
+        {
+            predecessor = lease.route
+        } else {
+            predecessor = nil
+        }
+        return LearnedPinRepair(route: route, previous: current, fingerprint: observed, predecessor: predecessor)
+    }
+
+    /// Readiness owns the retry. Hand it the repaired client's route without opening a socket.
+    func renewedReadinessRoute(
+        after error: GatewayTLSValidationError,
+        ifCurrentRoute route: Route) async throws -> Route
+    {
+        let shutdownGeneration = self.shutdownGeneration
+        let current = try await self.currentEndpoint()
+        guard let repair = try self.repairLearnedPin(
+            after: error.failure, route: route, current: current, shutdownGeneration: shutdownGeneration)
+        else { throw error }
+
+        // Retire the validated client ourselves before the store publishes the renewed pin.
+        // No other configuration, even one with identical settings, may take this handoff.
+        guard let client = self.retireConfiguredConnection() else { throw CancellationError() }
+        let generation = self.routeGeneration
+        let connection = try await self.installRenewedConnection(
+            repair, retiring: client, generation: generation, shutdownGeneration: shutdownGeneration)
+        return Route(
+            endpoint: connection.endpoint, generation: generation, activationBindingKey: connection.activationBindingKey)
+    }
+
+    private func installRenewedConnection(
+        _ repair: LearnedPinRepair, retiring client: GatewayChannelActor, generation: UInt64,
+        shutdownGeneration: UInt64, predecessor: Route? = nil) async throws -> ConfiguredConnection
+    {
+        await self.clientShutdown(client)
+        try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        try Task.checkCancellation()
+        guard self.routeGeneration == generation else { throw CancellationError() }
+        let endpoint = try await self.currentEndpoint()
+        try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        try Task.checkCancellation()
+        guard self.routeGeneration == generation, self.configuredConnection == nil, repair.accepts(endpoint),
+              self.currentEndpointRevision.map({ $0() == endpoint.revision }) ?? true
+        else { throw CancellationError() }
+        return self.installConfiguredConnection(
+            endpoint: endpoint, shutdownGeneration: shutdownGeneration, learnedPinPredecessor: predecessor)
     }
 
     /// Automatic reconnects have no request to retry: renew through the same owner
@@ -555,11 +692,35 @@ actor GatewayConnection: Observable {
             endpoint: connection.endpoint,
             generation: routeGeneration,
             activationBindingKey: connection.activationBindingKey)
-        guard let replacement = try? await self.renewLearnedPin(
-            after: error.failure, route: route, shutdownGeneration: connection.shutdownGeneration)
+        guard let current = try? await self.currentEndpoint(),
+              let repair = try? self.repairLearnedPin(
+                  after: error.failure, route: route, current: current, shutdownGeneration: connection.shutdownGeneration)
         else { return }
-        // Retiring the old channel cancels the task that reported this failure.
-        Task { try? await replacement.connect() }
+        await self.startLearnedPinReconnect(repair, shutdownGeneration: connection.shutdownGeneration)?.value
+    }
+
+    private func startLearnedPinReconnect(
+        _ repair: LearnedPinRepair, shutdownGeneration: UInt64) -> Task<Void, Never>?
+    {
+        guard !Task.isCancelled, let client = self.retireConfiguredConnection() else { return nil }
+        let generation = self.routeGeneration
+        // Old channel shutdown cancels its callback. The connection owns one replacement attempt;
+        // explicit shutdown or unrelated reconfiguration cancels it before another client can take over.
+        let task = Task {
+            defer {
+                if self.routeGeneration == generation { self.reconnectRenewal = nil }
+            }
+            guard let replacement = try? await self.installRenewedConnection(
+                repair, retiring: client, generation: generation,
+                shutdownGeneration: shutdownGeneration, predecessor: repair.predecessor),
+                !Task.isCancelled, self.routeGeneration == generation,
+                self.configuredConnection?.client === replacement.client,
+                self.currentEndpointRevision.map({ $0() == replacement.endpoint.revision }) ?? true
+            else { return }
+            try? await replacement.client.connect()
+        }
+        self.reconnectRenewal = (repair, task)
+        return task
     }
 
     /// Learned-pin renewal can be shared with another connection. Only that TLS
@@ -574,10 +735,7 @@ actor GatewayConnection: Observable {
         guard let configuredConnection,
               route.matches(configuredConnection.endpoint),
               route.generation == self.routeGeneration,
-              route.matches(config: endpoint.config),
-              route.authority == endpoint.routeAuthority,
-              route.deviceAuthGatewayID == endpoint.deviceAuthGatewayID,
-              route.browserSession == endpoint.browserSession,
+              route.matchesSelection(endpoint),
               GatewayTLSRoute.hasSameTrustPolicy(route.tls, endpoint.tls)
         else { throw CancellationError() }
     }
@@ -965,6 +1123,18 @@ extension GatewayConnection {
         self.publicationIsCurrent(lease, connected: true)
     }
 
+    nonisolated func serverLeaseMatchesCurrentState(_ lease: ServerLease, on route: Route) -> Bool {
+        lease.route.hasSameConfiguredIdentity(as: route) && self.serverLeaseMatchesCurrentState(lease)
+    }
+
+    /// Readiness may follow only this connection's own direct pin replacement, on its current physical lease.
+    nonisolated func serverLease(_ lease: ServerLease, isLearnedPinRenewalOf previous: Route) -> Bool {
+        guard case let .connected(current) = self.connectionPublication.value, current.lease == lease,
+              current.learnedPinPredecessor?.hasSameConfiguredIdentity(as: previous) == true
+        else { return false }
+        return self.serverLeaseMatchesCurrentState(lease)
+    }
+
     /// Durable intents survive socket reconnects, but not configured-client retirement.
     /// Reads and ephemeral approvals still require the exact connected server lease.
     nonisolated func serverLeaseMatchesCurrentRoute(_ lease: ServerLease) -> Bool {
@@ -1038,9 +1208,18 @@ extension GatewayConnection {
         shutdownGeneration: UInt64) async throws -> GatewayChannelActor
     {
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
-        let config = endpoint.config
-        let browserSession = endpoint.browserSession
-        try browserSession?.validate(for: config.url)
+        try endpoint.browserSession?.validate(for: endpoint.config.url)
+        // A ready notification can refresh this exact endpoint while its handoff is installing the client.
+        // Join that installation rather than retiring its owner and installing a lookalike.
+        if self.configuredConnection == nil, let renewal = self.reconnectRenewal, renewal.repair.accepts(endpoint) {
+            await renewal.task.value
+            try Task.checkCancellation()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+            guard self.currentEndpointRevision.map({ $0() == endpoint.revision }) ?? true,
+                  let client = self.configuredClient(endpoint: endpoint, shutdownGeneration: shutdownGeneration)
+            else { throw CancellationError() }
+            return client
+        }
         if let client = configuredClient(
             endpoint: endpoint,
             shutdownGeneration: shutdownGeneration)
@@ -1062,6 +1241,17 @@ extension GatewayConnection {
             }
             throw CancellationError()
         }
+        return self.installConfiguredConnection(endpoint: endpoint, shutdownGeneration: shutdownGeneration).client
+    }
+
+    private func installConfiguredConnection(
+        endpoint: EndpointSnapshot,
+        shutdownGeneration: UInt64,
+        learnedPinPredecessor: Route? = nil) -> ConfiguredConnection
+    {
+        let config = endpoint.config
+        let browserSession = endpoint.browserSession
+        let configuredRouteGeneration = self.routeGeneration
         let activationBindingKey = self.activationBindingKeyProvider()
         let sessionBox = endpoint.openClawIDSession ??
             self.sessionProvider(browserSession == nil ? endpoint.tls : nil) ?? browserSession.map { _ in
@@ -1113,12 +1303,14 @@ extension GatewayConnection {
             reconnectTLSFailureHandler: { [weak self] error in
                 await self?.renewLearnedPinAfterReconnectFailure(error, routeGeneration: configuredRouteGeneration)
             })
-        self.configuredConnection = ConfiguredConnection(
+        let connection = ConfiguredConnection(
             client: client,
             endpoint: endpoint,
             tlsMetadataProvider: sessionBox?.session as? GatewayTLSRouteMetadataProviding,
             shutdownGeneration: shutdownGeneration,
-            activationBindingKey: activationBindingKey)
+            activationBindingKey: activationBindingKey,
+            learnedPinPredecessor: learnedPinPredecessor)
+        self.configuredConnection = connection
         if let browserSession {
             self.browserSessionExpiryTask = Task { [weak self] in
                 do {
@@ -1127,7 +1319,7 @@ extension GatewayConnection {
                 } catch {}
             }
         }
-        return client
+        return connection
     }
 
     private func expireBrowserSession(routeGeneration: UInt64) async {
@@ -1159,6 +1351,8 @@ extension GatewayConnection {
     /// Invalidate every route-owned fact before shutdown can suspend; otherwise
     /// reentrant work could continue on a client whose replacement is in flight.
     private func retireConfiguredConnection(disconnection: PushDelivery.Event? = nil) -> GatewayChannelActor? {
+        self.reconnectRenewal?.task.cancel()
+        self.reconnectRenewal = nil
         self.browserSessionExpiryTask?.cancel()
         self.browserSessionExpiryTask = nil
         self.retirePublication(disconnection: disconnection, retiresRoute: true)

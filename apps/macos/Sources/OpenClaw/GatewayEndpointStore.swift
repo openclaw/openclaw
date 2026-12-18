@@ -834,7 +834,8 @@ actor GatewayEndpointStore {
             url: url,
             connectionMode: mode,
             configuredFingerprint: mode == .local ? nil : source.remoteTLSFingerprint)
-        let changed = self.resolvedEndpoint.map { endpoint in
+        let previous = self.resolvedEndpoint
+        let changed = previous.map { endpoint in
             endpoint.config.url != url ||
                 endpoint.config.token != token ||
                 endpoint.config.password != password ||
@@ -850,6 +851,7 @@ actor GatewayEndpointStore {
         let endpoint = GatewayConnection.EndpointSnapshot(
             config: (url, token, password),
             tls: tls,
+            previousReadyRevision: changed ? previous?.revision : previous?.previousReadyRevision,
             routeAuthority: routeAuthority,
             deviceAuthGatewayID: source.deviceAuthGatewayID,
             revision: self.routeRevision,
@@ -1117,7 +1119,8 @@ extension GatewayEndpointStore {
         case "tailnet":
             tailscaleIP ?? "127.0.0.1"
         case "custom":
-            customBindHost ?? ""
+            // A wildcard listener accepts loopback connections but is not a client destination.
+            customBindHost == "0.0.0.0" ? "127.0.0.1" : (customBindHost ?? "")
         default:
             "127.0.0.1"
         }
