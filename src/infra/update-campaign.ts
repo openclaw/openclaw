@@ -31,6 +31,7 @@ type UpdateCampaignAnnouncement = {
     target: UpdateCampaignTarget;
   }) => Promise<"handoff" | "applied" | "failed">;
   canStart?: () => boolean;
+  forceDelayMs?: number | ((nowMs: number) => number);
   onChange: (campaign: UpdateCampaignState | undefined) => void;
 };
 
@@ -46,6 +47,9 @@ function sameTarget(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
     a.commitsBehind === b.commitsBehind
   );
 }
+
+const resolveForceDelayMs = (d: UpdateCampaignAnnouncement["forceDelayMs"], nowMs: number) =>
+  typeof d === "function" ? d(nowMs) : d;
 
 export class UpdateCampaignController {
   private campaign: UpdateCampaignState | undefined;
@@ -107,7 +111,12 @@ export class UpdateCampaignController {
       id: randomUUID(),
       state: "waiting-for-idle",
       announcedAtMs: now,
-      forceAtMs: now + CAMPAIGN_FORCE_DELAY_MS,
+      forceAtMs:
+        now +
+        Math.max(
+          CAMPAIGN_FORCE_DELAY_MS,
+          resolveForceDelayMs(announcement.forceDelayMs, now) ?? CAMPAIGN_FORCE_DELAY_MS,
+        ),
       updatedAtMs: now,
     };
     announcement.onChange(this.campaign);
@@ -184,7 +193,7 @@ export class UpdateCampaignController {
       state: "waiting-for-idle",
       announcedAtMs: campaign.announcedAtMs,
       holdUntilMs,
-      forceAtMs: holdUntilMs + CAMPAIGN_FORCE_DELAY_MS,
+      forceAtMs: Math.max(campaign.forceAtMs, holdUntilMs + CAMPAIGN_FORCE_DELAY_MS),
       updatedAtMs: now,
     });
     this.scheduleNext();
@@ -209,7 +218,10 @@ export class UpdateCampaignController {
       return;
     }
 
-    if (campaign.state === "waiting-for-idle") {
+    const resetOnBusy =
+      (resolveForceDelayMs(announcement.forceDelayMs, campaign.announcedAtMs) ?? 0) >
+      CAMPAIGN_FORCE_DELAY_MS;
+    if (campaign.state === "waiting-for-idle" || resetOnBusy) {
       let idle = false;
       try {
         idle = createGatewayActiveWorkSnapshot(announcement.inspect, {
@@ -217,9 +229,15 @@ export class UpdateCampaignController {
         }).idle;
       } catch {}
       if (!idle) {
+        if (campaign.state === "countdown") {
+          const { applyAtMs: _applyAtMs, ...rest } = campaign;
+          this.transition({ ...rest, state: "waiting-for-idle", updatedAtMs: now });
+        }
         this.scheduleNext();
         return;
       }
+    }
+    if (campaign.state === "waiting-for-idle") {
       this.transition({
         id: campaign.id,
         state: "countdown",

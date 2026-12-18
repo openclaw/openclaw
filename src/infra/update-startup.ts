@@ -9,8 +9,9 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { parseDurationMs } from "../cli/parse-duration.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { computeNextRunAtMs } from "../cron/schedule.js";
+import { computeNextRunAtMs, computePreviousRunAtMs } from "../cron/schedule.js";
 import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
@@ -92,9 +93,12 @@ function autoScheduleWindow(cfg: OpenClawConfig, nowMs: number): number | undefi
   }
   const minute = Math.floor(nowMs / 60_000) * 60_000;
   const occurrence = computeNextRunAtMs({ kind: "cron", expr }, minute - 1);
-  return occurrence !== undefined && occurrence <= nowMs && occurrence < minute + 60_000
-    ? occurrence
-    : undefined;
+  if (occurrence !== undefined && occurrence <= nowMs && occurrence < minute + 60_000) {
+    return occurrence;
+  }
+  const raw = cfg.update?.auto?.window;
+  const previous = raw ? computePreviousRunAtMs({ kind: "cron", expr }, nowMs) : undefined;
+  return previous !== undefined && nowMs < previous + parseDurationMs(raw!) ? previous : undefined;
 }
 
 function hasRecentAutoAttempt(cfg: OpenClawConfig, lastAttemptAt: number | null, nowMs: number) {
@@ -270,6 +274,8 @@ async function runGatewayUpdateCheckOwned(
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
   const configuredSchedule = cfg.update?.auto?.schedule;
+  const configuredWindow = cfg.update?.auto?.window;
+  const configuredWindowMs = configuredWindow ? parseDurationMs(configuredWindow) : undefined;
   const runAuto: AutoUpdateRunner = async (runParams) => {
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");
     return runAutoUpdateCommand(runParams, params.log);
@@ -291,6 +297,7 @@ async function runGatewayUpdateCheckOwned(
       return (
         current.update?.auto?.enabled === true &&
         current.update?.auto?.schedule === configuredSchedule &&
+        current.update?.auto?.window === configuredWindow &&
         current.update?.checkOnStart !== false &&
         !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE) &&
         !isGatewayExternallySupervised() &&
@@ -310,6 +317,14 @@ async function runGatewayUpdateCheckOwned(
         canApply() &&
         (!cfg.update?.auto?.schedule || autoScheduleWindow(cfg, Date.now()) !== undefined) &&
         (retry?.canStart() ?? true),
+      ...(configuredWindowMs === undefined
+        ? {}
+        : {
+            forceDelayMs: (nowMs: number) =>
+              (configuredSchedule ? (autoScheduleWindow(cfg, nowMs) ?? nowMs) : nowMs) +
+              configuredWindowMs -
+              nowMs,
+          }),
       inspect: params.activeWorkInspectors,
       onChange: (campaign) => {
         const current = getUpdateSchedule();

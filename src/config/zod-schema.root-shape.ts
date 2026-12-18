@@ -218,6 +218,18 @@ export const OpenClawSchemaShape = {
             .trim()
             .refine((value) => isValidCronExpression(value), "Invalid cron expression")
             .optional(),
+          window: z
+            .string()
+            .trim()
+            .refine((value) => {
+              try {
+                const ms = /(?:ms|s|m|h|d)$/i.test(value) ? parseDurationMs(value) : Number.NaN;
+                return ms >= 15 * 60_000 && ms <= 24 * 60 * 60_000;
+              } catch {
+                return false;
+              }
+            }, "Must be a duration between 15m and 24h (e.g. 4h)")
+            .optional(),
         })
         .optional(),
     })

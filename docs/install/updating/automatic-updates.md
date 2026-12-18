@@ -170,18 +170,32 @@ In **Settings → Updates → Update schedule**, choose **Hourly (default)**,
 minute; weekly also lets you choose the day of the week. Times use the
 **Gateway host's timezone**, not the browser's timezone.
 
-Only one optional config field is stored. For example, to start automatic
-updates at 03:30 every Monday:
+Only one optional config field is stored for the schedule. For example, to start
+automatic updates at 03:30 every Monday:
 
 ```json5
 { update: { auto: { enabled: true, schedule: "30 3 * * 1" } } }
 ```
 
+To let an overnight update wait for an idle gap across a longer quiet window
+instead of forcing after 15 minutes, pair `update.auto.schedule` with
+`update.auto.window` (a duration between `15m` and `24h`, such as `"4h"`). It
+extends the scheduled start window after each cron occurrence and sets the
+forced-apply deadline to the end of that window (at least 15 minutes from
+announcement). For example, to give a daily 04:00 update until 08:00:
+
+```json5
+{ update: { auto: { enabled: true, schedule: "0 4 * * *", window: "4h" } } }
+```
+
 Omit `update.auto.schedule` to keep the existing hourly cadence, including
-startup discovery. A configured cron expression opens a one-minute start
-window. Startup, restart, and **Check for updates** do not catch up missed
-windows. Changes take effect without restarting the Gateway. Invalid cron
-expressions are rejected, keeping the saved schedule unchanged.
+startup discovery (note: without a schedule, `update.auto.window` starts a fresh
+deadline from each announced release). A configured cron expression opens a
+one-minute start window by default, or `update.auto.window` when set. Startup,
+restart, and **Check for updates** do not catch up missed windows, though a
+check or restart inside an active window can still start a campaign for the
+remaining window. Changes take effect without restarting the Gateway. Invalid
+cron expressions are rejected, keeping the saved schedule unchanged.
 
 The schedule controls campaign starts, not completion time. Stable rollout
 delay and jitter still apply; if a release is not eligible in one window, it
@@ -199,15 +213,19 @@ manual updates, or extended-stable's read-only behavior.
 ### Update campaigns
 
 When an automatic update is due, the campaign waits for active work to finish,
-then starts a one-minute countdown. Once that countdown starts, new work does
-not reset it or return the campaign to waiting. A 15-minute hard deadline starts
-the update even if work remains, using the normal restart drain and
-session-recovery path. Open terminal sessions do not defer the countdown or
-apply. The Gateway restart ends these process-local PTYs, and terminal sessions
-are not recovered afterward.
+then starts a one-minute countdown. By default, once that countdown starts, new
+work does not reset it or return the campaign to waiting. When
+`update.auto.window` is set above 15 minutes, work observed during the countdown
+returns the campaign to waiting until the next idle countdown or the deadline
+(transitions log at `info`). A 15-minute hard deadline (or `update.auto.window`
+when configured) starts the update even if work remains, using the normal
+restart drain and session-recovery path. Open terminal sessions do not defer the
+countdown or apply. The Gateway restart ends these process-local PTYs, and
+terminal sessions are not recovered afterward.
 
 An admin can use **Hold 1 h** once to postpone the campaign and shift its hard
-deadline, or choose **Update Gateway** from the sidebar update card or
+deadline (without shortening a longer `update.auto.window` deadline), or choose
+**Update Gateway** from the sidebar update card or
 **Update Gateway…** in **Settings → Updates**. For a `dev` git install, the campaign installs the exact
 commit it announced. The displayed list previews up to five commits from that
 fixed target and does not move if upstream `main` advances during the countdown.

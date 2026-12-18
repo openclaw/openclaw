@@ -217,6 +217,82 @@ describe("UpdateCampaignController", () => {
     expectApply(true);
   });
 
+  it("preserves a longer forceDelayMs across an early hold, resets countdown when busy, and forces at its end", async () => {
+    const { controller, apply, announce, expectApply } = fixture();
+    let queueSize = 1;
+    announce({
+      forceDelayMs: 4 * 60 * 60_000,
+      inspect: inspectors({ getQueueSize: () => queueSize }),
+    });
+    const windowEndMs = 1_000_000 + 4 * 60 * 60_000;
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
+
+    expect(controller.hold()).toBe(true);
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
+
+    await clock.advanceBy(60 * 60_000);
+    queueSize = 0;
+    await clock.advanceBy(5_000);
+    expect(controller.getState()?.state).toBe("countdown");
+    queueSize = 1;
+    await clock.advanceBy(5_000);
+    expect(controller.getState()?.state).toBe("waiting-for-idle");
+    expect(controller.getState()?.applyAtMs).toBeUndefined();
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
+
+    await clock.advanceTo(windowEndMs - 1);
+    expect(apply).not.toHaveBeenCalled();
+    await clock.advanceBy(1);
+    expect(controller.getState()?.state).toBe("applying");
+    expectApply(true);
+  });
+
+  it("still resets countdown when busy after a hold extends a shorter forceDelayMs", async () => {
+    const { controller, announce } = fixture();
+    let queueSize = 1;
+    announce({
+      forceDelayMs: 30 * 60_000,
+      inspect: inspectors({ getQueueSize: () => queueSize }),
+    });
+    expect(controller.hold()).toBe(true);
+    await clock.advanceBy(60 * 60_000);
+    queueSize = 0;
+    await clock.advanceBy(5_000);
+    expect(controller.getState()?.state).toBe("countdown");
+    queueSize = 1;
+    await clock.advanceBy(5_000);
+    expect(controller.getState()?.state).toBe("waiting-for-idle");
+    expect(controller.getState()?.applyAtMs).toBeUndefined();
+  });
+
+  it("keeps the fixed window deadline when refreshGitTarget replaces a git target mid-window", async () => {
+    const { controller, announce } = fixture();
+    const windowEndMs = 1_000_000 + 4 * 60 * 60_000;
+    announce({
+      target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "aaa", commitsBehind: 1 },
+      forceDelayMs: (nowMs) => windowEndMs - nowMs,
+      inspect: inspectors({ getQueueSize: () => 1 }),
+    });
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
+    clock.setTime(1_000_000 + 90 * 60_000);
+    controller.refreshGitTarget({
+      kind: "git",
+      upstreamRef: "origin/main",
+      upstreamSha: "bbb",
+      commitsBehind: 2,
+    });
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
+    // Near the end of the window, enforces the 15-minute floor.
+    clock.setTime(windowEndMs - 5 * 60_000);
+    controller.refreshGitTarget({
+      kind: "git",
+      upstreamRef: "origin/main",
+      upstreamSha: "ccc",
+      commitsBehind: 3,
+    });
+    expect(controller.getState()?.forceAtMs).toBe(windowEndMs - 5 * 60_000 + 15 * 60_000);
+  });
+
   it("holds a countdown, drops its apply deadline, and allows adoption", async () => {
     const { controller, apply, announce } = fixture();
     expect(controller.adopt()).toEqual({ status: "absent" });

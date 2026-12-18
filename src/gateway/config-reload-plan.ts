@@ -303,6 +303,7 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
       "update.channel",
       "update.auto.enabled",
       "update.auto.schedule",
+      "update.auto.window",
       "telemetry.enabled",
       "telemetry.consentedAt",
     ],

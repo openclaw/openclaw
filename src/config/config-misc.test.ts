@@ -74,6 +74,14 @@ const schemaCases: Array<[string, unknown, boolean]> = [
   ["update.auto.schedule", "not cron", false],
   ["update.auto.schedule", "70 25 * * *", false],
   ["update.auto.schedule", "", false],
+  ["update.auto.window", "15m", true],
+  ["update.auto.window", "4h", true],
+  ["update.auto.window", "1h30m", true],
+  ["update.auto.window", "24h", true],
+  ["update.auto.window", "14m", false],
+  ["update.auto.window", "25h", false],
+  ["update.auto.window", "4", false],
+  ["update.auto.window", "", false],
   [
     "models.providers.ds4",
     {
