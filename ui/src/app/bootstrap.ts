@@ -33,7 +33,6 @@ import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
 import { finishBootFrame } from "./boot-composer.ts";
-import { readCredentialBootTheme } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -82,6 +81,7 @@ import {
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
+  readSavedThemePalette,
   resolveGatewayCredentialsForUrlEdit,
 } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
@@ -234,8 +234,12 @@ export function bootstrapApplication(
   const theme = createApplicationTheme(
     settings,
     gateway,
-    bootRecord ??
-      (ownsWarmBoot && !hasPendingGateway ? readCredentialBootTheme(gateway.connection) : null),
+    ownsWarmBoot &&
+      !hasPendingGateway &&
+      !gateway.connection.bootstrapToken &&
+      !gateway.connection.password
+      ? readSavedThemePalette(settings.gatewayUrl, settings.theme)
+      : null,
   );
   const agentSelection = createAgentSelectionCapability(
     gateway,
@@ -292,7 +296,7 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot
-    ? subscribeBootRecordPersistence({ gateway, agents, sessions, theme }, bootRecord)
+    ? subscribeBootRecordPersistence({ gateway, agents, sessions }, bootRecord)
     : undefined;
   const runtimeConfig = createRuntimeConfigCapability(gateway, {
     current: () => {

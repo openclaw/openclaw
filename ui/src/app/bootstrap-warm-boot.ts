@@ -111,12 +111,7 @@ export function subscribeWarmBootConnection(
 }
 
 export function subscribeBootRecordPersistence(
-  {
-    gateway,
-    agents,
-    sessions,
-    theme,
-  }: Pick<ApplicationContext, "gateway" | "agents" | "sessions" | "theme">,
+  { gateway, agents, sessions }: Pick<ApplicationContext, "gateway" | "agents" | "sessions">,
   initialRecord: BootRecord | null,
 ) {
   type RecordInputs = Omit<BootRecord, "savedAt" | "groups" | "sectionOrder"> & {
@@ -156,17 +151,8 @@ export function subscribeBootRecordPersistence(
       sessions.groupsStatus() === "ready" &&
       gateway.snapshot.selfUser !== undefined
     ) {
-      const palette = theme.appliedPalette?.catalogTheme;
       const inputs: RecordInputs = {
         version: 2,
-        theme: palette,
-        themeCredential:
-          palette && auth.authMethod === "token"
-            ? resolveBootRecordAuth({
-                method: "device-token",
-                deviceToken: gateway.snapshot.hello?.auth?.deviceToken,
-              })?.credential
-            : undefined,
         recoveryScope: gateway.snapshot.client?.recoveryScopeReady
           ? gateway.snapshot.client.recoveryScope
           : gateway.snapshot.hello?.auth?.recoveryScope,
@@ -185,9 +171,7 @@ export function subscribeBootRecordPersistence(
         lastInputs.profileId === inputs.profileId &&
         lastInputs.agents === inputs.agents &&
         lastInputs.groups === inputs.groups &&
-        lastInputs.sectionOrder === inputs.sectionOrder &&
-        lastInputs.theme === inputs.theme &&
-        lastInputs.themeCredential === inputs.themeCredential
+        lastInputs.sectionOrder === inputs.sectionOrder
       ) {
         return;
       }
@@ -202,7 +186,7 @@ export function subscribeBootRecordPersistence(
       lastInputs = undefined;
     }
   };
-  const stops = [gateway, agents, sessions, theme].map((capability) =>
+  const stops = [gateway, agents, sessions].map((capability) =>
     capability.subscribe(persistLiveBootRecord),
   );
   const readOfflineAgents = () => {

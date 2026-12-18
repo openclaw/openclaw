@@ -19,7 +19,6 @@ import type { NewSessionDraftHandoff } from "../pages/new-session/draft-persiste
 import type { ControlUiPluginCapability } from "../plugins/control-ui-capability.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { AssistantDock } from "./assistant-dock.ts";
-import type { ThemePaletteSnapshot } from "./boot-record.ts";
 import type { ApplicationChatSubmissions } from "./chat-submissions.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -57,7 +56,6 @@ export type ApplicationTheme = {
 
 export type ApplicationThemePalette = {
   readonly revision: number;
-  readonly catalogTheme?: ThemePaletteSnapshot;
   readonly theme: ThemeName;
   readonly resolvedMode: "dark" | "light";
 };

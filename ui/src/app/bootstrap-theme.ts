@@ -6,22 +6,18 @@ import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import {
-  bootRecordOwner,
-  sameBootRecordOwner,
-  subscribeBootRecordChanges,
-  type BootThemeRecord,
-} from "./boot-record.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
-import { syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { syncCustomThemeStyleTag, type SavedThemePalette } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
+  clearSavedThemePalette,
   loadUiPreferences,
   patchSettings,
   settingsKeyForGateway,
+  writeSavedThemePalette,
   type UiPreferences,
   type UiSettings,
 } from "./settings.ts";
@@ -99,7 +95,7 @@ function appearanceKey(settings: UiPreferences): string {
 export function createApplicationTheme(
   initialSettings: UiSettings,
   gateway: ApplicationGateway,
-  bootRecord?: BootThemeRecord | null,
+  savedPalette?: SavedThemePalette | null,
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
@@ -116,7 +112,9 @@ export function createApplicationTheme(
           customTheme: undefined,
         }
       : settings;
-  const saved = nativeIOS ? undefined : bootRecord?.theme;
+  const saved = nativeIOS ? undefined : savedPalette;
+  let cacheOwner = saved ?? undefined;
+  let cacheScope = initialSettings.gatewayUrl;
   let bootTheme: { id: ThemeId; value: CatalogTheme } | undefined =
     saved?.id === settings.theme
       ? {
@@ -136,6 +134,9 @@ export function createApplicationTheme(
     return live ?? (bootTheme?.id === id ? bootTheme.value : undefined);
   };
   let appliedPalette: ApplicationThemePalette | null = null;
+  let appliedCatalog: { id: ThemeId; value: CatalogTheme; connectionRevision: number } | undefined;
+  let persistedCatalog: CatalogTheme | undefined;
+  let persistedProfileId: string | null | undefined;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
 
@@ -145,6 +146,36 @@ export function createApplicationTheme(
   let catalogRequested = false;
   let catalogLoadError: ThemeCatalogSnapshot | undefined;
   let disposed = false;
+  const persistAppliedPalette = () => {
+    if (
+      !appliedCatalog ||
+      nativeIOS ||
+      disposed ||
+      gateway.snapshot.phase !== "connected" ||
+      gateway.connectionRevision !== appliedCatalog.connectionRevision ||
+      settings.theme !== appliedCatalog.id ||
+      catalog?.theme(appliedCatalog.id) !== appliedCatalog.value
+    ) {
+      return;
+    }
+    const profileId =
+      gateway.snapshot.selfUser === undefined ? undefined : (gateway.snapshot.selfUser?.id ?? null);
+    if (persistedCatalog === appliedCatalog.value && persistedProfileId === profileId) {
+      return;
+    }
+    const written = writeSavedThemePalette(gateway.connection.gatewayUrl, {
+      id: appliedCatalog.id,
+      mode: appliedCatalog.value.mode,
+      palette: appliedCatalog.value.palette,
+      profileId,
+    });
+    if (written) {
+      cacheOwner = written;
+      cacheScope = gateway.connection.gatewayUrl;
+      persistedCatalog = appliedCatalog.value;
+      persistedProfileId = profileId;
+    }
+  };
   const publish = () => {
     const generation = ++presentationGeneration;
     let preferencesPublished = false;
@@ -162,12 +193,20 @@ export function createApplicationTheme(
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        catalogTheme:
-          catalogTheme && isThemeId(presentation.theme) && presentation.theme.includes("/")
-            ? { id: presentation.theme, mode: catalogTheme.mode, palette: catalogTheme.palette }
-            : undefined,
         resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
       };
+      appliedCatalog =
+        catalogTheme &&
+        catalog?.theme(presentation.theme) === catalogTheme &&
+        isThemeId(presentation.theme) &&
+        presentation.theme.includes("/")
+          ? {
+              id: presentation.theme,
+              value: catalogTheme,
+              connectionRevision: gateway.connectionRevision,
+            }
+          : undefined;
+      persistAppliedPalette();
       if (preferencesPublished) {
         listeners.publish();
       }
@@ -206,8 +245,11 @@ export function createApplicationTheme(
         catalog = createThemeCatalog(
           gateway,
           () => {
-            if (bootTheme && catalog?.theme(bootTheme.id) === null) {
+            if (cacheOwner && catalog?.theme(cacheOwner.id) === null) {
+              clearSavedThemePalette(cacheScope, cacheOwner);
+              cacheOwner = undefined;
               bootTheme = undefined;
+              persistedCatalog = undefined;
             }
             if (settings.theme.includes("/")) {
               publish();
@@ -286,43 +328,47 @@ export function createApplicationTheme(
     typeof globalThis.addEventListener === "function"
       ? listen(globalThis, "storage", onStorage)
       : undefined;
-  const rejectBootTheme = () => {
-    if (bootTheme) {
-      bootTheme = undefined;
-      publish();
-    }
-  };
-  const bootConnectionRevision = gateway.connectionRevision;
-  const bootOwner = bootRecord ? bootRecordOwner(bootRecord) : undefined;
-  const stopBootRecord = bootRecord
-    ? subscribeBootRecordChanges(({ scope, replacement, retiredOwner }) => {
-        if (
-          (scope === undefined || scope === bootRecord.scope) &&
-          !sameBootRecordOwner(replacement, bootOwner) &&
-          (!retiredOwner || sameBootRecordOwner(retiredOwner, bootOwner))
-        ) {
-          rejectBootTheme();
-        }
-      })
-    : undefined;
+  let previousConnection = gateway.connection;
   const stopGateway = gateway.subscribe((snapshot) => {
-    if (
-      bootTheme &&
-      (gateway.connectionRevision !== bootConnectionRevision ||
-        snapshot.lastErrorAuthReason ||
-        (snapshot.lastErrorCode && snapshot.lastErrorCode !== "GATEWAY_BUSY") ||
-        (snapshot.phase === "connected" &&
-          (bootRecord?.recoveryScope
-            ? bootRecord.recoveryScope !== snapshot.hello?.auth?.recoveryScope
-            : snapshot.selfUser !== undefined &&
-              bootRecord?.profileId !== (snapshot.selfUser?.id ?? null))))
+    const connection = gateway.connection;
+    const targetChanged = previousConnection.gatewayUrl !== connection.gatewayUrl;
+    const authChanged =
+      previousConnection.token !== connection.token ||
+      previousConnection.password !== connection.password ||
+      previousConnection.bootstrapToken !== connection.bootstrapToken;
+    previousConnection = connection;
+    if (targetChanged) {
+      bootTheme = undefined;
+      cacheOwner = undefined;
+      appliedCatalog = undefined;
+      persistedCatalog = undefined;
+      cacheScope = connection.gatewayUrl;
+    } else if (
+      authChanged ||
+      snapshot.lastErrorAuthReason ||
+      (cacheOwner &&
+        cacheOwner.profileId !== undefined &&
+        snapshot.phase === "connected" &&
+        snapshot.selfUser !== undefined &&
+        cacheOwner.profileId !== (snapshot.selfUser?.id ?? null))
     ) {
-      rejectBootTheme();
+      const wasProvisional = bootTheme && !catalog?.theme(settings.theme);
+      if (cacheOwner) {
+        clearSavedThemePalette(cacheScope, cacheOwner);
+      }
+      bootTheme = undefined;
+      cacheOwner = undefined;
+      appliedCatalog = undefined;
+      persistedCatalog = undefined;
+      if (wasProvisional) {
+        publish();
+      }
     }
     void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
       refresh();
     }
+    persistAppliedPalette();
   });
   syncSystemThemeListener();
   publish();
@@ -366,7 +412,6 @@ export function createApplicationTheme(
     dispose() {
       disposed = true;
       catalog?.dispose();
-      stopBootRecord?.();
       stopPreferences();
       stopStorage?.();
       stopGateway();

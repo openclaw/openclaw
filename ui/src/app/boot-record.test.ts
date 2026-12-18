@@ -1,13 +1,7 @@
 /* @vitest-environment jsdom */
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BUILTIN_THEMES } from "../../../packages/gateway-protocol/src/theme.ts";
-import {
-  createThemeDefinitionFixture,
-  createThemePaletteFixture,
-} from "../../../test/helpers/theme-fixture.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
-import * as nodes from "../lib/nodes/index.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -17,21 +11,16 @@ import {
   clearBootRecords,
   persistBootRecord,
   readBootRecord,
-  readCredentialBootRecord,
-  readCredentialBootTheme,
   resolveBootRecordAuth,
   subscribeBootRecordChanges,
   type BootRecord,
 } from "./boot-record.ts";
-import { createApplicationTheme } from "./bootstrap-theme.ts";
 import {
   subscribeBootRecordPersistence,
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { makeBootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
-import { createGatewayStoreTestStore, createGatewayEvent } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings } from "./settings.ts";
-import { normalizeThemePalette } from "./theme-palette.ts";
+import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 
 const credential = () => "test-token";
 const recordScope = "https://gateway.example";
@@ -132,145 +121,74 @@ describe("Control UI boot record", () => {
     },
   );
 
-  it.each(["trusted-proxy", "token"])(
-    "preserves boot write deadlines and applied palettes with %s auth",
-    async (authMethod) => {
-      patchSettings({ theme: "user/violet", themeMode: "light" });
-      const { gateway, current, scope } = createConnection();
-      let themeAvailable = true;
-      const selectedCredential = () => (authMethod === "token" ? "test-token" : "");
-      gateway.connect({ token: selectedCredential() });
-      const client = current();
-      let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
-      let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
-      client.request.mockImplementation(async (method) => {
-        switch (method) {
-          case "themes.list":
-            return {
-              themes: themeAvailable ? [{ id: "user/violet" }] : BUILTIN_THEMES,
-              theme: themeAvailable ? { id: "user/violet", source: "user" } : BUILTIN_THEMES[0],
-              current: {
-                id: themeAvailable ? "user/violet" : "claw",
-                mode: "light",
-                scope: "profile",
-                overrides: {},
-              },
-              definition: themeAvailable
-                ? createThemeDefinitionFixture({
-                    light: createThemePaletteFixture({ background: "#ffeecc" }),
-                  })
-                : undefined,
-            };
-          case "agents.list":
-            return makeBootRoster();
-          case "sessions.groups.list":
-            return { groups, sectionOrder };
-          case "sessions.groups.update":
-            return { defaults: [{ name: "Work", cwd: "/work", worktree: true }] };
-          case "sessions.list":
-            return sessionsResult([{ key: "agent:main:main", kind: "direct", updatedAt: 1 }]);
-          default:
-            throw new Error(`Unexpected request: ${method}`);
-        }
-      });
-      client.testOptions.onHello?.({
-        type: "hello-ok",
-        protocol: 1,
-        auth: {
-          role: "operator",
-          scopes: ["operator.read", "operator.write"],
-          method: authMethod,
-          deviceToken: "paired-token",
-          recoveryScope: "account-a",
-        },
-        features: {
-          methods: [
-            "agents.list",
-            "sessions.list",
-            "sessions.groups.list",
-            "sessions.groups.update",
-          ],
-        },
-        snapshot: {
-          presence: [{ ts: 0, instanceId: client.instanceId, user: { id: "profile-a" } }],
-        },
-      });
-      const agents = createAgentCapability(gateway);
-      const sessions = createTestSessionCapability(gateway);
-      await agents.ensureList();
-      await sessions.groupsLoad();
-      const theme = createApplicationTheme(loadSettings(), gateway);
-      const persistence = subscribeBootRecordPersistence(
-        { gateway, agents, sessions, theme },
-        null,
-      );
-      disposers.push(persistence.dispose, theme.dispose, sessions.dispose, () => agents.dispose());
-      await vi.dynamicImportSettled();
-
-      await sessions.refresh({ agentId: "main", force: true });
-      await vi.advanceTimersByTimeAsync(400);
-      gateway.setSessionKey("agent:main:other");
-      await sessions.refresh({ agentId: "main", force: true });
-      await vi.advanceTimersByTimeAsync(100);
-      expect(readBootRecord(scope, selectedCredential)?.groups).toEqual(groups);
-
-      await sessions.groupsUpdate("Work", { cwd: "/work", worktree: true });
-      await settleWrite();
-      expect(readBootRecord(scope, selectedCredential)?.groups).toEqual([
-        { name: "Work", position: 0, cwd: "/work", worktree: true },
-      ]);
-
-      groups = sessions.state.groupSettings;
-      sectionOrder = sessions.state.sectionOrder;
-      const savedAt = readBootRecord(scope, selectedCredential)?.savedAt;
-      sessions.groupsInvalidate();
-      await sessions.groupsLoad();
-      await settleWrite();
-      expect(readBootRecord(scope, selectedCredential)?.savedAt).toBeGreaterThan(savedAt!);
-
-      sectionOrder = ["ungrouped", "category:Work"];
-      sessions.groupsInvalidate();
-      await sessions.groupsLoad();
-      await settleWrite();
-      expect(readBootRecord(scope, selectedCredential)?.sectionOrder).toEqual(sectionOrder);
-      expect(readBootRecord(scope, selectedCredential)?.theme).toMatchObject({
-        id: "user/violet",
-        palette: { light: { bg: "#ffeecc" } },
-      });
-      if (authMethod === "token") {
-        const pairedConnection = { ...gateway.connection, token: "" };
-        const device = vi
-          .spyOn(nodes, "loadCurrentDeviceAuthToken")
-          .mockReturnValue("paired-token");
-        expect(readCredentialBootRecord(pairedConnection)).toBeNull();
-        expect(readCredentialBootTheme(pairedConnection)?.theme?.id).toBe("user/violet");
-        expect(readCredentialBootTheme({ ...pairedConnection, token: "other-token" })).toBeNull();
-        device.mockReturnValue("other-device-token");
-        expect(readCredentialBootTheme(pairedConnection)).toBeNull();
-        device.mockReturnValue("paired-token");
-        const pairedRecord = {
-          ...readBootRecord(scope, selectedCredential)!,
-          ...resolveBootRecordAuth({ method: "device-token", deviceToken: "paired-token" })!,
-          themeCredential: undefined,
-        };
-        for (let writeIndex = 0; writeIndex < 2; writeIndex++) {
-          persistBootRecord(pairedRecord);
-          await settleWrite();
-          expect(readCredentialBootRecord(gateway.connection)).toBeNull();
-          expect(readCredentialBootRecord(pairedConnection)?.theme?.id).toBe("user/violet");
-          expect(readCredentialBootTheme(gateway.connection)?.theme?.id).toBe("user/violet");
-          expect(
-            readCredentialBootTheme({ ...gateway.connection, token: "other-token" }),
-          ).toBeNull();
-        }
+  it("preserves boot write deadlines across row and Gateway updates and catalog changes", async () => {
+    const { gateway, current, scope } = createConnection();
+    gateway.connect();
+    const client = current();
+    let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
+    let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
+    client.request.mockImplementation(async (method) => {
+      switch (method) {
+        case "agents.list":
+          return makeBootRoster();
+        case "sessions.groups.list":
+          return { groups, sectionOrder };
+        case "sessions.groups.update":
+          return { defaults: [{ name: "Work", cwd: "/work", worktree: true }] };
+        case "sessions.list":
+          return sessionsResult([{ key: "agent:main:main", kind: "direct", updatedAt: 1 }]);
+        default:
+          throw new Error(`Unexpected request: ${method}`);
       }
-      themeAvailable = false;
-      client.testOptions.onEvent?.(createGatewayEvent("plugins.changed"));
-      await settleWrite();
-      expect(readBootRecord(scope, selectedCredential)?.theme).toBeUndefined();
-      expect(theme.settings.theme).toBe("user/violet");
-    },
-  );
+    });
+    client.testOptions.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: {
+        role: "operator",
+        scopes: ["operator.read", "operator.write"],
+        method: "trusted-proxy",
+        recoveryScope: "account-a",
+      },
+      features: {
+        methods: ["agents.list", "sessions.list", "sessions.groups.list", "sessions.groups.update"],
+      },
+      snapshot: { presence: [{ ts: 0, instanceId: client.instanceId, user: { id: "profile-a" } }] },
+    });
+    const agents = createAgentCapability(gateway);
+    const sessions = createTestSessionCapability(gateway);
+    await agents.ensureList();
+    await sessions.groupsLoad();
+    const persistence = subscribeBootRecordPersistence({ gateway, agents, sessions }, null);
+    disposers.push(persistence.dispose, sessions.dispose, () => agents.dispose());
+
+    await sessions.refresh({ agentId: "main", force: true });
+    await vi.advanceTimersByTimeAsync(400);
+    gateway.setSessionKey("agent:main:other");
+    await sessions.refresh({ agentId: "main", force: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBootRecord(scope, () => "")?.groups).toEqual(groups);
+
+    await sessions.groupsUpdate("Work", { cwd: "/work", worktree: true });
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.groups).toEqual([
+      { name: "Work", position: 0, cwd: "/work", worktree: true },
+    ]);
+
+    groups = sessions.state.groupSettings;
+    sectionOrder = sessions.state.sectionOrder;
+    const savedAt = readBootRecord(scope, () => "")?.savedAt;
+    sessions.groupsInvalidate();
+    await sessions.groupsLoad();
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.savedAt).toBeGreaterThan(savedAt!);
+
+    sectionOrder = ["ungrouped", "category:Work"];
+    sessions.groupsInvalidate();
+    await sessions.groupsLoad();
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.sectionOrder).toEqual(sectionOrder);
+  });
 
   it.each([
     ["invalid JSON", "{"],
@@ -305,20 +223,6 @@ describe("Control UI boot record", () => {
         authMethod ? { authMethod, credential: "9d17676d" } : null,
       );
     }
-  });
-
-  it("keeps the base record when only the optional palette exceeds the byte limit", async () => {
-    const saved = record();
-    saved.sectionOrder = ["x".repeat(64 * 1024 - JSON.stringify(saved).length - 100)];
-    const palette = normalizeThemePalette("light", createThemePaletteFixture());
-    const withPalette = {
-      ...saved,
-      theme: { id: "user/large" as const, palette: { light: palette, dark: palette } },
-    };
-    expect(new TextEncoder().encode(JSON.stringify(saved)).length).toBeLessThan(64 * 1024);
-    expect(new TextEncoder().encode(JSON.stringify(withPalette)).length).toBeGreaterThan(64 * 1024);
-    await write(withPalette);
-    expect(readBootRecord(recordScope, credential)).toEqual(saved);
   });
 
   it.each([

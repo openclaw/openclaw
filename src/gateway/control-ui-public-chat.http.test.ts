@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createThemePaletteFixture } from "../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../ui/config/control-ui-document-theme.ts";
-import { makeBootRecord } from "../../ui/src/app/bootstrap.test-support.ts";
 import { reloadControlUiDocument } from "../../ui/src/app/stale-chunk-reload.ts";
 import { normalizeThemePalette } from "../../ui/src/app/theme-palette.ts";
 import { sessionNavigationTarget } from "../../ui/src/lib/sessions/route-navigation.ts";
@@ -142,7 +141,7 @@ describe("canonical anonymous HTTP entry", () => {
         "valid",
         "builtin",
         "missing",
-        "wrong-credential",
+        "wrong-selection",
         "native-ios",
       ] as const) {
         const probe = vi.fn().mockReturnValue(new Promise(() => {}));
@@ -162,25 +161,18 @@ describe("canonical anonymous HTTP entry", () => {
             if (condition === "missing") {
               return;
             }
-            window.sessionStorage.setItem(
-              `openclaw.control.token.v1:${scope}`,
-              condition === "wrong-credential" ? "other-token" : "test-token",
-            );
+            window.sessionStorage.setItem(`openclaw.control.token.v1:${scope}`, "test-token");
             window.localStorage.setItem(
               `openclaw.control.settings.v1:${scope}`,
               JSON.stringify({
                 theme: condition === "builtin" ? "rose" : "user/saved",
                 themeMode: "light",
+                appliedTheme: {
+                  id: condition === "wrong-selection" ? "user/other" : "user/saved",
+                  palette: { light: palette, dark: palette },
+                  savedAt: Date.now(),
+                },
               }),
-            );
-            window.localStorage.setItem(
-              `openclaw.control.bootRecord.v1:${scope}`,
-              JSON.stringify(
-                makeBootRecord(scope, {
-                  authMethod: "token",
-                  theme: { id: "user/saved", palette: { light: palette, dark: palette } },
-                }),
-              ),
             );
           },
         });

@@ -4,12 +4,11 @@ import {
   isBuiltinThemeId,
   normalizeThemeMode,
 } from "../../../packages/gateway-protocol/src/theme-ids.ts";
-import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
-import { readCredentialBootTheme } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import {
   parseImportedCustomTheme,
+  parseSavedThemePalette,
   syncCustomThemeStyleTag,
   type ImportedCustomTheme,
 } from "./custom-theme.ts";
@@ -96,25 +95,12 @@ export function restore(
     let palette: Pick<ImportedCustomTheme, "light" | "dark"> | null | undefined;
     if (
       startup.ownsWarmBoot &&
+      !startup.bootstrapToken &&
       !window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] &&
       !startup.hashParams.has("nativeControlAuth") &&
       (!startup.nextGatewayUrl || startup.nextGatewayUrl === gatewayUrl)
     ) {
-      const token =
-        startup.token ??
-        sessionStorage.getItem(
-          CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + gatewayOriginScope(gatewayUrl),
-        ) ??
-        "";
-      const saved =
-        theme === "custom"
-          ? undefined
-          : readCredentialBootTheme({
-              gatewayUrl,
-              token,
-              bootstrapToken: startup.bootstrapToken ?? "",
-              password: "",
-            })?.theme;
+      const saved = parseSavedThemePalette(settings.appliedTheme, theme);
       palette =
         theme === "custom"
           ? parseImportedCustomTheme(settings.customTheme)

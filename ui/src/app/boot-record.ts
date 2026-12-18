@@ -1,15 +1,10 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
-import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
 import type { AgentsListResult } from "../api/types.ts";
-import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
-import { parseCustomThemePalette, type ImportedCustomTheme } from "./custom-theme.ts";
-import type { ApplicationGatewayConnection } from "./gateway.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 const BOOT_RECORD_MAX_BYTES = 64 * 1024;
@@ -27,75 +22,6 @@ export function subscribeBootRecordChanges(
   return registerListener(retirementListeners, listener);
 }
 
-export type ThemePaletteSnapshot = {
-  id: ThemeId;
-  mode?: "light" | "dark";
-  palette: Pick<ImportedCustomTheme, "light" | "dark">;
-};
-
-function parseThemePaletteSnapshot(value: unknown): ThemePaletteSnapshot | undefined {
-  if (
-    !isRecord(value) ||
-    !isThemeId(value.id) ||
-    !value.id.includes("/") ||
-    (value.mode !== undefined && value.mode !== "light" && value.mode !== "dark")
-  ) {
-    return undefined;
-  }
-  const palette = parseCustomThemePalette(value.palette);
-  return palette ? { id: value.id, mode: value.mode, palette } : undefined;
-}
-
-export function readCredentialBootRecord(
-  connection: Pick<
-    ApplicationGatewayConnection,
-    "gatewayUrl" | "token" | "bootstrapToken" | "password"
-  >,
-) {
-  return !connection.bootstrapToken && !connection.password
-    ? readBootRecord(gatewayCredentialScope(connection.gatewayUrl), (method) =>
-        method === "token"
-          ? connection.token
-          : connection.token.trim()
-            ? null
-            : method === "device-token"
-              ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
-              : "",
-      )
-    : null;
-}
-
-export type BootThemeRecord = Pick<
-  BootRecord,
-  "scope" | "recoveryScope" | "profileId" | "authMethod" | "credential" | "theme"
->;
-
-export function readCredentialBootTheme(
-  connection: Parameters<typeof readCredentialBootRecord>[0],
-): BootThemeRecord | null {
-  let record = readCredentialBootRecord(connection);
-  if (!record && !connection.bootstrapToken && !connection.password) {
-    const stored = readStoredBootRecord(gatewayCredentialScope(connection.gatewayUrl));
-    const token = connection.token.trim();
-    const credential = credentialFingerprint(
-      token || loadCurrentDeviceAuthToken(connection.gatewayUrl),
-    );
-    if (
-      stored?.authMethod === (token ? "device-token" : "token") &&
-      stored.recoveryScope &&
-      credential &&
-      stored.themeCredential === credential
-    ) {
-      record = stored;
-    }
-  }
-  if (!record?.theme) {
-    return null;
-  }
-  const { scope, recoveryScope, profileId, authMethod, credential, theme } = record;
-  return { scope, recoveryScope, profileId, authMethod, credential, theme };
-}
-
 export type BootRecord = {
   version: 2;
   recoveryScope?: string;
@@ -107,8 +33,6 @@ export type BootRecord = {
   agents: AgentsListResult;
   groups: SessionGroupSettings[];
   sectionOrder: string[];
-  theme?: ThemePaletteSnapshot;
-  themeCredential?: string;
 };
 
 function notifyBootRecordChange(change: BootRecordChange): void {
@@ -208,14 +132,7 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   }
   try {
     const record: unknown = JSON.parse(raw);
-    return isBootRecord(record) && record.scope === scope
-      ? {
-          ...record,
-          theme: parseThemePaletteSnapshot(record.theme),
-          themeCredential:
-            typeof record.themeCredential === "string" ? record.themeCredential : undefined,
-        }
-      : null;
+    return isBootRecord(record) && record.scope === scope ? record : null;
   } catch {
     return null;
   }
@@ -225,22 +142,6 @@ export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
 ): BootRecord | null {
-  const record = readStoredBootRecord(scope);
-  if (record) {
-    try {
-      const credential = credentialForMethod(record.authMethod);
-      const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
-        record.authMethod,
-      )
-        ? credential === ""
-        : record.credential === credentialFingerprint(credential);
-      return matchesCredentialSelection ? record : null;
-    } catch {}
-  }
-  return null;
-}
-
-function readStoredBootRecord(scope: string): BootRecord | null {
   const storage = getSafeLocalStorage();
   const key = BOOT_RECORD_PREFIX + scope;
   try {
@@ -250,7 +151,17 @@ function readStoredBootRecord(scope: string): BootRecord | null {
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
-      return record;
+      try {
+        const credential = credentialForMethod(record.authMethod);
+        const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
+          record.authMethod,
+        )
+          ? credential === ""
+          : record.credential === credentialFingerprint(credential);
+        return matchesCredentialSelection ? record : null;
+      } catch {
+        return null;
+      }
     }
   } catch {}
   try {
@@ -380,28 +291,7 @@ function flushBootRecord(): void {
         return { ...agent, identity };
       }),
     };
-    let themeCredential = record.themeCredential;
-    if (record.theme && record.authMethod === "device-token" && record.recoveryScope) {
-      const previous = readStoredBootRecord(record.scope);
-      if (
-        previous?.recoveryScope === record.recoveryScope &&
-        (previous.authMethod === "token"
-          ? previous.themeCredential === record.credential
-          : previous.authMethod === "device-token" && previous.credential === record.credential)
-      ) {
-        themeCredential =
-          previous.authMethod === "token" ? previous.credential : previous.themeCredential;
-      }
-    }
-    let json = JSON.stringify({ ...record, agents, themeCredential });
-    if (record.theme && new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
-      json = JSON.stringify({
-        ...record,
-        agents,
-        theme: undefined,
-        themeCredential: undefined,
-      });
-    }
+    const json = JSON.stringify({ ...record, agents });
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {

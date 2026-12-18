@@ -4,7 +4,6 @@ import { JSDOM } from "jsdom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
-import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
 
@@ -146,20 +145,18 @@ const localCustom = {
 };
 
 it.each([
-  "paired",
-  "token-to-device",
-  "device-to-token",
-  "wrong-token-to-device",
-  "wrong-credential",
+  "saved",
   "wrong-selection",
   "unsafe-palette",
+  "expired",
   "single-mode",
   "focus",
   "legacy-terminal",
-  "empty-token",
   "empty-gateway",
   "same-gateway",
-])("restores only an eligible paired-browser palette before first paint: %s", (kind) => {
+  "different-gateway",
+  "bootstrap-token",
+])("restores only an eligible saved palette before first paint: %s", (kind) => {
   const page = new JSDOM(themeHtml, {
     url:
       "https://gateway.example" +
@@ -168,93 +165,43 @@ it.each([
         : kind === "legacy-terminal"
           ? "/?view=terminal"
           : "/settings/appearance" +
-            (kind === "empty-token"
-              ? "?token=ignored#token="
-              : kind === "empty-gateway"
-                ? "?gatewayUrl=%20"
-                : kind === "same-gateway"
-                  ? "#gatewayUrl=wss://gateway.example"
-                  : "")),
+            (kind === "empty-gateway"
+              ? "?gatewayUrl=%20"
+              : kind === "same-gateway"
+                ? "#gatewayUrl=wss://gateway.example"
+                : kind === "different-gateway"
+                  ? "#gatewayUrl=wss://other.example"
+                  : kind === "bootstrap-token"
+                    ? "#bootstrapToken=synthetic-bootstrap"
+                    : "")),
     runScripts: "dangerously",
     beforeParse(window) {
       Reflect.set(window, "TextEncoder", TextEncoder);
-      if (kind === "empty-token" || kind === "device-to-token") {
-        window.sessionStorage.setItem(`openclaw.control.token.v1:${scope}`, "test-token");
-      }
       window.localStorage.setItem(
         settingsKey,
         JSON.stringify({
           theme: kind === "wrong-selection" ? "user/other" : "user/violet",
           themeMode: "light",
           customTheme: localCustom,
-        }),
-      );
-      window.localStorage.setItem(
-        "openclaw-device-identity-v1",
-        JSON.stringify({
-          version: 1,
-          deviceId: "00",
-          publicKey: "AA",
-          privateKey: "AA",
-          createdAtMs: 1,
-        }),
-      );
-      window.localStorage.setItem(
-        `openclaw.device.auth.v1:${scope}`,
-        JSON.stringify({
-          version: 1,
-          deviceId: "00",
-          tokens: {
-            operator: {
-              token:
-                kind === "wrong-credential" || kind === "wrong-token-to-device"
-                  ? "changed-token"
-                  : "test-token",
-              role: "operator",
-              scopes: ["operator.read"],
-              updatedAtMs: 1,
+          appliedTheme: {
+            id: "user/violet",
+            savedAt: Date.now() - (kind === "expired" ? 31 * 24 * 60 * 60 * 1000 : 0),
+            profileId: "viewer",
+            mode: kind === "single-mode" ? "dark" : undefined,
+            palette: {
+              light: {
+                ...tokens,
+                bg: kind === "unsafe-palette" ? "url(https://example.test/private)" : "#ffeecc",
+              },
+              dark: tokens,
             },
           },
         }),
       );
-      window.localStorage.setItem(
-        `openclaw.control.bootRecord.v1:${scope}`,
-        JSON.stringify(
-          makeBootRecord(scope, {
-            authMethod:
-              kind === "empty-token" || kind.endsWith("token-to-device") ? "token" : "device-token",
-            recoveryScope: "account-a",
-            themeCredential:
-              kind.endsWith("token-to-device") || kind === "device-to-token"
-                ? "9d17676d"
-                : undefined,
-            profileId: "viewer",
-            theme: {
-              id: "user/violet",
-              mode: kind === "single-mode" ? "dark" : undefined,
-              palette: {
-                light: {
-                  ...tokens,
-                  bg: kind === "unsafe-palette" ? "url(https://example.test/private)" : "#ffeecc",
-                },
-                dark: tokens,
-              },
-            },
-          }),
-        ),
-      );
     },
   });
   try {
-    const eligible = [
-      "paired",
-      "token-to-device",
-      "device-to-token",
-      "single-mode",
-      "empty-token",
-      "empty-gateway",
-      "same-gateway",
-    ].includes(kind);
+    const eligible = ["saved", "single-mode", "empty-gateway", "same-gateway"].includes(kind);
     expect(page.window.document.documentElement.dataset.theme).toBe(
       eligible ? (kind === "single-mode" ? "custom" : "custom-light") : "light",
     );

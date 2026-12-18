@@ -1,5 +1,7 @@
-import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+import { readFile } from "node:fs/promises";
+import { expectDefined } from "@openclaw/normalization-core";
+import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   ThemesGetResult,
@@ -16,9 +18,9 @@ import {
   createThemeDefinitionFixture,
   createThemePaletteFixture,
 } from "../../../test/helpers/theme-fixture.js";
+import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
 import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
-import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
 import {
   createGatewayEvent,
@@ -280,6 +282,35 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     gateway.stop();
     favicon.remove();
     initializeControlUiDocumentHead();
+  }
+  const entries: Array<[string, string]> = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    const value = key === null ? null : localStorage.getItem(key);
+    if (key !== null && value !== null) {
+      entries.push([key, value]);
+    }
+  }
+  const html = await inlineControlUiDocumentTheme(
+    await readFile(new URL("../../index.html", import.meta.url), "utf8"),
+  );
+  const reload = new JSDOM(html, {
+    url: location.href,
+    runScripts: "dangerously",
+    beforeParse(window) {
+      Reflect.set(window, "TextEncoder", TextEncoder);
+      for (const [key, value] of entries) {
+        window.localStorage.setItem(key, value);
+      }
+    },
+  });
+  try {
+    expect(reload.window.document.documentElement.dataset.theme).toBe("custom");
+    expect(reload.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #111122;",
+    );
+  } finally {
+    reload.window.close();
   }
 });
 
@@ -650,15 +681,13 @@ it("keeps the latest palette while self-profile fails and later resolves", async
     "dark",
     expectDefined(definition.dark, "fixture dark palette"),
   );
-  const applicationTheme = createApplicationTheme(
-    loadSettings(),
-    gateway,
-    makeBootRecord(gateway.connection.gatewayUrl, {
-      profileId: "viewer",
-      recoveryScope: "account-a",
-      theme: { id: descriptor.id, mode: "dark", palette: { light: palette, dark: palette } },
-    }),
-  );
+  const applicationTheme = createApplicationTheme(loadSettings(), gateway, {
+    profileId: "viewer",
+    savedAt: Date.now(),
+    id: descriptor.id,
+    mode: "dark",
+    palette: { light: palette, dark: palette },
+  });
   expect(document.documentElement.dataset.theme).toBe("custom");
   gateway.start();
   let response = pending.promise;

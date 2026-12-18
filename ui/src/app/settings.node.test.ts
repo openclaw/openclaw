@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectBackgroundSource } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
@@ -20,6 +21,7 @@ import { applyServerUiPrefs, resolveServerUiPrefState } from "./server-prefs-rec
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
 import {
+  clearSavedThemePalette,
   loadGatewaySessionSelection,
   loadLocalUserIdentity,
   loadSettings,
@@ -27,8 +29,10 @@ import {
   patchSettings,
   persistSessionToken,
   readSettingsForGateway,
+  readSavedThemePalette,
   resolvePageGatewaySettings,
   saveSettings,
+  writeSavedThemePalette,
 } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -161,6 +165,54 @@ describe("gateway settings and layout persistence", () => {
     vi.stubGlobal("matchMedia", (media: string): MediaQueryList =>
       createMediaQueryList(media, false),
     );
+  });
+
+  it("keeps applied colors local while preserving newer settings", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    saveSettings(makeUiSettings(gatewayUrl, { theme: "user/violet" }));
+    writeStored({ ...readStored(), navWidth: 333, token: "legacy-credential" });
+    const imported = createImportedCustomThemeFixture();
+    const saved = expectDefined(
+      writeSavedThemePalette(gatewayUrl, {
+        id: "user/violet",
+        palette: { light: imported.light, dark: imported.dark },
+        profileId: "profile-a",
+      }),
+      "saved palette",
+    );
+    expect(readStored().navWidth).toBe(333);
+    expect(readStored()).not.toHaveProperty("token");
+    expect(loadSettings()).not.toHaveProperty("appliedTheme");
+    expect(loadUiPreferences()).not.toHaveProperty("appliedTheme");
+    saveSettings({ ...loadSettings(), chatShowThinking: false });
+    expect(readSavedThemePalette(gatewayUrl, "user/violet")).toEqual(saved);
+    expect(readStored().chatShowThinking).toBe(false);
+    saveSettings({ ...loadSettings(), theme: "rose" });
+    expect(readStored().appliedTheme).toBeUndefined();
+    expect(readStored().navWidth).toBe(333);
+  });
+
+  it("does not erase a newer profile palette when the previous owner is rejected", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    saveSettings(makeUiSettings(gatewayUrl, { theme: "user/violet" }));
+    const imported = createImportedCustomThemeFixture();
+    const palette = {
+      id: "user/violet" as const,
+      palette: { light: imported.light, dark: imported.dark },
+    };
+    const previous = expectDefined(
+      writeSavedThemePalette(gatewayUrl, { ...palette, profileId: "profile-a" }),
+      "previous palette",
+    );
+    const current = expectDefined(
+      writeSavedThemePalette(gatewayUrl, { ...palette, profileId: "profile-b" }),
+      "current palette",
+    );
+    clearSavedThemePalette(gatewayUrl, previous);
+    expect(readSavedThemePalette(gatewayUrl, "user/violet")).toEqual(current);
+    clearSavedThemePalette(gatewayUrl, current);
+    expect(readStored().appliedTheme).toBeUndefined();
+    expect(readStored().theme).toBe("user/violet");
   });
 
   it("keeps development credentials scoped to the upstream when the Vite target changes", () => {
