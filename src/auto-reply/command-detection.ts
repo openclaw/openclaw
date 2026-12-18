@@ -171,7 +171,7 @@ export async function hasExecutableCommand(
     ]);
     const directiveText = options.groupContext
       ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
-      : body;
+      : commandText;
     const modelAliases = aliases.listCommandModelAliases(cfg, options.agentId, directiveText);
     const reservedCommands = modelAliases.length
       ? listReservedChatSlashCommandNames()

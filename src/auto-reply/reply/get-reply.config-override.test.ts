@@ -314,6 +314,7 @@ describe("getReplyFromConfig configOverride", () => {
       await expect(
         hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
       ).resolves.toBe(false);
+      await expect(hasExecutableCommand("/tmp/cache\\n/status", cfg, options)).resolves.toBe(false);
     });
     expect(handler).not.toHaveBeenCalled();
   });
