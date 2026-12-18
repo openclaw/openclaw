@@ -2101,7 +2101,8 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
   let holder = "first";
   let issued: Awaited<ReturnType<typeof issueOwnerKit>>;
   let approval: { operationId: string; resetDigest: string; owner: string } | undefined;
-  let applied = false;
+  const applied = Promise.withResolvers<void>();
+  const outcomeRead = Promise.withResolvers<void>();
   const sends: string[] = [];
   const createReset = vi.fn<NonNullable<LiveAuthorityInputs["ceremony"]>["relay"]["createReset"]>(
     async (_, __, { gatewayKeyId: keyId }) => {
@@ -2153,14 +2154,15 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
         sends.push(`${current}:${requestId}`);
         const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
         f.setRemote(target);
-        applied = true;
+        applied.resolve();
         throw new Error("lost acknowledgment");
       },
       async readOutcome() {
-        if (holder === "first" || (holder === "second" && applied)) {
+        outcomeRead.resolve();
+        if (holder === "first" || (holder === "second" && sends.length > 0)) {
           throw new Error("offline");
         }
-        if (!applied) {
+        if (sends.length === 0) {
           return null;
         }
         const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
@@ -2208,15 +2210,24 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       stateIdentityKey: captureOpenClawStateReadContext().admission.identity.key,
       storeKey: cron.getStoreKey(),
     });
-    const readOutcome = vi.spyOn(f.inputs.ceremony.relay, "readOutcome");
+    const waitForState = (reset: typeof api.reset, expected: "publication_pending" | "published") =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (reset.status().state === expected) {
+            unsubscribe();
+            resolve();
+          }
+        };
+        const unsubscribe = reset.subscribe(check);
+        check();
+      });
+    using readOutcome = vi.spyOn(f.inputs.ceremony.relay, "readOutcome");
     await api.reset.start();
     expect(createReset.mock.calls[0]?.[2].impact.scheduledWork).toEqual({
       suspended: 1,
       retained: 1,
     });
-    await vi.waitFor(() => expect(api.reset.status().state).toBe("publication_pending"), {
-      timeout: 5000,
-    });
+    await waitForState(api.reset, "publication_pending");
     expect(sends).toEqual([]);
     expect((await cron.readJob(oldJob.id))?.enabled).toBe(false);
     expect((await cron.readJob(localJob.id))?.enabled).toBe(true);
@@ -2224,7 +2235,7 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     expect(readOutcome).not.toHaveBeenCalled();
     clearCronJobActive(oldJob.id, activeJob);
     activeJob = undefined;
-    await vi.waitFor(() => expect(readOutcome).toHaveBeenCalled(), { timeout: 5000 });
+    await outcomeRead.promise;
     expect(api.status()?.suspension?.stopRequested).toBe(0);
     const pending = await restart("second");
     expect(pending.reset.status()).toMatchObject({
@@ -2236,11 +2247,9 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     expect(f.pin()?.bindingDigest).not.toBe(plan.bindingDigest);
     expect(pending.browserMembership()).toBeNull();
     await expect(pending.reset.start()).rejects.toThrow(/in progress/);
-    await vi.waitFor(() => expect(applied).toBe(true), { timeout: 5000 });
+    await applied.promise;
     const recovering = await restart("third");
-    await vi.waitFor(() => expect(recovering.reset.status().state).toBe("published"), {
-      timeout: 5000,
-    });
+    await waitForState(recovering.reset, "published");
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");
