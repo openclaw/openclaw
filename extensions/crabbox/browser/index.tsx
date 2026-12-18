@@ -15,6 +15,7 @@ import {
   collection,
   dispatchProfile,
   loadMachines,
+  mergeMachines,
   submitSession,
   type Inventory,
   type Launch,
@@ -41,6 +42,7 @@ type Loaded = {
   rows: Params[];
   updated: number;
   note?: string;
+  fleetFailure?: string;
 };
 const emptyState: Loaded = {
   inventory: { machines: [], profiles: [] },
@@ -101,7 +103,10 @@ function Console(props: {
   };
   const direct = () => mode() !== "off";
   const canLaunch = () =>
-    host.connection.canWrite && Boolean(target.sessionKey) && view().inventory.profiles.length > 0;
+    !view().fleetFailure &&
+    host.connection.canWrite &&
+    Boolean(target.sessionKey) &&
+    view().inventory.profiles.length > 0;
 
   async function discover() {
     if (!host.connection.canAdmin || !target.sessionKey) {
@@ -131,7 +136,8 @@ function Console(props: {
       }
     }
   }
-  async function load(next = currentTab, quiet = false) {
+  async function load(requested = currentTab, quiet = false) {
+    const next = ui.mode === "off" && requested !== "commands" ? "fleet" : requested;
     const id = ++generation;
     if (next !== currentTab) {
       setView((previous) => ({ ...previous, rows: [] }));
@@ -157,13 +163,12 @@ function Console(props: {
           host.connection.canAdmin && host.connection.canWrite ? target : undefined,
           props.sessionId,
         );
-        const machines: Machine[] = [...inventory.machines];
+        let machines: Machine[] = inventory.machines;
         let note = "";
         if (current() && id === generation && ui.mode !== "off") {
           try {
             const leases = (await collection(ui, { action: "list" }, "leases")).map(leaseView);
-            const managed = new Set(inventory.machines.map((m) => m.leaseId).filter(Boolean));
-            machines.push(...leases.filter((m) => !managed.has(m.id)));
+            machines = mergeMachines(inventory.machines, leases);
           } catch (e) {
             note = errorText(e);
           }
@@ -184,7 +189,15 @@ function Console(props: {
       }
     } catch (e) {
       if (current() && id === generation) {
-        setError(errorText(e));
+        if (next === "fleet") {
+          setLaunch(false);
+          setView((previous) => ({
+            ...previous,
+            fleetFailure: errorText(e) || "Retry the request.",
+          }));
+        } else {
+          setError(errorText(e));
+        }
       }
     } finally {
       if (current() && id === generation) {
@@ -457,6 +470,21 @@ function Console(props: {
             <Notice message={error()} error />
             <Button label="Dismiss" run={() => setError("")} />
           </Show>
+          <Show when={tab() === "fleet" && !loading() && view().fleetFailure}>
+            <Notice
+              error
+              message={
+                "Inventory unavailable: " +
+                view().fleetFailure +
+                (view().updated
+                  ? " Showing last successful snapshot from " +
+                    new Date(view().updated).toLocaleTimeString() +
+                    "."
+                  : "")
+              }
+            />
+            <Button label="Retry inventory" run={reload} disabled={pending()} />
+          </Show>
           <Show
             when={loading()}
             fallback={
@@ -464,12 +492,13 @@ function Console(props: {
                 when={widget}
                 fallback={
                   <>
-                    <Show when={tab() === "fleet"}>
+                    <Show when={tab() === "fleet" && view().updated > 0}>
                       <Show when={note()}>
                         <Notice error message={"CLI inventory unavailable: " + note()} />
                       </Show>
                       <Fleet
                         partial={Boolean(note())}
+                        stale={Boolean(view().fleetFailure)}
                         inventory={view().inventory}
                         machines={view().machines}
                         updated={view().updated}
@@ -520,7 +549,7 @@ function Console(props: {
                 <Show when={note()}>
                   <Notice message={scalar(note())} error />
                 </Show>
-                <Show when={!note() || view().machines.length > 0}>
+                <Show when={view().updated > 0 && (!note() || view().machines.length > 0)}>
                   <Mini
                     rows={view().machines}
                     total={view().machines.length}
@@ -556,7 +585,7 @@ function mount<T extends object>(
       }
       const target = boundTarget(host, bound(context.props));
       const requested = tab?.(context.props);
-      const initial = requested === "commands" ? "commands" : "fleet";
+      const initial = sections.find(([id]) => id === requested)?.[0] ?? "fleet";
       const { sessionId, lifecycleRevision } =
         host.sessions.rows.find((row) => row.key === target.sessionKey) ?? {};
       const identity = JSON.stringify([

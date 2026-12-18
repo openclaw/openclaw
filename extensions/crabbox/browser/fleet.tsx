@@ -4,7 +4,7 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { scalar, type Machine } from "../src/console/lease.js";
 import type { Inventory, Launch, Params, Target } from "./client.js";
-import { leaseActions, parseVector } from "./client.js";
+import { activeWorker, leaseActions, parseVector } from "./client.js";
 import type { Control } from "./editor.js";
 import {
   Button,
@@ -26,6 +26,7 @@ type FleetProps = {
   machines: Machine[];
   inventory: Inventory;
   partial: boolean;
+  stale: boolean;
   pending: boolean;
   target: Target;
   session: (args: Params) => Promise<void>;
@@ -227,7 +228,8 @@ function Machines(props: FleetProps) {
           .toLowerCase()
           .includes(query()),
     );
-  const canManage = () => props.host.connection.canAdmin && props.host.connection.canWrite;
+  const canManage = () =>
+    !props.stale && props.host.connection.canAdmin && props.host.connection.canWrite;
   return (
     <section class="cb-card cb-leases">
       <div class="cb-toolbar">
@@ -360,9 +362,7 @@ export function Fleet(props: FleetProps & { launch: boolean }) {
         />
         <Metric
           label="Active"
-          count={
-            props.machines.filter((r) => /^(active|ready|running|online)$/iu.test(r.state)).length
-          }
+          count={props.machines.filter((r) => activeWorker(r.state)).length}
           icon="activity"
           tone="good"
         />
@@ -375,18 +375,23 @@ export function Fleet(props: FleetProps & { launch: boolean }) {
         <Metric label="Profiles" count={props.inventory.profiles.length} icon="cloud" />
       </div>
       <Show
-        when={props.launch && props.inventory.profiles.length > 0 && props.host.connection.canWrite}
+        when={
+          !props.stale &&
+          props.launch &&
+          props.inventory.profiles.length > 0 &&
+          props.host.connection.canWrite
+        }
       >
         <LaunchForm {...props} />
       </Show>
       <Machines {...props} />
       <div class="cb-spread">
         <span class="cb-section-label">
-          {props.ui.mode === "off" ? "Session inventory" : "Quick actions"}
+          {props.stale || props.ui.mode === "off" ? "Session inventory" : "Quick actions"}
         </span>
         <span class="cb-hint">Updated {new Date(props.updated).toLocaleTimeString()}</span>
       </div>
-      <Show when={props.ui.mode !== "off"}>
+      <Show when={!props.stale && props.ui.mode !== "off"}>
         <div class="cb-quick">
           <For each={shortcuts}>
             {([action, label, desc, name]) => (

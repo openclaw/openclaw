@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { leaseView } from "../src/console/lease.js";
 import {
   leaseActions,
+  mergeMachines,
+  activeWorker,
   collection,
   loadMachines,
   submitSession,
@@ -27,6 +30,49 @@ describe("Crabbox Control UI", () => {
       expect(leaseActions("review", state)).toContain("run");
       expect(leaseActions("review", state)).toContain(state === "paused" ? "resume" : "pause");
     }
+  });
+  it("retains the managed identity and attachment while merging only matching lifetime details", async () => {
+    const row = {
+      id: "third",
+      label: "Work",
+      worker: { profileId: "cli", providerId: "crabbox", state: "attached", leaseId: "cbx_3" },
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ environments: [row] })
+      .mockResolvedValueOnce({
+        closed: false,
+        attachment: { sessionId: "current", environmentId: row.id },
+        environment: row,
+      });
+    const { machines } = await loadMachines(request, target, "current");
+    const createdAt = "2026-01-02T11:00:00.000Z",
+      expiresAt = "2026-01-02T12:00:00.000Z";
+    const cli = leaseView({
+      id: "cbx_3",
+      createdAt,
+      lifetimePolicy: { effectiveStopAt: expiresAt },
+      state: "running",
+      slug: "different",
+    });
+    const direct = leaseView({ id: "cbx_4", expiresAt });
+    const merged = mergeMachines(machines, [cli, direct]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toEqual({ ...machines[0], createdAt, expiresAt });
+    expect(merged[0]).toMatchObject({
+      id: "third",
+      slug: "Work",
+      state: "attached",
+      environmentId: "third",
+      attached: true,
+    });
+    expect(merged[1]).toEqual(direct);
+    expect(mergeMachines(machines, [])).toEqual(machines);
+    expect(machines[0]?.expiresAt).toBe("");
+  });
+  it("counts attached workers as active without counting paused, failed or destroyed boxes", () => {
+    expect(["active", "ready", "running", "online", "attached"].every(activeWorker)).toBe(true);
+    expect(["failed", "paused", "destroyed", "provisioning", ""].some(activeWorker)).toBe(false);
   });
   it("displays only the caller's visible Crabbox workers and eligible profiles", async () => {
     const request = vi

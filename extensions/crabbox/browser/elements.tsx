@@ -3,7 +3,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { For, Show } from "solid-js";
 import { record, scalar, type Machine } from "../src/console/lease.js";
-import type { Params } from "./client.js";
+import { activeWorker, type Params } from "./client.js";
 
 const shapes = {
   panel: "M3 4h18v16H3zM14 4v16",
@@ -80,7 +80,7 @@ export function Notice(props: { message: string; error?: boolean }) {
 }
 export function Status(props: { state: string }) {
   const tone = () =>
-    /^(running|active|ready|ok|online|succeeded|healthy|read)$/iu.test(props.state)
+    activeWorker(props.state) || /^(ok|succeeded|healthy|read)$/iu.test(props.state)
       ? "good"
       : /^(paused|pending|starting|warming|provisioning|review|warning|queued)$/iu.test(props.state)
         ? "warn"
@@ -141,7 +141,7 @@ export function expiry(row: Machine, now = Date.now()) {
   const start = Date.parse(row.createdAt);
   if (!Number.isFinite(end) || end <= 0) {
     return {
-      label: "No deadline",
+      label: row.environmentId ? "Not reported" : "No deadline",
       soon: false,
       expired: false,
       title: undefined,

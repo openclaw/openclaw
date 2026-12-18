@@ -1,6 +1,6 @@
 import type { EnvironmentsListResult, ToolsInvokeResult } from "@openclaw/gateway-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { scalar, leaseView, record } from "../src/console/lease.js";
+import { scalar, leaseView, record, type Machine } from "../src/console/lease.js";
 
 export type Target = { sessionKey: string; agentId?: string };
 export type Request = ControlUiHost["request"];
@@ -68,6 +68,27 @@ export async function loadMachines(request: Request, target?: Target, sessionId?
       (p) => p.providerId === "crabbox" && response.dispatchableProfileIds?.includes(p.id),
     ) ?? [];
   return { machines, profiles };
+}
+
+export function activeWorker(state: string) {
+  return /^(active|ready|running|online|attached)$/iu.test(state);
+}
+export function mergeMachines(workers: Inventory["machines"], leases: Machine[]): Machine[] {
+  const byLease = new Map(leases.map((lease) => [lease.id, lease]));
+  const managed = new Set(workers.map((worker) => worker.leaseId).filter(Boolean));
+  return [
+    ...workers.map((worker) => {
+      const lease = worker.leaseId ? byLease.get(worker.leaseId) : undefined;
+      return lease
+        ? {
+            ...worker,
+            createdAt: lease.createdAt || worker.createdAt,
+            expiresAt: lease.expiresAt || worker.expiresAt,
+          }
+        : worker;
+    }),
+    ...leases.filter((lease) => !managed.has(lease.id)),
+  ];
 }
 
 export async function invoke(
