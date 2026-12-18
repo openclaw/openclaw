@@ -210,3 +210,48 @@ it("persists verified router facts and refreshes unknown fields without replacin
     },
   );
 });
+
+it.each([false, true])(
+  "separates compatible context fields from active slots (defaults: %s)",
+  async (useRuntimeDefaults) => {
+    const props: string[] = [];
+    await withDiscovery(
+      ({ url }) => {
+        if (url === "/models") {
+          const status = { value: "unloaded" };
+          return {
+            data: [
+              { id: "ready", context_window: 40960, status: { value: "loaded" } },
+              { id: "cold", context_size: 32768, status },
+              { id: "trained", meta: { n_ctx_train: 16384 }, context_window: 4096, status },
+              { id: "native", context_length: 65536, context_size: 8192, status },
+            ],
+          };
+        }
+        if (url?.startsWith("/props?")) {
+          props.push(url);
+          return { n_ctx: 4096 };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        const listing = await discoverLlamaServer({ baseUrl, useRuntimeDefaults });
+        expect(
+          listing.kind === "success" &&
+            Object.fromEntries(
+              listing.models.map(({ config }) => [
+                config.id,
+                [config.contextWindow, config.contextTokens],
+              ]),
+            ),
+        ).toEqual({
+          ready: [40960, 4096],
+          cold: [32768, undefined],
+          trained: [16384, undefined],
+          native: [65536, undefined],
+        });
+        expect(props).toEqual(["/props?model=ready&autoload=false"]);
+      },
+    );
+  },
+);
