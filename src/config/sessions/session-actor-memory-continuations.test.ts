@@ -27,18 +27,11 @@ import { preparePendingInputStore } from "./session-pending-input-store.js";
 import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory continuation opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory continuation allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory continuation opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory continuation allocated a worker"));
 
 const scope = {
   agentId: "main",
