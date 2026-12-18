@@ -375,6 +375,7 @@ describe("fitLaunchDescriptor", () => {
           build,
           measure: measureLaunch,
           messages,
+          mintToken: runtimeIdentityToken.mint,
           runtimeIdentity: {
             agentId: "main",
             sessionKey: "worker:session",
@@ -414,7 +415,7 @@ describe("fitLaunchDescriptor", () => {
       parseWorkerLaunchPlan(buildDescriptor(messages, token, operationalRunInstance));
     const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
     projected.messages[1].content.push(image);
-    const targetBytes = WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES + delta;
+    const targetBytes = MAX_BYTES + delta;
     const emptyBytes = measureLaunch(build(runtimeIdentityToken.value, projected.messages));
     image.data += "x".repeat(targetBytes - emptyBytes);
     const candidate = build(runtimeIdentityToken.value, projected.messages);
@@ -423,6 +424,7 @@ describe("fitLaunchDescriptor", () => {
       build,
       measure: measureLaunch,
       messages: projected.messages,
+      mintToken: runtimeIdentityToken.mint,
       runtimeIdentity: { agentId: "main", sessionKey: "worker:session", operationalRunInstance },
     });
     expect(fitted.kind).toBe(delta > 0 ? "provider-replay-unavailable" : "launch");
@@ -469,7 +471,7 @@ describe("fitLaunchDescriptor", () => {
       const emptyBytes = Buffer.byteLength(
         JSON.stringify(build(runtimeIdentityToken.value, messages)),
       );
-      image.data = "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - 4_608 - emptyBytes);
+      image.data = "x".repeat(MAX_BYTES - 4_608 - emptyBytes);
       const candidate = parseWorkerLaunchPlan(build(runtimeIdentityToken.value, messages));
       const input = {
         environmentSession: 1,
@@ -504,9 +506,10 @@ describe("fitLaunchDescriptor", () => {
         "invalid worker launch descriptor",
       );
 
-    await expect(fit(messages)).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
-    expect(runtimeIdentityToken.mint).not.toHaveBeenCalled();
-  });
+      await expect(fit(messages)).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+      expect(runtimeIdentityToken.mint).not.toHaveBeenCalled();
+    },
+  );
 
   it("retains history when pruning one processed image fits the exact node transport bound", async () => {
     const messages = createWorkerImageHistory().slice(0, 5);

@@ -311,6 +311,14 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   };
 }
 
+function launchDescriptorFitsBudget(plan: WorkerLaunchPlan): boolean {
+  return isWorkerLaunchPlanWithinBudget(
+    plan,
+    buildWorkerProcessTurn({ ...plan, connectionEndpoint: null }, true, true),
+    WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES,
+  );
+}
+
 function fitLaunchDescriptor(
   build: (initialMessages: WorkerTranscriptMessage[]) => WorkerLaunchPlan,
   messages: WorkerTranscriptMessage[],
@@ -318,7 +326,10 @@ function fitLaunchDescriptor(
 ): WorkerLaunchFit {
   const originalPlan = build(messages);
   const originalBytes = measure(originalPlan);
-  if (originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+  if (
+    originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES &&
+    launchDescriptorFitsBudget(originalPlan)
+  ) {
     return { kind: "launch", plan: originalPlan };
   }
   let initialMessages =
@@ -328,14 +339,7 @@ function fitLaunchDescriptor(
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);
-    if (
-      bytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES &&
-      isWorkerLaunchPlanWithinBudget(
-        plan,
-        buildWorkerProcessTurn({ ...plan, connectionEndpoint: null }, true, true),
-        WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES,
-      )
-    ) {
+    if (bytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES && launchDescriptorFitsBudget(plan)) {
       return { kind: "launch", plan };
     }
     const replayIndex = initialMessages.findLastIndex(
