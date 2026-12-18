@@ -57,6 +57,7 @@ it("retires a local wait when its scope changes without losing manual retry or t
   const retry = vi.fn();
   const [draft, setDraft] = createSignal("");
   const [snapshot, setSnapshot] = createSignal(0);
+  const [aborted, setAborted] = createSignal<boolean>();
   const [draftRevision, setDraftRevision] = createSignal(0);
   const [presented, setPresented] = createSignal(true);
   const [connection, setConnection] = createSignal(1);
@@ -77,6 +78,9 @@ it("retires a local wait when its scope changes without losing manual retry or t
         status: "failed",
         lastRunId: "failed-run",
         updatedAt: now,
+        get abortedLastRun() {
+          return aborted();
+        },
         get sessionModelRevision() {
           return model();
         },
@@ -139,6 +143,8 @@ it("retires a local wait when its scope changes without losing manual retry or t
     .toBeTruthy();
   expect(card()?.textContent).not.toContain("Quota exhausted");
 
+  setAborted(false);
+  flush();
   view.getByRole("button", { name: "Cancel" }).click();
   flush();
   setSnapshot(1);
@@ -146,6 +152,7 @@ it("retires a local wait when its scope changes without losing manual retry or t
   expect(view.getByRole("button", { name: /^Try at / })).not.toBeNull();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const changes: Array<readonly [() => void, () => void]> = [
+    [() => setAborted(true), () => setAborted(false)],
     [() => setDraft("edited"), () => setDraft("")],
     [() => setDraftRevision(1), () => setDraftRevision(2)],
     [() => setPresented(false), () => setPresented(true)],
