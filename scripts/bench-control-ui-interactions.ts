@@ -20,6 +20,7 @@ import { installNativePluginMockGateway } from "../ui/src/test-helpers/control-u
 import type { ProjectionFixtureFacts } from "../ui/src/test-helpers/control-ui-projection-fixture-contract.ts";
 import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/control-ui-sandbox-fixture-server.ts";
 import { createTeamScaleSidebarListOwner } from "../ui/src/test-helpers/control-ui-sidebar-list-fixture.ts";
+import { summarizeDistribution as distribution } from "./lib/benchmark-harness.mts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
 import { mapColdLoadCpuProfile, summarizeCpuProfile } from "./lib/control-ui-cold-load-trace.ts";
 import { frames as settle } from "./lib/control-ui-interaction-navigation.ts";
@@ -64,7 +65,6 @@ import {
   createWorkboardResourceFixture,
   prepareWorkboardResourceSource,
 } from "./lib/control-ui-workboard-resource-fixture.ts";
-import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {

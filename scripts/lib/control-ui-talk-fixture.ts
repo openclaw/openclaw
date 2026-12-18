@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium, type CDPSession, type Page } from "playwright";
+import { chromium, type Page } from "playwright";
 import type {
   TalkSessionCancelOutputParams,
   TalkSessionCancelOutputResult,
@@ -87,7 +87,7 @@ export async function launchTalkObservationBrowser(artifactDir: string, headed: 
     throw error;
   }
 }
-export type TalkBenchState =
+type TalkBenchState =
   | "listening"
   | "speaking"
   | "responding"
@@ -991,27 +991,4 @@ export async function installTalkPerfFixture(
   await page.route("https://api.openai.com/v1/realtime/calls", (route) =>
     route.fulfill({ status: 200, contentType: "application/sdp", body: "answer-sdp" }),
   );
-}
-export async function saveTalkFailure(page: Page, prefix: string, error: unknown, cdp: CDPSession) {
-  await writeFile(`${prefix}.error.txt`, String(error));
-  const browser = await page
-    .evaluate(() => ({
-      visibility: document.visibilityState,
-      documentHidden: document.hidden,
-      documentFocused: document.hasFocus(),
-      nativeAudio: window.openclawTalkBench?.readNativeAudioState(),
-      pcm: window.openclawTalkBench?.readPcm(),
-      cleanup: window.openclawTalkBench?.readPcmCleanup(),
-      activity: [...document.querySelectorAll(".agent-chat__voice-activity")].map((element) => ({
-        status: element.getAttribute("data-status"),
-        level: element.getAttribute("data-level"),
-      })),
-    }))
-    .catch((captureError: unknown) => ({ captureError: String(captureError) }));
-  const nativeWindow = await cdp
-    .send("Browser.getWindowForTarget")
-    .then(({ windowId }) => cdp.send("Browser.getWindowBounds", { windowId }))
-    .catch((captureError: unknown) => ({ captureError: String(captureError) }));
-  await writeFile(`${prefix}.failure.json`, JSON.stringify({ browser, nativeWindow }, null, 2));
-  await page.screenshot({ path: `${prefix}.failure.png` }).catch(() => undefined);
 }

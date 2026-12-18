@@ -11,7 +11,7 @@ import { prepareTeamScaleSessionOwnership } from "./control-ui-sidebar-list-fixt
 import { createTeamScaleChildActivity } from "./control-ui-team-scale-child-activity.ts";
 import { compactCronJobFixture } from "./cron.ts";
 
-export const TEAM_SCALE_COUNTS = {
+const TEAM_SCALE_COUNTS = {
   sessions: 300,
   firstPage: 200,
   pinned: 30,

@@ -37,6 +37,7 @@ import {
   summarizeMockInferenceRequest,
   type MockInferenceFacts,
 } from "./e2e/lib/mock-inference-facts.ts";
+import { percentile } from "./lib/benchmark-harness.mts";
 import { createActivitySummaryDiagnostics } from "./lib/gateway-bench-activity-summary.ts";
 import {
   startGatewayBrowserProbe,
@@ -672,14 +673,6 @@ Options:
 `);
 }
 
-function percentile(sorted: readonly number[], percentileValue: number): number {
-  const index = Math.max(
-    0,
-    Math.min(sorted.length - 1, Math.ceil((percentileValue / 100) * sorted.length) - 1),
-  );
-  return sorted[index] ?? 0;
-}
-
 function summarizeNumbers(values: readonly number[]): MetricSummary | null {
   const sorted = values.filter(Number.isFinite).toSorted((a, b) => a - b);
   if (sorted.length === 0) {
@@ -688,9 +681,9 @@ function summarizeNumbers(values: readonly number[]): MetricSummary | null {
   return {
     count: sorted.length,
     max: sorted.at(-1) ?? 0,
-    p50: percentile(sorted, 50),
-    p95: percentile(sorted, 95),
-    p99: percentile(sorted, 99),
+    p50: percentile(sorted, 0.5),
+    p95: percentile(sorted, 0.95),
+    p99: percentile(sorted, 0.99),
   };
 }
 

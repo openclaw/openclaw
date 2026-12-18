@@ -145,8 +145,6 @@ describe("production lint suppressions", () => {
         "extensions/x/src/thread.ts|unicorn/no-array-reverse|1",
         "extensions/x/src/thread.ts|unicorn/no-array-sort|2",
         "scripts/bench-control-ui-engines.ts|no-underscore-dangle|1",
-        "scripts/bench-control-ui-rpc-hostage.ts|unicorn/prefer-dom-node-text-content|1",
-        "scripts/bench-control-ui-talk.ts|typescript/unbound-method|1",
         "scripts/diagnostics/windows-link-service.mjs|unicorn/require-post-message-target-origin|5",
         "scripts/e2e/lib/upgrade-survivor/installed-terminal-directory-watch.mjs|typescript/unbound-method|1",
         "scripts/e2e/lib/upgrade-survivor/package-activation-fault.mjs|typescript/unbound-method|2",

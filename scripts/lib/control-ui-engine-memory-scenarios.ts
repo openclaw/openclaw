@@ -12,7 +12,7 @@ import type { EngineScenario } from "./control-ui-engine-boot-scenarios.ts";
 import { frames } from "./control-ui-interaction-navigation.ts";
 import type { InteractionEvidence } from "./control-ui-interaction-scenarios.ts";
 
-export function workingDayScenario(
+function workingDayScenario(
   rounds: number,
   mode:
     | "all"

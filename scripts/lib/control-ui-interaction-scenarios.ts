@@ -1807,7 +1807,7 @@ async function prepareCron(page: Page) {
   }
 }
 
-export async function settingsSection(
+async function settingsSection(
   page: Page,
   path: string,
   routeId: "appearance" | "connection" | "notifications",

@@ -99,13 +99,10 @@ const repositoryScriptEntries = [
   // Forked by server-startup-legacy-completion.test.ts to model a schema-40 verifier.
   "src/gateway/legacy-schema40-driver.test-support.ts!",
   // Their source headers document standalone benchmark and measurement commands.
-  "scripts/bench-ci-lint-plan.mts!",
   "scripts/bench-ci-planner.mts!",
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",
   "scripts/bench-mobile-release-dependencies.mjs!",
-  "scripts/bench-duplicate-paragraphs.mts!",
-  "scripts/bench-plugin-catalog.ts!",
   "scripts/bench-template-detail.mts!",
   "scripts/bench-session-source-notifications.mjs!",
   "scripts/bench-pr-dependency-cache.mjs!",
@@ -220,8 +217,6 @@ const repositoryScriptEntries = [
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.
   "scripts/bench-control-ui-interactions.ts!",
-  // Its companion guide invokes the isolated RPC payload census by path.
-  "scripts/bench-control-ui-rpc-payloads.ts!",
   // scripts/README.md invokes the real-Gateway Usage benchmark; it spawns this exact child path.
   "scripts/bench-usage-gateway.ts!",
   "scripts/lib/usage-bench-child.ts!",
@@ -230,25 +225,12 @@ const repositoryScriptEntries = [
   "scripts/bench-usage-open.ts!",
   // scripts/README.md invokes the Chromium/WebKit companion with shared scenarios.
   "scripts/bench-control-ui-engines.ts!",
-  // The event-load guide invokes the isolated Gateway wire fixture directly.
-  "scripts/bench-control-ui-event-load-wire.ts!",
-  // Its companion guide invokes the same-document aged-tab census by path.
-  "scripts/bench-control-ui-aged-tab.ts!",
-  "scripts/bench-control-ui-aged-tab-compare.ts!",
-  "scripts/bench-control-ui-tab-return.ts!",
-  "scripts/bench-control-ui-tab-return-native.ts!",
   // The opt-in projection benchmark builds its browser fixture through this CLI.
   "scripts/build-control-ui-projection-fixture.mts!",
   // The reactive graph guide invokes this isolated diagnostic build by path.
   "scripts/build-control-ui-reactive-graph.mts!",
-  // scripts/README.md invokes these exact memory-search benchmarks by path.
-  "scripts/bench-memory-search.mjs!",
-  "scripts/bench-memory-search-sqlite.mjs!",
-  // The source header documents how to invoke the isolated plugin-registration benchmark.
-  "scripts/bench-plugin-registration.mts!",
   // The cold-load benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-cold-load.ts!",
-  "scripts/analyze-control-ui-coverage.mts!",
   // scripts/README.md invokes the adjacent-build cache inventory comparison.
   "scripts/compare-control-ui-update-cache.ts!",
   // The history-depth benchmark guide invokes this opt-in CLI by path.
@@ -257,12 +239,8 @@ const repositoryScriptEntries = [
   "scripts/perf/hosted-doctor-measure.mts!",
   // scripts/control-ui-retention/README.md invokes this opt-in production census.
   "scripts/control-ui-retention/retention-suite.ts!",
-  // scripts/README.md invokes this development-loop benchmark CLI by path.
-  "scripts/bench-control-ui-dev-loop.mts!",
   // The Control UI development guide invokes this watcher/dispatch diagnostic.
   "scripts/bench-control-ui-hmr.mts!",
-  // The source header documents this document-handler benchmark CLI by path.
-  "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
   "scripts/bench-provider-body-stream.mts!",
@@ -281,22 +259,13 @@ const repositoryScriptEntries = [
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
   "scripts/build-decision-transport-bench.mts!",
-  // scripts/perf/README.md invokes this shared-writer benchmark by path.
-  "scripts/bench-channel-ingress-writer.ts!",
   // The performance guide and transcript driver invoke these tools and preloads by path.
   "scripts/lib/gateway-bench-transport-preload.ts!",
   // Its source header documents this opt-in Node worker allocation preload.
   "scripts/lib/gateway-bench-heap-profile.mjs!",
   // The performance guide and retained package-integrity rerun invoke these benchmarks by path.
-  "scripts/bench-package-integrity.ts!",
   "scripts/perf/cron-delivery-gateway-entry.ts!",
   // Maintained guides and source headers invoke these proof commands by exact path.
-  "scripts/bench-control-ui-media.ts!",
-  "scripts/bench-control-ui-css.ts!",
-  "scripts/bench-control-ui-reconnect.ts!",
-  "scripts/bench-control-ui-rich-boot.ts!",
-  "scripts/bench-control-ui-wire.ts!",
-  "scripts/bench-dynamic-validators.mts!",
   "scripts/bench-standalone-wasm.mjs!",
   "scripts/generate-social-preview.mts!",
   "scripts/perf/plugin-invocation-scope-measure.ts!",
@@ -304,14 +273,7 @@ const repositoryScriptEntries = [
   "scripts/perf/plugin-state-polling.mts!",
   "scripts/perf/prepared-repository-startup.mts!",
   "scripts/perf/prepared-repository-node.mts!",
-  "scripts/bench-codex-validators.mts!",
-  "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
-  "scripts/bench-control-ui-rpc-hostage.ts!",
-  "scripts/bench-gateway-validators.mts!",
-  "scripts/bench-ingress-polling.mts!",
-  "scripts/bench-lobster-validators.mts!",
-  "scripts/bench-memory-keyword.mjs!",
   "scripts/bench-session-cost-ready.mts!",
   "scripts/bench-session-projection-ready.mts!",
   // Maintained source headers, guides, and recorded proof commands invoke these exact roots.
@@ -334,19 +296,7 @@ const repositoryScriptEntries = [
   "scripts/perf/workspace-git-main-thread-measure.mjs!",
   "scripts/perf/session-create-root-measure.mjs!",
   "scripts/perf/reply-directives-stream-measure.ts!",
-  // Maintained source headers invoke these standalone commands and external preload by exact path.
-  "scripts/bench-control-ui-talk.ts!",
-  // Maintained source headers invoke these standalone analysis commands by exact path.
-  "scripts/bench-inbound-metadata-stream.mts!",
-  // Maintained guides and source headers invoke these focused workloads by exact path.
-  "scripts/bench-memory-publication.mjs!",
-  // Merged benchmark PRs and source headers invoke these retained workloads by exact path.
-  // The transcript broadcast benchmark loads the stall recorder through --gateway-preload.
-  "scripts/bench-filesystem-preconditions.mts!",
   // Source headers and maintained benchmark contributions invoke these workloads by exact path.
-  "scripts/bench-binding-mismatch.mts!",
-  "scripts/bench-cron-run.mts!",
-  "scripts/bench-delivery-recovery.mts!",
   "scripts/bench-reload-lease.mts!",
   "scripts/bench-team-reports-snapshots.mts!",
   // Maintainers invoke this isolated transcript-rewrite benchmark by path.
@@ -894,7 +844,6 @@ const rootEntries = [
   // Spawned by the agent concurrency benchmark; no static import edge exists.
   "scripts/bench-agent-concurrency-worker.ts!",
   "scripts/bench-sqlite-reliability.ts!",
-  "scripts/bench-cron-session-reaper.ts!",
   // contributing/reference/test/performance.md invokes this standalone comparison harness.
   "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.

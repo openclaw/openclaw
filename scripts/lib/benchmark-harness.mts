@@ -97,8 +97,25 @@ export function parseBenchmarkOptions<T extends BenchmarkCliOptions>(
   return options;
 }
 
-function percentile(sorted: number[], ratio: number) {
-  return sorted[Math.max(0, Math.ceil(sorted.length * ratio) - 1)] ?? 0;
+export function percentile(sorted: readonly number[], ratio: number): number {
+  return (
+    sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(sorted.length * ratio) - 1))] ?? 0
+  );
+}
+
+export function summarizeDistribution(samples: readonly number[]) {
+  if (!samples.length) {
+    return null;
+  }
+  const sorted = samples.toSorted((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return {
+    n: sorted.length,
+    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
+    p95: percentile(sorted, 0.95),
+    min: sorted[0]!,
+    max: sorted.at(-1)!,
+  };
 }
 
 export function summarizeBenchmarkTimings(values: number[]): BenchmarkTimingSummary {

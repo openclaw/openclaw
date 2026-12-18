@@ -1,6 +1,6 @@
 import type { MediaFetchAttempt } from "./control-ui-media-errors.ts";
 
-export type MediaSnapshot = {
+type MediaSnapshot = {
   nonce: string;
   nativeLayoutShiftSupported: boolean;
   layoutShiftSum: number | null;
@@ -27,7 +27,7 @@ type GeometryCapture = {
   viewport: number[];
   nodes: GeometryNode[];
 };
-export type GeometryReport = {
+type GeometryReport = {
   before: GeometryCapture;
   after: GeometryCapture;
   frames: number;
