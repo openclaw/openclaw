@@ -214,6 +214,14 @@ export async function measureSdkPhase(args) {
   let resourceStartedAt;
   let resourceFinishedAt;
   let resourceFailure;
+  const hasLeafCounters = (snapshot) => {
+    const leaf = snapshot?.[0]?.counters;
+    return (
+      /^usage_usec \d+$/mu.test(leaf?.["cpu.stat"] ?? "") &&
+      /^oom \d+$/mu.test(leaf?.["memory.events"] ?? "") &&
+      /^oom_kill \d+$/mu.test(leaf?.["memory.events"] ?? "")
+    );
+  };
   const observeResources = () => {
     let cpu;
     let groups;
@@ -229,6 +237,8 @@ export async function measureSdkPhase(args) {
       );
       if (!groups?.length) {
         resourceFailure ??= "Full cgroup hierarchy unavailable";
+      } else if (!hasLeafCounters(groups)) {
+        resourceFailure ??= "Required cgroup leaf counters unavailable";
       }
     } catch (error) {
       resourceFailure ??= String(error);
@@ -251,20 +261,6 @@ export async function measureSdkPhase(args) {
     let remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
-    }
-    try {
-      clockTicks = Number(
-        execFileSync("getconf", ["CLK_TCK"], {
-          encoding: "utf8",
-          timeout: Math.min(5_000, remaining),
-        }).trim(),
-      );
-      if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
-        throw new Error("Invalid host clock ticks");
-      }
-    } catch (error) {
-      clockTicks = undefined;
-      resourceFailure ??= String(error);
     }
     resourceStartedAt = new Date().toISOString();
     ({ cpu: hostBefore, groups: cgroupsBefore } = observeResources());
@@ -349,14 +345,19 @@ export async function measureSdkPhase(args) {
   const receiptValid = phase !== "restore" || operations.sdkRestores === 1;
   const captureError = monitorError ?? executionError;
   const captureComplete = !captureError && Boolean(startedAt && finishedAt && timing);
-  const hasLeafCounters = (snapshot) => {
-    const leaf = snapshot?.[0]?.counters;
-    return (
-      /^usage_usec \d+$/mu.test(leaf?.["cpu.stat"] ?? "") &&
-      /^oom \d+$/mu.test(leaf?.["memory.events"] ?? "") &&
-      /^oom_kill \d+$/mu.test(leaf?.["memory.events"] ?? "")
-    );
-  };
+  if (hostBefore || hostAfter) {
+    try {
+      clockTicks = Number(
+        execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 5_000 }).trim(),
+      );
+      if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
+        throw new Error("Invalid host clock ticks");
+      }
+    } catch (error) {
+      clockTicks = undefined;
+      resourceFailure ??= String(error);
+    }
+  }
   const exitStatus =
     status >= 124 ? status : !captureComplete ? 125 : status !== 0 ? status : !receiptValid ? 1 : 0;
   const metrics = {
@@ -425,7 +426,10 @@ export async function measureSdkPhase(args) {
     );
   });
   if (!captureComplete) {
-    console.error("SDK phase resource capture is incomplete");
+    console.error("SDK native process capture is incomplete");
+  }
+  if (!metrics.resourceCaptureComplete) {
+    console.error("SDK resource counters are incomplete");
   }
   if (!receiptValid) {
     console.error("SDK restore benchmark requires one native validated restore receipt");

@@ -114,6 +114,7 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["large-receipt", "core", 137, 137],
         ["hidden-host-cpu", "core", 137, 137],
         ["timing-missing", "core", 137, 137],
+        ["missing-clock", "core", 137, 137],
       ] as const) {
         const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
         if (outcome === "expired-consumer") {
@@ -138,6 +139,16 @@ fs.readFileSync = (file, ...args) => {
   }
   return originalRead.call(fs, file, ...args);
 };
+const childProcess = (await import('node:child_process')).default;
+const originalExec = childProcess.execFileSync;
+childProcess.execFileSync = (command, ...args) => {
+  if (command === 'getconf') {
+    if (process.env.SDK_FIXTURE_OUTCOME === 'missing-clock') throw new Error('clock unavailable');
+    return '100\\n';
+  }
+  return originalExec.call(childProcess, command, ...args);
+};
+(await import('node:module')).syncBuiltinESMExports();
 const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
 const status = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome === "expired-consumer" ? "6" : "1"}', ${JSON.stringify(sample)}]);
 if (process.env.SDK_FIXTURE_OUTCOME === 'large-receipt') process.exit(status);
