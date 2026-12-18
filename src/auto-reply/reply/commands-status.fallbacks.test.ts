@@ -373,7 +373,9 @@ it.each([false, true])(
       );
       const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
       expect(requestErrors).toEqual([]);
-      expect(attempts, text).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
+      expect(attempts, text).toEqual(
+        fallback ? ["child/chosen", "origin/default"] : ["child/chosen"],
+      );
       expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
       expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
       expect(selections).toHaveLength(2);
