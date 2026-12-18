@@ -658,11 +658,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         intent = undefined;
       }
     };
-    const patchSettings = async (
-      client: GatewayClient,
-      baseHash: string,
-      memory: string | null,
-    ) => {
+    const patchSettings = async (baseHash: string, memory: string | null) => {
       try {
         const { hash } = await client.request<{ hash: string }>("config.patch", {
           baseHash,
@@ -681,7 +677,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       const { value } = await runPluginConfigMutation(
         application.runtimeConfig,
         connection.client,
-        async (client) => {
+        async () => {
           const snapshot = application.runtimeConfig.state.configSnapshot;
           const config = resolveEditableSnapshotConfig(snapshot);
           if (!config || !snapshot?.hash) {
@@ -729,7 +725,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             await finish();
             return null;
           }
-          const saved = await patchSettings(client, intent.baseHash, "knowledge");
+          const saved = await patchSettings(intent.baseHash, "knowledge");
           await state({ operation: "saved", id: intent.id, hash: saved.hash });
           return { ...saved, restore: intent.restore };
         },
@@ -796,7 +792,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         const restored = await runPluginConfigMutation(
           application.runtimeConfig,
           connection.client,
-          (client) => patchSettings(client, hash, value.restore),
+          () => patchSettings(hash, value.restore),
           { canDispatch: () => current() && canDispatchPluginMutation(connection) },
         );
         failure = t(

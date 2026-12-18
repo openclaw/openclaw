@@ -187,11 +187,12 @@ describe("memory.search gateway method", () => {
 
   it("keeps switch intent in core storage across Memory Core deactivation and scopes it to its requester", async () => {
     const cfg: OpenClawConfig = {
-      agents: { entries: { main: {}, ember: {} } },
+      agents: { ownership: "explicit", entries: { main: {}, ember: {} } },
       plugins: { allow: ["knowledge"] },
     };
     await withOwner(cfg, async () => {
       const { snapshot } = await readConfigFileSnapshotForWrite();
+      assert(snapshot.valid, JSON.stringify(snapshot.issues));
       const baseHash = `revision:${snapshot.hash}`;
       const requestOptions = createControlUiRequestOptions(() => cfg);
       const invoke = async (
@@ -200,7 +201,10 @@ describe("memory.search gateway method", () => {
         signal?: AbortSignal,
       ) => {
         const respond = vi.fn();
-        const client = createOperatorClient({ profileId, scopes: ["operator.admin"] });
+        const client = {
+          ...createOperatorClient({ profileId, scopes: ["operator.admin"] }),
+          connId: `memory-switch-${profileId}`,
+        };
         await memorySearchHandlers["memory.knowledgeImport.state"]!({
           ...requestOptions(params, respond, {
             client,

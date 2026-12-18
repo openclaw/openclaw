@@ -225,7 +225,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
   "resumes after losing the save acknowledgment without overwriting newer settings (%s)",
   async (panel) => {
     const saved = deferred<void>();
-    const finished = deferred<void>();
+    const finished = Promise.withResolvers<void>();
     const search = deferred<unknown>();
     let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = null;
     let switched = false;
@@ -398,7 +398,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
 );
 
 it("resumes a failed import rollback after closing before restoration settles", async () => {
-  const restoration = deferred<unknown>();
+  const restoration = Promise.withResolvers<unknown>();
   let intent: {
     id: string;
     agentId: string;

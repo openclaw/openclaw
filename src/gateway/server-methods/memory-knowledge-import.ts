@@ -84,7 +84,9 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
         const result = await store.compareAndApply(
           "pending",
           observed.comparison,
-          intent ? { operation: "update", action: "set", value: intent } : { operation: "delete" },
+          intent
+            ? { operation: "update", action: "set", value: intent }
+            : { operation: "delete", action: "delete" },
         );
         if (result.status === "conflict") {
           throw new MemorySwitchRefusal(
