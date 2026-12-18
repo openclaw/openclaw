@@ -4180,6 +4180,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Evaluate adaptive CI observations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        env:
+          BOAT_TEST_RUNNER: ${{ github.run_attempt == 1 && startsWith(matrix.runner_label || matrix.runner, 'boat') }}
+          OBSERVATION_ROOT: ${{ runner.temp }}/ci-test-observations
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$BOAT_TEST_RUNNER" == "true" ]]; then
+            prefix=(setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search)
+          fi
+          shopt -s nullglob
+          evaluation_status=0
+          for capture in "$OBSERVATION_ROOT"/*/observations.json; do
+            report="${capture%/*}/evaluation.json"
+            if "${prefix[@]}" node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "$report.tmp" && mv -- "$report.tmp" "$report"; then
+              continue
+            fi
+            rm -f -- "$report.tmp" || true
+            evaluation_status=1
+          done
+          exit "$evaluation_status"
+
+      - name: Upload adaptive CI evaluations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        uses: *upload_artifact_v7
+        with:
+          name: ci-adaptive-evaluations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/ci-test-observations/*/evaluation.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload CLI audit observations
         if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && github.event_name == 'schedule' && github.run_attempt == 1 && matrix.audit_cli_observations == true }}
         continue-on-error: true
