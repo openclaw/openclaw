@@ -136,17 +136,21 @@ struct ChatProTab: View {
         }
     }
 
-    private var usesSideToolbar: Bool {
+    /// Phones use the system bars when the window is short, when the system shows its vertical bar, or when
+    /// the window is regular in both dimensions (the open iPhone Duo), where controls share the status bar's
+    /// region.
+    private var usesNativeToolbar: Bool {
         if #available(iOS 27.1, *) {
             return UIDevice.current.userInterfaceIdiom == .phone &&
-                (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
+                (self.verticalSizeClass == .compact || self.usesVerticalToolbar ||
+                    self.horizontalSizeClass == .regular)
         }
         return false
     }
 
     /// The system's vertical bar keeps the floating header's controls and main-chat identity.
     private var showsMainChatIdentity: Bool {
-        self.isMainChat && (!self.usesSideToolbar || self.usesVerticalToolbar)
+        self.isMainChat && (!self.usesNativeToolbar || self.usesVerticalToolbar)
     }
 
     private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
@@ -195,28 +199,28 @@ struct ChatProTab: View {
             .background {
                 if self.childKey != nil {
                     ChatNativeEdgeBack(
-                        usesFloatingHeader: !self.usesSideToolbar,
+                        usesFloatingHeader: !self.usesNativeToolbar,
                         isBlocked: self.isAttachmentOwnerPinned)
                 }
             }
-            .ignoresSafeArea(.container, edges: self.usesSideToolbar ? .top : [])
+            .ignoresSafeArea(.container, edges: self.usesNativeToolbar ? .top : [])
             // In landscape the keyboard can leave less than the bars' minimum height. Anchor the overflow above it.
             .frame(
-                minHeight: self.usesSideToolbar ? 0 : nil,
-                maxHeight: self.usesSideToolbar ? .infinity : nil,
+                minHeight: self.usesNativeToolbar ? 0 : nil,
+                maxHeight: self.usesNativeToolbar ? .infinity : nil,
                 alignment: .bottom)
             // The compact toolbar stays native; reserve its actual inset at the start of the transcript.
             .onGeometryChange(for: CGFloat.self) { geometry in
-                self.usesSideToolbar ? max(0, geometry.frame(in: .global).minY) : 0
+                self.usesNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
             } action: { self.compactToolbarInset = $0 }
             .scrollEdgeEffectStyle(.soft, for: .vertical)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
-                self.childKey != nil && self.usesSideToolbar && self.isAttachmentOwnerPinned)
-            .toolbar(self.usesSideToolbar ? .visible : .hidden, for: .navigationBar)
+                self.childKey != nil && self.usesNativeToolbar && self.isAttachmentOwnerPinned)
+            .toolbar(self.usesNativeToolbar ? .visible : .hidden, for: .navigationBar)
             .toolbar {
-                if #available(iOS 27.1, *), self.usesSideToolbar {
+                if #available(iOS 27.1, *), self.usesNativeToolbar {
                     self.chatToolbar
                 }
             }
@@ -525,7 +529,7 @@ struct ChatProTab: View {
                     viewModel.isNewChatDraft ? AnyView(self.newChatIdentity(viewModel: viewModel)) : nil)
                 .environment(
                     \.openClawChatFloatingHeader,
-                    self.usesSideToolbar
+                    self.usesNativeToolbar
                         ? AnyView(Color.clear.frame(height: self.compactToolbarInset).allowsHitTesting(false))
                         : AnyView(self.chatHeader.toastTopBar()))
                 .environment(
@@ -552,7 +556,7 @@ struct ChatProTab: View {
         } else {
             OpenClawProBackground()
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    if !self.usesSideToolbar { self.chatHeader.toastTopBar() }
+                    if !self.usesNativeToolbar { self.chatHeader.toastTopBar() }
                 }
         }
     }
@@ -702,7 +706,7 @@ struct ChatProTab: View {
             }
             .animation(self.reduceMotion ? nil : .easeOut(duration: 0.2), value: self.isHeaderTitlePending)
         }
-        .frame(maxWidth: self.usesSideToolbar ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: self.usesNativeToolbar ? nil : .infinity, alignment: .leading)
     }
 
     /// An existing chat whose row has not arrived yet, while it connects and loads. Its title waits
@@ -720,12 +724,12 @@ struct ChatProTab: View {
         let name = Text(verbatim: title ?? self.agentDisplayName)
             .font(title == nil ? OpenClawType.subheadSemiBold : OpenClawType.subheadSemiBold(growingBelowDefaultBy: 1))
         return ZStack(alignment: .leading) {
-            if self.childKey != nil, !self.usesSideToolbar {
+            if self.childKey != nil, !self.usesNativeToolbar {
                 // At large text sizes the two-line name can be taller than either glass control.
                 name.lineLimit(2, reservesSpace: true).hidden().accessibilityHidden(true)
             }
-            VStack(alignment: self.usesSideToolbar && self.childKey != nil ? .center : .leading, spacing: 0) {
-                name.lineLimit(self.usesSideToolbar || subtitle != nil ? 1 : 2)
+            VStack(alignment: self.usesNativeToolbar && self.childKey != nil ? .center : .leading, spacing: 0) {
+                name.lineLimit(self.usesNativeToolbar || subtitle != nil ? 1 : 2)
                     .accessibilityIdentifier("chat-header-title")
                 if let subtitle {
                     Text(verbatim: subtitle)
@@ -742,7 +746,7 @@ struct ChatProTab: View {
     }
 
     private var titleHalo: Color {
-        self.usesSideToolbar ? .clear : OpenClawBrand.canvas
+        self.usesNativeToolbar ? .clear : OpenClawBrand.canvas
     }
 
     /// Use the tapped row while the chat's own facts have no title yet.
