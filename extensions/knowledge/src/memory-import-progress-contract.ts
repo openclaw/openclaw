@@ -129,5 +129,3 @@ export const MemoryImportProgressOutput = Type.Object({
   unchanged: Type.Optional(Type.Literal(true)),
   nextCursor: Type.Optional(MemoryImportPath),
 });
-
-export { MemoryImportPath };
