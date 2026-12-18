@@ -1715,7 +1715,7 @@ extension IOSGatewayChatTransportTests {
             }
             let requests = await recorder.snapshot()
             let retried = (["maxBytes", "offset"].contains(rejection) && cursor == nil) || receiptRead
-            #expect(requests.count == (retried ? 2 : 1))
+            try #require(requests.count == (retried ? 2 : 1))
             let data = try #require(requests.first)
             let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             if let cursor {
