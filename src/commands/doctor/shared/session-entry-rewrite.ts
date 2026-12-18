@@ -4,12 +4,14 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { sql, type SqlBool } from "kysely";
-import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
+import {
+  resolveDoctorSessionScanScope,
+  type DoctorSessionScanScope,
+} from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { publishSessionEntryCacheInvalidation } from "../../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { invalidateSessionEntryMaintenanceAgeFact } from "../../../config/sessions/session-accessor.sqlite-maintenance-age.js";
 import {
   getSessionKysely,
-  resolveSqliteScope,
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
 import { bindSessionEntryNumericChanges } from "../../../config/sessions/session-accessor.sqlite-session-row.js";
@@ -104,7 +106,7 @@ export async function scanDoctorSessionEntryRecords(
   ) => void,
   readDatabase = withOpenClawAgentDatabaseReadOnly,
 ): Promise<void> {
-  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(scope);
   const databaseOptions = toDatabaseOptions(resolved);
   const captured = hasUpdateDoctorMigrationCapture() && !agentEngineInput();
   const maintenance = getOpenClawDatabaseMaintenanceScope();
@@ -456,7 +458,7 @@ export async function repairLegacyStartupSessionEntries(
   const repaired = await (agentEngineInput()
     ? repair()
     : withOpenClawAgentDatabaseAsync(
-        toDatabaseOptions(resolveSqliteScope({ ...scope, sessionKey: "" })),
+        toDatabaseOptions(resolveDoctorSessionScanScope(scope)),
         repair,
         assertRepairCurrent,
       ));
@@ -485,7 +487,7 @@ export function rewriteDoctorSessionEntries(
       }
   ),
 ): number {
-  const resolved = resolveSqliteScope({ ...params.scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(params.scope);
   const databaseOptions = toDatabaseOptions(resolved);
   let rewritten = 0;
   for (const batch of iterateDoctorSessionKeyBatches(params.sessionKeys)) {

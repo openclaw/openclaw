@@ -621,7 +621,14 @@ export function projectExistingAgentDatabaseTargets(
       return [];
     }
     seenPaths.add(sqlitePath);
-    return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
+    return [
+      {
+        agentId: target.agentId,
+        sqlitePath,
+        storePath: target.storePath,
+        ...(target.nativeAgentDatabase ? { nativeAgentDatabase: true as const } : {}),
+      },
+    ];
   });
 }
 

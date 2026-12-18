@@ -153,3 +153,61 @@ it.each([
     });
   },
 );
+
+it("repairs a nested agentDir store in place and prepares its entries under the configured owner", async () => {
+  await withOpenClawTestState({ label: "doctor-native-recover-nested-index" }, async (state) => {
+    const env = state.env;
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "agents", "archive", "agent");
+    fs.mkdirSync(agentDir, { recursive: true });
+    const cfg = { agents: { entries: { main: { agentDir } } } };
+    const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
+    const seeded = openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
+    seeded.db
+      .prepare(
+        "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("agent:main:main", "nested-session", '{"sessionId":"nested-session","updatedAt":7}', 7);
+    seeded.db.prepare("UPDATE session_nodes SET entry_valid = 1").run();
+    await closeOpenClawAgentDatabasesAsync();
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(`
+        INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
+        VALUES ('doctor', 'canonical-index', '{"ok":true}', 100, 1);
+        DROP INDEX idx_agent_cache_expiry;
+        CREATE INDEX idx_agent_cache_expiry ON cache_entries(key);
+      `);
+      db.enableDefensive?.(false);
+      db.exec("PRAGMA writable_schema = ON;");
+      db.exec(
+        "UPDATE sqlite_schema SET sql = 'CREATE INDEX idx_agent_cache_expiry ON cache_entries(scope, expires_at, key) WHERE expires_at IS NOT NULL' WHERE name = 'idx_agent_cache_expiry'",
+      );
+      db.exec("PRAGMA writable_schema = OFF;");
+      const version = Number(db.prepare("PRAGMA schema_version").get()?.schema_version);
+      db.exec(`PRAGMA schema_version = ${version + 1};`);
+    }
+    {
+      using db = new DatabaseSync(dbPath, { readOnly: true });
+      expect(db.prepare("PRAGMA integrity_check").get()).not.toEqual({ integrity_check: "ok" });
+    }
+
+    for (const round of [1, 2]) {
+      const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", agent: "main" });
+      expect({ round, issues: report.targets.flatMap((target) => target.issues) }).toEqual({
+        round,
+        issues: [],
+      });
+      expect(report.targets.find((target) => target.sqlitePath === dbPath)?.corruptRecovery).toBe(
+        undefined,
+      );
+    }
+    using db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    expect(db.prepare("SELECT key, value_json FROM cache_entries").all()).toEqual([
+      { key: "canonical-index", value_json: '{"ok":true}' },
+    ]);
+    expect(db.prepare("SELECT session_key, current_session_id FROM session_nodes").all()).toEqual([
+      { session_key: "agent:main:main", current_session_id: "nested-session" },
+    ]);
+  });
+});
