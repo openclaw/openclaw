@@ -65,7 +65,7 @@ it.for([
       );
       const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
       const select = restartSelection.selectLiveRestartResumeSessions;
-      using _selection = vi
+      using _ = vi
         .spyOn(restartSelection, "selectLiveRestartResumeSessions")
         .mockImplementationOnce(async (...args) => {
           const selected = await select(...args);
