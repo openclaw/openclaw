@@ -77,7 +77,8 @@ export function capturePreparedModelRuntimeCatalog(
     catalogCaptures.set(snapshot, cached);
   }
   const capturedNative = cached.capturedSnapshot;
-  if (!models?.size) {
+  // Only a recapture must override previously bound stores with an empty publication.
+  if (!models || (!models.size && !snapshot.capturedModelCatalog)) {
     if (capturedNative !== snapshot) {
       copyPreparedModelRuntimeAuthBindings(snapshot, capturedNative);
     }
@@ -89,7 +90,6 @@ export function capturePreparedModelRuntimeCatalog(
       admitted: cached.admittedCatalog,
       published: cached.catalog ?? snapshot.modelCatalog,
     },
-    readPublishedModels: () => models,
     routeModelResolutionMemo: cached.memo,
     createStores: (publishedModels, selectedModel) =>
       snapshot.createStores(publishedModels ?? models, selectedModel),
