@@ -109,6 +109,7 @@ workspace, agent, and plugin-included paths override every exclusion below.
 | Path                                                                                   | Recovery                                                                      |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | State `dev/`, `git/`, `npm/`, `npm-runtime/`, `plugin-runtime-deps/`, `tmp/`, `tools/` | Reinstall or update the runtime or plugin. Commit or copy local `dev/` edits. |
+| State `.pnpm-store/`                                                                   | `pnpm install` refills it; offline installs need cached packages.             |
 | `extensions/**/node_modules/`                                                          | `openclaw plugins update <id>` or `openclaw plugins install <spec> --force`.  |
 | `plugin-skills/`                                                                       | `openclaw skills list` or a new agent session rebuilds it.                    |
 | `agents/<agentId>/agent/**/{tmp,.tmp}/`                                                | Regenerable.                                                                  |
