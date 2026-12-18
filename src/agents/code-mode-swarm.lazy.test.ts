@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { PendingBridgeRequest } from "./code-mode-worker-types.js";
-import { createEnteredGate } from "./entered-gate.test-support.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 type Registry = typeof import("./subagents/registry/subagent-registry.js");
@@ -9,7 +9,8 @@ type Publication = typeof import("./subagents/registry/subagent-registry-publica
 
 it("fences swarm effects after owner or policy loss during a shared runtime import", async () => {
   vi.resetModules();
-  const enteredGate = createEnteredGate();
+  const entered = createDeferred();
+  const release = createDeferred();
   const bridgeCalls: Promise<void>[] = [];
   const cleanups: Array<() => Promise<void>> = [];
   const lookup = vi.fn<Registry["resolveSwarmLaunchReplay"]>();
@@ -22,7 +23,8 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
   const load = vi.fn(
     async (importOriginal: () => Promise<typeof import("./code-mode-swarm.runtime.js")>) => {
       const actual = await importOriginal();
-      await enteredGate.hold();
+      entered.resolve();
+      await release.promise;
       return actual;
     },
   );
@@ -162,7 +164,7 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
     const live = survivor.dispatch([
       { id: "live-note", method: "swarmNote", args: [{ kind: "log", text: "Still live" }] },
     ]);
-    await enteredGate.entered;
+    await entered.promise;
     for (const { kind, run, pending } of closedRuns) {
       if (kind === "owner") {
         await run.owner.close(new Error("owner closed"));
@@ -176,7 +178,7 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
         await expectUnavailable(pending);
       }
     }
-    enteredGate.release();
+    release.resolve();
     for (const { kind, pending } of closedRuns) {
       if (kind === "owner" || kind === "catalog") {
         await expectUnavailable(pending);
@@ -202,7 +204,7 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
     expect(emit.mock.calls.map(([event]) => event.text)).toEqual(["Still live"]);
   } finally {
     const closing = cleanups.map((cleanup) => cleanup());
-    enteredGate.release();
+    release.resolve();
     await Promise.all(closing);
     await Promise.allSettled(bridgeCalls);
     vi.restoreAllMocks();

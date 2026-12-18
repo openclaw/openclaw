@@ -9,11 +9,11 @@ export function createTestCheckpoint<T = void>() {
   return {
     promise,
     resolve,
-    waitBefore(
+    waitBefore: (
       operation: PromiseLike<unknown>,
       message: string,
       ...bound: [] | [signal: AbortSignal]
-    ) {
+    ) => {
       return bound.length === 1
         ? waitForGate(promise, operation, message, bound[0])
         : awaitGateBeforeSettlement(promise, operation, message);
@@ -31,7 +31,7 @@ export function createEnteredGate() {
   return {
     entered: entered.promise,
     hold,
-    async wait() {
+    wait: async () => {
       await hold();
     },
     release: release.resolve,
