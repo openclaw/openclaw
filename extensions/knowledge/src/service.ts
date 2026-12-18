@@ -39,7 +39,6 @@ import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
-import { createPersonGrantOperations } from "./person-grants.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -68,8 +67,6 @@ type StoreHandlers = Omit<
   Handlers,
   | "stores_snapshot"
   | "stores_change"
-  | "person_grants"
-  | "person_grant"
   | "stores_grant"
   | "stores_change_status"
   | "agent_query"
@@ -188,7 +185,6 @@ export function createKnowledgeService(
           agent ?? stores.defaultAgent(),
           stores.grantFor,
           options?.requiredVisibility,
-          stores.personGrantFor,
         ),
         { provision: context.source === "tool" },
         stores.incarnation,
@@ -689,7 +685,7 @@ export function createKnowledgeService(
         await stores.ensure();
         if (
           context.tool.memoryAudience?.kind !== "owner-private" &&
-          !toolGrant(context, stores.grantFor, stores.personGrantFor)
+          !toolGrant(context, stores.grantFor)
         ) {
           throw new Error(
             "Automatic recall approval requires the owner's private memory audience or an owner grant to read and save private knowledge.",
@@ -720,8 +716,6 @@ export function createKnowledgeService(
             false,
             agent ?? stores.defaultAgent(),
             stores.grantFor,
-            undefined,
-            stores.personGrantFor,
           ),
           { provision: false },
           stores.incarnation,
@@ -743,8 +737,7 @@ export function createKnowledgeService(
         };
         const canWrite =
           policy.writesEnabled &&
-          ((context.source === "tool" &&
-            toolGrant(context, stores.grantFor, stores.personGrantFor) !== "read") ||
+          ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
             (context.source === "session-action" &&
               Boolean(
                 context.action.client?.scopes.some(
@@ -753,11 +746,9 @@ export function createKnowledgeService(
               )));
         const partition = opened.kind === "ready" ? opened.access.scope : opened.scope;
         const scope =
-          partition.visibility === "space"
-            ? scopeKey(partition)
-            : partition.visibility === "conversation"
-              ? `conversation:${partition.sessionId}`
-              : "private";
+          partition.visibility === "conversation"
+            ? `conversation:${partition.sessionId}`
+            : "private";
         const notReady = (
           agentId: string,
           store: Exclude<StoreState, "ready">,
@@ -914,7 +905,6 @@ export function createKnowledgeService(
   return {
     ...defaults,
     ...createStoreOperations(stores),
-    ...createPersonGrantOperations(stores),
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,

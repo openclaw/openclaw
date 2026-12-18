@@ -46,7 +46,11 @@ The reporter maps verified `.artifacts/vitest-workers/` outputs to all compiler
 repository inputs, including absent optional inputs. This build graph cannot
 qualify test omission or prove runtime access coverage. Unmatched paths stay
 unknown. `dependencyReason` identifies missing, invalid, compiled, ambiguous and
-oversized graphs; `dependencyCoverage` counts them. Older captures remain
+oversized graphs; `dependencyCoverage` counts them. Its `sources` counts separate
+`vitest-module-graph` evidence from `vitest-with-compiler-build-inputs` evidence.
+Neither establishes runtime filesystem coverage. Captures without a recognized
+`dependencySource` count as `unattributed`; the evaluator does not infer their
+provenance from paths. Missing reasons in older captures also remain
 `unattributed`. Reasons yield to graph and outcome evidence at the limit.
 
 The export contains repository-relative source identities, counts, outcomes,

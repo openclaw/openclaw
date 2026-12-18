@@ -592,13 +592,19 @@ describe("ci workflow guards", () => {
         matrix: { adaptive_observations: true },
       };
       expect(evaluateWorkflowCondition(upload.if, context)).toBe(expected);
+      expect(evaluateWorkflowCondition(upload.if, { ...context, failed: true })).toBe(expected);
       expect(evaluateWorkflowCondition(evaluate.if, { ...context, failed: true })).toBe(expected);
-      expect(
-        evaluateWorkflowCondition(evaluate.if, {
-          ...context,
-          matrix: { adaptive_observations: false },
-        }),
-      ).toBe(false);
+      for (const matrix of [{ adaptive_observations: false }, {}]) {
+        const unobserved = { ...context, matrix, failed: true };
+        for (const step of [upload, evaluate, reports]) {
+          expect(evaluateWorkflowCondition(step.if, unobserved)).toBe(false);
+        }
+        expect(
+          Boolean(
+            evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, unobserved),
+          ),
+        ).toBe(false);
+      }
       expect(
         Boolean(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, context)),
       ).toBe(expected);
@@ -607,6 +613,7 @@ describe("ci workflow guards", () => {
     expect(upload["continue-on-error"]).toBe(true);
     expect(evaluate["continue-on-error"]).toBe(true);
     expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(upload.if).toContain("always()");
     expect(evaluate.if).toContain("always()");
     expect(reports.if).toBe(evaluate.if);
     expect(reports["continue-on-error"]).toBe(true);
@@ -3259,6 +3266,32 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         ...overrides,
       }),
     ).toBe(minutes);
+  });
+
+  it.each([
+    [{ task: "test-third-party", app_lint: "third-party" }, 35],
+    [{ task: "test-third-party" }, 20],
+    [{ task: "test-play" }, 20],
+    [{ task: "test-wear", lint: true, app_lint: "third-party" }, 20],
+    [{ task: "ktlint", app_lint: "play" }, 20],
+  ] as const)("bounds Android validation time for %j", (matrix, minutes) => {
+    for (const overrides of [
+      { runnerBackend: "github" },
+      { runnerBackend: "blacksmith" },
+      { runnerBackend: "hybrid", runAttempt: 2 },
+      { eventName: "pull_request", headRepository: "example/openclaw", runAttempt: 2 },
+    ] as const) {
+      expect(
+        ciValue("android", "timeout-minutes", {
+          eventName: "pull_request",
+          repository: "openclaw/openclaw",
+          headRepository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix,
+          ...overrides,
+        }),
+      ).toBe(minutes);
+    }
   });
 
   it("gives breaker-routed hosted jobs their hosted timeout budgets", () => {

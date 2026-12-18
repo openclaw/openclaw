@@ -219,21 +219,21 @@ With a Gemini API key, choose Gemini Decision 1 or 2 in the
 }
 ```
 
-Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration):
-Decision 2 uses the full 0–1 Boolean probability range and accounts for rating
-spread in Score confidence.
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches: Decision 2 uses the full 0–1 Boolean probability
+range and accounts for rating spread in Score confidence.
 
 Both models stay out of chat model pickers and run only on the Gemini Developer
 API, not Vertex AI.
 
-| Rule          | Value                                                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                         |
-| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                                      |
-| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                                  |
-| Instructions  | Boolean questions need instructions or true/false criteria; Choice and Score default to asking which option fits best |
-| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                                       |
-| Price         | $0.10 per million input tokens; no output charge                                                                      |
+| Rule          | Value                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                |
+| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                             |
+| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                         |
+| Instructions  | Boolean needs instructions or true/false criteria; Choice and Score default to asking which option fits best |
+| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                              |
+| Price         | $0.10 per million input tokens; no output charge                                                             |
 
 ## Web search
 
@@ -472,7 +472,7 @@ keeps Google's default.
 | `gemini-3.1-flash-live-preview`     | Default. Sequential function calling                                                                                                             |
 | `gemini-3.8-live`                   | Rejects thinking config, so none is sent                                                                                                         |
 | `gemini-3.8-live-extended-thinking` | `thinkingLevel` `low`, `medium`, or `high` (`minimal` → `low`). Stop or barge-in interrupts the current reply, but the model may resume speaking |
-| `gemini-4-live`                     | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. No `thinkingBudget`                                         |
+| `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
@@ -484,9 +484,8 @@ the Gateway. Maintainers can run the
 
 ### Gemini 4 Live: optional proactive video
 
-With a Google API key configured for [Talk](/nodes/talk), select
-`gemini-live-1` or `gemini-4-live`, then set `proactiveVideo` to let Gemini speak
-when it sees a change:
+With a Google API key configured for [Talk](/nodes/talk), set `proactiveVideo`
+to let Gemini speak when it sees a change:
 
 ```json5
 {

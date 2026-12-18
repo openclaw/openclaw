@@ -485,6 +485,12 @@ apply to devices backing the Gateway state directory and are set at Gateway
 startup. Operator service resource limits still apply. Existing delegated I/O
 installations keep their hierarchy and use sampled memory enforcement.
 
+If the state directory's filesystem has no block device (for example ZFS,
+tmpfs, overlayfs, or NFS, including default Proxmox LXC containers), or its
+backing devices cannot be identified, startup skips only `io.max`. Agent
+commands keep CPU weight `10` and `memory.high`, and the Gateway logs an
+`IO ceiling skipped` warning with the reason; agent disk IO is not capped.
+
 The `agent exec cgroup cleanup: source=...` log reports `reclaimed`, `removed`,
 `skippedPopulated`, `errors`, and `watching` counts for per-command cgroups;
 `reclaimed` counts successful reclaim requests, not bytes. A

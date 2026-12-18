@@ -31,7 +31,7 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 - [Slack media and attachments](/channels/slack/media) — audio clips, inbound files, chunking, and delivery targets.
 - [Slack charts, tables, and approvals](/channels/slack/rich-messages) — native charts, tables, modals, and approval buttons.
 - [Slack events and operations](/channels/slack/events) — system events, interactions, and presence polling.
-- [Slack troubleshooting](/channels/slack/troubleshooting) — silent channels, ignored DMs, and dead transports.
+- [Slack troubleshooting](/channels/troubleshooting-teams-slack-telegram#slack) — silent channels, ignored DMs, and dead transports.
 
 ## Huddles
 
@@ -75,7 +75,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="native-approvals-in-slack" />[Native approvals in Slack](/channels/slack/rich-messages#native-approvals-in-slack)
 - <a id="events-and-operational-behavior" />[Events and operational behavior](/channels/slack/events#events-and-operational-behavior)
 - <a id="presence-events" />[Presence events](/channels/slack/events#presence-events)
-- <a id="troubleshooting" />[Troubleshooting](/channels/slack/troubleshooting#troubleshooting)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-teams-slack-telegram#slack)
 - <a id="attachment-media-reference" />[Attachment media reference](/channels/slack/media#attachment-media-reference)
 - <a id="supported-media-types" />[Supported media types](/channels/slack/media#supported-media-types)
 - <a id="inbound-pipeline" />[Inbound pipeline](/channels/slack/media#inbound-pipeline)
@@ -110,12 +110,12 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="inbound-attachments" />[Inbound attachments](/channels/slack/media#inbound-attachments)
 - <a id="outbound-text-and-files" />[Outbound text and files](/channels/slack/media#outbound-text-and-files)
 - <a id="delivery-targets" />[Delivery targets](/channels/slack/media#delivery-targets)
-- <a id="no-replies-in-channels" />[No replies in channels](/channels/slack/troubleshooting#no-replies-in-channels)
-- <a id="dm-messages-ignored" />[DM messages ignored](/channels/slack/troubleshooting#dm-messages-ignored)
-- <a id="agent-view-dms-share-one-session" />[Agent View DMs share one session](/channels/slack/troubleshooting#agent-view-dms-share-one-session)
-- <a id="socket-mode-not-connecting" />[Socket mode not connecting](/channels/slack/troubleshooting#socket-mode-not-connecting)
-- <a id="http-mode-not-receiving-events" />[HTTP mode not receiving events](/channels/slack/troubleshooting#http-mode-not-receiving-events)
-- <a id="native-slash-commands-not-firing" />[Native/slash commands not firing](/channels/slack/troubleshooting#native-slash-commands-not-firing)
+- <a id="no-replies-in-channels" />[No replies in channels](/channels/troubleshooting-teams-slack-telegram#no-replies-in-channels)
+- <a id="dm-messages-ignored" />[DM messages ignored](/channels/troubleshooting-teams-slack-telegram#dm-messages-ignored)
+- <a id="agent-view-dms-share-one-session" />[Agent View DMs share one session](/channels/troubleshooting-teams-slack-telegram#agent-view-dms-share-one-session)
+- <a id="socket-mode-not-connecting" />[Socket mode not connecting](/channels/troubleshooting-teams-slack-telegram#socket-mode-not-connecting)
+- <a id="http-mode-not-receiving-events" />[HTTP mode not receiving events](/channels/troubleshooting-teams-slack-telegram#http-mode-not-receiving-events)
+- <a id="native-slash-commands-not-firing" />[Native/slash commands not firing](/channels/troubleshooting-teams-slack-telegram#native-slash-commands-not-firing)
 
 ## Configuration reference
 
