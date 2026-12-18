@@ -224,7 +224,7 @@ export function readCohereEmbeddingBatch(
   if (!Array.isArray(embeddings)) {
     throw malformedBedrockEmbeddingResponse();
   }
-  return embeddings.map((embedding) =>
+  return Array.from(embeddings, (embedding) =>
     sanitizeAndNormalizeEmbedding(asNumberArray(embedding, parsed)),
   );
 }

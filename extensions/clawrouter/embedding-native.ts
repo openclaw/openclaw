@@ -105,8 +105,6 @@ function usage(value: unknown): EmbeddingUsage | undefined {
     : undefined;
 }
 
-// Shallow HTTP JSON can skip the second serialization. Deeper envelopes use the byte reader
-// so ignored fields retain the original serialization and error behavior.
 function hasShallowJsonShape(value: unknown, depth = 0): boolean {
   if (value === null || typeof value !== "object") {
     return true;
