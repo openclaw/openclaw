@@ -189,6 +189,7 @@ export class ChatComposerPersistence {
 
   waitForSubmissionAttachments(
     policy?: ChatAttachmentRecoveryPolicy,
+    consumes?: (attachment: ChatAttachment) => boolean,
   ): Promise<boolean> | undefined {
     const state = this.#getState();
     const scope = state && this.#resolveDurableScope(state);
@@ -196,7 +197,18 @@ export class ChatComposerPersistence {
     if (!state || !scope || !pending) {
       return undefined;
     }
-    if ((policy === "known" || policy === "copy") && this.#canUseLiveAttachments(pending)) {
+    if (consumes) {
+      const missing = this.unresolvedAttachments(state.chatAttachments ?? []);
+      if (missing && !missing.some(consumes)) {
+        return undefined;
+      }
+    }
+    if (
+      (policy === "known" && this.#canUseLiveAttachments(pending)) ||
+      ((policy === "live" || policy === "copy") &&
+        this.#durablePersistence.metadataUnavailable(scope) &&
+        this.#canUseLiveAttachments(pending, true))
+    ) {
       return undefined;
     }
     if (pending.manifest) {
@@ -415,6 +427,11 @@ export class ChatComposerPersistence {
       durable.text,
       state.chatMentions,
     );
+    snapshot.contentSignature = this.#currentContentSignature(
+      state,
+      snapshot.chatMessage,
+      snapshot.mentions,
+    );
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
       ...durable,
       expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
@@ -527,9 +544,7 @@ export class ChatComposerPersistence {
             scope: durableComposerScopeIdentity(scope),
             manifest: stored?.attachmentManifest,
             version: stored?.attachmentVersion,
-            restored:
-              state.chatGoalDraftMode?.action === "edit" &&
-              !goalEditAttachmentReads.has(state.chatGoalDraftMode),
+            restored: Boolean(stored),
           }
         : undefined);
     this.#lastPersisted = this.#snapshot(state, revision, revision);

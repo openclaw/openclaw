@@ -298,6 +298,11 @@ const pendingRecoveryCases = [
   "live Goal attachment during a storage outage",
   "browser annotation before attachment metadata",
   "waiting annotations checkpointed by Edit Goal",
+  "waiting files checkpointed by Edit Goal",
+  "accepted capture across no-peer eviction",
+  "new selection during Send recovery",
+  "ordinary copy during unknown metadata",
+  "restored unknown Goal after Cancel and reload",
   "restored unknown Goal during storage recovery",
   "restored unknown Goal after Cancel during storage recovery",
   "hidden Goal annotation card limit",
@@ -973,6 +978,147 @@ it.each(pendingRecoveryCases)(
       expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
       return;
     }
+    if (flow === "ordinary copy during unknown metadata") {
+      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+      first.state.handleChatDraftChange("Original caption");
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({ status: "found", draft: { attachments: [expect.anything()] } });
+      first.persistence.stop();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const lookup = holdComposerDraftLookup();
+      const source = open();
+      const release = await lookup;
+      const sessions = source.pane.context.sessions;
+      const nextKey = "agent:main:copied-draft";
+      const create = vi.spyOn(sessions, "create").mockResolvedValue(nextKey);
+      onTestFinished(() => create.mockRestore());
+      const confirmed = createDeferred();
+      const creating = createCapturedChatSession({
+        state: source.state,
+        context: source.pane.context,
+        sessions,
+        paneId: source.pane.paneId,
+        previousSessionKey: source.state.sessionKey,
+        expiredIncognito: false,
+        preservesBoard: false,
+        createParams: { agentId: "main", currentSessionKey: source.state.sessionKey },
+        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+        confirmReset: async () => {
+          confirmed.resolve();
+          return true;
+        },
+        isCurrent: () => true,
+        signal: new AbortController().signal,
+        onSessionChange: vi.fn(),
+      });
+      await confirmed.promise;
+      await Promise.resolve();
+      try {
+        expect(create).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+      await expect(creating).resolves.toBe(true);
+      source.pane.sessionKey = nextKey;
+      getPaneTestRuntime(source.pane).synchronizeInputs({ sessionKey: true });
+      await source.persistence.restoring;
+      expect(source.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      return;
+    }
+    if (flow === "waiting files checkpointed by Edit Goal") {
+      first.state.chatAttachments = [
+        {
+          id: "original",
+          mimeType: "application/pdf",
+          dataUrl: "data:application/pdf;base64," + btoa("123456"),
+        },
+      ];
+      first.state.handleChatDraftChange("Original caption");
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({ status: "found", draft: { attachments: [expect.anything()] } });
+      first.persistence.stop();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const release = await lookup;
+      const props = {
+        ...view.owner.attachmentInputProps(view.state),
+        attachmentLimits: { maxBytes: 10, maxImageBytes: 10, maxBatchBytes: 10 },
+      };
+      expect(
+        appendChatAttachmentFiles(
+          [
+            new File(["1234"], "first.pdf", { type: "application/pdf" }),
+            new File(["5678"], "later.pdf", { type: "application/pdf" }),
+          ],
+          props,
+        ),
+      ).toBe(2);
+      enterGoal(view);
+      release();
+      await view.persistence.restoring;
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      expect(view.state.chatAttachments.map(({ fileName }) => fileName)).toEqual([
+        undefined,
+        "first.pdf",
+      ]);
+      const refused = view.owner.attachmentReads
+        .project(view.state.chatAttachments)
+        .find(({ state }) => state === "error");
+      expect(refused?.attachment.fileName).toBe("later.pdf");
+      expect(await refused?.selection?.file.text()).toBe("5678");
+      view.owner.setGoalDraftMode(null);
+      expect(view.state.chatAttachments.map(({ fileName }) => fileName)).toEqual([
+        undefined,
+        "first.pdf",
+      ]);
+      return;
+    }
+    if (flow === "accepted capture across no-peer eviction") {
+      const lookup = holdComposerDraftLookup();
+      first.persistence.stop();
+      const view = open();
+      const release = await lookup;
+      const stopReceiving = receiveBrowserCaptures(view.pane);
+      expect(dispatchBrowserAnnotation(browserCapture("Retained context", added))).toBe("accepted");
+      expect(view.owner.attachmentReads.pendingReads).toBe(1);
+      const context = view.pane.context;
+      preparePaneStagedAttachments(
+        context,
+        "p1",
+        view.state,
+        client,
+        view.persistence.draftRevision,
+        view.persistence.presentationOwner,
+        view.persistence,
+        view.owner.attachmentReads,
+      );
+      stopReceiving();
+      view.owner.dispose();
+      release();
+      const next = open(false);
+      next.persistence.restore();
+      const staged = restorePaneStagedAttachments(context, "p1", next.state, client);
+      next.persistence.start(staged?.attachmentCustody);
+      expect(staged?.attachmentReads).toHaveLength(1);
+      next.state.chatAttachments = next.owner.attachmentReads.restoreCheckpoint(
+        staged!.attachmentReads!,
+        next.state.chatAttachments,
+        new Set(),
+        next.owner.attachmentInputProps(next.state),
+      );
+      await next.persistence.restoring;
+      await expect.poll(() => next.owner.attachmentReads.pendingReads).toBe(0);
+      expect(next.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([added]);
+      expect(next.state.chatAttachments[0]?.browserAnnotation?.modelContext).toBe(
+        "Retained context",
+      );
+      return;
+    }
     if (flow === "waiting annotations checkpointed by Edit Goal") {
       const stopReceiving = receiveBrowserCaptures(first.pane);
       for (const context of ["original one", "original two", "original three"]) {
@@ -1015,7 +1161,8 @@ it.each(pendingRecoveryCases)(
     }
     if (
       flow === "restored unknown Goal during storage recovery" ||
-      flow === "restored unknown Goal after Cancel during storage recovery"
+      flow === "restored unknown Goal after Cancel during storage recovery" ||
+      flow === "restored unknown Goal after Cancel and reload"
     ) {
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
       first.state.handleChatDraftChange("Original caption");
@@ -1038,16 +1185,25 @@ it.each(pendingRecoveryCases)(
         throw new DOMException("Recovery unavailable", "UnknownError");
       });
       onTestFinished(() => blocked.mockRestore());
-      const view = open();
-      expect(
-        appendChatAttachmentFiles(
-          [new File(["added bytes"], "added.png", { type: "image/png" })],
-          view.owner.attachmentInputProps(view.state),
-        ),
-      ).toBe(1);
+      let view = open();
+      const reload = flow === "restored unknown Goal after Cancel and reload";
+      if (!reload) {
+        expect(
+          appendChatAttachmentFiles(
+            [new File(["added bytes"], "added.png", { type: "image/png" })],
+            view.owner.attachmentInputProps(view.state),
+          ),
+        ).toBe(1);
+      }
       expect(await view.persistence.restoring).toBe("unavailable");
       if (flow.includes("after Cancel")) {
         view.owner.setGoalDraftMode(null);
+        if (reload) {
+          view.persistence.persistNow();
+          view.owner.dispose();
+          view = open();
+          expect(await view.persistence.restoring).toBe("unavailable");
+        }
         expect(await view.persistence.waitForSubmissionAttachments("live")).toBe(false);
         expect(await view.persistence.waitForSubmissionAttachments("copy")).toBe(false);
       }
@@ -1055,7 +1211,9 @@ it.each(pendingRecoveryCases)(
       view.persistence.persistChangedState();
       await view.persistence.restoring;
       await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
-      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        reload ? [original] : [original, added],
+      );
       return;
     }
     if (flow === "browser annotation before attachment metadata") {
@@ -1269,15 +1427,8 @@ it.each(pendingRecoveryCases)(
       reopened.state.chatRunId = "active-run-with-unread-files";
       reopened.state.handleChatDraftChange("/approve approval-2 allow-once");
       await handleSendChat(reopened.state);
-      expect(request).toHaveBeenCalledWith(
-        "chat.send",
-        expect.objectContaining({
-          message: "/approve approval-2 allow-once",
-          attachments: undefined,
-        }),
-        expect.anything(),
-      );
-      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(3);
+      expect(reopened.state.chatMessage).toBe("/approve approval-2 allow-once");
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
       blockedKnown.mockRestore();
       reopened.persistence.persistChangedState();
       await reopened.persistence.restoring;
@@ -1441,7 +1592,7 @@ it.each(pendingRecoveryCases)(
       reopened.persistence.restore({ preserveCurrent: true });
       const custody = restorePaneStagedAttachments(context, "p1", reopened.state, client);
       const lookup = holdComposerDraftLookup();
-      reopened.persistence.start(custody);
+      reopened.persistence.start(custody?.attachmentCustody);
       const releaseLookup = await lookup;
       try {
         expect(reopened.persistence.draftRevision).toBe(savedRevision);
@@ -1680,6 +1831,43 @@ it.each(pendingRecoveryCases)(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "new selection during Send recovery") {
+      view.state.handleChatDraftChange("Original caption");
+      const sent = handleSendChat(view.state);
+      const later = createDeferred<() => void>();
+      const reader = vi
+        .spyOn(FileReader.prototype, "readAsDataURL")
+        .mockImplementationOnce(function (this: FileReader, blob: Blob) {
+          later.resolve(() => read.call(this, blob));
+        });
+      onTestFinished(() => reader.mockRestore());
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["later file"], "later.pdf", { type: "application/pdf" })],
+          view.owner.attachmentInputProps(view.state),
+        ),
+      ).toBe(1);
+      const finish = await later.promise;
+      release();
+      await sent;
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+      expect(view.state.chatMessage).toBe("Original caption");
+      finish();
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "Original caption",
+          attachments: [
+            expect.objectContaining({ content: btoa("original bytes") }),
+            expect.objectContaining({ fileName: "later.pdf", content: btoa("later file") }),
+          ],
+        }),
+        expect.anything(),
+      );
+      return;
+    }
     if (flow === "toolbar Stop during Send recovery") {
       const { state, pane, persistence } = view;
       state.chatRunId = "active-test-run";
@@ -1846,8 +2034,6 @@ it.each(pendingRecoveryCases)(
           commit?.mockRestore();
           await waitForAttachments(expectedBytes);
           expect(view.persistence.restoring).toBe(initialRestore);
-          const abort = vi.spyOn(IDBTransaction.prototype, "abort");
-          onTestFinished(() => abort.mockRestore());
           appendChatAttachmentFiles(
             [new File(["second addition"], "second.png", { type: "image/png" })],
             view.owner.attachmentInputProps(view.state),
@@ -1858,8 +2044,6 @@ it.each(pendingRecoveryCases)(
             .toContain(second);
           view.persistence.persistNow();
           await expect.poll(() => view.persistence.restoring !== initialRestore).toBe(true);
-          expect(abort).toHaveBeenCalledOnce();
-          abort.mockRestore();
           await view.persistence.restoring;
           expectedUrls.push(second);
           expectedBytes.push("second addition");
@@ -2065,7 +2249,7 @@ it.each(pendingRecoveryCases)(
         view = open(false);
         view.persistence.restore({ preserveCurrent: true });
         const staged = restorePaneStagedAttachments(context, "p1", view.state, client);
-        view.persistence.start(staged);
+        view.persistence.start(staged?.attachmentCustody);
       } else if (flow === "handoff") {
         const context = view.pane.context;
         const register = (mounted: typeof view, region: "page" | "dock") => {
@@ -2226,6 +2410,11 @@ it("reconciles recovery against the winning tab and inserts after an explicit ch
   ).resolves.toBe("saved");
   expect(state.chatMessage).toBe("Second recovery and live dictated text");
   expect(await recovery.list()).toEqual([]);
+  const settled = await draftApi.readDurableComposerDraft(scope);
+  expect(settled).toMatchObject({ status: "found", draft: { text: state.chatMessage } });
+  persistence.persistNow();
+  expect(persistence.draftRevision).toBe(settled.status === "found" ? settled.draft.revision : -1);
+  expect(await draftApi.readDurableComposerDraft(scope)).toEqual(settled);
 });
 
 it.each(["oversized", "missing payload"])(
@@ -3374,17 +3563,13 @@ it.each(["caption", "new paste", "attachment only", "remote command", "waiting f
       const missing = [...reopened.state.chatAttachments];
       reopened.state.handleChatDraftChange("/status");
       await handleSendChat(reopened.state);
-      expect(request).toHaveBeenCalledWith(
-        "chat.send",
-        expect.objectContaining({ message: "/status", attachments: undefined }),
-        expect.anything(),
-      );
-      expect(reopened.state.chatMessage).toBe("");
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+      expect(reopened.state.chatMessage).toBe("/status");
       expect(reopened.state.chatAttachments).toEqual(missing);
       reopened.state.handleChatDraftChange("Send my files");
       await handleSendChat(reopened.state);
       expect(reopened.state.chatMessage).toBe("Send my files");
-      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
       return;
     }
     reopened.state.handleChatDraftChange("Changed caption");

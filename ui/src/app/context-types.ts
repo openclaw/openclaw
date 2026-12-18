@@ -14,6 +14,7 @@ import type {
 } from "../lib/chat/chat-types.ts";
 import type { RuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
+import type { GoalReadSlot } from "../pages/chat/chat-goal-attachment-checkpoint.ts";
 import type { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
 import type { NewSessionDraftHandoff } from "../pages/new-session/draft-persistence.ts";
 import type { ControlUiPluginCapability } from "../plugins/control-ui-capability.ts";
@@ -99,6 +100,7 @@ export type ApplicationChatAttachmentHandoff = {
       message?: string;
       draftRevision?: number;
       attachmentCustody?: ComposerAttachmentCustody;
+      attachmentReads?: readonly GoalReadSlot[];
       goalMode?: ChatGoalDraftMode | null;
       replyTarget?: ChatReplyTarget | null;
       mentions?: readonly HumanMention[];
@@ -113,6 +115,7 @@ export type ApplicationChatAttachmentHandoff = {
     message?: string;
     draftRevision?: number;
     attachmentCustody?: ComposerAttachmentCustody;
+    attachmentReads?: readonly GoalReadSlot[];
     goalMode?: ChatGoalDraftMode | null;
     replyTarget?: ChatReplyTarget | null;
     mentions?: readonly HumanMention[];

@@ -185,9 +185,14 @@ export class ChatAttachmentReadLifecycle {
         admitted.add(attachment.id);
       }
     }
+    const present = new Set(this.entries.map(({ attachment }) => attachment.id));
     const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
     for (const { id, selection } of slots ?? []) {
-      if (selection && !admitted.has(id)) {
+      if (
+        selection &&
+        !admitted.has(id) &&
+        (selection.reservedBytes !== undefined || !present.has(id))
+      ) {
         bytes += selection.reservedBytes ?? this.reservation(selection.file, limits, bytes);
         admitted.add(id);
       }

@@ -441,7 +441,15 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       pageState,
       mountGatewayOwner,
     );
-    chatState.composerPersistence.start(custody);
+    chatState.composerPersistence.start(custody?.attachmentCustody);
+    if (custody?.attachmentReads) {
+      pageState.chatAttachments = chatState.attachmentReads.restoreCheckpoint(
+        custody.attachmentReads,
+        pageState.chatAttachments,
+        new Set(),
+        chatState.attachmentInputProps(pageState),
+      );
+    }
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }
@@ -739,6 +747,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           this.chatState.composerPersistence.draftRevision,
           this.chatState.composerPersistence.presentationOwner,
           this.chatState.composerPersistence,
+          this.chatState.attachmentReads,
         );
       }
     }

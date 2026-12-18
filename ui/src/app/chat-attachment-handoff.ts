@@ -31,12 +31,13 @@ type PendingChatAttachmentHandoff = NonNullable<
 const hasInput = (
   draft: Pick<
     PendingChatAttachmentHandoff,
-    "message" | "attachments" | "goalMode" | "mentions" | "replyTarget"
+    "message" | "attachments" | "goalMode" | "mentions" | "replyTarget" | "attachmentReads"
   >,
 ) =>
   Boolean(
     draft.message ||
     draft.attachments.length ||
+    draft.attachmentReads?.some(({ selection }) => selection) ||
     draft.goalMode ||
     draft.replyTarget ||
     draft.mentions?.length,
@@ -162,7 +163,10 @@ export function createChatAttachmentHandoff(
         text: draft.message,
         attachments,
         hasGoal: Boolean(draft.goalMode),
-        pendingReads: 0,
+        pendingReads:
+          fallbackKey === undefined
+            ? (entry.attachmentReads?.filter(({ selection }) => selection).length ?? 0)
+            : 0,
         isCurrent: current,
         signal: controller.signal,
       });
@@ -174,6 +178,7 @@ export function createChatAttachmentHandoff(
       } else {
         entry.message = "";
         entry.attachments = [];
+        entry.attachmentReads = undefined;
         entry.goalMode = null;
         entry.replyTarget = null;
         entry.mentions = [];
@@ -222,6 +227,7 @@ export function createChatAttachmentHandoff(
       message = "",
       draftRevision,
       attachmentCustody,
+      attachmentReads,
       goalMode,
       replyTarget,
       mentions,
@@ -238,7 +244,20 @@ export function createChatAttachmentHandoff(
         !replyTarget &&
         attachments.length === 0 &&
         fallbackEntries.length === 0 &&
-        (!attachmentCustody || attachmentCustody.membership.manifest === null)
+        !attachmentReads?.some(({ selection }) => selection) &&
+        !mentions?.length &&
+        !attachmentCustody?.membership.manifest?.visible.length &&
+        !attachmentCustody?.membership.manifest?.original?.length &&
+        !(
+          attachmentCustody &&
+          "version" in attachmentCustody.membership &&
+          attachmentCustody.membership.version
+        ) &&
+        !(
+          attachmentCustody &&
+          "restored" in attachmentCustody.membership &&
+          attachmentCustody.membership.restored
+        )
       ) {
         releaseHandoff(previous);
         return;
@@ -266,6 +285,7 @@ export function createChatAttachmentHandoff(
         message,
         ...(draftRevision !== undefined ? { draftRevision } : {}),
         ...(attachmentCustody ? { attachmentCustody } : {}),
+        ...(attachmentReads?.some(({ selection }) => selection) ? { attachmentReads } : {}),
         ...(goalMode ? { goalMode } : {}),
         ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
         ...(mentions?.length ? { mentions: mentions.map((mention) => ({ ...mention })) } : {}),
@@ -293,6 +313,7 @@ export function createChatAttachmentHandoff(
           ...(match.message ? { message: match.message } : {}),
           ...(match.draftRevision !== undefined ? { draftRevision: match.draftRevision } : {}),
           ...(match.attachmentCustody ? { attachmentCustody: match.attachmentCustody } : {}),
+          ...(match.attachmentReads ? { attachmentReads: match.attachmentReads } : {}),
           ...(match.goalMode ? { goalMode: match.goalMode } : {}),
           ...(match.replyTarget ? { replyTarget: match.replyTarget } : {}),
           ...(match.mentions ? { mentions: match.mentions } : {}),

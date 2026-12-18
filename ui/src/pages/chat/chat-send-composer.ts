@@ -41,7 +41,7 @@ export function chatSubmitKey(
 
 export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
 
-function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+export function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
   return retention === "all"
     ? !isPastedTextAttachment(attachment)
     : retention === "annotations"

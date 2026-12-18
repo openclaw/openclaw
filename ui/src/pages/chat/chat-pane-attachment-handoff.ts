@@ -337,7 +337,7 @@ export function restorePaneStagedAttachments(
       ...Object.values(state.chatComposerFallbackByScope).map((fallback) => fallback.attachments),
     ],
   );
-  return current ? restored.attachmentCustody : undefined;
+  return current ? restored : undefined;
 }
 
 export function preparePaneStagedAttachments(
@@ -348,6 +348,7 @@ export function preparePaneStagedAttachments(
   draftRevision: number,
   presentationOwner?: ReturnType<typeof captureChatComposerOwner>,
   persistence?: ChatComposerPersistence,
+  reads?: ChatAttachmentReadLifecycle,
 ): void {
   if (
     presentationOwner &&
@@ -370,6 +371,7 @@ export function preparePaneStagedAttachments(
     replyTarget: state.chatReplyTarget,
     draftRevision,
     attachmentCustody: persistence?.captureAttachmentCustody(),
+    attachmentReads: reads?.checkpoint(state.chatAttachments),
     incognito: isIncognitoComposerScope(
       state,
       resolveUiConversationIdentity(state, state.sessionKey),

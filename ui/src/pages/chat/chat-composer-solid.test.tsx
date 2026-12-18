@@ -237,8 +237,8 @@ it("submits typed Stop with a retained failed attachment", async () => {
   expect(entry.selection?.file).toBe(file);
 });
 
-it.each(["/stop", "/approve approval-1 allow-once"])(
-  "submits %s while attachment metadata is waiting",
+it.each(["/stop", "/status", "/approve approval-1 allow-once"])(
+  "admits only non-consuming %s while attachment metadata is waiting",
   async (command) => {
     const onSend = vi.fn();
     const { owner, state, view, input, enter } = mountOwnedComposer({
@@ -258,14 +258,17 @@ it.each(["/stop", "/approve approval-1 allow-once"])(
     flush();
     expect(findPrimaryButton(view.container).disabled).toBe(true);
     input(command);
-    await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
+    const consumesFiles = command !== "/stop";
+    await waitForSolid(() =>
+      expect(findPrimaryButton(view.container).disabled).toBe(consumesFiles),
+    );
     view
       .textarea()
       .dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
     enter();
-    await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
+    await waitForSolid(() => expect(onSend).toHaveBeenCalledTimes(consumesFiles ? 0 : 1));
     expect(owner.attachmentReads.project(state.chatAttachments)[0]?.selection?.file).toBe(file);
     expect(await state.waitForSubmissionAttachments?.()).toBe(false);
   },

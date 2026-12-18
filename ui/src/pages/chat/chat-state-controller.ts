@@ -297,10 +297,15 @@ export function createChatState<TState extends ChatPageHost>(
         stopChatRealtimeTalk(stateValue);
       }
       stateValue = state;
-      state.waitForSubmissionAttachments = (policy) =>
-        attachmentReadsValue.hasFailedReads || attachmentReadsValue.pendingReads > 0
+      state.waitForSubmissionAttachments = (policy, consumes) =>
+        attachmentReadsValue
+          .project(state.chatAttachments)
+          .some(
+            ({ state: readState, attachment }) =>
+              readState !== "ready" && (!consumes || consumes(attachment)),
+          )
           ? Promise.resolve(false)
-          : composerPersistence.waitForSubmissionAttachments(policy);
+          : composerPersistence.waitForSubmissionAttachments(policy, consumes);
       state.composerDraftChanged = (change) => {
         if (stateValue !== state || disposed) {
           return;

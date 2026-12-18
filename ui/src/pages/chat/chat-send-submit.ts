@@ -8,11 +8,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import {
-  canSubmitBeforeChatHistory,
-  isModelIndependentChatCommand,
-  parseSlashCommand,
-} from "../../lib/chat/commands.ts";
+import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -47,6 +43,7 @@ import {
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
+  retainsAttachment,
   type ChatComposerRetention,
   settleChatCommandComposer,
   snapshotChatAttachments,
@@ -192,11 +189,21 @@ async function submitChatDraft(
   const readDisplayedMetadata = () =>
     draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
   const displayedMetadata = fromComposer && readDisplayedMetadata();
-  const afterAttachmentRecovery = (policy?: "known" | "live") => {
+  const afterAttachmentRecovery = (
+    policy?: "known" | "live",
+    retention: ChatComposerRetention = "none",
+  ) => {
     const recovery =
-      fromComposer && !recoveredSubmission && host.waitForSubmissionAttachments?.(policy);
+      fromComposer &&
+      host.waitForSubmissionAttachments?.(
+        policy,
+        (attachment) => !retainsAttachment(retention, attachment),
+      );
     if (!recovery) {
       return undefined;
+    }
+    if (recoveredSubmission) {
+      return recovery.then(() => undefined);
     }
     const request = chatOutboxOwner(host).admissions.beginRequest(
       host,
@@ -362,19 +369,12 @@ async function submitChatDraft(
     : [...draft.attachments.map(annotationMessageContext), userMessage]
         .filter(Boolean)
         .join("\n\n");
-  const independentCommand = Boolean(
-    rawParsedCommand &&
-    !executesLocalCommand(rawParsedCommand) &&
-    isModelIndependentChatCommand(userMessage),
+  const deliveredAttachments = draft.attachments.filter(
+    (item) =>
+      !item.selectionAnnotation &&
+      !item.workContext &&
+      !(rawParsedCommand && item.browserAnnotation),
   );
-  const deliveredAttachments = independentCommand
-    ? []
-    : draft.attachments.filter(
-        (item) =>
-          !item.selectionAnnotation &&
-          !item.workContext &&
-          !(rawParsedCommand && item.browserAnnotation),
-      );
   const attachments = deliveredAttachments.length ? deliveredAttachments : undefined;
   const rejectOversizedAttachments = () => {
     const error = attachmentBatchRejection(deliveredAttachments, host.hello?.policy);
@@ -393,7 +393,8 @@ async function submitChatDraft(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
-      const recovered = afterAttachmentRecovery("known");
+      const retention = "all";
+      const recovered = afterAttachmentRecovery("known", retention);
       if (recovered) {
         return recovered;
       }
@@ -402,7 +403,7 @@ async function submitChatDraft(
       const submitKey = chatSubmitKey(host, "local", message, []);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        clearComposer("all");
+        clearComposer(retention);
         await host.openSessionCompanion?.(question);
       });
       return undefined;
@@ -455,6 +456,11 @@ async function submitChatDraft(
       parsed?.command.key === "approve" &&
       (isChatBusy(host) || isInitialChatHistoryUnavailable(host))
     ) {
+      const retention = "annotations";
+      const recovered = afterAttachmentRecovery("live", retention);
+      if (recovered) {
+        return recovered;
+      }
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         if (
@@ -463,7 +469,7 @@ async function submitChatDraft(
         ) {
           return;
         }
-        const cleared = clearComposer("annotations");
+        const cleared = clearComposer(retention);
         recordHistory();
         const recoveryScope = resolveUiConversationIdentity(host, submittedSessionKey);
         scheduleChatScroll(host, true, false, { source: "manual" });
@@ -593,7 +599,7 @@ async function submitChatDraft(
     }
   }
 
-  const recovered = !independentCommand && afterAttachmentRecovery(!intent ? "live" : undefined);
+  const recovered = afterAttachmentRecovery(!intent ? "live" : undefined);
   if (recovered) {
     return recovered;
   }
@@ -745,15 +751,7 @@ async function submitChatDraft(
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
-      ...clearComposer(
-        independentCommand
-          ? "all"
-          : rawParsedCommand
-            ? "annotations"
-            : keepsReference
-              ? "references"
-              : "none",
-      ),
+      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
       previousGoalDraftMode,
     };
     recordHistory();

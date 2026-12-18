@@ -27,6 +27,7 @@ import type {
   ComposerMicrophoneOwner,
   MicrophonePickerProps,
 } from "../composer-microphone-picker.ts";
+import { isChatStopCommand } from "../run-lifecycle.ts";
 import { createComposerDictationOptions } from "./chat-composer-dictation-options.ts";
 import {
   adjustTextareaHeight,
@@ -249,7 +250,7 @@ export function createChatComposerContext(
     state.dictation?.locksComposer !== true &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     ((props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 ||
-      (!goalComposer.active && isChatControlCommand(draft))) &&
+      (!goalComposer.active && isChatStopCommand(draft))) &&
     (props.connected ||
       !draft.trimStart().startsWith("/") ||
       normalizeLowercaseStringOrEmpty(draft) === "/stop");

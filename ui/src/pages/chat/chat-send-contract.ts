@@ -38,6 +38,7 @@ export type ChatHost = ToolStreamHost &
     canRestoreComposer?: () => boolean;
     waitForSubmissionAttachments?: (
       policy?: ChatAttachmentRecoveryPolicy,
+      consumes?: (attachment: ChatAttachment) => boolean,
     ) => Promise<boolean> | undefined;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

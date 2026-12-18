@@ -113,9 +113,10 @@ it.each([
   const send = source.state.handleSendChat();
   await vi.waitFor(() => expect(attempts).toBe(1));
   const original = findChatSendPayload(transport);
-  expect(original.attachments).toBeUndefined();
-  expect(source.state.chatAttachments).toEqual([attachment]);
-  expect(getChatAttachmentDataUrl(attachment)).toBe(payloadUrl);
+  expect(original.attachments).toEqual([
+    expect.objectContaining({ mimeType: file.type, fileName: file.name, content: "JVBERi0xLjQK" }),
+  ]);
+  expect(source.state.chatAttachments).toEqual([]);
   const pending = source.state.chatQueue[0]!;
   const reopen = () => mount(transport, source.context, source.state.sessionKey);
   if (lifecycle === "evicted" || lifecycle === "replaced") {
@@ -141,37 +142,27 @@ it.each([
   }
   await send;
   if (response === "ok") {
-    const recovered = reopen();
-    await recovered.controller.composerPersistence.restoring;
-    expect(recovered.state).toMatchObject({
-      chatQueue: [],
-      chatMessage: "",
-      chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
-    });
-    expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
+    expect(reopen().state).toMatchObject({ chatQueue: [], chatMessage: "", chatAttachments: [] });
     return;
   }
   if (lifecycle === "retained") {
     expect(source.state).toMatchObject({
       chatMessage: "/status",
-      chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
+      chatAttachments: [{ id: attachment.id }],
       chatQueue: [],
     });
     expect(getChatAttachmentDataUrl(source.state.chatAttachments[0]!)).toBe(payloadUrl);
     return;
   }
   const recovered = replacement ?? reopen();
-  await recovered.controller.composerPersistence.restoring;
-  expect(recovered.state).toMatchObject({
-    chatMessage: "",
-    chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
-  });
-  expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
+  expect(recovered.state).toMatchObject({ chatMessage: "", chatAttachments: [] });
   await vi.waitFor(() => {
     expect(recovered.state.chatQueue).toMatchObject([
       { id: pending.id, text: "/status", sendRunId: pending.sendRunId, sendState: "failed" },
     ]);
-    expect(recovered.state.chatQueue[0]!.attachments).toBeUndefined();
+    expect(getChatAttachmentDataUrl(recovered.state.chatQueue[0]!.attachments![0]!)).toBe(
+      payloadUrl,
+    );
   });
   await retryQueuedChatMessage(recovered.state, pending.id, { source: "user" });
   const requests = transport.request.mock.calls.filter(([method]) => method === "chat.send");
@@ -179,8 +170,54 @@ it.each([
   expect(requests[1]![1]).toEqual({ ...original, idempotencyKey: expect.any(String) });
   expect(requests[1]![1]).not.toEqual(original);
   expect(recovered.state.chatQueue).toEqual([]);
-  expect(recovered.state.chatAttachments).toMatchObject([
-    { fileName: file.name, mimeType: file.type, sizeBytes: file.size },
-  ]);
-  expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
+});
+
+it.each(["file", "paste"] as const)(
+  "guards only consumed %s material for companion questions",
+  async (origin) => {
+    const transport = makeChatHost();
+    const view = mount(transport);
+    await view.controller.composerPersistence.restoring;
+    const companion = vi.fn();
+    view.state.openSessionCompanion = companion;
+    const missing: ChatAttachment = {
+      id: "missing-material",
+      origin,
+      mimeType: origin === "paste" ? "text/plain" : "application/pdf",
+      fileName: origin === "paste" ? "pasted-text-1.txt" : "brief.pdf",
+    };
+    view.state.chatAttachments = [missing];
+    view.state.handleChatDraftChange("/btw What changed?", []);
+    await view.state.handleSendChat();
+    expect(companion.mock.calls).toEqual(origin === "file" ? [["What changed?"]] : []);
+    expect(view.state.chatAttachments).toEqual([missing]);
+    expect(view.state.chatMessage).toBe(origin === "file" ? "" : "/btw What changed?");
+  },
+);
+
+it("delivers the original PDF bytes with a detached busy approval", async () => {
+  const transport = makeChatHost({ requestHandlers: { "chat.send": () => ({ status: "ok" }) } });
+  const view = mount(transport);
+  await view.controller.composerPersistence.restoring;
+  const file = new File(["%PDF-1.4\n"], "brief.pdf", { type: "application/pdf" });
+  const attachment = registerChatAttachmentPayload({
+    attachment: {
+      id: "approval-document",
+      mimeType: file.type,
+      fileName: file.name,
+      sizeBytes: file.size,
+    },
+    dataUrl: payloadUrl,
+    file,
+  });
+  attachments.push(attachment);
+  view.state.chatAttachments = [attachment];
+  view.state.chatRunId = "busy-run";
+  view.state.handleChatDraftChange("/approve approval-1 allow-once", []);
+  await view.state.handleSendChat();
+  expect(findChatSendPayload(transport)).toMatchObject({
+    message: "/approve approval-1 allow-once",
+    attachments: [{ mimeType: file.type, fileName: file.name, content: "JVBERi0xLjQK" }],
+  });
+  expect(view.state.chatAttachments).toEqual([]);
 });
