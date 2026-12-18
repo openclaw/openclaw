@@ -74,7 +74,7 @@ Every top-level message in the app's **Messages** tab lands on one session inste
 - In HTTP mode, the Gateway has received at least one signed event since it started (`slack app id <id> learned from signed event`). Socket Mode reads the app ID from the app token.
 - `Slack Agent View state failed to open`, `persist`, or `load` warnings mean the stored marker could not be written or read; after a restart Agent View resumes when a marker loads or a new signal arrives.
 
-See [Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
+See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
 ### Session status could not return to active
 
