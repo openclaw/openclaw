@@ -420,6 +420,80 @@ process.exit(result.status ?? 1);
     }
   });
 
+  it("reports an interrupt during validation before publishing, even when the check refuses", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", {
+      ok: false,
+      reason: "fixture release refusal",
+      surfaces: [],
+    });
+    const interrupt = new AbortController();
+    const publish = vi.spyOn(fs, "rename");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: VERSION,
+        channel: "dev",
+        node,
+        signal: interrupt.signal,
+        onProgress: (record) => record.phase === "validating" && interrupt.abort(),
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(publish).not.toHaveBeenCalledWith(
+        expect.stringContaining(".staging-"),
+        expect.anything(),
+      );
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("fails an already-current update interrupted during plugin maintenance", async () => {
+    const { checkout, sha } = await repository();
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", sha);
+    const plugins = { status: "ok", changed: true, warnings: [], reloadTargets: [] };
+    await fs.writeFile(
+      path.join(checkout, "openclaw.mjs"),
+      `console.log(${JSON.stringify(JSON.stringify(plugins))});`,
+    );
+    const interrupt = new AbortController();
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: "2026.11.21",
+        channel: "dev",
+        sha,
+        node,
+        signal: interrupt.signal,
+        onProgress: (record) =>
+          record.steps.some(({ step }) => step === "plugins") && interrupt.abort(),
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(await readTrial()).toBeNull();
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
   it("defers semver-lower candidate plugin maintenance with a newer schema before the trial", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "");
