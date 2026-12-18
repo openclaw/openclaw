@@ -5,7 +5,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
+import { resumeStoredChatOutboxes, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   admitHostQueueItems,
@@ -40,6 +40,82 @@ function holdCommandRuntime(fail = false) {
 
 const first = "agent:main:main:thread:$Ab";
 const second = "agent:main:main:thread:$ab";
+
+it.each(
+  [
+    { destination: first, sibling: second },
+    { destination: second, sibling: first },
+  ].flatMap((scope) =>
+    (["none", "busy", "ready"] as const).flatMap((peerCommand) =>
+      [false, true].map((siblingFirst) => ({ ...scope, peerCommand, siblingFirst })),
+    ),
+  ),
+)(
+  "wakes commands from one shared frame for $destination (peer: $peerCommand, sibling first: $siblingFirst)",
+  async ({ destination, sibling, peerCommand, siblingFirst }) => {
+    const confirm = vi.fn(async () => true);
+    const host = makeChatHost({
+      sessionKey: destination,
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      confirmConversationReset: confirm,
+      requestHandlers: {},
+      chatQueue: [
+        {
+          ...createQueuedLocalCommand("waiting-command", "/reset", { sessionKey: destination }),
+          routingSessionKey: destination,
+          sendState: "waiting-idle",
+        },
+        ...(peerCommand !== "none"
+          ? [
+              {
+                ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: sibling }),
+                routingSessionKey: sibling,
+                sendState: "waiting-idle" as const,
+              },
+            ]
+          : []),
+      ],
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const peer = makeChatHost({
+      client: host.client,
+      sessionKey: sibling,
+      agentsList: host.agentsList,
+      confirmConversationReset: confirm,
+      chatRunId: peerCommand === "busy" ? "busy-run" : null,
+    });
+    onTestFinished(owner.subscribe(peer));
+    const send = vi.fn(async (currentHost: ChatHost, id: string) => {
+      expect(currentHost).toBe(id === "waiting-command" ? host : peer);
+      expect(owner.remove(currentHost, id)).toMatchObject({ id });
+      return "sent" as const;
+    });
+    const dependencies = { sendQueuedChatMessage: send };
+    const frame = {
+      type: "event" as const,
+      event: "sessions.changed",
+      payload: { key: destination, reason: "agent.run.ended" },
+    };
+    // Gateway subscribers see the same frame before the first drain's microtask settles.
+    const observers = siblingFirst ? [peer, host] : [host, peer];
+    await Promise.all(
+      observers.map((observer) => resumeStoredChatOutboxes(observer, dependencies, frame)),
+    );
+    const sentIds = send.mock.calls.map(([, id]) => id).sort();
+    expect(sentIds).toEqual(
+      peerCommand === "ready" ? ["peer-command", "waiting-command"] : ["waiting-command"],
+    );
+    expect(confirm).toHaveBeenCalledTimes(sentIds.length);
+    expect(owner.locate(host, "waiting-command")).toBeUndefined();
+    if (peerCommand === "busy") {
+      expect(owner.locate(host, "peer-command")?.item.sendState).toBe("waiting-idle");
+    } else {
+      expect(owner.locate(host, "peer-command")).toBeUndefined();
+    }
+  },
+);
 
 it.each([
   "current",

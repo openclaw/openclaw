@@ -83,7 +83,7 @@ type StoredChatOutboxDrainLane = {
   promise: Promise<void>;
   reconcileActiveRun: boolean;
   rerun: boolean;
-  waitingForVisibleOwner?: boolean;
+  waitingForVisibleOwner?: Set<string>;
   commandLoad?: { isVisible: (host: ChatHost) => boolean; isCurrent: () => boolean };
 };
 
@@ -269,7 +269,10 @@ async function drainStoredChatOutbox(
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
       if (!commandVisible || isChatBusy(host)) {
-        lane.waitingForVisibleOwner = !commandVisible;
+        if (!commandVisible) {
+          // A shared frame is deduped across panes; retain every destination awaiting its owner.
+          (lane.waitingForVisibleOwner ??= new Set()).add(route);
+        }
         lane.freshAdmissions.delete(item.id);
         lane.pendingOptions.delete(item.id);
         blockRoute();
@@ -449,7 +452,11 @@ export async function scheduleStoredChatOutboxDrain(
   const existing = lanes.get(key);
   const ownsScope = (candidate: ChatHost) =>
     existing?.commandLoad?.isVisible(candidate) ??
-    visibleStoredSessionMatches(candidate, scope.sessionKey, scope.agentId);
+    (existing?.waitingForVisibleOwner
+      ? [...existing.waitingForVisibleOwner].some((route) =>
+          visibleSessionMatches(candidate, route, scope.agentId),
+        )
+      : visibleStoredSessionMatches(candidate, scope.sessionKey, scope.agentId));
   const candidateOwnsScope = ownsScope(host);
   if (consumeChatOutboxRetry(host, key, candidateOwnsScope, itemId)) {
     return undefined;
@@ -470,7 +477,7 @@ export async function scheduleStoredChatOutboxDrain(
       if (existing.commandLoad) {
         existing.commandLoad.isCurrent = captureChatConnectionOwner(host);
       }
-      existing.rerun ||= existing.waitingForVisibleOwner === true && candidateOwnsScope;
+      existing.rerun ||= Boolean(existing.waitingForVisibleOwner?.size) && candidateOwnsScope;
     }
     existing.rerun ||=
       (changed ?? ownerRequestedRecovery) || Boolean(itemId) || ownerConnectionChanged;
@@ -483,7 +490,27 @@ export async function scheduleStoredChatOutboxDrain(
     if (!itemId && existing.pendingOptions.size) {
       return undefined;
     }
+    const isCurrent = captureChatConnectionOwner(host);
+    const ownerKey = outboxOwnerKey(host);
     await existing.promise;
+    if (
+      !itemId &&
+      existing.waitingForVisibleOwner?.size &&
+      isCurrent() &&
+      outboxOwnerKey(host) === ownerKey &&
+      ownsScope(host)
+    ) {
+      // Another visible command can finish first; this frame still owes its waiting pane a turn.
+      return scheduleStoredChatOutboxDrain(
+        host,
+        scope,
+        dependencies,
+        undefined,
+        undefined,
+        changed,
+        reconcileActiveRun,
+      );
+    }
     return itemId ? existing.outcomes.get(itemId) : undefined;
   }
   const lane: StoredChatOutboxDrainLane = {
@@ -497,23 +524,24 @@ export async function scheduleStoredChatOutboxDrain(
     rerun: false,
   };
   lanes.set(key, lane);
-  lane.promise = (async () => {
-    do {
-      lane.rerun = false;
-      lane.waitingForVisibleOwner = false;
-      lane.owner = { host: lane.host, connectionEpoch: lane.host.connectionEpoch };
-      await drainStoredChatOutbox(lane, scope, dependencies);
-    } while (lane.rerun);
-  })();
-  try {
-    await lane.promise;
-    settleChatOutboxRetry(client, key);
-    return itemId ? lane.outcomes.get(itemId) : undefined;
-  } finally {
-    if (lanes.get(key) === lane) {
-      lanes.delete(key);
+  // Publish the real promise before scanning; completion retires the lane before a waiter resumes.
+  lane.promise = Promise.resolve().then(async () => {
+    try {
+      do {
+        lane.rerun = false;
+        lane.waitingForVisibleOwner = undefined;
+        lane.owner = { host: lane.host, connectionEpoch: lane.host.connectionEpoch };
+        await drainStoredChatOutbox(lane, scope, dependencies);
+      } while (lane.rerun);
+      settleChatOutboxRetry(client, key);
+    } finally {
+      if (lanes.get(key) === lane) {
+        lanes.delete(key);
+      }
     }
-  }
+  });
+  await lane.promise;
+  return itemId ? lane.outcomes.get(itemId) : undefined;
 }
 
 export async function resumeStoredChatOutboxes(
