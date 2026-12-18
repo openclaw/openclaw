@@ -10,6 +10,7 @@ import type { SessionColdChunkMetadata } from "../config/sessions/session-access
 import { hashSessionColdChunks } from "../config/sessions/session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { prepareTranscriptPayload } from "../config/sessions/transcript-payload.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -370,9 +371,6 @@ async function verifyMemory({
     result.status,
     JSON.stringify({ stderr: result.stderr, signal: result.signal, error: result.error?.message }),
   ).toBe(0);
-  if (candidateHeavy && !apply) {
-    return;
-  }
   const planned = JSON.parse(result.stdout);
   if (apply) {
     expect(planned).toEqual({
@@ -382,6 +380,12 @@ async function verifyMemory({
     });
     return;
   }
+  using plannedDatabase = openNodeSqliteDatabase(databasePath, { readOnly: true });
+  expect(
+    plannedDatabase
+      .prepare("SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = 'cold'")
+      .get()?.n,
+  ).toBe(0);
   expect(planned.unaffected).toMatchObject({
     ok: true,
     cold: true,
@@ -437,6 +441,5 @@ async function verifyMemory({
 
 it.each([
   { name: "sparse planning", candidateHeavy: false, apply: false },
-  { name: "candidate-heavy planning", candidateHeavy: true, apply: false },
   { name: "candidate-heavy repair and repeat", candidateHeavy: true, apply: true },
 ])("verifies 320 MiB histories under a 256 MiB heap ($name)", verifyMemory, 150_000);

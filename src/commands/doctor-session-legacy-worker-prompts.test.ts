@@ -37,65 +37,34 @@ import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 afterEach(() => vi.restoreAllMocks());
 
 function promptInspectionBoot(data: unknown) {
-  if (!isRecord(data)) {
+  if (!isRecord(data) || data.operation !== "archive-session" || !isRecord(data.inspection)) {
     return undefined;
   }
-  if (data.operation === "archive-session" && isRecord(data.inspection)) {
-    const source = data.inspection;
-    if (
-      typeof source.location !== "string" ||
-      typeof source.sourceStorePath !== "string" ||
-      !isRecord(source.admission) ||
-      typeof source.admission.identity !== "string" ||
-      typeof source.admission.canonicalPath !== "string"
-    ) {
-      throw new Error("Invalid observed inspection source");
-    }
-    return {
-      mode: "scoped" as const,
-      location: source.location,
-      sourceStorePath: source.sourceStorePath,
-      admission: {
-        identity: source.admission.identity,
-        canonicalPath: source.admission.canonicalPath,
-      },
-      sessionIds: [] as string[],
-    };
-  }
+  const source = data.inspection;
   if (
-    data.operation === "legacy-worker-prompt-snapshot" &&
-    typeof data.snapshotPath === "string" &&
-    typeof data.sourceStorePath === "string" &&
-    Array.isArray(data.sessionIds) &&
-    data.sessionIds.every((id): id is string => typeof id === "string")
+    typeof source.location !== "string" ||
+    typeof source.sourceStorePath !== "string" ||
+    !isRecord(source.admission) ||
+    typeof source.admission.identity !== "string" ||
+    typeof source.admission.canonicalPath !== "string"
   ) {
-    return {
-      mode: "one-shot" as const,
-      location: data.snapshotPath,
-      sourceStorePath: data.sourceStorePath,
-      admission: undefined,
-      sessionIds: data.sessionIds,
-    };
+    throw new Error("Invalid observed inspection source");
   }
-  return undefined;
+  return {
+    location: source.location,
+    sourceStorePath: source.sourceStorePath,
+    admission: {
+      identity: source.admission.identity,
+      canonicalPath: source.admission.canonicalPath,
+    },
+  };
 }
 
-function promptInspectionReplies(
-  boot: NonNullable<ReturnType<typeof promptInspectionBoot>>,
-  message: unknown,
-): string[] {
-  if (!isRecord(message)) {
-    return [];
-  }
-  if (boot.mode === "scoped") {
-    return message.type === "legacy-prompt-snapshot" && typeof message.sessionId === "string"
-      ? [message.sessionId]
-      : [];
-  }
-  return message.type === "done" && Array.isArray(message.results)
-    ? message.results.flatMap((result) =>
-        isRecord(result) && typeof result.sessionId === "string" ? [result.sessionId] : [],
-      )
+function promptInspectionReplies(message: unknown): string[] {
+  return isRecord(message) &&
+    message.type === "legacy-prompt-snapshot" &&
+    typeof message.sessionId === "string"
+    ? [message.sessionId]
     : [];
 }
 
@@ -198,7 +167,6 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
         if (boot) {
           const observed = { ...boot, exited: false };
           boots.push(observed);
-          requests.push(...boot.sessionIds);
           const post = worker.postMessage.bind(worker);
           vi.spyOn(worker, "postMessage").mockImplementation((...values) => {
             const request: unknown = values[0];
@@ -213,7 +181,7 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
             return post(...values);
           });
           worker.on("message", (message: unknown) => {
-            for (const sessionId of promptInspectionReplies(boot, message)) {
+            for (const sessionId of promptInspectionReplies(message)) {
               replies.push(sessionId);
               if (applying && sessionId === otherScope.sessionId) {
                 observedLastReply = true;
@@ -234,7 +202,7 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
       });
       const inspections = () => requests.slice();
       const verifyWorkers = () => {
-        expect(boots.map((boot) => boot.mode)).toEqual(["scoped", "scoped"]);
+        expect(boots).toHaveLength(2);
         expect(boots.map((boot) => boot.sourceStorePath)).toEqual([
           database.path,
           otherDatabase.path,
@@ -652,7 +620,7 @@ it.each([
                if (${JSON.stringify(failure)} === "worker-read-error") {
                  const prepare = DatabaseSync.prototype.prepare;
                  DatabaseSync.prototype.prepare = function (sql, ...values) {
-                   if (this.isOpen && this.location() === ${JSON.stringify(boot.admission?.canonicalPath ?? boot.location)}
+                   if (this.isOpen && this.location() === ${JSON.stringify(boot.admission.canonicalPath)}
                      && sql.includes('"event_json", "navigation_json", "seq"')
                      && sql.includes('from "transcript_events"')) {
                      require("node:fs").writeFileSync(${JSON.stringify(nativeReadMarker)}, "read");
@@ -665,7 +633,7 @@ it.each([
                    const close = DatabaseSync.prototype[method];
                    if (typeof close !== "function") { continue; }
                    DatabaseSync.prototype[method] = function (...values) {
-                     const selected = this.isOpen && this.location() === ${JSON.stringify(boot.admission?.canonicalPath ?? boot.location)};
+                     const selected = this.isOpen && this.location() === ${JSON.stringify(boot.admission.canonicalPath)};
                      const result = Reflect.apply(close, this, values);
                      if (selected) {
                        require("node:fs").writeFileSync(${JSON.stringify(nativeCloseMarker)}, "closed");
@@ -682,7 +650,6 @@ it.each([
             : createWorker(...args);
         if (boot) {
           launches += 1;
-          dispatched.push(...boot.sessionIds);
           worker.once("exit", () => {
             exits += 1;
           });
@@ -700,7 +667,7 @@ it.each([
             return post(...values);
           });
           worker.on("message", (message: unknown) => {
-            for (const sessionId of promptInspectionReplies(boot, message)) {
+            for (const sessionId of promptInspectionReplies(message)) {
               completions += 1;
               if (
                 failure === "unexpected-inspection" &&
