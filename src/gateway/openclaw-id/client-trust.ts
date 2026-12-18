@@ -126,6 +126,7 @@ export type ClientTrust = {
   invites?: V2Invite[];
   previousGrantDigest?: string;
   stagedGrantDigest?: string;
+  activity?: Record<string, number>;
   pendingReset?: PendingReset;
   notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
 };

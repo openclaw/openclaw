@@ -155,6 +155,7 @@ export function createLiveMembership(owner: {
               peerKey: d.peerKey,
               label: d.label ?? "Device",
               enrolledAtMs: d.enrolledAtMs,
+              lastSeenAt: (trust.activity?.[d.peerKey] ?? Math.floor(d.enrolledAtMs / 1000)) * 1000,
               ...(isIrohEndpointKey(d.approvedBy) ? { approvedByPeerKey: d.approvedBy } : {}),
               removable: d.peerKey !== actor.peerKey,
             })),

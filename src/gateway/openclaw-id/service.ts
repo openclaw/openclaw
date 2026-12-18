@@ -287,6 +287,11 @@ export function createOpenClawIdService(params: {
             .request()
             .catch(() => params.log.warn("openclaw-id: publication pending"));
         }
+        if (trust && revision !== trust.revision) {
+          void armOwnerExpiry(current).catch(() =>
+            params.log.warn("openclaw-id: expiry scheduling failed"),
+          );
+        }
         revision = trust?.revision;
         peopleChanged();
         peopleExpiry.arm();

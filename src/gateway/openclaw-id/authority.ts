@@ -49,6 +49,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { ResetScheduler } from "./client-trust.js";
+import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
@@ -57,6 +58,7 @@ import {
   type InviteRegistrationResult,
 } from "./invite-profile.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
+import { recordLiveActivity, expireLivePeers, nextLiveExpiry } from "./live-activity.js";
 import { createLiveMembership } from "./live-membership.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
@@ -127,6 +129,7 @@ export function createOpenClawIdAuthority(
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
 ) {
+  const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
@@ -752,6 +755,26 @@ export function createOpenClawIdAuthority(
     recordSeen(peerKey: string): Promise<void> {
       return serialize(async () => {
         const current = await load();
+        if (
+          current?.client_trust &&
+          !current.client_trust.pendingReset &&
+          isIrohEndpointKey(peerKey)
+        ) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return;
+          }
+          const updated = recordLiveActivity(trust, peerKey, nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return;
+        }
         if (!current?.authority || !isIrohEndpointKey(peerKey)) {
           return;
         }
@@ -765,6 +788,22 @@ export function createOpenClawIdAuthority(
     dropInactive(windows: Partial<InactivityWindows> = {}): Promise<IrohEndpointKey[]> {
       return serialize(async () => {
         const current = await load();
+        if (current?.client_trust && !current.client_trust.pendingReset) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return [];
+          }
+          const updated = await expireLivePeers(trust, withDefaults(windows), nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return [];
+        }
         const dropped = current?.authority
           ? dropInactive(current.authority, nowSeconds(), withDefaults(windows))
           : null;
@@ -803,7 +842,14 @@ export function createOpenClawIdAuthority(
     },
 
     async nextOwnerExpiry(windows: Partial<InactivityWindows> = {}): Promise<number | undefined> {
-      const state = (await load())?.authority;
+      const current = await load();
+      const trust = current?.client_trust;
+      if (trust) {
+        return !trust.pendingReset && held(trust.binding)
+          ? nextLiveExpiry(trust, withDefaults(windows))
+          : undefined;
+      }
+      const state = current?.authority;
       if (!state) {
         return undefined;
       }
