@@ -276,7 +276,6 @@ const repositoryScriptEntries = [
   "scripts/perf/session-entry-projection-measure.ts!",
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
-  "scripts/perf/session-source-assertion-measure.ts!",
   // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
