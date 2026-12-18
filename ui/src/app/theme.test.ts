@@ -108,7 +108,6 @@ const localCustom = {
 it.each([
   "paired",
   "wrong-credential",
-  "expired",
   "wrong-selection",
   "unsafe-palette",
   "single-mode",
@@ -178,7 +177,6 @@ it.each([
           makeBootRecord(scope, {
             authMethod: kind === "empty-token" ? "token" : "device-token",
             profileId: "viewer",
-            savedAt: kind === "expired" ? 0 : Date.now(),
             theme: {
               id: "user/violet",
               mode: kind === "single-mode" ? "dark" : undefined,

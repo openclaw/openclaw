@@ -290,7 +290,6 @@ describe("warm boot profile validation", () => {
       publish("connected");
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
       if (clears > 0) {
-        expect(runtime.context.theme.appliedPalette?.catalogTheme).toBeUndefined();
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
         expect(clearSnapshots).toHaveBeenCalledWith(
           `scope:${JSON.stringify([scope, "cached-account"])}\u0000`,

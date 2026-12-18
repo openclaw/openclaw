@@ -10,9 +10,8 @@ import {
 import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { finishBootFrame } from "./boot-composer.ts";
-import type { BootRecord } from "./boot-record.ts";
+import { readCredentialBootRecord, type BootRecord } from "./boot-record.ts";
 import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
-import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
 import {
   loadGatewaySessionSelection,
   loadSettings,

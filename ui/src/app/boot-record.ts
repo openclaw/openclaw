@@ -1,12 +1,15 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
 import type { AgentsListResult } from "../api/types.ts";
+import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import { parseCustomThemePalette, type ImportedCustomTheme } from "./custom-theme.ts";
+import type { ApplicationGatewayConnection } from "./gateway.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 const BOOT_RECORD_MAX_BYTES = 64 * 1024;
@@ -41,6 +44,25 @@ function parseThemePaletteSnapshot(value: unknown): ThemePaletteSnapshot | undef
   }
   const palette = parseCustomThemePalette(value.palette);
   return palette ? { id: value.id, mode: value.mode, palette } : undefined;
+}
+
+export function readCredentialBootRecord(
+  connection: Pick<
+    ApplicationGatewayConnection,
+    "gatewayUrl" | "token" | "bootstrapToken" | "password"
+  >,
+) {
+  return !connection.bootstrapToken && !connection.password
+    ? readBootRecord(gatewayCredentialScope(connection.gatewayUrl), (method) =>
+        method === "token"
+          ? connection.token
+          : connection.token.trim()
+            ? null
+            : method === "device-token"
+              ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
+              : "",
+      )
+    : null;
 }
 
 export type BootRecord = {
