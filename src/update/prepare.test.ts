@@ -446,10 +446,9 @@ process.exit(result.status ?? 1);
         status: "failed",
         reason: "interrupted",
       });
-      expect(publish).not.toHaveBeenCalledWith(
-        expect.stringContaining(".staging-"),
-        expect.anything(),
-      );
+      expect(
+        publish.mock.calls.filter(([from]) => path.basename(String(from)).startsWith(".staging-")),
+      ).toEqual([]);
       expect(await readTrial()).toBeNull();
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
     } finally {
@@ -462,7 +461,15 @@ process.exit(result.status ?? 1);
     const { checkout, sha } = await repository();
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", sha);
-    const plugins = { status: "ok", changed: true, warnings: [], reloadTargets: [] };
+    const plugins = {
+      status: "ok",
+      changed: true,
+      warnings: [],
+      reloadTargets: [],
+      sync: { changed: true, switchedToBundled: [], switchedToNpm: [], warnings: [], errors: [] },
+      npm: { changed: false, outcomes: [] },
+      integrityDrifts: [],
+    };
     await fs.writeFile(
       path.join(checkout, "openclaw.mjs"),
       `console.log(${JSON.stringify(JSON.stringify(plugins))});`,
