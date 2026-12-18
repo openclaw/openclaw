@@ -698,7 +698,7 @@ describe("cron trigger evaluation", () => {
         const nextRun = await h.cron.run(jobId, "due");
         expect(nextRun).toMatchObject({ ran: false });
         if (alertClear) {
-          expect(nextRun).toEqual({ ok: true, ran: false });
+          expect(nextRun).toEqual({ ok: true, ran: false, reason: "not-due" });
           expect(readHistory(h.storePath, jobId)).toEqual([
             expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
           ]);
