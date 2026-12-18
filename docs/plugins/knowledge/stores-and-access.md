@@ -322,6 +322,33 @@ If Knowledge reports that the vault root identity changed, pause retries and
 ask the store owner to review recovery. An accepted write belongs to the
 original vault directory; repeating the request cannot move it to another one.
 
+### Recover an interrupted edit after a device number change
+
+If a remount changed the device number, the store owner can review **one accepted
+edit** that has not started installing files. First stop all writers, including
+the Gateway, and verify a backup of the store and its registry. Independently
+confirm the original filesystem, subvolume and directory. Matching inode numbers
+alone cannot establish continuity. Never use this procedure to move a write to a
+copy or restore.
+
+From a matching source checkout, run the following as the store owner. Use the
+store directory containing `state.sqlite` and `vault/`, the original request and
+scope, and the saved and current `device:inode` pairs. The first run only checks
+the journal, checkpoint and files and prints the plan's SHA-256 digest.
+
+```sh
+node --import tsx extensions/knowledge/scripts/recover-device.ts \
+  --store "$store" --vault "$vault_id" --scope "$scope" --request "$request_id" \
+  --from "$saved_identity" --to "$current_identity"
+```
+
+Compare the digest with the accepted plan in the backup. Repeat with
+`--apply "$verified_sha256"` only after they match. This updates the pending
+plan's root identity and leaves the edit unpublished. Restart the Gateway,
+resume the **same request** in the original scope with `knowledge_resume`,
+then verify its receipt and look up the record. If a check fails, preserve the
+store and investigate before proceeding.
+
 ## Limits
 
 | Limit                                       | Value                                      |
