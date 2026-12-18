@@ -183,6 +183,7 @@ export async function runEmbeddedAttemptPromptPhase(
       : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      sandboxAvailable: sandbox?.enabled === true,
       supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt:

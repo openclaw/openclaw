@@ -289,6 +289,11 @@ milliseconds the worker spent on WAL checkpoints while the request waited. A
 worker can serve several databases, so the value does not name the checkpointed
 database. It is omitted below half a millisecond.
 
+For `state.lease.renew`, a `slow SQLite transaction hold` warning from a lease
+heartbeat worker includes `leaseHeartbeatPhase`: `activation`,
+`automatic-renewal`, or `explicit-renew`. It describes the slow write only, not
+the lease owner or a lost lease.
+
 ## Historical import evidence
 
 Doctor keeps historical columns as archival evidence when it migrates older

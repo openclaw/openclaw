@@ -370,7 +370,7 @@ section or a file containing the full reply.
 `collect: true`) do not accept `sessions_send`. The send fails with an error
 explaining how to collect the result with `agents_wait` or start a new child.
 
-Session addresses stay the same when execution moves between the Gateway, a paired device, and a cloud worker. A worker can message an authorized parent, child, or sibling by exact session key. Archived targets, replaced targets, and targets outside both the visibility scope and an authorized send-only rule are denied.
+Session addresses stay the same when execution moves between the Gateway, a paired device, and a cloud worker. A worker can message an authorized parent, child, or sibling by exact session key over its own Gateway connection; use `timeoutSeconds: 0` to steer a busy sibling. Archived targets, replaced targets, and targets outside both the visibility scope and an authorized send-only rule are denied.
 
 Raw `global` family keys resolve within the sending agent's store, or the configured fixed-store owner when agents share a store.
 

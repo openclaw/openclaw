@@ -86,7 +86,7 @@ const SECTION_DOCS_URLS = {
   cli: "https://docs.openclaw.ai/cli",
   secrets: "https://docs.openclaw.ai/gateway/secrets",
   ui: "https://docs.openclaw.ai/web/control-ui",
-  wizard: "https://docs.openclaw.ai/start/wizard",
+  wizard: "https://docs.openclaw.ai/start/onboarding#cli-onboarding",
   channels: "https://docs.openclaw.ai/channels",
   broadcast: "https://docs.openclaw.ai/channels/broadcast-groups",
   audio: "https://docs.openclaw.ai/nodes/audio",

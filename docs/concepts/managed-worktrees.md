@@ -339,8 +339,9 @@ Orphan-branch cleanup failures only log a warning and retry while the repository
 | Missing objects, `EACCES`, `EPERM`           | After 2 and 4 hours, then stop.                   |
 | Nested Git repository                        | None.                                             |
 | Rejected sandbox checkpoint or oversize file | None. Files over 64 MiB must be moved or reduced. |
+| Unsafe path in a pending guest checkpoint    | None. Rename the entry and checkpoint again.      |
 
-Retry counts are per checkout; a failure never pauses siblings in the same repository. A missing checkout with a sandbox projection stays registered as `local-workspace-projection`. See reasons in `openclaw worktrees list` (or `--json`). Fix the cause, then run `openclaw worktrees gc --retry-deferred` (or `openclaw sandbox recover` if the error suggests it). Retries still need a complete snapshot; `--force` does not override them.
+Retry counts are per checkout; a failure never pauses siblings in the same repository. A missing checkout with a sandbox projection stays registered as `local-workspace-projection`. See reasons in `openclaw worktrees list` (or `--json`). Fix the cause, then run `openclaw worktrees gc --retry-deferred` (or `openclaw sandbox recover` if the error suggests it). An unsafe guest path can be a directory name with a literal backslash on a POSIX guest. Retries still need a complete snapshot; `--force` does not override them.
 
 If a checkout's Git metadata is gone, cleanup retires the record but keeps the files and lists them in `retiredCheckoutPaths` (exit code 0). Such a record cannot be restored; recover work into a separate checkout.
 

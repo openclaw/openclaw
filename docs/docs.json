@@ -1168,7 +1168,15 @@
     },
     {
       "source": "/wizard",
-      "destination": "/start/wizard"
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/wizard",
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/onboarding-overview",
+      "destination": "/start/onboarding"
     },
     {
       "source": "/start/wizard-cli-flow",
@@ -1325,6 +1333,10 @@
     {
       "source": "/web/control-ui/composer-capability-menu",
       "destination": "/web/control-ui/chat#composer-capability-menu"
+    },
+    {
+      "source": "/web/control-ui/feature-reference",
+      "destination": "/web/control-ui/settings#feature-and-rpc-reference"
     },
     {
       "source": "/web/control-ui/hosted-embeds",
@@ -1684,8 +1696,6 @@
                 "group": "First steps",
                 "pages": [
                   "start/getting-started",
-                  "start/onboarding-overview",
-                  "start/wizard",
                   "start/onboarding"
                 ]
               },
@@ -3108,7 +3118,6 @@
                       "web/control-ui/chat",
                       "web/control-ui/panels",
                       "web/control-ui/settings",
-                      "web/control-ui/feature-reference",
                       "web/control-ui/offline-and-reconnect",
                       "web/control-ui/security-model",
                       "web/control-ui/development"

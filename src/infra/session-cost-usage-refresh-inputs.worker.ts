@@ -22,7 +22,10 @@ import {
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageCostCollectionAccess } from "./session-cost-usage-collection.js";
-import { isInheritedHistoryHeader } from "./session-cost-usage-fork-recount.worker.js";
+import {
+  isInheritedHistoryHeader,
+  liveForkHeadersQuery,
+} from "./session-cost-usage-fork-recount.worker.js";
 import type { UsageCostPartition } from "./session-cost-usage-partitions.js";
 import {
   USAGE_COST_ROLLUP_SCOPE,
@@ -367,21 +370,7 @@ export function createUsageCostCollectionAccess(params: {
         sourceRows(
           withOpenClawAgentDatabaseReadOnly(
             (opened) => {
-              const query = getSessionKysely(opened.db)
-                .selectFrom("session_windows as window")
-                .innerJoin("transcript_events as header", (join) =>
-                  join
-                    .onRef("header.session_id", "=", "window.session_id")
-                    .on("header.seq", "=", 0),
-                )
-                .leftJoin(
-                  "session_transcript_cold_archives as cold",
-                  "cold.session_id",
-                  "window.session_id",
-                )
-                .select(["window.session_id", "header.event_json"])
-                .where("cold.session_id", "is", null)
-                .where("header.event_json", "like", '%"inheritedThrough"%');
+              const query = liveForkHeadersQuery(opened.db);
               return everySession
                 ? executeSqliteQuerySync(opened.db, query).rows
                 : chunkItems(ids, 2_000).flatMap(
