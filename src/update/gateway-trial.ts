@@ -30,11 +30,8 @@ const log = createSubsystemLogger("gateway/update-run");
 
 export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
   wakeUpdateRunWatcher(undefined, async () => {
-    const phase = (await readTrial(resolvePrefix()))?.phase;
-    if (phase === "pending" || phase === "trial" || phase === "restoring") {
-      return;
-    }
-    if (observer.pluginMaintenanceRunning) {
+    const phase = (await readTrial(resolvePrefix()))?.phase ?? "";
+    if (["pending", "trial", "restoring"].includes(phase) || observer.pluginMaintenanceRunning) {
       return;
     }
     observer.pluginMaintenanceRunning = true;
@@ -210,9 +207,8 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     wakeUpdateRunWatcher(trial.runId);
     if (finished.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
       const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
-      await (
-        await createUpdateRunNotifier(finished)
-      )(finished, "finished");
+      const notify = await createUpdateRunNotifier(finished);
+      await notify(finished, "finished");
     }
     return;
   }

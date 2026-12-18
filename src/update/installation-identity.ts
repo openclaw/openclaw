@@ -124,13 +124,10 @@ export async function updateInstallationMismatch(
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  const gateway = resolveGatewayService();
   if (
-    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) !== false
-  ) {
-    return false;
-  }
-  if (
+    (await resolveGatewayService()
+      .hasInstalledDefinition?.({ env })
+      .catch(ignoreNonCleanupCommandError)) !== false ||
     (await resolveNodeService()
       .hasInstalledDefinition?.({ env })
       .catch(ignoreNonCleanupCommandError)) !== true

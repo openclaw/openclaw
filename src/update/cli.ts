@@ -1,5 +1,6 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -149,11 +150,8 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
     opts.action,
     trial?.phase === "rolled-back" ? trial.buildId : undefined,
   );
-  if (!delegated) {
-    return undefined;
-  }
-  if (process.exitCode !== 0) {
-    return false;
+  if (!delegated || process.exitCode !== 0) {
+    return delegated ? false : undefined;
   }
   const prepared = await readTrial();
   return prepared?.phase === "pending" ? prepared.runId : undefined;
@@ -399,6 +397,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       defaultRuntime.log(line);
       lastLine = line;
     }
+    return run.status === "running";
   };
   try {
     let restartConnection: RestartConnection | null | undefined;
@@ -653,7 +652,7 @@ async function requestGatewayUpdate(
 async function followRun(
   runId: string,
   connection: RestartConnection,
-  logProgress: (record: UpdateRunRecord) => void,
+  logProgress: (record: UpdateRunRecord) => boolean,
   deadline: ReleaseUpdateDeadline,
   prepared?: UpdateRunRecord,
 ): Promise<UpdateRunRecord | undefined> {
@@ -673,25 +672,42 @@ async function followRun(
   const releaseExitGate = registerSignalExitGate(finished.promise, () =>
     interrupt.abort(new Error(stopped)),
   );
+  const pause = (signal: AbortSignal) =>
+    sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal });
   try {
     while (remainingUpdateBudget(deadline) > 0) {
       try {
-        record =
-          (
-            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-              ...connection,
-              method: "update.runs.get",
-              params: { runId },
-              timeoutMs: 10_000,
-              signal: interrupt.signal,
-            })
-          ).run ?? prepared;
+        await callGatewayBeforeDeadline(deadline, {
+          ...connection,
+          method: "update.runs.get",
+          params: { runId },
+          signal: interrupt.signal,
+          onResponse: async (request, signal, first) => {
+            // SAFETY: onResponse receives the update.runs.get reply from this authenticated call.
+            let response = first as { run: UpdateRunRecord | null };
+            for (;;) {
+              record = response.run ?? prepared;
+              if (record && !logProgress(record)) {
+                return;
+              }
+              await pause(signal);
+              requireUpdateBudget(deadline);
+              response = await request<{ run: UpdateRunRecord | null }>(
+                "update.runs.get",
+                { runId },
+                { signal, timeoutMs: 10_000 },
+              );
+            }
+          },
+        });
+        return record;
       } catch (error) {
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
+          error instanceof GatewayClientRequestTimeoutError ||
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
             error.retryable &&
@@ -709,15 +725,10 @@ async function followRun(
           );
         }
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
+      if (record && !logProgress(record)) {
+        return record;
       }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal: interrupt.signal,
-      }).catch(() => interrupt.signal.throwIfAborted());
+      await pause(interrupt.signal).catch(() => interrupt.signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {
