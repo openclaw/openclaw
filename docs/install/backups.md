@@ -30,8 +30,9 @@ See [Database engines](/reference/database-engines#anchors-and-backups).
 
 SQLite [trajectories](/tools/trajectory#capture-storage) live beside each database
 in `<database>.trajectories/`. [Cold transcripts](#cold-transcript-backups) can
-also live in files. OpenClaw archives, SQLite snapshots, and Git backups embed
-these payloads in the captured database. Database-only replicas do not.
+also live in files. SQLite snapshots and Git backups embed trajectories and
+cold transcripts referenced by the captured database. Full archives also keep
+detached cold history. Database-only replicas omit file-backed payloads.
 
 Never copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a backup.
 The databases are written while the Gateway runs, and raw file copies of a
@@ -69,8 +70,8 @@ to that build's loadable extension.
 - Continuous replication of database rows only: Litestream.
 - Incremental pull of database rows only: `sqlite3_rsync`.
 
-Use an OpenClaw backup command when you need trajectories and cold transcripts.
-The replication tools below are not complete agent-history backups.
+Use full archives when you need all file-backed history, including detached
+cold transcripts. Database replication alone is not a complete history backup.
 
 ## Full archives
 
@@ -418,8 +419,8 @@ trigger definitions fail the restore before the target file is published.
 [Litestream](https://litestream.io) is an open-source replication daemon for
 SQLite. It streams changed database pages to object storage, not trajectory
 logs or cold transcript files. Use [Git backups](#versioned-backups-to-a-git-repository)
-for incremental protection that includes those payloads. Litestream alone
-cannot recover complete agent history.
+for incremental protection of trajectories and referenced cold transcripts.
+Use [full archives](#full-archives) for detached cold history.
 
 Litestream's one hard requirement is WAL mode, which OpenClaw uses on local
 filesystems; on network-backed storage such as NFS or SMB, OpenClaw falls
@@ -459,7 +460,8 @@ a matching recovery point.
 [`sqlite3_rsync`](https://sqlite.org/rsync.html) transfers changed SQLite pages
 over SSH with the same binary on both ends. Its read transaction produces a
 consistent database replica, but excludes trajectory logs and cold files.
-Use [Git backups](#versioned-backups-to-a-git-repository) to include them.
+[Git backups](#versioned-backups-to-a-git-repository) include trajectories and
+referenced cold transcripts. [Full archives](#full-archives) also keep detached history.
 
 The origin requires WAL mode. OpenClaw uses WAL locally but rollback journaling
 on network-backed storage such as NFS or SMB. Check before relying on this path:
@@ -584,8 +586,8 @@ For a snapshot, `openclaw backup sqlite restore <snapshot-directory> --target
 <new-database-path>` writes a re-verified database to a fresh target. For Git
 history, `openclaw backup git restore --repository <dir> --ref <commit>
 (--global | --agent <id>) --target <new-database-path>` materializes and
-verifies a fresh database. Both include captured trajectory events and cold
-transcripts. Restore refuses existing database sidecars, including a
+verifies a fresh database. Both include captured trajectory events and referenced
+cold transcripts. Restore refuses existing database sidecars, including a
 `<target>.trajectories/` directory.
 
 For activation, stop the Gateway and move aside the old database, SQLite
