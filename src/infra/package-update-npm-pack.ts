@@ -82,6 +82,7 @@ export async function prepareNpmGitSourceInstallSpec(params: {
       params.installSpec,
       "--pack-destination",
       packDir,
+      "--no-dry-run",
       ...NPM_PACK_QUIET_FLAGS,
     ],
     cwd: params.installCwd,

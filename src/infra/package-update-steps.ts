@@ -363,6 +363,9 @@ export async function runGlobalPackageUpdateSteps(params: {
               preparedSpec.installCwd,
               npmPreflight.policy ?? undefined,
             ),
+            ...(stage.installTarget.manager === "npm"
+              ? ["--no-dry-run", "--no-package-lock-only"]
+              : []),
             ...(stage.native?.configArgs ?? []),
             ...extraArgs,
           ],

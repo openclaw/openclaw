@@ -156,6 +156,7 @@ describe("runGlobalPackageUpdateSteps", () => {
             sourceSpec,
             "--pack-destination",
             packDir,
+            "--no-dry-run",
             "--json",
             "--loglevel=error",
           ]);
@@ -166,6 +167,8 @@ describe("runGlobalPackageUpdateSteps", () => {
             throw new Error(`unexpected step ${name}`);
           }
           expect(argv).toContain(tarball);
+          expect(argv).toContain("--no-dry-run");
+          expect(argv).toContain("--no-package-lock-only");
           expect(argv).toContain(`--allow-scripts=${tarball}`);
           expect(cwd).toBe(path.dirname(tarball));
           await stagePackage(argv);
@@ -646,6 +649,10 @@ it.each([
         }),
     });
     expect(installs).toHaveLength(attempts);
+    for (const { argv } of installs) {
+      expect(argv.includes("--no-dry-run")).toBe(manager === "npm");
+      expect(argv.includes("--no-package-lock-only")).toBe(manager === "npm");
+    }
     const refresh = attempts === 2 && ["E404", "EINTEGRITY", "ETARGET"].includes(code);
     expect(
       installs
