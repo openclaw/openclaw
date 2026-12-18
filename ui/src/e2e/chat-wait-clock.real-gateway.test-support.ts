@@ -1,12 +1,26 @@
 import { createServer, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect } from "vitest";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
+import {
+  type connectChatGateway,
+  createChatGatewayInstance,
+  runGatewayCli,
+} from "./chat-real-gateway.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  type ControlUiE2eSuite,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 export const waitClockFixture = {
   key: "agent:main:dashboard:wait-clock-proof",
@@ -21,6 +35,49 @@ export const waitClockFixture = {
   resumedReply: "The review finished successfully. No issues found in the release notes.",
   trailingNarration: "Waiting quietly for the review session to finish before replying again.",
 };
+
+export async function createWaitClockPage(suite: ControlUiE2eSuite, signal: AbortSignal) {
+  const context = await suite.newBrowserContext({
+    ...createControlUiE2eContextOptions(),
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem(
+      "openclaw:control-ui:community-invite:v2",
+      JSON.stringify({ dismissedAtMs: 1770000000000 }),
+    );
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  const wire = observeBackgroundWorkRpc(page, signal);
+  return { context, page, wire };
+}
+
+export async function openWaitClockSession({
+  page,
+  instance,
+  baseUrl,
+  client,
+}: {
+  page: Page;
+  instance: OpenClawTestInstance;
+  baseUrl: string;
+  client: Awaited<ReturnType<typeof connectChatGateway>>;
+}) {
+  await client.request("sessions.create", {
+    key: waitClockFixture.key,
+    agentId: "main",
+    label: waitClockFixture.label,
+  });
+  await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
+  await page.goto(controlUiSessionUrl(baseUrl, waitClockFixture.key));
+  await waitForControlUiGatewayReady(page);
+  const parent = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+  const composer = parent.getByRole("textbox", { name: "Chat composer", exact: true });
+  await composer.waitFor();
+  return { parent, composer };
+}
 
 type WaitClockUpdateVia = "reply" | "message-tool";
 

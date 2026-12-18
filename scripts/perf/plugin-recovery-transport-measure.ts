@@ -6,7 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { restorePluginRecoverySourceResolver } from "../../src/plugins/plugin-generation-source-lookup.js";
 import { GenerationCodec } from "../../src/plugins/plugin-generation-worker-codec.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -74,8 +74,7 @@ try {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   global.gc();
   console.log(

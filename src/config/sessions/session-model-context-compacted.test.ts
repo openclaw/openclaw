@@ -954,7 +954,13 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
         },
       ]);
       const request = { limits: { maxBytes: 12127, maxEvents: 10000 } };
-      const [actual] = await readWorker({ scope, requests: [request] });
+      const small = { limits: { ...request.limits, maxEvents: 6 } };
+      const [cold, warm, actual] = await readWorker({ scope, requests: [small, small, request] });
+      expect(cold!.json).toBe(
+        JSON.stringify(readSessionTranscriptModelContext(scope, undefined, small.limits)),
+      );
+      expect(warm!.json).toBe(cold!.json);
+      expect(warm!.navigationRows).toBe(0);
       expect(actual!.json).toBe(
         JSON.stringify(readSessionTranscriptModelContext(scope, undefined, request.limits)),
       );
