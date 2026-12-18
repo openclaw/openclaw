@@ -74,6 +74,10 @@
   overflow: hidden;
 }
 
+.shell--nav-resizing {
+  transition: none;
+}
+
 .control-ui-environment-stripe {
   position: fixed;
   z-index: 260;
