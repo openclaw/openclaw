@@ -1,10 +1,11 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentProfileV2PromptSource } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolvePluginConfigObject } from "../plugins/config-state.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
+import { isGpt5ModelId } from "./model-selection-profile-classes.js";
 import type { ProviderSystemPromptContribution } from "./system-prompt-contribution.js";
 
-const GPT5_MODEL_ID_PATTERN = /(?:^|[/:])gpt-5(?:[.-]|$)/i;
 const OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS = new Set([
   "codex",
   "codex-cli",
@@ -56,17 +57,11 @@ export function resolveGpt5PromptOverlayMode(
     !providerId || OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS.has(providerId);
   return (
     (canUseOpenAiPluginFallback
-      ? normalizeGpt5PromptOverlayMode(config?.plugins?.entries?.openai?.config?.personality)
+      ? normalizeGpt5PromptOverlayMode(resolvePluginConfigObject(config, "openai")?.personality)
       : undefined) ??
     normalizeGpt5PromptOverlayMode(legacyPluginConfig?.personality) ??
     "friendly"
   );
-}
-
-/** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
-export function isGpt5ModelId(modelId?: string): boolean {
-  const normalized = normalizeOptionalLowercaseString(modelId);
-  return normalized ? GPT5_MODEL_ID_PATTERN.test(normalized) : false;
 }
 
 /** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */

@@ -60,7 +60,7 @@ import {
 } from "./outbox-payloads.ts";
 
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
-type LiveProjection = ChatOutboxLiveProjection<Host>;
+type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
 
@@ -674,6 +674,14 @@ class ChatOutboxGatewayOwner {
     const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
     return Boolean(live?.submissionIsCurrent);
   }
+  deferSubmissionWake(scope: Scope, item: ChatQueueItem, wake: () => void): boolean {
+    const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
+    if (!live?.submissionIsCurrent) {
+      return false;
+    }
+    live.onSubmissionReleased = wake;
+    return true;
+  }
   needsReview(scope: Scope, item: ChatQueueItem): boolean {
     const key = storedChatOutboxScopeKey(scope);
     return (
@@ -715,6 +723,9 @@ class ChatOutboxGatewayOwner {
           return;
         }
         this.projectLive(host, located.scope, id);
+        if (projection.onSubmissionReleased && options.isCurrent()) {
+          projection.onSubmissionReleased();
+        }
       },
     };
   }

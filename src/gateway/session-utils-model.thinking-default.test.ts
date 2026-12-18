@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   clearAgentHarnesses,
   listRegisteredAgentHarnesses,
@@ -7,6 +8,7 @@ import {
 } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
 import * as thinking from "../auto-reply/thinking.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
@@ -22,6 +24,10 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import {
@@ -66,6 +72,88 @@ function policyEntry(provider: string, resolve: PreparedThinkingPolicy["resolve"
 const projectionMustNotRun = async () => {
   throw new Error("projection must not execute");
 };
+
+it.each([
+  ["qwen", "qwen-token-plan", "glm-5", "openclaw/qwen-token-plan-qwen-3-8-max", "high", "xhigh"],
+  ["zai", "zai", "glm-5.2", "openclaw/zai-glm-5-3", "off", "max"],
+] as const)(
+  "projects the named reasoning default for %s without overriding explicit levels",
+  async (id, provider, model, modelProfile, automatic, named) => {
+    const plugin = await loadBundledProviderPlugin(id);
+    const { providers } = await registerProviderPlugin({ plugin, id, name: id });
+    const owner = requireRegisteredProvider(providers, provider);
+    const providerPolicySource = { providers: [{ provider: owner }] };
+    const row = catalogEntry(provider, model, { api: "openai-completions", reasoning: true });
+    const cfg = runtimeConfig(`${provider}/${model}`, "openclaw", { modelProfile });
+    const route = {
+      cfg,
+      agentId: "main",
+      provider,
+      model,
+      providerPolicySource,
+      modelCatalog: [row],
+    };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      config: cfg,
+      agentId: "main",
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+      selectedModel: row,
+      policy: owner,
+    });
+    expect(
+      thinking.resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+        providerPolicySource,
+      }),
+    ).toMatchObject({ level: named, requestedProfileDefault: true });
+    const project = (config: OpenClawConfig, thinkingLevel?: string) =>
+      thinkingProjection({
+        ...route,
+        cfg: config,
+        sessionKey: "agent:main:route",
+        entry: session("route", { thinkingLevel }),
+      });
+    const config = (defaults: AgentDefaultsConfig) =>
+      runtimeConfig(`${provider}/${model}`, "openclaw", defaults);
+    expect(project(config({})).thinkingDefault).toBe(automatic);
+    expect(
+      project({ agents: { ...cfg.agents, entries: { main: { modelProfile: "auto" } } } })
+        .thinkingDefault,
+    ).toBe(automatic);
+    expect(
+      project({ agents: { ...cfg.agents, entries: { main: { thinkingDefault: "low" } } } })
+        .thinkingDefault,
+    ).toBe("low");
+    expect(project(config({ modelProfile, thinkingDefault: "high" })).thinkingDefault).toBe("high");
+    expect(project(cfg)).toMatchObject({ thinkingDefault: named, effectiveThinkingLevel: named });
+    expect(
+      thinkingProjection({
+        ...route,
+        model: model.toUpperCase(),
+        sessionKey: "agent:main:alias",
+        entry: session("alias", {}),
+      }).thinkingDefault,
+    ).toBe(named);
+    expect(project(cfg, "low")).toMatchObject({
+      thinkingDefault: named,
+      effectiveThinkingLevel: "low",
+    });
+    expect(
+      thinkingProfile({
+        ...route,
+        agentRuntime: "openclaw",
+        catalogResolver: thinking.createThinkingCatalogResolver([row]),
+      }).thinkingDefault,
+    ).toBe(named);
+  },
+);
 
 it("keeps runtime capacity reads separate from cached API capability donors", () => {
   const context = rowContext({ now: 1 });

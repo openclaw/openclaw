@@ -40,6 +40,7 @@ export async function discoverLlamaServerProvider(
       const discovery = await discoverLlamaServer({
         server,
         signal: ctx.signal,
+        captureServingLimits: true,
         useRuntimeDefaults: false,
         configuredModels: configured?.models,
         baseUrl: configured?.baseUrl,

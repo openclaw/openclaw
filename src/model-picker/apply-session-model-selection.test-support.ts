@@ -186,7 +186,6 @@ export function createModelSelectionInputs() {
     modelCatalog: ModelCatalogEntry[],
     defaults: AgentDefaultsConfig,
     overrides: Partial<InternalApplySessionModelSelectionParams> = {},
-    maxTokens = 4096,
   ) {
     const fixture: ModelProviderConfig = {
       api: "openai-completions",
@@ -197,7 +196,7 @@ export function createModelSelectionInputs() {
         reasoning: false,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        maxTokens,
+        maxTokens: 4096,
       })),
     };
     return createParams({

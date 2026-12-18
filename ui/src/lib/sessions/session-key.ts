@@ -69,6 +69,8 @@ export function resolveUiSessionNavigationParentKey(
 }
 
 export function isPinnableUiSessionRow(row: {
+  sidebarParentKey?: string;
+  sidebarParentHidden?: boolean;
   key: string;
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
@@ -80,7 +82,7 @@ export function isPinnableUiSessionRow(row: {
   if (row.sidebarRoot) {
     return true;
   }
-  if (normalizeOptionalString(row.spawnedBy)) {
+  if (row.sidebarParentKey || row.sidebarParentHidden || normalizeOptionalString(row.spawnedBy)) {
     return false;
   }
   const parentSessionKey = normalizeOptionalString(row.parentSessionKey);

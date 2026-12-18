@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { QueryResult } from "pg";
 import { encodeSqliteValue, escapedSqliteText } from "../../snapshot/sqlite-cell-codec.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { decodePostgresRows } from "../postgres-sync/protocol.js";
@@ -98,6 +100,119 @@ function checkRow(table: PortTable, row: PortRow): number {
   return bytes;
 }
 
+function validatePortRow(
+  table: PortTable,
+  row: PortRow,
+  maxRowBytes: number,
+  derive: ((row: PortRow) => PortRow) | undefined,
+  normalize: boolean,
+): number {
+  const derived = derive?.(row);
+  if (
+    !normalize &&
+    derived &&
+    Object.entries(derived).some(([key, value]) => !isDeepStrictEqual(value, row[key]))
+  ) {
+    throw new DatabasePortDataError(`Port derived columns differ: ${table.name}`);
+  }
+  Object.assign(row, derived);
+  const size = checkRow(table, row);
+  if (size > maxRowBytes) {
+    throw new DatabasePortDataError(
+      `Port row in ${table.name} needs ${size} bytes; increase maxRowBytes explicitly.`,
+    );
+  }
+  return size;
+}
+
+function supportsPostgresStreaming(endpoint: Extract<Endpoint, { engine: "postgres" }>) {
+  if ("native" in endpoint.db) {
+    return false;
+  }
+  const parameters: unknown = Object.getOwnPropertyDescriptor(
+    endpoint.db,
+    "connectionParameters",
+  )?.value;
+  if (!parameters || typeof parameters !== "object") {
+    return false;
+  }
+  const timeout = Object.getOwnPropertyDescriptor(parameters, "query_timeout");
+  const queryTimeout: unknown = timeout?.value;
+  return Boolean(timeout && Object.hasOwn(timeout, "value") && !queryTimeout);
+}
+
+async function readPostgresTable(
+  endpoint: Extract<Endpoint, { engine: "postgres" }>,
+  table: PortTable,
+  copiedRows: number | null | undefined,
+  consume: (row: PortRow) => void,
+): Promise<void> {
+  const { Query } = await import("pg");
+  const keyed = table.pk.length > 0;
+  const order = (keyed ? table.pk : table.columns.map(({ name }) => name))
+    .map((name) => `${quote(name)}${keyed ? "" : " ASC NULLS FIRST"}`)
+    .join(",");
+  const columns = table.columns.map(({ name }) => quote(name)).join(",");
+  const select = `SELECT ${columns} FROM ${qualified(endpoint, table.name)} ORDER BY ${order}`;
+  const cursor =
+    copiedRows != null && copiedRows < MAX_ROWS
+      ? undefined
+      : quote(`port_read_${randomUUID().replaceAll("-", "")}`);
+  if (cursor) {
+    await endpoint.db.query(`DECLARE ${cursor} NO SCROLL CURSOR FOR ${select}`);
+  }
+  for (;;) {
+    const count = await new Promise<number>((resolve, reject) => {
+      let failure: Error | undefined;
+      let rows = 0;
+      const query = new Query<Record<string, unknown>>({
+        text: cursor ? `FETCH FORWARD ${MAX_ROWS} FROM ${cursor}` : `${select} LIMIT ${MAX_ROWS}`,
+      });
+      query.on("row", (raw, result) => {
+        if (failure) {
+          return;
+        }
+        try {
+          if (!result) {
+            throw new DatabasePortDataError("Port canonical verification failed");
+          }
+          const decoded = decodePostgresRows({ fields: result.fields, rows: [raw] }, true)[0]!;
+          const row: PortRow = {};
+          for (const { name } of table.columns) {
+            row[name] = decoded[name]!;
+          }
+          consume(row);
+          rows++;
+        } catch (error) {
+          failure = toErrorObject(error, "Port canonical verification failed");
+        }
+      });
+      query.once("error", (error) => {
+        reject(failure ?? toErrorObject(error, "Port canonical verification failed"));
+      });
+      query.once("end", (result: QueryResult<Record<string, unknown>>) => {
+        if (failure) {
+          reject(failure);
+        } else if (result.rowCount !== rows) {
+          reject(new DatabasePortDataError("Port canonical verification failed"));
+        } else {
+          resolve(rows);
+        }
+      });
+      endpoint.db.query(query);
+    });
+    if (count < MAX_ROWS) {
+      break;
+    }
+    if (!cursor) {
+      throw new DatabasePortDataError("Port canonical verification failed");
+    }
+  }
+  if (cursor) {
+    await endpoint.db.query(`CLOSE ${cursor}`);
+  }
+}
+
 async function* readBatches(
   endpoint: Endpoint,
   table: PortTable,
@@ -176,21 +291,7 @@ async function* readBatches(
       if (endpoint.engine === "sqlite") {
         Object.assign(row, decode?.(row));
       }
-      const derived = derive?.(row);
-      if (
-        !normalize &&
-        derived &&
-        Object.entries(derived).some(([key, value]) => !isDeepStrictEqual(value, row[key]))
-      ) {
-        throw new DatabasePortDataError(`Port derived columns differ: ${table.name}`);
-      }
-      Object.assign(row, derived);
-      const size = checkRow(table, row);
-      if (size > maxRowBytes) {
-        throw new DatabasePortDataError(
-          `Port row in ${table.name} needs ${size} bytes; increase maxRowBytes explicitly.`,
-        );
-      }
+      const size = validatePortRow(table, row, maxRowBytes, derive, normalize);
       if (batch.length && bytes + size > MAX_BYTES) {
         yield batch;
         batch = [];
@@ -327,6 +428,7 @@ async function scan(
   descriptor: PortDescriptor,
   legacyDigest: boolean,
   maxRowBytes = 128 * 1024 * 1024,
+  postgresVerificationRows?: Readonly<Record<string, number | null>>,
   destination?: Endpoint,
   assertCurrent = () => {},
   transformRow?: (table: string, row: PortRow) => PortRow | undefined,
@@ -334,6 +436,18 @@ async function scan(
   const tables: PortVerification["tables"] = {};
   for (const table of copiedTables(descriptor)) {
     const digest = createPortTableDigest(table.columns, legacyDigest);
+    if (
+      endpoint.engine === "postgres" &&
+      postgresVerificationRows &&
+      supportsPostgresStreaming(endpoint)
+    ) {
+      await readPostgresTable(endpoint, table, postgresVerificationRows[table.name], (row) => {
+        validatePortRow(table, row, maxRowBytes, descriptor.derive?.[table.name], false);
+        digest.add(row);
+      });
+      tables[table.name] = digest.result();
+      continue;
+    }
     let pending: Promise<void> | undefined;
     const stream = readBatches(
       endpoint,
@@ -542,13 +656,16 @@ async function copyPostgresTables(
   descriptor: PortDescriptor,
   assertCurrent: () => void,
 ) {
+  const rows: Record<string, number | null> = {};
   for (const table of copiedTables(descriptor)) {
     assertCurrent();
     const columns = table.columns.map((c) => quote(c.name)).join(",");
-    await destination.db.query(
+    const result = await destination.db.query(
       `INSERT INTO ${qualified(destination, table.name)} (${columns}) SELECT ${columns} FROM ${qualified(source, table.name)}`,
     );
+    rows[table.name] = result.rowCount;
   }
+  return rows;
 }
 
 export async function materializeDatabasePort(params: {
@@ -579,6 +696,7 @@ export async function materializeDatabasePort(params: {
     params.activeFragments,
   );
   const maxRowBytes = params.maxRowBytes;
+  const streamVerification = sameServer && maxRowBytes === undefined;
   const postgres = [source, destination].find(
     (endpoint): endpoint is Extract<Endpoint, { engine: "postgres" }> =>
       endpoint.engine === "postgres",
@@ -635,14 +753,18 @@ export async function materializeDatabasePort(params: {
     }
     const facts =
       params.sourceAllocations ?? (await readDatabasePortAllocations(source, descriptor));
+    const copiedRows = sameServer
+      ? await copyPostgresTables(source, destination, descriptor, assertCurrent)
+      : undefined;
+    const verificationRows = streamVerification ? copiedRows : undefined;
     const copied = sameServer
-      ? (await copyPostgresTables(source, destination, descriptor, assertCurrent),
-        await scan(source, descriptor, legacyDigest, maxRowBytes))
+      ? await scan(source, descriptor, legacyDigest, maxRowBytes, verificationRows)
       : await scan(
           source,
           descriptor,
           legacyDigest,
           maxRowBytes,
+          undefined,
           destination,
           assertCurrent,
           params.transformRow,
@@ -692,7 +814,7 @@ export async function materializeDatabasePort(params: {
       assertSqliteIntegrity(destination.db, "Port SQLite destination");
     }
     const verified = {
-      ...(await scan(destination, descriptor, legacyDigest, maxRowBytes)),
+      ...(await scan(destination, descriptor, legacyDigest, maxRowBytes, verificationRows)),
       allocations: await readDatabasePortAllocations(destination, descriptor),
     };
     const expected =
