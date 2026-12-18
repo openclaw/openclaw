@@ -440,7 +440,7 @@ Captures are evidence for manual recovery, not a safe rollback point. Capture is
 
 The updater disables optional debug-proxy persistence, so an update that skips Doctor can leave local HTTP tracing disabled for that invocation. Direct updates, including `--dry-run`, report this when debug capture is enabled.
 
-Use `openclaw update status --json` to inspect retained evidence. Standalone Doctor copies appear as `manual`; unfinished captures appear as `incomplete`. Captures are recognized by their `.openclaw-private-update-capture` marker. Keep current data and inspect originals before attempting restoration. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
+Use `openclaw update status --json` to inspect retained evidence. Doctor copies appear as `manual`, unfinished captures as `incomplete`, and captures for another state directory, configuration or run as `unreadable`, naming what they recorded; preview them with `openclaw update cleanup --dry-run`. Captures are recognized by their `.openclaw-private-update-capture` marker. Inspect originals before restoring. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
 
 ### Inspect migration preservation
 

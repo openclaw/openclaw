@@ -1,9 +1,10 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { isSidebarSessionChild } from "../../components/app-sidebar-session-parent.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
-import { isPinnableUiSessionRow, isSubagentSessionKey } from "../../lib/sessions/session-key.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
@@ -55,11 +56,15 @@ export function createSessionGroups(host: {
     }
   }
 
-  function assignmentPatch(session: GatewaySessionRow, category: string | null): SessionPatch {
+  function assignmentPatch(
+    session: GatewaySessionRow,
+    category: string | null,
+    scope: SessionsPageRequestScope,
+  ): SessionPatch {
     return {
       category,
-      ...(!isSubagentSessionKey(session.key) && !isPinnableUiSessionRow(session)
-        ? { sidebarRoot: true }
+      ...(isSidebarSessionChild(session, scope.context)
+        ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };
   }
@@ -69,12 +74,12 @@ export function createSessionGroups(host: {
     if (!session) {
       return undefined;
     }
-    const patch = assignmentPatch(session, category);
-    if ((session.category?.trim() || null) === category && !patch.sidebarRoot) {
-      return undefined;
-    }
     const scope = host.captureScope();
     if (!scope) {
+      return undefined;
+    }
+    const patch = assignmentPatch(session, category, scope);
+    if ((session.category?.trim() || null) === category && !patch.sidebarRoot) {
       return undefined;
     }
     if (category && !known().includes(category)) {
@@ -118,7 +123,7 @@ export function createSessionGroups(host: {
     }
     const assigned = await host.patch(
       session.key,
-      assignmentPatch(session, name),
+      assignmentPatch(session, name, scope),
       scope,
       session.sessionId,
     );

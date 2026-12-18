@@ -5,7 +5,7 @@ import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode, directory, argument = "35840", sampling] = process.argv.slice(2);
 assert.ok(directory && (mode === "seed" || mode === "run"));
@@ -155,8 +155,7 @@ if (mode === "seed") {
   const cpu = process.cpuUsage(cpuBefore);
   let allocatedBytes: number | undefined;
   if (sampling === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   const retainedBytes = backups.reduce(

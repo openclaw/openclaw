@@ -373,6 +373,7 @@ async function verifyInstalledPackageRetention(
             reason,
             operationId: "installed-package-reload",
             pluginIds,
+            reloadGroups: pluginIds.map((id) => [id]),
           },
           commitRuntime: async (publication) => {
             publication?.publish();
@@ -982,6 +983,39 @@ async function verifyInstalledPackageRetention(
       } finally {
         vi.unstubAllEnvs();
       }
+    }
+    if (settings === "defaulted") {
+      const manifestPath = path.join(siblingDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const previous = runtime.pluginMetadataSnapshot?.byPluginId.get("sibling");
+      assert.ok(previous);
+      const previousReady = await probe("installed-probe");
+      fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: "1.2.3" }));
+      const release = siblingInstance.retainWork("prepared-generation-lease");
+      const wait = siblingInstance.waitForRetainedWork.bind(siblingInstance);
+      const observer = vi
+        .spyOn(siblingInstance, "waitForRetainedWork")
+        .mockImplementationOnce((...args) => {
+          release();
+          return wait(...args);
+        });
+      try {
+        const partial = await reload(changedSettings, ["sibling", "installed-probe"]);
+        expect(partial.runtime.pluginIds).toEqual(["installed-probe"]);
+        expect(observer).not.toHaveBeenCalled();
+        expect(await probe("sibling")).toEqual(sibling);
+        expect((await probe("installed-probe")).instance).not.toBe(previousReady.instance);
+        expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe(
+          previous.version,
+        );
+      } finally {
+        release();
+        observer.mockRestore();
+      }
+      const retry = await reload(changedSettings, ["sibling"]);
+      expect(retry.runtime.pluginIds).toEqual(["sibling"]);
+      expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe("1.2.3");
+      expect((await probe("sibling")).instance).not.toBe(sibling.instance);
     }
   });
 }
