@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, realpath, stat, statfs } from "node:fs/promises";
+import { fstatSync } from "node:fs";
+import { mkdir, open, readFile, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type WebSocket as PageSocket } from "playwright";
@@ -83,6 +84,55 @@ async function directory(v: string | undefined) {
   return v;
 }
 
+// Only the supervisor owns stdin. One bounded ASCII frame; nothing here can issue a send or fault.
+function inspectedClose(ready: string, signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const stream = process.stdin;
+    let buf = "";
+    const release = () => {
+      stream.pause();
+      stream.off("data", data).off("end", lost).off("close", lost).off("error", lost);
+      signal.removeEventListener("abort", lost);
+    };
+    const fail = (label: string) => {
+      release();
+      reject(new BaselineGap(label));
+    };
+    const lost = () => fail("live-supervisor-lost");
+    const data = (chunk: Buffer) => {
+      if (!Buffer.isBuffer(chunk) || buf.length + chunk.length > 192) return fail("live-frame");
+      // latin1 is one byte per character; high bits cannot alias valid ASCII tokens.
+      buf += chunk.toString("latin1");
+      if (!buf.includes("\n")) return;
+      release();
+      const prefix = "CC_HEALTHY_LIVE_DECISION_V1 " + ready + " ";
+      if (buf === prefix + "STOP\n") return reject(new BaselineGap("live-stopped"));
+      const tag = prefix + "INSPECTED_CLOSE ";
+      const digest = buf.slice(tag.length, -1);
+      if (digest.length !== 64 || !/^[0-9a-f]{64}$/.test(digest) || buf !== tag + digest + "\n") {
+        return reject(new BaselineGap("live-frame"));
+      }
+      resolve(digest);
+    };
+    stream.on("data", data).once("end", lost).once("close", lost).once("error", lost);
+    signal.addEventListener("abort", lost, { once: true });
+    if (signal.aborted || stream.readableEnded || stream.destroyed) return lost();
+    stream.resume();
+  });
+}
+
+async function gatewayStartTicks(pid: number) {
+  const value = await readFile(`/proc/${pid}/stat`, "utf8");
+  const fields = value.slice(value.lastIndexOf(")") + 2).split(" ");
+  need(
+    value.startsWith(pid + " (") &&
+      !["X", "Z", "x"].includes(fields[0]) &&
+      /^[1-9][0-9]*$/.test(fields[19] ?? ""),
+    "live-process-identity",
+  );
+  return fields[19]!;
+}
+
 async function once() {
   const begun = performance.now(),
     deadline = begun + 160_000;
@@ -94,6 +144,15 @@ async function once() {
   need(typeof pin === "string" && /^[a-f0-9]{40}$/.test(pin), "missing-external-source-pin");
   const attempt = process.env.CC_ATTEMPT;
   need(attempt && /^cbx_[0-9a-f]{12}$/.test(attempt), "attempt");
+  const live = process.env.CC_LIVE_CHECKPOINT === "1";
+  need(process.env.CC_LIVE_CHECKPOINT === undefined || live, "live-mode");
+  if (live) {
+    for (const fd of [0, 1]) {
+      const f = fstatSync(fd);
+      need(f.isFIFO() || f.isSocket(), "live-private-pipes-required");
+    }
+  }
+  let liveJoin: { readySha256: string; reportSha256: string; joinedSha256: string } | undefined;
   const state = await directory(process.env.CC_STATE),
     evidence = await directory(process.env.CC_EVIDENCE);
   const stateDev = (await stat(state, { bigint: true })).dev,
@@ -142,6 +201,11 @@ async function once() {
     cancelled = true;
     stop();
   };
+  // Opt-in private control transport: a broken pipe must enter the same cancellation/cleanup path.
+  if (live) {
+    process.stdout.on("error", revoke);
+    process.stdin.on("error", revoke);
+  }
   process.on("SIGTERM", revoke);
   process.on("SIGINT", revoke);
   const left = () => {
@@ -233,6 +297,9 @@ async function once() {
       pid && path.dirname(temp) === state && new URL(gateway.baseUrl).hostname === "127.0.0.1",
       "gateway-scope",
     );
+    const originalBoot = gateway.evidenceIdentity?.bootSequence;
+    const originalTicks = live ? await work(gatewayStartTicks(pid)) : undefined;
+    if (live) need(Number.isSafeInteger(originalBoot) && originalBoot! >= 0, "live-original-boot");
     phase = "empty-session";
     const created = await work(
       gateway.call(
@@ -976,6 +1043,165 @@ async function once() {
       inputIssue === null && observedPromptDigest === sendCut.inputDigest,
       inputIssue ?? "provider-input-digest",
     );
+    if (live) {
+      phase = "live-checkpoint";
+      const limit = Math.min(20_000, left());
+      const until = process.hrtime.bigint() + BigInt(limit) * 1_000_000n;
+      const timer = setTimeout(stop, limit); // never renew the original work or cleanup deadlines
+      const original = snap;
+      const expectedCounts = verdictCut;
+      const answerId = original.control.answers[0].event;
+      const assertTime = () => {
+        left();
+        need(process.hrtime.bigint() < until, "live-deadline");
+      };
+      const sample = async () => {
+        assertTime();
+        const resolved = await work(
+          gateway.call(
+            "sessions.resolve",
+            { agentId: "qa", sessionId: session },
+            { timeoutMs: Math.min(left(), 1500) },
+          ),
+        );
+        need(
+          obj(resolved) &&
+            resolved.ok === true &&
+            resolved.key === key &&
+            resolved.agentId === "qa",
+          "live-resolve",
+        );
+        const read = captureStorage(readPlan, "control");
+        need(
+          read.kind === "read" &&
+            read.coverage === "observed" &&
+            read.terminal.controlMatched &&
+            read.terminal.status === "done" &&
+            read.leaf === answerId &&
+            read.clock === original.clock &&
+            read.request !== original.request &&
+            read.connection !== original.connection,
+          "live-wal",
+        );
+        noContradiction(read);
+        for (const field of [
+          "control",
+          "lineage",
+          "census",
+          "custody",
+          "runFailures",
+          "lastSequence",
+        ] as const)
+          need(
+            stableStringify(read[field]) === stableStringify(original[field]),
+            "live-store-drift",
+          );
+        need(
+          !page.isClosed() &&
+            browser.isConnected() &&
+            context.pages().length === 1 &&
+            context.pages()[0] === page &&
+            new URL(page.url()).origin === origin &&
+            (await work(
+              page.evaluate((k) => {
+                const ui = window.openclawControlUi?.snapshot();
+                return (
+                  ui?.gatewayPhase === "connected" && ui.routeReady === true && ui.sessionKey === k
+                );
+              }, key),
+            )) &&
+            (await work(answers.filter({ visible: true }).count())) === 1 &&
+            (await work(matching.count())) === 1 &&
+            (await work(matching.isVisible())),
+          "live-ui",
+        );
+        const dom = await work(
+          matching.evaluate((el) => ({
+            entry: el.closest<HTMLElement>(".chat-bubble")?.dataset.entryId ?? null,
+            text: (el as HTMLElement).innerText,
+          })),
+        );
+        const ledger = await mockRead("/debug/request-cursor");
+        need(
+          dom.entry === answerId &&
+            lastDom.entry === answerId &&
+            hash(dom.text) === hash(answer) &&
+            obj(ledger) &&
+            ledger.cursor === provider.cursor &&
+            gateway.pid === pid &&
+            gateway.evidenceIdentity?.bootSequence === originalBoot &&
+            (await work(gatewayStartTicks(pid))) === originalTicks &&
+            captureComplete() &&
+            !wire.some((v) => v.fact.kind === "close") &&
+            stableStringify(counts()) === stableStringify(expectedCounts),
+          "live-witness-drift",
+        );
+        assertTime();
+        return {
+          read,
+          cursor: ledger.cursor,
+          domEntry: dom.entry,
+          renderDigest: hash(dom.text),
+          wireCounts: counts(),
+          bootSequence: originalBoot,
+          startTicks: originalTicks,
+          sampledNs: process.hrtime.bigint().toString(),
+        };
+      };
+      try {
+        const opening = await sample();
+        const challenge = randomUUID();
+        const readySha256 = await save("live-ready.json", {
+          schema: "cc-healthy-live-ready-v1",
+          attempt,
+          pin,
+          pid,
+          startTicks: originalTicks,
+          uid: process.getuid!(),
+          session,
+          key,
+          run,
+          rpc,
+          mainFile,
+          challenge,
+          observationSha256: proof,
+          clickState,
+          opening,
+          untilNs: until.toString(),
+          admittedMenu: [],
+        });
+        assertTime();
+        process.stdout.write("CC_HEALTHY_LIVE_READY_V1 " + readySha256 + "\n");
+        const reportSha256 = await inspectedClose(readySha256, abort.signal);
+        const ending = await sample();
+        need(
+          opening.read.request !== ending.read.request &&
+            opening.read.connection !== ending.read.connection &&
+            BigInt(opening.read.end) <= BigInt(ending.read.begin),
+          "live-reused-read",
+        );
+        const joinedSha256 = await save("live-joined.json", {
+          schema: "cc-healthy-live-joined-v1",
+          attempt,
+          pin,
+          pid,
+          session,
+          key,
+          run,
+          challenge,
+          readySha256,
+          reportSha256,
+          observationSha256: proof,
+          ending,
+          action: "inspected-close",
+          admittedMenu: [],
+        });
+        assertTime();
+        liveJoin = { readySha256, reportSha256, joinedSha256 };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     left();
   } catch (error) {
     problem = phase;
@@ -1077,6 +1303,7 @@ async function once() {
       failedPhase: problem ?? null,
       reason: reason ?? null,
       observationSha256: proof ?? null,
+      ...(live ? { liveCheckpoint: liveJoin ?? null } : {}),
       ...(browserFailure ? { browserFailure } : {}),
       clickState,
       wireCounts: counts(),

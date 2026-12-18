@@ -1,6 +1,9 @@
 # Operator-side evidence readback, not a launcher. Never run guest code here.
 import hashlib,json,os,pathlib,re,stat,struct,sys
-if len(sys.argv)!=2: raise SystemExit("usage: healthy-readback.py OUT")
+import time
+mode=sys.argv[2:] if len(sys.argv)>=2 else ['invalid']
+if mode not in ([],['--live'],['--require-live']): raise SystemExit("usage: healthy-readback.py OUT [--live|--require-live]")
+live=mode==['--live']
 A=pathlib.Path(sys.argv[1]).resolve(strict=True)
 def check(ok,what):
  if not ok: raise SystemExit("Unconfirmed: "+what)
@@ -26,16 +29,25 @@ def js(name):return parse(read(name+".json"))
 scope=js("scope");trial=scope["attempt"];head=scope["revision"]
 check(re.fullmatch(r"[0-9a-f]{40}",head) and re.fullmatch(r"cbx_[0-9a-f]{12}",trial)
       and re.fullmatch(r"[1-9][0-9]*",str(scope["run"])),"external scope")
-storage=js("storage");chat=js("chat");cleanup=js("cleanup")
-check(type(chat.get("exit")) is int and chat["unloaded"] is True,"independent chat exit/service")
-check(cleanup.get("attempt")==trial and all(cleanup.get(k) is True for k in ("joined","detached","removed")),"supervisor cleanup")
+storage=js("storage")
+ob=read("observation.json");o=parse(ob)
+check(o['attempt']==trial and o['pin']==head and
+      o['wireCounts']==dict(sends=1,ordinary=1,selected=1,replies=1,terminals=1,gaps=0),'attempt and one send')
 check(not (A/"read-incomplete.json").exists(),"incomplete snapshot retained")
-ob=read("observation.json");o=parse(ob);t=js("terminal")
-check(t["attempt"]==o["attempt"]==trial and t["observationSha256"]==sha(ob),"attempt and observation bytes")
-# healthy-guest.py compares the one stdout digest with these exact terminal bytes before calling this reader.
-check(t['schema']=='one-chat-terminal-v2' and t['pin']==head and 0<t['workMs']<=160000 and 0<=t['cleanupMs']<=45000 and 0<t['elapsedMs']<=205000,'terminal')
-check(t['clickState']=='returned' and t['wireCounts']==o['wireCounts']==dict(sends=1,ordinary=1,selected=1,replies=1,terminals=1,gaps=0),'single send and final')
-check(t['cleanup']==dict(gateway='confirmed-stopped',browser='closed',mock='closed'),'close')
+if live:
+ check(os.environ.get('GITHUB_ACTIONS')=='true' and
+       not any((A/n).exists() for n in ('terminal.json','chat.json','cleanup.json','allocation-after.json',
+                                        'store-after-close.json','mount-release.json','live-joined.json')),
+       'not an active hosted checkpoint')
+else:
+ chat=js("chat");cleanup=js("cleanup");t=js("terminal")
+ check(type(chat.get("exit")) is int and chat["unloaded"] is True,"independent chat exit/service")
+ check(cleanup.get("attempt")==trial and all(cleanup.get(k) is True for k in ("joined","detached","removed")),"supervisor cleanup")
+ check(t["attempt"]==trial and t["observationSha256"]==sha(ob),"attempt and observation bytes")
+ # Supervisor also checks stdout against these exact terminal bytes after child exit.
+ check(t['schema']=='one-chat-terminal-v2' and t['pin']==head and 0<t['workMs']<=160000 and 0<=t['cleanupMs']<=45000 and 0<t['elapsedMs']<=205000,'terminal')
+ check(t['clickState']=='returned' and t['wireCounts']==o['wireCounts'],'single send and final')
+ check(t['cleanup']==dict(gateway='confirmed-stopped',browser='closed',mock='closed'),'close')
 check(o['domJoin']==('entry-id-and-content' if o['domEntry'] else 'session-and-unique-content'),'DOM claim')
 check(o['schema']=='one-chat-observation-v2' and o['pin']==head and o['ack']=='started' and o['final']=='final' and o['pid']>0 and o['epoch']==1,'wire')
 check(o['stateDev']==storage['stateDev'] and o['evidenceDev']==storage['evidenceDev'] and
@@ -75,10 +87,10 @@ check(len({item['event'] for item in path})==len(path) and all(item['parent']==p
 check(all(any(node['event']==item['event'] and node['seq']==item['seq'] for node in path) for item in (u,v)),'active input and reply')
 check(z['lastRun']==o['run'] and z['activeRun'] is None and z['entryEnded']==z['ended']!=None and z['status']==z['windowStatus']==z['nodeStatus']=='done' and z['controlMatched'] is True,'durable terminal')
 # No positive result on a provider-only failure, even when an independent read is possible.
-if (chat['exit']==2 and t['status']=='incomplete' and t['failedPhase']=='provider-and-wire-close-cut' and
+if (not live and chat['exit']==2 and t['status']=='incomplete' and t['failedPhase']=='provider-and-wire-close-cut' and
     t['reason'] in ('provider-input-block','provider-input-witness','provider-input-value','provider-input-runtime','provider-input-digest')):
  raise SystemExit("Unconfirmed: durable input, answer and terminal agree; provider input not verified.")
-check(chat['exit']==0 and t['status']=='observed' and t['reason']==t['failedPhase']==None,'healthy exit and verdict')
+if not live: check(chat['exit']==0 and t['status']=='observed' and t['reason']==t['failedPhase']==None,'healthy exit and verdict')
 p=o['provider']
 check(p.get('scope')=='debug-ledger-window-only' and p['before']==0 and
       p['after']==p['cursor']==p['entries']==p['authoredTurns']==p['markerOccurrences']==1 and p['kind']=='agent-initial' and
@@ -89,14 +101,15 @@ check(p.get('scope')=='debug-ledger-window-only' and p['before']==0 and
        (p['inputParts']==2 and p['runtimeWitness'] in path)) and
       p['transportPromptDigest']==p['expectedTransportDigest'] and
       isinstance(p['transportPromptDigest'],str) and re.fullmatch(r'[0-9a-f]{64}',p['transportPromptDigest']), 'observed ledger turn, not total provider calls')
-print("Healthy single-chat receipts agree:",scope['run'],head,trial,sha(ob),pic['sha256'])
-print("One observed mock ledger entry; final DOM match only. No history reconciliation, host disposal or fault-recovery claim.")
+if not live:
+ print("Healthy single-chat receipts agree:",scope['run'],head,trial,sha(ob),pic['sha256'])
+ print("One observed mock ledger entry; final DOM match only. No history reconciliation, host disposal or fault-recovery claim.")
 
 
 # All samples are from the disposable trial alone. They describe different
 # instants; neither free counters nor their deltas qualify a failed write.
 prev_end=0
-for cut in ("initial","before","after"):
+for cut in (("initial","before") if live else ("initial","before","after")):
  sample=js("allocation-"+cut)
  check(sample["cut"]==cut and sample["attempt"]==trial and sample["revision"]==head and
        sample["fsid"]==storage["fsid"] and sample["stateDev"]==storage["stateDev"] and
@@ -109,12 +122,67 @@ for cut in ("initial","before","after"):
         ("flags","total_bytes","bytes_used","bytes_reserved","bytes_pinned",
          "bytes_may_use","bytes_readonly","disk_total","disk_used")) and
         (g["flags"]&7)==kind and g["total_bytes"]>0, "separate Btrfs space groups")
-post=js("store-after-close")
-check(post["attempt"]==trial and post["fsid"]==storage["fsid"] and
-      post["mainFile"]==r["mainFile"]==o["mainFile"] and post["observationSha256"]==sha(ob) and
-      type(post["bytes"]) is int and post["bytes"]>0,"post-close database identity")
-check(js("mount-release")==dict(attempt=trial,unmounted=True,joined=True,detached=True),
-      "Btrfs release")
+if not live:
+ post=js("store-after-close")
+ check(post["attempt"]==trial and post["fsid"]==storage["fsid"] and
+       post["mainFile"]==r["mainFile"]==o["mainFile"] and post["observationSha256"]==sha(ob) and
+       type(post["bytes"]) is int and post["bytes"]>0,"post-close database identity")
+ check(js("mount-release")==dict(attempt=trial,unmounted=True,joined=True,detached=True),
+       "Btrfs release")
+
+def ns(s):
+ check(isinstance(s,str) and re.fullmatch(r'[1-9][0-9]{0,19}',s),'monotonic ns')
+ return int(s)
+def equal_sample(sample,older):
+ rr=sample['read']
+ check(all(rr[k]==r[k] for k in ('kind','coverage','phase','session','sessionKey','attempt','mainFile',
+       'leaf','lastSequence','control','lineage','census','custody','runFailures','gaps','clock')) and
+       rr['request'] and rr['connection'] and rr['request']!=older['request'] and
+       rr['connection']!=older['connection'] and ns(older['end'])<=ns(rr['begin'])<=ns(rr['end'])<=ns(sample['sampledNs']),
+       'independent, matching live WAL snapshot')
+ check(all(rr['terminal'][k]==z[k] for k in ('lastRun','activeRun','entryEnded','ended','status','windowStatus','nodeStatus','controlMatched'))
+       and sample['wireCounts']==o['wireCounts'] and sample['cursor']==p['cursor'] and
+       sample['domEntry']==o['domEntry']==v['event']==r['leaf'] and sample['renderDigest']==o['renderDigest'] and
+       type(sample['bootSequence']) is int and sample['bootSequence']>=0 and ns(sample['startTicks'])>0,
+       'live process, paired answer, census and terminal')
+
+has_live=live or mode==['--require-live'] or ('liveCheckpoint' in t if not live else False) or (A/'live-ready.json').exists()
+if has_live:
+ ready=js('live-ready'); opening=ready['opening']; ready_sha=member_hashes['live-ready.json']
+ check(ready['schema']=='cc-healthy-live-ready-v1' and ready['attempt']==trial and ready['pin']==head and
+       ready['observationSha256']==sha(ob) and ready['clickState']=='returned' and ready['admittedMenu']==[] and
+       all(ready[k]==o[k] for k in ('pid','session','key','run','rpc','mainFile')) and
+       ready['startTicks']==opening['startTicks'] and type(ready['uid']) is int and ready['uid']>0 and
+       re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',ready['challenge']), 'bound live offer')
+ equal_sample(opening,r)
+ held_db=js('store-live')
+ check(held_db['readySha256']==ready_sha and held_db['attempt']==trial and held_db['revision']==head and
+       held_db['observationSha256']==sha(ob) and held_db['pid']==ready['pid'] and
+       held_db['startTicks']==opening['startTicks'] and held_db['mainFile']==r['mainFile'] and
+       held_db['fsid']==storage['fsid'] and type(held_db['writeHandles']) is int and held_db['writeHandles']>0,
+       'independently sampled live gateway and writable file')
+ check(type(held_db['begin']) is int and type(held_db['end']) is int and
+       ns(opening['sampledNs'])<=held_db['begin']<=held_db['end']<ns(ready['untilNs']) and
+       0<ns(ready['untilNs'])-ns(opening['sampledNs'])<=20_000_000_000,'live observation window')
+ if live: check(time.monotonic_ns()<ns(ready['untilNs']),'expired live checkpoint')
+ else:
+  done=js('live-joined'); live_report=js('healthy-live-known-cuts')
+  check(done['schema']=='cc-healthy-live-joined-v1' and done['action']=='inspected-close' and done['admittedMenu']==[] and
+        all(done[k]==ready[k] for k in ('attempt','pin','pid','session','key','run','challenge','observationSha256')) and
+        done['readySha256']==ready_sha and done['reportSha256']==member_hashes['healthy-live-known-cuts.json'] and
+        t.get('liveCheckpoint')==dict(readySha256=ready_sha,reportSha256=done['reportSha256'],
+                                      joinedSha256=member_hashes['live-joined.json']),'live-to-close custody')
+  ending=done['ending']; equal_sample(ending,opening['read'])
+  check(ending['read']['request']!=r['request'] and ending['read']['connection']!=r['connection'] and
+        held_db['end']<=ns(ending['read']['begin']) and ns(ending['sampledNs'])<ns(ready['untilNs']) and
+        all(ending[k]==opening[k] for k in ('startTicks','bootSequence')),'live receipt brackets')
+  live_inputs=('scope.json','storage.json','observation.json','answer.png','allocation-initial.json',
+               'allocation-before.json','live-ready.json','store-live.json','job')
+  for name in live_inputs: read(name)
+  check(live_report['schema']=='sr01-live-healthy-known-cuts-v1' and live_report['readySha256']==ready_sha and
+        live_report['observationSha256']==sha(ob) and live_report['admittedMenu']==[] and
+        live_report['missingJoins']==[] and live_report['commit']==head and live_report['trial']==trial and
+        live_report['membersSha256']=={name:member_hashes[name] for name in live_inputs},'live input custody')
 
 # Append evidence only after ALL healthy gates above. An offline re-read stays read-only.
 def retain_known_cuts():
@@ -134,7 +202,14 @@ def retain_known_cuts():
   if not ok:
    missing.append(logical)
    return
-  facts[logical]={'why':why,'sources':list(locators)}
+  sources=list(locators)
+  if live:
+   for ref in locators:
+    if ref.startswith('observation.json#/read/'):
+     sources.append('live-ready.json#/opening/read/'+ref.split('#/read/',1)[1])
+   if logical=='turn/visible-answer': sources.extend(('live-ready.json#/opening/domEntry','live-ready.json#/opening/renderDigest'))
+   if logical=='turn/keyed-input': sources.append('live-ready.json#/opening/cursor')
+  facts[logical]={'why':why,'sources':sources}
  def obs(pointer):return 'observation.json#'+pointer
  # This is a support for a documented observation, not a model of necessary physical writes.
  state=storage.get('stateDev'); fsid=storage.get('fsid')
@@ -151,7 +226,8 @@ def retain_known_cuts():
          r['mainFile']==o['mainFile'] and r['mainFile'].partition(':')[0]==state,
          'Fresh read selected the same main inode on the observed state device.',
          obs('/mainFile'),obs('/read/mainFile'),obs('/read/connection'),'storage.json#/stateDev',
-         'store-after-close.json#/mainFile','store-after-close.json#/fsid')
+         *(('store-live.json#/mainFile','store-live.json#/fsid','store-live.json#/writeHandles') if live else
+           ('store-after-close.json#/mainFile','store-after-close.json#/fsid')))
  by_id={n['event']:i for i,n in enumerate(path)}
  lo=by_id[u['event']]; hi=by_id[v['event']]
  witness('turn/keyed-input',c['inputKey']==o['run']+':user' and u['matchesRpc'] is True and
@@ -201,13 +277,25 @@ def retain_known_cuts():
          'limits':['One snapshot and final DOM sample, not history reconciliation or physical causation.',
                    'Post-close identity and volume counters do not prove continuous inode identity or reservation causation.',
                    'No separate intervention admission or independently matched write target, syscall or metadata allocator receipt.']}
+ if live:
+  check(family and not missing and projection['scope']=='known-only' and
+        sorted(projection['cuts'])==[[member] for member in family[0]],'live known-only complete')
+  report.update(schema='sr01-live-healthy-known-cuts-v1',readySha256=ready_sha,observationSha256=sha(ob),
+                phase='provisional-before-close',limits=[
+                'Live samples and one matched writable main file only. No closure, retention, or continuous identity claim.',
+                'No pressure, write, reservation, syscall attribution or intervention authority.'])
+  check(time.monotonic_ns()<ns(ready['untilNs']),'expired before live retention')
+ elif has_live:
+  check(live_report['knownSupports']==family and live_report['structure']==projection and
+        live_report['plannerSha256']==pin and [live_report['run'],live_report['runAttempt']]==job[:2],
+        'live and final logical projection differ')
  # Publish complete bytes once; do not overwrite an earlier projection or healthy receipt.
  rawfd,tmpname=tempfile.mkstemp(dir=A,prefix='.known-cuts-')
  tmp=pathlib.Path(tmpname)
  try:
   with os.fdopen(rawfd,'wb') as f:
    f.write((json.dumps(report,sort_keys=True,allow_nan=False)+'\n').encode());f.flush();os.fsync(f.fileno())
-  os.link(tmp,A/'healthy-known-cuts.json')
+  os.link(tmp,A/('healthy-live-known-cuts.json' if live else 'healthy-known-cuts.json'))
  finally: tmp.unlink()
  fd=os.open(A,os.O_RDONLY|os.O_DIRECTORY)
  try: os.fsync(fd)
@@ -218,3 +306,4 @@ def retain_known_cuts():
 
 if os.environ.get('GITHUB_ACTIONS')=='true':
  retain_known_cuts()
+ if live: check(time.monotonic_ns()<ns(ready['untilNs']),'expired after live retention')

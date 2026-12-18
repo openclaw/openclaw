@@ -101,7 +101,7 @@ def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
         action.extend(("-p",setting))
     action += ["/usr/bin/env","-i",*(k+"="+v for k,v in values.items()),*args]
     limited = name in ("smoke","load","chat")
-    result = subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
+    result = supervise_chat(action,budget) if name=="chat" else subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,timeout=budget+10)
     joined = unloaded(unit)
     record(name+".json",dict(exit=result.returncode,unloaded=joined))
@@ -119,10 +119,11 @@ def as_user(*args,**opts):
 def owned_digest(p):
     return as_user("sha256sum","--",p,stdout=subprocess.PIPE).stdout.decode().split()[0]
 
-def capture():
+def capture(*, live=False):
     folder=evidence/("one-chat-"+trial)
-    # Files are 0600 beneath a 0700 directory. Use the stopped application's UID, not root.
-    for name in ("terminal.json","observation.json","read-incomplete.json","answer.png"):
+    # Open the application receipts as the isolated UID. Never follow links.
+    common=("observation.json","answer.png","live-ready.json")
+    for name in common if live else (*common,"terminal.json","read-incomplete.json","live-joined.json"):
         result=as_user("/usr/bin/python3","-I","-S","-c",r"""
 import os,stat,sys,pathlib
 p=pathlib.Path(sys.argv[1])
@@ -130,16 +131,26 @@ if not p.exists(): sys.exit(0)
 st=p.lstat()
 if (p.resolve()!=p or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or
     st.st_dev!=p.parent.parent.stat().st_dev or not 0<st.st_size<=1048576):sys.exit(2)
-sys.stdout.buffer.write(p.read_bytes())
+fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+with os.fdopen(fd,"rb") as f:
+    first=os.fstat(fd)
+    if not os.path.samestat(first,st) or not stat.S_ISREG(first.st_mode):sys.exit(3)
+    data=f.read(1048577)
+    if len(data)!=st.st_size or st.st_mtime_ns!=os.fstat(fd).st_mtime_ns or not os.path.samestat(st,p.lstat()):sys.exit(4)
+    sys.stdout.buffer.write(data)
 """,folder/name,stdout=subprocess.PIPE)
         data=result.stdout
         if not data:
+            need(not live and not (out/name).exists(),"missing trial evidence")
             continue
         if name.endswith(".json"):
             need(json.loads(data)["attempt"]==trial,"wrong trial")
         else:
             need(data.startswith(b"\x89PNG\r\n\x1a\n"),"missing PNG header")
-        (out/name).write_bytes(data)
+        if (out/name).exists():
+            need(not live and name in common and (out/name).read_bytes()==data,"live receipt changed")
+        else:
+            with (out/name).open("xb") as receipt: receipt.write(data)
 
 
 def allocation(cut):
@@ -209,6 +220,153 @@ with os.fdopen(os.open(db,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
          observed["attempt"]==trial and observed["pin"]==head,"unbound post-close database")
     record("store-after-close.json",dict(**seen,attempt=trial,fsid=fsid,
            observationSha256=hashlib.sha256(source).hexdigest()))
+
+# Read-only observation: run as the isolated chat UID, not root. No file content,
+# paths, environment variables or process command lines in the retained packet.
+def observe_live_store(pid, main_file, observation_sha):
+    need(type(pid) is int and 1 < pid < 1<<22 and unit == user+"-chat", "live owner")
+    service = unit+".service"
+    cgroup = output("systemctl","show",service,"--property=ControlGroup","--value")
+    need(cgroup=="/system.slice/"+service and
+         output("systemctl","is-active",service)=="active","unexpected chat service")
+    started = time.monotonic_ns()
+    result=as_user("/usr/bin/python3","-I","-S","-c",r"""
+import os, stat, sys, json, select
+from pathlib import Path
+pid=int(sys.argv[1])
+cg,expected,node,state=sys.argv[2:]
+proc=Path("/proc")/str(pid)
+def require(b):
+    if not b: raise SystemExit("live file identity not established")
+def owner():
+    require(proc.stat().st_uid==os.getuid() and os.getuid()!=0)
+    require((proc/"cgroup").read_text().splitlines()==["0::"+cg])
+    require(os.path.samefile(proc/"exe",node))
+    require(os.path.samefile(proc/"ns/time", "/proc/self/ns/time"))
+    return int((proc/"stat").read_text().rsplit(")",1)[1].split()[19])
+# Require the original task to survive the whole sample, including both
+# file descriptor inventories. An absent descriptor is unknown, not a hit.
+require(proc.stat().st_uid==os.getuid())
+handle=os.pidfd_open(pid)
+poll=select.poll()
+poll.register(handle, select.POLLIN)
+birth=owner()
+root=Path(state)
+main,=root.glob("*/state/agents/qa/agent/openclaw-agent.sqlite")
+require(main.resolve(strict=True)==main)
+fd=os.open(main,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+st=os.fstat(fd)
+require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_dev==root.stat().st_dev)
+in_service=proc/"root"/main.relative_to("/")
+require(os.path.samestat(st,in_service.stat()))
+actual=str(st.st_dev)+":"+str(st.st_ino)
+require(actual==expected)
+def opened():
+    matches=set()
+    for f in (proc/"fd").iterdir():
+        try:
+            if os.readlink(f)!=str(main): continue
+            if not os.path.samestat(st,f.stat()): continue
+            flags,=[int(l.split()[1],8) for l in (proc/"fdinfo"/f.name).read_text().splitlines() if l.startswith("flags:")]
+            if flags & os.O_ACCMODE == os.O_RDWR and os.path.samestat(st,f.stat()):
+                matches.add(int(f.name))
+        except FileNotFoundError: continue
+    return matches
+common=opened() & opened()
+require(common and birth==owner() and os.path.samestat(st,main.lstat()) and os.path.samestat(st,in_service.stat()) and not poll.poll(0))
+print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles=len(common))))
+""",str(pid),cgroup,main_file,str(node),state,stdout=subprocess.PIPE,timeout=5)
+    seen=json.loads(result.stdout)
+    need(set(seen)=={"pid","startTicks","mainFile","writeHandles"} and
+         seen["pid"]==pid and seen["mainFile"]==main_file and
+         type(seen["startTicks"]) is str and re.fullmatch(r"[1-9][0-9]*",seen["startTicks"]) and
+         type(seen["writeHandles"]) is int and seen["writeHandles"]>0,
+         "unbound live file")
+    return dict(**seen,attempt=trial,revision=head,fsid=fsid,begin=started,
+                end=time.monotonic_ns(),observationSha256=observation_sha)
+
+
+def live_check(line,started):
+    join=re.fullmatch(rb"CC_HEALTHY_LIVE_READY_V1 ([a-f0-9]{64})",line)
+    need(join and time.monotonic()<started+160,"live checkpoint unavailable")
+    challenge=join[1].decode("ascii")
+    capture(live=True)
+    ready=out/"live-ready.json"
+    need(sha(ready)==challenge,"live-ready bytes differ")
+    digest=sha(out/"observation.json")
+    live=json.loads(ready.read_bytes())
+    observed=json.loads((out/"observation.json").read_bytes())
+    need(live["attempt"]==observed["attempt"]==trial and
+         live["observationSha256"]==digest and observed["pin"]==head and
+         live["uid"]==int(output("id","-u",user)) and live["pid"]==observed["pid"] and observed["stateDev"]==str(state.stat().st_dev) and
+         re.fullmatch(r"[0-9]+:[0-9]+",observed["mainFile"]),"live observation binding")
+    seen=observe_live_store(observed["pid"],observed["mainFile"],digest)
+    need(live["opening"]["startTicks"]==seen["startTicks"],"Gateway changed")
+    allocation("live")
+    record("store-live.json",{**seen,"readySha256":challenge})
+    call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--live",timeout=7)
+    report=out/"healthy-live-known-cuts.json"
+    result=json.loads(report.read_bytes())
+    need(result["missingJoins"]==[] and result["admittedMenu"]==[] and
+         result["structure"]["scope"]=="known-only" and result["trial"]==trial and
+         result["commit"]==head and result["membersSha256"]["observation.json"]==digest,
+         "unverified live selection")
+    need(time.monotonic_ns()<int(live["untilNs"]) and
+         output("systemctl","is-active",unit+".service")=="active","live checkpoint expired")
+    return ("CC_HEALTHY_LIVE_DECISION_V1 "+challenge+" INSPECTED_CLOSE "+sha(report)+"\n").encode("ascii")
+
+
+def supervise_chat(action,budget):
+    # stdout is only a wakeup and a digest. The job must own the inputs and
+    # compute the decision independently; stdout never supplies a command.
+    import selectors
+    started=time.monotonic()
+    end=started+budget+10
+    data=bytearray()
+    raised=None
+    released=False
+    with subprocess.Popen(action,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,bufsize=0) as child:
+        try:
+            with selectors.DefaultSelector() as wait:
+                wait.register(child.stdout,selectors.EVENT_READ)
+                scan=0
+                while True:
+                    due=end-time.monotonic()
+                    need(due>0 and wait.select(due),"chat supervisor deadline")
+                    chunk=os.read(child.stdout.fileno(),8192)
+                    if not chunk: break
+                    data.extend(chunk)
+                    need(len(data)<=1048576,"chat output limit")
+                    while (k:=data.find(b"\n",scan))!=-1:
+                        line=bytes(data[scan:k])
+                        scan=k+1
+                        if not line.startswith(b"CC_HEALTHY_LIVE_READY_V1 "):continue
+                        need(not released and raised is None,"duplicate live boundary")
+                        try:
+                            reply=live_check(line,started)
+                            need(time.monotonic()<started+160 and child.poll() is None,
+                                 "late live checkpoint")
+                            need(child.stdin.write(reply)==len(reply),"short supervisor reply")
+                            released=True
+                        except Exception as exc:
+                            raised=exc
+                        except SystemExit as exc:
+                            if exc.code=="interrupted": raise
+                            raised=exc
+                        finally:
+                            child.stdin.close()
+            status=child.wait(timeout=max(.1,end-time.monotonic()))
+        finally:
+            # If the local client must stop, the outer finally still explicitly
+            # stops/joins the service. A client exit alone is not proof of join.
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=4)
+    if raised is not None:
+        record("live-stop.json",dict(attempt=trial,stop=True,phase="live-check"))
+    return subprocess.CompletedProcess(action,status if status else (0 if released and raised is None else 2),bytes(data))
+
 
 def cancel(*_):
     raise SystemExit("interrupted")
@@ -362,7 +520,7 @@ os.close(parent)
     need(not list(evidence.iterdir()),"reused evidence")
     allocation("before")
     trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],
-                        extra=dict(OPENCLAW_QA_KEEP_TEMP="1",CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
+                        extra=dict(CC_LIVE_CHECKPOINT="1",OPENCLAW_QA_KEEP_TEMP="1",CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
     capture()
     allocation("after")
     if trial_result.returncode==0:
@@ -396,4 +554,4 @@ finally:
             root("userdel",user)
     record("cleanup.json",dict(joined=joined,removed=made,detached=bool(loop),attempt=trial))
 phase("verify")
-call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out)
+call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out,"--require-live")
