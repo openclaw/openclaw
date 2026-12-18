@@ -57,3 +57,17 @@ it("finds the vendor row for a hosted model by canonical key, never on the vendo
   expect(resolveRow({ provider: "openai", modelId: "gpt-6.2-sol" })).toBeUndefined();
   expect(resolveRow({ provider: "microsoft-foundry", modelId: "my-deployment" })).toBeUndefined();
 });
+
+it("maps only the exact NemoChonk previews to their corresponding Mistral donors", () => {
+  const resolveRow = createVendorModelRowResolver();
+  for (const [preview, id] of [
+    ["NemoChonk-Nano-95B-A7B-Preview", "mistral-5-nano"],
+    ["NemoChonk-Flash-422B-A24B-Preview", "mistral-5-flash"],
+  ] as const) {
+    for (const prefix of ["", "mistral/", "mistralai/"]) {
+      expect(resolveRow({ modelId: prefix + preview })).toMatchObject({ provider: "mistral", id });
+    }
+    expect(resolveRow({ modelId: `local/${preview}` })).toBeUndefined();
+    expect(resolveRow({ modelId: `${preview}-other` })).toBeUndefined();
+  }
+});

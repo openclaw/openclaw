@@ -11,6 +11,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_CONTEXT_TOKENS, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-compat-catalog.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
+import {
+  projectOpenAICompatibleDefaults,
+  resolveVendorAlias,
+} from "../agents/vendor-model-alias.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES,
@@ -227,10 +232,19 @@ export function applyModelDefaults(
     const modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
+    const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
+    for (const provider of Object.values(providerConfig)) {
+      for (const model of provider.models ?? []) {
+        const vendor = resolveVendorAlias(model.id);
+        if (vendor) {
+          catalogProviders.add(vendor.provider);
+        }
+      }
+    }
     const resolveCatalogModel = buildManifestCatalogModelLookup(
       manifestRegistry,
       modelIdNormalizationPolicies,
-      new Set(Object.keys(providerConfig).map(normalizeProviderId)),
+      catalogProviders,
     );
     for (const [providerId, provider] of Object.entries(providerConfig)) {
       const normalizedProvider = materializeConfiguredProviderModelRows(
@@ -262,7 +276,20 @@ export function applyModelDefaults(
         // generic defaults apply. Defaulting straight past the catalog would
         // erase field absence (for example turning an entry that pins only
         // contextWindow into a text-only model, dropping vision-gated tools).
-        const catalogModel = resolveCatalogModel(providerId, id);
+        const api = raw.api ?? providerApi;
+        const exact = resolveCatalogModel(providerId, id);
+        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const defaults =
+          vendor &&
+          projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
+        const catalogModel: Partial<CatalogSeedModel> | undefined =
+          exact ??
+          (defaults && {
+            ...defaults,
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+            ...(raw.reasoning === false && { compat: undefined, thinkingLevelMap: undefined }),
+          });
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
 
@@ -278,7 +305,10 @@ export function applyModelDefaults(
           raw.cost.tieredPricing !== cost.tieredPricing;
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
           asPositiveFiniteNumber(catalogModel?.contextTokens);
@@ -301,7 +331,6 @@ export function applyModelDefaults(
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
-        const api = raw.api ?? providerApi;
 
         const thinkingLevelMap =
           raw.thinkingLevelMap === undefined && catalogModel?.thinkingLevelMap !== undefined

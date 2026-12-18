@@ -3,7 +3,10 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
-import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
+import {
+  resolveOpenAICompatibleModelDefaults,
+  resolveVendorModelFacts,
+} from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -296,6 +299,66 @@ export function selectLiveChatModelIds(rows: readonly { model: Record<string, un
   return [...selected].flatMap(([id, chat]) => (chat === false ? [] : [id]));
 }
 
+export function readLiveModelMaxTokens(record: Record<string, unknown>) {
+  return readLiveModelPositiveIntegerFromRecords(
+    [
+      record,
+      asOptionalRecord(record.top_provider),
+      asOptionalRecord(record.capabilities),
+      asOptionalRecord(record.model_info),
+    ],
+    [
+      "max_completion_tokens",
+      "maxCompletionTokens",
+      "max_output_tokens",
+      "maxOutputTokens",
+      "output_token_limit",
+      "outputTokenLimit",
+      // Anthropic reports the output cap as max_tokens. Kept last so the
+      // unambiguous completion-specific names above still win where both
+      // appear, and no provider's existing resolution changes.
+      "max_tokens",
+      "maxTokens",
+    ],
+  );
+}
+
+export function resolveListedModelDefaults(id: string, record: Record<string, unknown>) {
+  const defaults = resolveOpenAICompatibleModelDefaults(id);
+  if (!defaults) {
+    return undefined;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const modalities = readLiveModelStringArray(
+    [
+      record,
+      asOptionalRecord(record.architecture),
+      capabilities,
+      asOptionalRecord(record.model_info),
+    ],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const input: ModelDefinitionConfig["input"] =
+    readLiveModelCatalogBooleanField(capabilities?.image_input, "supported") === false ||
+    (modalities.length && !modalities.includes("image"))
+      ? ["text"]
+      : defaults.input;
+  const disabled =
+    (Array.isArray(record.supported_parameters) &&
+      !record.supported_parameters.some(
+        (value) =>
+          value === "reasoning" || value === "include_reasoning" || value === "reasoning_effort",
+      )) ||
+    readLiveModelCatalogBooleanField(capabilities?.thinking, "supported") === false ||
+    readLiveModelCatalogBooleanField(record, [
+      "reasoning",
+      "supports_reasoning",
+      "supportsReasoning",
+      "thinking",
+    ]) === false;
+  return disabled ? { input, reasoning: false } : { ...defaults, input };
+}
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
@@ -354,7 +417,11 @@ function buildOpenAICompatibleLiveModel(
   ) {
     return undefined;
   }
-  const template = findLiveModelTemplate(id, fallback.models);
+  const defaults =
+    chat && fallback.api === "openai-completions"
+      ? resolveListedModelDefaults(id, record)
+      : undefined;
+  const template = defaults ? undefined : findLiveModelTemplate(id, fallback.models);
   const inputModalities = readLiveModelStringArray(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
@@ -362,22 +429,7 @@ function buildOpenAICompatibleLiveModel(
   const contextWindow =
     readLiveModelContextWindow([record, ...nestedRecords]) ?? template?.contextWindow ?? 128_000;
   const maxTokens =
-    readLiveModelPositiveIntegerFromRecords(
-      [record, topProvider, capabilities, modelInfo],
-      [
-        "max_completion_tokens",
-        "maxCompletionTokens",
-        "max_output_tokens",
-        "maxOutputTokens",
-        "output_token_limit",
-        "outputTokenLimit",
-        // Anthropic reports the output cap as max_tokens. Kept last so the
-        // unambiguous completion-specific names above still win where both
-        // appear, and no provider's existing resolution changes.
-        "max_tokens",
-        "maxTokens",
-      ],
-    ) ??
+    readLiveModelMaxTokens(record) ??
     fallback.maxTokens ??
     template?.maxTokens ??
     resolveDefaultModelMaxTokens(contextWindow);
@@ -392,13 +444,14 @@ function buildOpenAICompatibleLiveModel(
     ["features", "supported_parameters", "supportedParameters"],
   );
   const reasoning =
+    defaults?.reasoning ??
     explicitReasoning ??
     (featureNames.some((feature) => /reason|think/.test(feature)) ||
       template?.reasoning === true ||
       resolveVendorModelFacts({ id })?.reasoning === true);
-  const input: ModelDefinitionConfig["input"] = inputModalities.includes("image")
-    ? ["text", "image"]
-    : (template?.input ?? ["text"]);
+  const input: ModelDefinitionConfig["input"] =
+    defaults?.input ??
+    (inputModalities.includes("image") ? ["text", "image"] : (template?.input ?? ["text"]));
 
   return {
     id,
@@ -409,6 +462,9 @@ function buildOpenAICompatibleLiveModel(
         ? { inference: UNLIKELY_CHAT_INFERENCE }
         : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
+    ...(reasoning && defaults
+      ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
+      : {}),
     ...(template?.api ? { api: template.api } : {}),
     reasoning,
     input,

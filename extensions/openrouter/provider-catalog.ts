@@ -1,5 +1,8 @@
 import { normalizeOpenRouterModelPricing } from "openclaw/plugin-sdk/model-catalog-pricing";
-import { buildLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildLiveModelProviderConfig,
+  buildOpenAICompatibleLiveModels,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeOpenRouterModelReasoning } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   normalizeBaseUrl,
@@ -168,16 +171,38 @@ function buildOpenRouterLiveModel(row: unknown): ModelDefinitionConfig | undefin
     asPositiveSafeInteger(record?.context_length) ??
     OPENROUTER_DEFAULT_CONTEXT_WINDOW;
   const reasoning = normalizeOpenRouterModelReasoning(record?.reasoning);
+  // Resolve identity through the existing projector, independently of route restrictions.
+  const [projected] = buildOpenAICompatibleLiveModels([{ id }], {
+    baseUrl: OPENROUTER_BASE_URL,
+    api: "openai-completions",
+    models: [],
+  });
+  const defaults = projected?.compat?.thinkingLevels ? projected : undefined;
+  const hasParameters = Array.isArray(record?.supported_parameters);
+  const supportsReasoning =
+    record?.reasoning !== false &&
+    (supportedParameters.includes("reasoning") ||
+      supportedParameters.includes("reasoning_effort") ||
+      supportedParameters.includes("include_reasoning") ||
+      (!hasParameters && defaults?.reasoning === true));
+  const profile = reasoning ?? (supportsReasoning ? defaults : undefined);
   return {
     id,
     name: normalizeOptionalString(record?.name) ?? id,
-    reasoning:
-      supportedParameters.includes("reasoning") ||
-      supportedParameters.includes("include_reasoning"),
-    ...reasoning,
-    input: inputModalities.includes("image") ? ["text", "image"] : ["text"],
-    ...(Array.isArray(record?.supported_parameters)
-      ? { compat: { ...reasoning?.compat, supportsTools: supportedParameters.includes("tools") } }
+    reasoning: reasoning?.reasoning ?? supportsReasoning,
+    ...(profile?.thinkingLevelMap ? { thinkingLevelMap: profile.thinkingLevelMap } : {}),
+    input: inputModalities.length
+      ? inputModalities.includes("image")
+        ? ["text", "image"]
+        : ["text"]
+      : (defaults?.input ?? ["text"]),
+    ...(hasParameters || profile?.compat
+      ? {
+          compat: {
+            ...profile?.compat,
+            ...(hasParameters && { supportsTools: supportedParameters.includes("tools") }),
+          },
+        }
       : {}),
     cost: normalizeOpenRouterModelPricing(record?.pricing) ?? { ...OPENROUTER_DEFAULT_COST },
     contextWindow,

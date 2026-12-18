@@ -7,6 +7,7 @@ import {
   createBundledStaticCatalogModelResolver,
   resolveBundledCatalogRowsByCanonicalKey,
 } from "./embedded-agent-runner/model.static-catalog.js";
+import { projectOpenAICompatibleDefaults, resolveVendorAlias } from "./vendor-model-alias.js";
 
 /**
  * Facts a bundled first-party catalog declares about the model itself. Route facts
@@ -83,8 +84,9 @@ export function createVendorModelFactsResolver(): (route: {
 }) => VendorModelFacts | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
   return ({ provider, id, api }) => {
-    const rows = resolveBundledCatalogRowsByCanonicalKey(id);
-    const vendor = rows?.vendor;
+    const alias = resolveVendorAlias(id);
+    const rows = alias ? undefined : resolveBundledCatalogRowsByCanonicalKey(id);
+    const vendor = alias ?? rows?.vendor;
     if (
       vendor &&
       provider !== undefined &&
@@ -138,7 +140,8 @@ export function createVendorModelRowResolver(): (route: {
 }) => VendorModelRow | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
   return ({ provider, modelId }) => {
-    const vendor = resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
+    const vendor =
+      resolveVendorAlias(modelId) ?? resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
     if (
       !vendor ||
       (provider !== undefined &&
@@ -171,4 +174,13 @@ export function resolveVendorModelRow(
   route: Parameters<ReturnType<typeof createVendorModelRowResolver>>[0],
 ) {
   return (resolveSharedVendorModelRow ??= createVendorModelRowResolver())(route);
+}
+
+export function resolveOpenAICompatibleModelDefaults(
+  modelId: string,
+): Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined {
+  if (!resolveVendorAlias(modelId)) {
+    return undefined;
+  }
+  return projectOpenAICompatibleDefaults(resolveVendorModelRow({ modelId }));
 }

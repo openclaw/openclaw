@@ -40,6 +40,7 @@ describe("huggingface plugin", () => {
       parameterCount: 4_000_000_000,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       headers: { "x-base": "base-only" },
+      thinkingLevelMap: { xhigh: "max" },
       params: { temperature: 0.2 },
       compat: { supportsDeveloperRole: false },
     };
@@ -72,6 +73,7 @@ describe("huggingface plugin", () => {
     const routed = resolve(selected);
     expect(routed).toMatchObject({
       id: selected,
+      thinkingLevelMap: { xhigh: "max" },
       contextWindow: 32768,
       maxTokens: 4096,
       parameterCount: 4_000_000_000,
