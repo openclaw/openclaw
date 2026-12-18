@@ -1007,6 +1007,7 @@ src/gateway/security-path.ts
 src/gateway/server-methods/workspace-fs.ts
 src/gateway/worker-environments/desktop-endpoint.ts
 src/gateway/worker-environments/environment-recipe.ts
+src/gateway/worker-environments/guest-ticket-store.worker.ts
 src/gateway/worker-environments/local-workspace-fingerprints.ts
 src/gateway/worker-environments/placement-authority-owner.ts
 src/gateway/worker-environments/placement-inventory-changed-error.ts

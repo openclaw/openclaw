@@ -18,6 +18,7 @@ import {
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { readPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy.js";
@@ -43,6 +44,13 @@ export type GatewaySessionAccessAuthority = {
   retain: () => RetainedGatewaySessionAccess;
   retainSession: () => RetainedGatewaySessionAccess;
   release: () => void;
+};
+
+export type GatewaySessionCreatorAccess = Pick<
+  GatewaySessionAccessAuthority,
+  "target" | "assertCurrent"
+> & {
+  readonly creator: Readonly<{ profileId: string; storePath: string }>;
 };
 
 function denied(message = "Session access changed; reopen the session before continuing."): never {
@@ -81,6 +89,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   assertPreparationCurrent?: () => void;
 }): Promise<{
   authority: GatewaySessionAccessAuthority;
+  creatorAccess?: GatewaySessionCreatorAccess;
   assertPreparationCurrent: () => void;
 }> {
   const params = { ...request, policy: { ...request.policy } };
@@ -447,6 +456,18 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     assertPreparationCurrent();
     return {
       assertPreparationCurrent,
+      ...(params.ownSessionOnly &&
+      actor?.kind === "operator" &&
+      profileId &&
+      resolveAuthenticatedPersonalGatewayProfileId(client) === profileId
+        ? {
+            creatorAccess: Object.freeze({
+              creator: Object.freeze({ profileId, storePath: original.storePath }),
+              target,
+              assertCurrent,
+            }),
+          }
+        : {}),
       authority: {
         target,
         sandboxRequired,

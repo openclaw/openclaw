@@ -22,6 +22,8 @@ import type {
   WorkerEnvironmentRecord,
   WorkerEnvironmentTeardownTerminalState,
 } from "./environment-record.js";
+import { readOwnGuestTicket } from "./guest-ticket-store.worker.js";
+import type { GuestWorkerJob } from "./guest-ticket.js";
 import { readWorkerEnvironmentPreparation } from "./prepared-environment-store.js";
 import { readWorkerEnvironmentSessionAttachments } from "./session-attachment-store.js";
 import { parseWorkerEnvironmentState } from "./state.js";
@@ -293,6 +295,10 @@ export function readWorkerEnvironmentFacts(
 }
 
 export const workerEnvironmentReadOperations = {
+  "workerEnvironments.guestTicketStatus": (input: GuestWorkerJob, db: EngineConnection) => ({
+    type: "workerEnvironments.guestTicketStatus" as const,
+    ticket: readOwnGuestTicket(db, input),
+  }),
   "workerEnvironments.snapshot": (input: { ids?: readonly string[] }, db: EngineConnection) => ({
     type: "workerEnvironments.snapshot" as const,
     facts: runSqliteReadSnapshotSync(db, () => readWorkerEnvironmentFacts(db, input.ids)),
