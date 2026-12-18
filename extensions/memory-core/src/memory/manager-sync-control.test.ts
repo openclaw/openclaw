@@ -236,11 +236,11 @@ describe("memory manager sync control", () => {
       const drainRejection = expect(drain).rejects.toBe(failure);
       queuedSync.reject(failure);
 
-      expect(await outcomes).toEqual([
+      const [settled] = await Promise.all([outcomes, drainRejection]);
+      expect(settled).toEqual([
         { status: "rejected", reason: failure },
         { status: "fulfilled", value: undefined },
       ]);
-      await drainRejection;
       expect(indexed).toEqual([
         { ...targets("shared", "live"), force: undefined, signal: live.signal },
       ]);

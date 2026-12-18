@@ -58,7 +58,7 @@ export class MemoryTargetedSessionSyncQueue {
       sessions: new Map<string, MemorySessionSyncTarget>(),
       progressCallbacks: new Set<NonNullable<MemorySyncParams["progress"]>>(),
       force: false,
-      completion: createDeferred<void>(),
+      completion: createDeferred(),
       failed: false,
     };
     for (const sessionFile of targets?.archiveFiles ?? []) {
@@ -74,7 +74,7 @@ export class MemoryTargetedSessionSyncQueue {
       }
     }
     if (queued.archiveFiles.size === 0 && queued.sessions.size === 0) {
-      return;
+      return undefined;
     }
     if (targets?.force) {
       queued.force = true;
@@ -98,7 +98,7 @@ export class MemoryTargetedSessionSyncQueue {
     if (!this.pending) {
       for (const retained of this.queuedTargets.values()) {
         if (retained.failed) {
-          retained.completion = createDeferred<void>();
+          retained.completion = createDeferred();
           void retained.completion.promise.catch(() => undefined);
           retained.failed = false;
         }
