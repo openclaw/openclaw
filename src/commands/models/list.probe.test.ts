@@ -5,6 +5,7 @@ import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearLiveCatalogCacheForTests } from "../../plugins/provider-live-catalog-cache.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 type ProbeModule = typeof import("./list.probe.js");
@@ -81,6 +82,130 @@ function probeInput(cfg: OpenClawConfig, options: Partial<ProbeParams["options"]
     options: { provider: "openai", timeoutMs: 5_000, concurrency: 1, maxTokens: 8, ...options },
   };
 }
+
+function privateMediaConfig(provider = "openai"): OpenClawConfig {
+  return {
+    tools: {
+      media: {
+        models: [
+          {
+            provider,
+            profile: `${provider}:profile`,
+            baseUrl: "https://speech.example.test/v1",
+            capabilities: ["audio"],
+          },
+        ],
+      },
+    },
+  };
+}
+
+it.each(["provider", "named", "mixed", "section routes"])(
+  "keeps private media keys out of %s connection-check discovery",
+  async (scope) => {
+    clearLiveCatalogCacheForTests();
+    if (scope === "mixed") {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:profile": { type: "api_key", provider: "openai", key: "test-profile-key" },
+          "openai:chat": { type: "api_key", provider: "openai", key: "test-chat-key" },
+        },
+      });
+    }
+    const sentKeys: Array<string | null> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const key = new Headers(init?.headers).get("authorization");
+      sentKeys.push(key);
+      return key === "Bearer test-chat-key"
+        ? Response.json({ data: [{ id: "gpt-5.5", object: "model", owned_by: "openai" }] })
+        : Response.json({ error: { message: "Invalid account key" } }, { status: 401 });
+    });
+    const cfg = privateMediaConfig();
+    if (scope === "section routes") {
+      const media = cfg.tools!.media!;
+      delete media.models![0]!.baseUrl;
+      delete media.models![0]!.capabilities;
+      media.audio = { baseUrl: "https://speech.example.test/v1" };
+      media.image = { baseUrl: "https://speech.example.test/v1" };
+    }
+    const input = probeInput(cfg, {
+      ...(scope === "named" ? { profileIds: ["openai:profile"] } : { includeDirectKeys: true }),
+    });
+    input.modelCandidates = [];
+    const result = await probe.runAuthProbes(input);
+    expect(sentKeys).not.toContain("Bearer test-profile-key");
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ profileId: "openai:profile", status: "skipped" }),
+      ]),
+    );
+    expect(mocks.runner.mock.calls.map(([params]) => params.authProfileId)).toEqual(
+      scope === "mixed" ? ["openai:chat"] : [],
+    );
+    if (scope === "mixed") {
+      expect(sentKeys).toContain("Bearer test-chat-key");
+      expect(result.results).toContainEqual(
+        expect.objectContaining({ profileId: "openai:chat", status: "ok" }),
+      );
+    }
+  },
+);
+
+it.each(["openai", "groq"])(
+  "does not send a chat completion with a private %s media profile",
+  async (provider) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        [`${provider}:profile`]: { type: "api_key", provider, key: "private-media-key" },
+      },
+    });
+    const input = probeInput(privateMediaConfig(provider), {
+      provider,
+      profileIds: [`${provider}:profile`],
+    });
+    input.providers = [provider];
+    input.modelCandidates = [`${provider}/chat-model`];
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: `${provider}:profile`, status: "skipped", reasonCode: "media_endpoint" },
+    ]);
+    expect(mocks.runner).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["media route", "provider binding", "chat pin"])(
+  "still checks a media profile shared with chat through a %s",
+  async (selection) => {
+    const cfg = privateMediaConfig();
+    if (selection === "media route") {
+      cfg.tools!.media!.models!.push({
+        provider: "openai",
+        profile: "openai:profile",
+        baseUrl: "https://api.openai.com/v1/",
+        capabilities: ["image"],
+      });
+    } else if (selection === "provider binding") {
+      cfg.models = { providers: { openai: providerConfig({ apiKey: "openai:profile" }) } };
+    } else {
+      cfg.agents = {
+        entries: {
+          helper: {
+            utilityModel: {
+              primary: "openai/gpt-5.5",
+              fallbacks: ["openai/gpt-5.5@openai:profile"],
+            },
+          },
+        },
+      };
+    }
+    const result = await probe.runAuthProbes(probeInput(cfg, { profileIds: ["openai:profile"] }));
+    expect(result.results).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
+    expect(mocks.runner).toHaveBeenCalledWith(
+      expect.objectContaining({ authProfileId: "openai:profile" }),
+    );
+  },
+);
 
 it("reports failover reasons through probe results", async () => {
   for (const [reason, expected] of [

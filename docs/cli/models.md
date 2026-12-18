@@ -123,7 +123,9 @@ This checks the configured model once, even during a temporary rate limit. Succe
 
 `--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected.
 
-Check rows can come from auth profiles, env credentials, or `models.json`. Check status buckets: `ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`.
+Check rows can come from auth profiles, env credentials, or `models.json`. Check status buckets: `ok`, `skipped`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`.
+
+Profiles used only for media on another server are **Not checked** (`skipped`), not failed or verified. This applies to both CLI checks and **Test access** in Models. Explicit provider bindings, chat profile pins, and shared chat/media endpoints keep their normal checks. See [Check target resolution](/auth-credential-semantics#probe-target-resolution).
 
 Each check sends one prompt-only request without creating an agent session. Reported latency is the request round-trip; checks that fail before sending have no latency.
 
@@ -134,6 +136,7 @@ Check detail/reason codes to expect when a check never reaches a model call:
 - `refresh_failed`: an OAuth refresh failed in a way OpenClaw cannot safely retry. Sign in again (Control UI **Models** → **Sign in again** on the account, or `openclaw models auth login --provider <id>`).
 - `ineligible_profile`: profile is incompatible with provider config for another reason.
 - `no_model`: provider auth exists, but OpenClaw could not resolve a model candidate that can be tested for that provider.
+- `media_endpoint`: the profile is used only for media on another server, so no chat check is sent.
 
 To confirm an agent has a usable `openai` OAuth profile for `openai/*` through the native Codex runtime, run `openclaw models status`, `openclaw models auth list --provider openai`, and `openclaw config get agents.defaults.model --json`. See [OpenAI provider setup](/providers/openai/setup#check-and-recover-codex-oauth-routing).
 

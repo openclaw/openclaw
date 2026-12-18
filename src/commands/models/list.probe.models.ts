@@ -24,6 +24,7 @@ export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, s
 export async function loadProbeModelCatalog(
   scope: Pick<LoadPreparedModelCatalogParams, "config" | "agentId" | "agentDir" | "workspaceDir">,
   providerDiscoveryProviderIds: string[],
+  providerDiscoveryExcludedProfileIds: readonly string[] = [],
 ): Promise<ModelCatalogEntry[]> {
   return providerDiscoveryProviderIds.length
     ? readPreparedModelCatalog({
@@ -31,6 +32,9 @@ export async function loadProbeModelCatalog(
         readOnly: true,
         scopedLiveProviderDiscovery: true,
         providerDiscoveryProviderIds,
+        ...(providerDiscoveryExcludedProfileIds.length
+          ? { providerDiscoveryExcludedProfileIds }
+          : {}),
       })
     : [];
 }

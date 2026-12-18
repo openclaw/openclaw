@@ -74,6 +74,7 @@ export type LoadPreparedModelCatalogParams = {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   providerDiscoveryProviderIds?: readonly string[];
+  providerDiscoveryExcludedProfileIds?: readonly string[];
   refreshFullCatalog?: boolean | "wait";
   persistOfflineRefresh?: boolean;
   scopedLiveProviderDiscovery?: boolean;
@@ -455,6 +456,7 @@ async function loadScopedReadOnlyModelCatalog(
     activationExact,
     params.providerDiscoveryProviderIds ?? [],
     params.scopedLiveProviderDiscovery === true ? "live" : "static",
+    params.providerDiscoveryExcludedProfileIds,
   );
 }
 

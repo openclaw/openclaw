@@ -25,6 +25,39 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  const skipped = {
+    provider: "openai",
+    status: "skipped" as const,
+    results: [
+      {
+        label: "Media account",
+        status: "skipped" as const,
+        error: "Used only for media on another server.",
+      },
+    ],
+  };
+  mount({ ...viewProps, probeResults: { openai: skipped } }, container);
+  expect(status()).toBe("Not checked");
+  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+  flush();
+  expect(text(container.querySelector(".model-providers__probe"))).toContain(
+    "Used only for media on another server.",
+  );
+  mount(
+    {
+      ...viewProps,
+      probeResults: {
+        openai: {
+          ...skipped,
+          status: "ok",
+          results: [...skipped.results, { label: "Chat account", status: "ok" }],
+        },
+      },
+    },
+    container,
+  );
+  expect(status()).toBe("Ready");
+  expect(text(container.querySelector(".model-providers__probe-summary"))).toBe("Access verified");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],

@@ -5,6 +5,7 @@ import { applyMergePatch } from "../../../../src/config/merge-patch.js";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import {
   runModelProviderDefaultsMutation,
+  mergeProbeResults,
   modelProviderErrorMessage,
   modelProviderConfigMutationBlockedReason,
   modelDefaultsActions,
@@ -35,6 +36,28 @@ async function submitDefaults(defaults: DefaultsDraft) {
     gateway.dispose();
   }
 }
+
+it.each([
+  { statuses: ["skipped", "skipped"], expected: "skipped" },
+  { statuses: ["skipped", "ok"], expected: "ok" },
+  { statuses: ["skipped", "auth"], expected: "auth" },
+  { statuses: ["billing", "auth", "skipped"], expected: "auth" },
+] as const)("merges $statuses check results as $expected", ({ statuses, expected }) => {
+  const result = mergeProbeResults(
+    "example",
+    statuses.map((status, index) => ({
+      provider: `route-${index}`,
+      status,
+      ...(status === "auth" || status === "billing" ? { error: "Account unavailable." } : {}),
+      results: [{ label: "Account", status }],
+    })),
+  );
+  expect(result.status).toBe(expected);
+  expect(result.error).toBe(expected === "auth" ? "Account unavailable." : undefined);
+  expect(result.results).toEqual(
+    statuses.map((status, index) => ({ label: `route-${index}: Account`, status })),
+  );
+});
 
 describe("model provider config patches", () => {
   it("distinguishes disconnection, missing admin access, and unavailable config support", () => {

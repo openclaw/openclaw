@@ -158,6 +158,7 @@ export const ModelsProbeParamsSchema = closedObject({
 
 export const AuthProbeStatusSchema = Type.Union([
   Type.Literal("ok"),
+  Type.Literal("skipped"),
   Type.Literal("auth"),
   Type.Literal("rate_limit"),
   Type.Literal("billing"),

@@ -60,6 +60,7 @@ import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
+import { resolveMediaEndpointProbeExclusions } from "./list.probe.media.js";
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
@@ -77,10 +78,12 @@ export type AuthProbeStatus =
   | "timeout"
   | "format"
   | "unknown"
-  | "no_model";
+  | "no_model"
+  | "skipped";
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "media_endpoint"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -247,10 +250,12 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
-  const catalog = await loadProbeModelCatalog(
-    { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
-    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
-  );
+  const mediaExclusions = await resolveMediaEndpointProbeExclusions({
+    cfg,
+    store,
+    providers: requestedProviders,
+    workspaceDir,
+  });
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
   const appendTarget = (target: AuthProbeTarget) => {
@@ -264,6 +269,12 @@ export async function buildProbeTargets(params: {
   for (const provider of requestedProviders) {
     const providerKey = normalizeProviderId(provider);
     const authProviderKey = resolveProviderIdForAuth(providerKey, authAliasLookupParams);
+    const excludedProfileIds = mediaExclusions.get(providerKey) ?? [];
+    const catalog = await loadProbeModelCatalog(
+      { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
+      candidates.has(providerKey) ? [] : [provider],
+      excludedProfileIds,
+    );
 
     const model = selectProbeModel({
       provider: providerKey,
@@ -382,6 +393,19 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      if (excludedProfileIds.includes(profileId)) {
+        results.push({
+          provider: providerKey,
+          profileId,
+          label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
+          source: "profile",
+          mode: profile?.type,
+          status: "skipped",
+          reasonCode: "media_endpoint",
+          error: "Used only for media on another server.",
+        });
+        continue;
+      }
       const profileModel = selectProbeModel({
         provider: providerKey,
         candidates,

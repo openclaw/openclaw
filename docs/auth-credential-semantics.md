@@ -37,7 +37,7 @@ usage or connection results, not sign-out instructions.
 
 ## Stable check reason codes
 
-Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
+Check results carry a `status` bucket (`ok`, `skipped`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
 
 | `reasonCode`             | Meaning                                                                             |
 | ------------------------ | ----------------------------------------------------------------------------------- |
@@ -49,6 +49,7 @@ Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `t
 | `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
 | `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
 | `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
+| `media_endpoint`         | Profile is used only for media on another server. No chat check is sent.            |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
@@ -275,6 +276,8 @@ they do not change profile rotation or session pins.
 
 - Check targets can come from auth profiles, environment credentials, or `models.json` (result `source`: `profile`, `env`, `models.json`).
 - If a provider has credentials but OpenClaw cannot resolve a model candidate that can be tested for it, `models status --probe` reports `status: no_model` with `reasonCode: no_model`.
+- A profile used only by a media route with a different server endpoint is not sent to the provider's chat endpoint. CLI and Gateway checks report `status: skipped`. CLI output also includes `reasonCode: media_endpoint`. Models shows **Not checked** and "Used only for media on another server." This does not verify the media endpoint or its credential.
+- An explicit `models.providers.<provider>.apiKey` profile binding or a configured chat profile pin keeps the profile eligible for chat checks. A media route sharing the chat endpoint also keeps its normal checks.
 
 ## External CLI credential discovery
 
