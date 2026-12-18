@@ -1019,8 +1019,6 @@ export const createExtensionTestShards = () => [{
     expect(fullReleaseSource).not.toContain(
       "has failed child jobs before the workflow completed; cancelling the remaining run.",
     );
-    expect(fullReleaseSource).not.toContain("trap cancel_child");
-    expect(fullReleaseSource).not.toContain("cancel_child_on_failure");
     expect(fullReleaseSource).not.toContain("exit_on_parent_signal");
     expect(fullReleaseSource).not.toContain("disable_child_cleanup");
     expect(fullReleaseSource).not.toContain("cancel_child");

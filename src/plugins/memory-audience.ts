@@ -21,6 +21,7 @@ const SESSION_ID_PATTERN = /^[a-f0-9-]{36}$/;
 type GenerationLease = TranscriptLease;
 
 type AudienceRecord = {
+  assertRequesterCurrent?: () => void;
   parent?: AudienceRecord;
   leases: GenerationLease[];
   state: "current" | "stale" | "released";
@@ -120,6 +121,7 @@ function assertRecordCurrent(record: AudienceRecord): void {
     if (current.state === "stale") {
       throw new Error("memory audience is no longer current");
     }
+    current.assertRequesterCurrent?.();
     for (const lease of current.leases) {
       try {
         lease.assertCurrent();
@@ -171,6 +173,7 @@ type MemoryAudienceResolutionParams = {
   storePath: string;
   resolveAgentStorePath?: (agentId: string) => string;
   scheduledParent?: ScheduledMemoryParent;
+  requester?: { profileId: string; requesterBound?: true; signal?: AbortSignal };
   assertCallerCurrent?: () => void;
 };
 
@@ -287,10 +290,28 @@ export async function resolveMemoryAudienceFromEntry(
 
       assertCallerCurrent();
       assertRecordCurrent(record);
+      // A group audience cannot carry a sender's private partition. Keep the
+      // original request live through every delegated audience.
+      const requester =
+        entry.chatType === "direct" && params.requester?.requesterBound
+          ? params.requester
+          : undefined;
+      if (requester) {
+        requester.signal?.throwIfAborted();
+        record.assertRequesterCurrent = () => {
+          assertCallerCurrent();
+          requester.signal?.throwIfAborted();
+        };
+      }
+      const person = requester ? { requesterProfileId: requester.profileId } : {};
       if (entry.chatType === "direct" && senderIsOwner === true && scheduledOwnerCap !== false) {
         return {
           status: "granted",
-          ...mintMemoryAudience({ kind: "owner-private", agentId }, params.sessionKey, record),
+          ...mintMemoryAudience(
+            { kind: "owner-private", agentId, ...person },
+            params.sessionKey,
+            record,
+          ),
         };
       }
       if (crossedAgents) {
@@ -307,7 +328,7 @@ export async function resolveMemoryAudienceFromEntry(
         return {
           status: "granted",
           ...mintMemoryAudience(
-            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId },
+            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId, ...person },
             params.sessionKey,
             record,
           ),

@@ -21,7 +21,7 @@ const writeReport = (file: string, cases: unknown[]) =>
 const measuredCase = (id: string, name: string, maxRssMb: number | null = 10) => ({
   id,
   name,
-  samples: [{ maxRssMb, exitCode: 0, signal: null }],
+  samples: [{ firstOutputMs: 5, maxRssMb, exitCode: 0, signal: null }],
   summary: {
     durationMs: stats(10),
     firstOutputMs: stats(5),
@@ -350,7 +350,7 @@ describe("CLI startup benchmark script spawners", () => {
         firstOutputBudgetMs: 20,
         exitBudgetMs: 20,
       },
-      samples: [{ maxRssMb: 100, exitCode: 0, signal: null }],
+      samples: [{ firstOutputMs: 10, maxRssMb: 100, exitCode: 0, signal: null }],
       summary: {
         durationMs: stats(10),
         firstOutputMs: stats(10),
@@ -388,6 +388,114 @@ describe("CLI startup benchmark script spawners", () => {
     ]);
     expect(missingCaseResult.status).toBe(1);
     expect(missingCaseResult.stderr).toContain("missing current case slow");
+  });
+
+  it.each([
+    {
+      label: "mixed primary output",
+      suite: "primary",
+      output: [false, true],
+      warmup: 0,
+      caseId: "version",
+      missing: true,
+    },
+    {
+      label: "mixed secondary output",
+      suite: "secondary",
+      output: [false, true],
+      warmup: 0,
+      caseId: "version",
+      missing: true,
+    },
+    {
+      label: "all silent measurements",
+      suite: "primary",
+      output: [false, false],
+      warmup: 0,
+      caseId: "version",
+      missing: true,
+    },
+    {
+      label: "all responding measurements",
+      suite: "primary",
+      output: [true, true],
+      warmup: 0,
+      caseId: "version",
+      missing: false,
+    },
+    {
+      label: "silent warmup",
+      suite: "primary",
+      output: [false, true, true],
+      warmup: 1,
+      caseId: "version",
+      missing: false,
+    },
+    {
+      label: "contract-free silence",
+      suite: "primary",
+      output: [false, true],
+      warmup: 0,
+      caseId: "status",
+      missing: false,
+    },
+  ])("checks response completeness for $label", ({ suite, output, warmup, caseId, missing }) => {
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
+    const entryPath = path.join(tmpDir, "entry.mjs");
+    const callsPath = path.join(tmpDir, "calls");
+    const respondingEntry = path.join(tmpDir, "responding.mjs");
+    fs.writeFileSync(respondingEntry, 'console.log("ready");');
+    fs.writeFileSync(
+      entryPath,
+      [
+        'import fs from "node:fs";',
+        `const callsPath = ${JSON.stringify(callsPath)};`,
+        'const call = fs.existsSync(callsPath) ? Number(fs.readFileSync(callsPath, "utf8")) : 0;',
+        "fs.writeFileSync(callsPath, String(call + 1));",
+        `if (${JSON.stringify(output)}[call]) console.log("ready");`,
+      ].join("\n"),
+    );
+    const env = { ...process.env, GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: "" };
+    const generated = runBenchmark(
+      suite === "secondary" ? respondingEntry : entryPath,
+      [
+        ...(suite === "secondary" ? ["--entry-secondary", entryPath] : []),
+        "--runtime-rss",
+        "--case",
+        caseId,
+        "--runs",
+        "2",
+        "--warmup",
+        String(warmup),
+        "--output",
+        reportPath,
+      ],
+      env,
+    );
+    expect(generated.status, generated.stderr).toBe(0);
+    const bytes = fs.readFileSync(reportPath, "utf8");
+    const report = JSON.parse(bytes);
+    const commandCase = report[suite].cases[0];
+    expect(
+      commandCase.samples.map((sample: { firstOutputMs: number | null }) => sample.firstOutputMs),
+    ).toEqual(output.slice(warmup).map((responded) => (responded ? expect.any(Number) : null)));
+    if (warmup) {
+      expect(commandCase.warmupSamples[0].firstOutputMs).toBeNull();
+    }
+    fs.copyFileSync(reportPath, baselinePath);
+    const checked = checkBudget(["--preset", "startup", "--skip-baseline"], env);
+    expect(checked.status, checked.stderr).toBe(missing ? 1 : 0);
+    if (missing) {
+      expect(checked.stderr).toContain("produced no stdout/stderr before exit");
+      if (output.some(Boolean)) {
+        expect(checked.stderr).toContain("sample 1 produced no stdout/stderr before exit");
+      }
+      expect(
+        checkBudget(["--preset", "startup", "--skip-baseline", "--skip-response-budgets"], env)
+          .status,
+      ).toBe(0);
+    }
+    expect(fs.readFileSync(reportPath, "utf8")).toBe(bytes);
   });
 
   it("preserves the result when replaying real reports without response budgets", () => {

@@ -41,7 +41,7 @@ import {
   materializeConfiguredProviderCatalogModels,
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
-import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
+import { customDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import {
   type DiscoveredCatalogs,
   resolveImplicitProviders,
@@ -279,6 +279,7 @@ async function resolveProvidersForModelsJson(params: {
     implicit: implicitProviders,
     explicit: declarations,
     sourceModelFields,
+    owners: context.pluginMetadataSnapshot?.owners,
   });
   return { providers, declarations, sourceModelFields };
 }
@@ -315,11 +316,12 @@ function withCustomContextWindows(id: string, provider: ProviderConfig): Provide
   if (!windows.size) {
     return provider;
   }
-  const targets = new Set(servingContextDiscoveryModels(provider));
+  const targets = new Set(customDiscoveryModels(provider));
   return {
     ...provider,
     models: provider.models.map((model) => {
-      const contextWindow = targets.has(model) && windows.get(model.id);
+      const contextWindow =
+        model.contextWindow === undefined && targets.has(model) && windows.get(model.id);
       return contextWindow ? { ...model, contextWindow } : model;
     }),
   };
@@ -337,6 +339,7 @@ function reconcilePluginModels(
   current: ProviderConfig,
   sources: ConfiguredModelSources,
   inheritedRoutes: InheritedRoutes,
+  owners: PluginMetadataSnapshot["owners"] | undefined,
   fresh?: { config: ProviderConfig; sourceModelFields: SourceModelFields },
 ) {
   const configured = new Map((fresh?.config ?? current).models?.map((model) => [model.id, model]));
@@ -400,7 +403,12 @@ function reconcilePluginModels(
   const { models } = mergeProviderModels(
     { ...saved, models: retained },
     { ...current, models: [...configured.values()] },
-    { providerId: id, modelIdMatching: "exact", sourceModelFields: fresh?.sourceModelFields },
+    {
+      providerId: id,
+      modelIdMatching: "exact",
+      sourceModelFields: fresh?.sourceModelFields,
+      owners,
+    },
   );
   if (fresh) {
     return models;
@@ -490,6 +498,7 @@ export async function planOpenClawModelsJson(params: {
       existingProviders,
       secretRefManagedProviders,
       declarations,
+      owners: context.pluginMetadataSnapshot?.owners,
     });
   }
   const mergedProviders = mergeSavedProviders(normalizedProviders, generatedCatalogProviders);
@@ -515,6 +524,7 @@ export async function planOpenClawModelsJson(params: {
         current,
         configuredModelSources,
         inheritedRoutes,
+        context.pluginMetadataSnapshot?.owners,
         fresh ? { config, sourceModelFields } : undefined,
       );
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };

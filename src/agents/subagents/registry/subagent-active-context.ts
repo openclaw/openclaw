@@ -39,7 +39,8 @@ function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
   if (
     entry.execution.status !== "terminal" ||
     !Number.isFinite(entry.execution.endedAt) ||
-    isSubagentDeliveryWithheld(entry)
+    isSubagentDeliveryWithheld(entry) ||
+    isSubagentPausedByYield(entry)
   ) {
     return false;
   }

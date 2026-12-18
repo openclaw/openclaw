@@ -762,9 +762,7 @@ enum ChatMarkdownInlineChips {
                 } else if let asset {
                     hasChip = true
                     let intent = attributed[range].runs.first?.inlinePresentationIntent
-                    var linkedFont = self.isCode(intent) ? font.monospaced() : font
-                    if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
-                    if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+                    let linkedFont = self.linkedFont(font, intent: intent)
                     prefix = ChatInlineGlyph.text(
                         for: asset,
                         font: linkedFont,
@@ -790,6 +788,16 @@ enum ChatMarkdownInlineChips {
             text = text + prefix + slice
         }
         return hasChip ? text : self.codeMarkedText(attributed)
+    }
+
+    private static func linkedFont(
+        _ font: Font,
+        intent: InlinePresentationIntent?) -> Font
+    {
+        var linkedFont = self.isCode(intent) ? font.monospaced() : font
+        if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
+        if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+        return linkedFont
     }
 
     #if os(iOS)

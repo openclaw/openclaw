@@ -14,11 +14,12 @@ import {
   renameSync,
   rmSync,
   rmdirSync,
+  statfsSync,
   writeFileSync,
   type BigIntStats,
   type Stats,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
@@ -134,6 +135,7 @@ const receiptSchema = z.strictObject({
       idle: z.boolean(),
       disposing: z.literal(true).optional(),
       lastUsed: z.number().int().nonnegative(),
+      payloadBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
       database: z
         .string()
         .regex(/^[a-f0-9]{64}$/u)
@@ -666,9 +668,15 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
           },
         ]),
       );
+      let payloadBytes = 0;
       const manifest: Manifest = {
         source,
-        entries: inventory(payload, known, false, observeEntry),
+        entries: inventory(payload, known, false, (path, stat) => {
+          if (!stat.isDirectory()) {
+            payloadBytes += stat.size;
+          }
+          observeEntry?.(path, stat);
+        }),
       };
       const bytes = JSON.stringify(manifest) + "\n";
       if (Buffer.byteLength(bytes) > manifestLimit) {
@@ -685,6 +693,7 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
         state: "prepared",
         manifest: createHash("sha256").update(bytes).digest("hex"),
         witness,
+        ...(receipt.mirror ? { mirror: { ...receipt.mirror, payloadBytes } } : {}),
       });
     },
     admitted: (claims, leases, writerGeneration) =>
@@ -1153,92 +1162,166 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
 function allocateMirrorSlot(syncRoot: string, key: string) {
   const mirrors = join(syncRoot, "mirrors");
   const slot = join(mirrors, key);
-  let allocation: ReturnType<typeof mirrorLock>;
-  const acquire = () => {
-    allocation = mirrorLock(join(mirrors, ".allocation.lock"), true);
-    if (!allocation) {
-      console.error("[crabbox] source mirror allocation is busy; using a fresh capsule");
-    }
-    return allocation;
-  };
+  const allocation = mirrorLock(join(mirrors, ".allocation.lock"), true);
+  if (!allocation) {
+    console.error("[crabbox] source mirror allocation is busy; using a fresh capsule");
+    return undefined;
+  }
   try {
-    if (!acquire()) {
-      return undefined;
-    }
-    const attempted = new Set<string>();
-    for (;;) {
-      let createdSlot = false;
-      if (!lstatSync(slot, { throwIfNoEntry: false })) {
-        const slots = readdirSync(mirrors).filter((name) => name !== ".allocation.lock");
-        if (slots.length >= mirrorLimit) {
-          const idle = slots
-            .flatMap((name) => {
-              try {
-                if (!/^[a-f0-9]{64}$/u.test(name) || attempted.has(name)) {
-                  return [];
-                }
-                const value = mirrorSlot(syncRoot, name);
-                return !value.receipt || idleMirror(value.receipt)
-                  ? [{ key: name, lastUsed: value.receipt?.mirror?.lastUsed ?? 0 }]
-                  : [];
-              } catch {
-                return [];
-              }
-            })
-            .toSorted((a, b) => a.lastUsed - b.lastUsed);
-          let victim: ReturnType<typeof claimIdleMirror>;
-          for (const entry of idle) {
-            attempted.add(entry.key);
-            try {
-              victim = claimIdleMirror(syncRoot, entry.key);
-              if (victim) {
-                break;
-              }
-            } catch {}
-          }
-          if (!victim) {
-            console.error(
-              "[crabbox] source mirror limit reached; protected copies retained, using a fresh capsule",
-            );
-            return undefined;
-          }
-          allocation!();
-          allocation = undefined;
-          try {
-            victim.removePayload();
-            if (!acquire()) {
-              return undefined;
-            }
-            victim.removeSlot();
-          } catch (error) {
-            console.error(
-              "[crabbox] source mirror eviction could not verify a candidate; retained it and checking later idle mirrors: " +
-                (error instanceof Error ? error.message : String(error)),
-            );
-          } finally {
-            victim.release();
-          }
-          if (!allocation && !acquire()) {
-            return undefined;
-          }
-          continue;
-        }
-        mkdirSync(slot, { mode: 0o700 });
-        createdSlot = true;
-      }
-      const slotIdentity = privateMirrorDirectory(slot);
-      const release = mirrorLock(join(slot, "lock"));
-      if (!release) {
+    let createdSlot = false;
+    if (!lstatSync(slot, { throwIfNoEntry: false })) {
+      if (
+        readdirSync(mirrors).filter((name) => name !== ".allocation.lock").length >= mirrorLimit
+      ) {
         console.error(
-          "[crabbox] source mirror is in use or has an unresolved owner; using a fresh capsule",
+          "[crabbox] source mirror limit reached; protected copies retained, using a fresh capsule",
         );
         return undefined;
       }
-      return { slot, slotIdentity, createdSlot, release };
+      mkdirSync(slot, { mode: 0o700 });
+      createdSlot = true;
     }
+    const slotIdentity = privateMirrorDirectory(slot);
+    const release = mirrorLock(join(slot, "lock"));
+    if (!release) {
+      console.error(
+        "[crabbox] source mirror is in use or has an unresolved owner; using a fresh capsule",
+      );
+      return undefined;
+    }
+    return { slot, slotIdentity, createdSlot, release };
   } finally {
-    allocation?.();
+    allocation();
   }
+}
+
+function missingMirrorRepository(repository: string) {
+  if (!isAbsolute(repository) || resolve(repository) !== repository) {
+    return false;
+  }
+  for (let path = repository; ; path = dirname(path)) {
+    try {
+      const stat = lstatSync(path);
+      return path !== repository && stat.isDirectory() && realpathSync(path) === path;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(path) === path) {
+        return false;
+      }
+    }
+  }
+}
+
+export async function trimMirrorStaging(
+  syncRootInput: string,
+  repository: string,
+  options: { minimumFreeBytes: number; signal?: AbortSignal; reserveSlot?: boolean },
+) {
+  const { minimumFreeBytes, signal, reserveSlot } = options;
+  signal?.throwIfAborted();
+  const report = { removed: 0, retained: 0, unknownBytes: 0 };
+  try {
+    const syncRoot = realpathSync(syncRootInput);
+    const mirrors = join(syncRoot, "mirrors");
+    if (!lstatSync(mirrors, { throwIfNoEntry: false })) {
+      return report;
+    }
+    privateMirrorDirectory(mirrors);
+    const requested = createHash("sha256").update(realpathSync(repository)).digest("hex");
+    const slots = readdirSync(mirrors).filter((name) => name !== ".allocation.lock");
+    const candidates = slots
+      .flatMap((key) => {
+        try {
+          if (!/^[a-f0-9]{64}$/u.test(key)) {
+            return [];
+          }
+          const current = mirrorSlot(syncRoot, key);
+          const receipt = current.receipt;
+          if (
+            current.disposal ||
+            lstatSync(join(current.root, "recovery.lock"), { throwIfNoEntry: false }) ||
+            (receipt &&
+              (!idleMirror(receipt) ||
+                receipt.mirror?.disposing ||
+                !isAbsolute(receipt.repository) ||
+                resolve(receipt.repository) !== receipt.repository ||
+                createHash("sha256").update(receipt.repository).digest("hex") !== key))
+          ) {
+            return [];
+          }
+          if (receipt && receipt.mirror?.payloadBytes === undefined) {
+            report.unknownBytes++;
+          }
+          return [
+            {
+              key,
+              id: current.id,
+              digest: receipt ? receiptDigest(receipt) : undefined,
+              bytes: receipt?.mirror?.payloadBytes ?? 0,
+              lastUsed: receipt?.mirror?.lastUsed ?? Date.now(),
+              missing: receipt ? missingMirrorRepository(receipt.repository) : false,
+            },
+          ];
+        } catch {
+          return [];
+        }
+      })
+      .toSorted(
+        (a, b) =>
+          Number(b.missing) - Number(a.missing) ||
+          Number(a.key === requested) - Number(b.key === requested) ||
+          a.lastUsed - b.lastUsed,
+      );
+    let idleBytes = candidates.reduce((total, entry) => total + entry.bytes, 0);
+    let slotCount = slots.length;
+    const deadline = performance.now() + 5_000;
+    let stats = statfsSync(syncRoot);
+    for (const candidate of candidates) {
+      if (signal?.aborted || performance.now() >= deadline || report.removed >= 4) {
+        break;
+      }
+      const pressure =
+        idleBytes > 8 * 1024 ** 3 ||
+        stats.bavail * stats.bsize < minimumFreeBytes ||
+        (reserveSlot && slotCount >= mirrorLimit && !slots.includes(requested));
+      if (
+        !candidate.missing &&
+        Date.now() - candidate.lastUsed < 24 * 60 * 60 * 1000 &&
+        !pressure
+      ) {
+        continue;
+      }
+      const result = await recoverStaging(syncRoot, candidate.id, {
+        binary: "",
+        cwd: repository,
+        signal,
+        foreground: { key: candidate.key, digest: candidate.digest, missing: candidate.missing },
+      });
+      if (result.recovered) {
+        report.removed++;
+        idleBytes -= candidate.bytes;
+        slotCount--;
+        stats = statfsSync(syncRoot);
+      } else {
+        report.retained++;
+        console.error("[crabbox] source mirror retained: " + result.reason);
+        if ("unjoined" in result && result.unjoined) {
+          break;
+        }
+      }
+    }
+    if (report.removed || report.unknownBytes) {
+      console.error(
+        `[crabbox] source mirror cleanup: removed ${report.removed}; ${report.unknownBytes} idle copies had unknown size before cleanup`,
+      );
+    }
+  } catch (error) {
+    console.error(
+      "[crabbox] source mirror cleanup unavailable; copies retained: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+  }
+  signal?.throwIfAborted();
+  return report;
 }
 
 type MirrorStagingHandle = {
@@ -1602,7 +1685,7 @@ function metadataStatus(
       status: receipt.mirror?.disposing ? "candidate" : "protected",
       reason: receipt.mirror?.disposing
         ? "Interrupted idle source mirror disposal; its exclusive slot lock must be acquired before resuming."
-        : "Idle source mirror retained for reuse; capacity eviction or explicit staging recover uses its exclusive mirror lock.",
+        : "Idle source mirror retained for reuse; foreground cleanup or explicit staging recover uses its exclusive mirror lock.",
     };
   }
   if (owner === "unknown") {
@@ -1904,6 +1987,7 @@ type RecoveryOptions = {
   dryRun?: boolean;
   confirmSameHostPriorBoot?: boolean;
   receiptSha256?: string;
+  foreground?: { key: string; digest?: string; missing: boolean };
 };
 
 async function recoverStaging(syncRoot: string, id: string, options: RecoveryOptions) {
@@ -1941,8 +2025,12 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     rmdirSync(lock);
     locked = false;
   };
-  const checkUsers = async (receipt: Receipt, heldMirror = false) => {
-    const slot = receipt.mirror ? join(syncRoot, "mirrors", receipt.mirror.key) : undefined;
+  const checkUsers = async (
+    receipt: Receipt | undefined,
+    heldMirror = false,
+    key = receipt?.mirror?.key ?? options.foreground?.key,
+  ) => {
+    const slot = key ? join(syncRoot, "mirrors", key) : undefined;
     const result = await verifyNoStagingUsers({
       roots: [root, ...(slot ? [slot] : [])].filter((path) =>
         lstatSync(path, { throwIfNoEntry: false }),
@@ -1969,6 +2057,24 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     const { receipt: before, disposal: recordedDisposal } = readMirrorState(syncRoot, id);
     originalDigest = before ? receiptDigest(before) : undefined;
     const originalSignature = before ? receiptSignature(before) : undefined;
+    const assertForeground = () => {
+      if (!options.foreground) {
+        return;
+      }
+      const current = mirrorSlot(syncRoot, options.foreground.key, id);
+      if (
+        current.id !== id ||
+        current.disposal ||
+        (current.receipt ? receiptDigest(current.receipt) : undefined) !==
+          options.foreground.digest ||
+        (current.receipt && (!idleMirror(current.receipt) || current.receipt.mirror?.disposing)) ||
+        (options.foreground.missing &&
+          (!current.receipt || !missingMirrorRepository(current.receipt.repository)))
+      ) {
+        throw new Error("Source mirror changed after cleanup selection; retained.");
+      }
+    };
+    assertForeground();
     if (options.confirmSameHostPriorBoot && (!before || recordedDisposal || idleMirror(before))) {
       throw new Error("Prior-boot confirmation is per-ID and only for non-idle legacy capsules.");
     }
@@ -1978,15 +2084,18 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     if (before?.ownerProvenance && ownerState(before) === "unknown") {
       throw new Error("The recorded producer host or PID namespace does not match this process.");
     }
-    if (recordedDisposal || (before && idleMirror(before))) {
+    if (recordedDisposal || (before && idleMirror(before)) || options.foreground) {
       if (options.dryRun) {
         throw new Error(
           "This inspection evaluates non-idle capsule recovery; idle/disposal records use their separate slot-locked workflow.",
         );
       }
-      const key = recordedDisposal?.key ?? before!.mirror!.key;
-      const slotIdentity = recordedDisposal?.slotIdentity ?? before!.mirror!.slotIdentity;
-      let allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"), true);
+      const key = recordedDisposal?.key ?? before?.mirror?.key ?? options.foreground!.key;
+      const slotIdentity = recordedDisposal?.slotIdentity ?? before?.mirror?.slotIdentity;
+      let allocation = mirrorLock(
+        join(syncRoot, "mirrors", ".allocation.lock"),
+        !options.foreground,
+      );
       if (!allocation) {
         return {
           id,
@@ -2008,7 +2117,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
               reason: "Completed source mirror disposal record removed.",
             };
           }
-          if (!sameIdentity(current.slotIdentity, slotIdentity)) {
+          if (!slotIdentity || !sameIdentity(current.slotIdentity, slotIdentity)) {
             throw new Error("Source mirror disposal slot identity changed.");
           }
         }
@@ -2016,16 +2125,19 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         allocation();
         allocation = undefined;
         if (victim) {
-          if (before) {
-            if (lstatSync(root, { throwIfNoEntry: false })) {
-              acquireRecoveryLock();
-            }
-            await checkUsers(before, true);
-            releaseRecoveryLock();
+          assertForeground();
+          if (before && lstatSync(root, { throwIfNoEntry: false })) {
+            acquireRecoveryLock();
           }
+          await checkUsers(before, true, key);
+          assertForeground();
+          releaseRecoveryLock();
           options.signal?.throwIfAborted();
           victim.removePayload();
-          allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"), true);
+          allocation = mirrorLock(
+            join(syncRoot, "mirrors", ".allocation.lock"),
+            !options.foreground,
+          );
           if (!allocation) {
             throw new Error(
               "Source mirror allocation is busy; recorded disposal retained for recovery.",
@@ -2364,6 +2476,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       receiptSha256: originalDigest,
       operatorConfirmation: options.dryRun ? undefined : confirmation,
       reason,
+      unjoined: unsettled,
     };
   } finally {
     try {

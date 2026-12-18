@@ -13,6 +13,7 @@ import {
   reconcileSessionActivityRead,
   sessionActivityLocation,
   sessionActivityCreator,
+  withActiveSessions,
 } from "./session-activity.ts";
 
 const { active, listing, setup } = useSessionActivityControllerFixture();
@@ -28,6 +29,47 @@ it("discards retained activity after access is revoked and preserves the explici
   await controller.load(client, query, "refresh");
   expect(controller.result).toBeUndefined();
   expect(controller.error).toBe(message);
+});
+
+it("keeps history without reading its keys when Running is empty", () => {
+  let reads = 0;
+  const history = listing([
+    {
+      ...active,
+      get key() {
+        reads += 1;
+        return active.key;
+      },
+    },
+  ]);
+  expect(withActiveSessions(history, listing([]))).toBe(history);
+  expect(reads).toBe(0);
+});
+
+it("records the first Activity page without comparing rows", () => {
+  const provenance = createSessionRowProvenance();
+  const identity = vi.spyOn(provenance, "identity");
+  let clockReads = 0;
+  const row = {
+    ...active,
+    get lastActivityAt() {
+      clockReads += 1;
+      return 100;
+    },
+  };
+  const read = reconcileSessionActivityRead(listing([row]), undefined, provenance, 1);
+  expect(read.sessions[0]).toBe(row);
+  expect(provenance.rowRevision(row)).toBe(1);
+  expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
+});
+
+it("keeps the last retained title when Activity aliases share a session", () => {
+  const row = { ...active, agentId: "main", key: "main" };
+  const canonical = { ...row, key: "agent:main:main", derivedTitle: "Latest" };
+  const previous = listing([{ ...row, derivedTitle: "Earlier" }, canonical]);
+  const provenance = createSessionRowProvenance();
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions).toEqual([canonical]);
 });
 
 it("orders refreshed membership by the activity timestamps actually displayed", () => {

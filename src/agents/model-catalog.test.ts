@@ -48,7 +48,7 @@ import {
   loadManifestModelCatalog,
   overlayConfiguredModelCatalog,
 } from "./model-catalog.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
@@ -146,76 +146,93 @@ beforeEach(() => {
   clearLiveCatalogCacheForTests();
 });
 
-it("publishes a listed row without capability metadata as unknown, not excluded", async () => {
-  const baseUrl = "https://synthetic.invalid/v1";
+const syntheticBaseUrl = "https://synthetic.invalid/v1";
+async function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
   const discovered = await buildOpenAICompatibleLiveProviderCatalog({
     providerId: "synthetic",
-    providerConfig: { baseUrl, api: "openai-completions", models: [] },
+    providerConfig: { baseUrl: syntheticBaseUrl, api: "openai-completions", models: [] },
     discoveryMode: "strict",
     fetchGuard: async () => ({
-      response: Response.json({ data: [{ id: "voice-v2" }] }),
-      finalUrl: `${baseUrl}/models`,
-      release: async () => {},
-    }),
-  });
-  expect(discovered && "provider" in discovered && discovered.provider.models).toEqual([
-    expect.not.objectContaining({ inference: expect.anything() }),
-  ]);
-});
-
-it("keeps an unlikely-chat bare row out of the default view but runs a typed ref", async () => {
-  const baseUrl = "https://synthetic.invalid/v1";
-  const config: OpenClawConfig = { plugins: { enabled: false } };
-  const discovered = await buildOpenAICompatibleLiveProviderCatalog({
-    providerId: "synthetic",
-    providerConfig: { baseUrl, api: "openai-completions", models: [] },
-    discoveryMode: "strict",
-    fetchGuard: async () => ({
-      response: Response.json({ data: [{ id: "voice-tts-2" }, { id: "chat-v2" }] }),
-      finalUrl: `${baseUrl}/models`,
+      response: Response.json({ data }),
+      finalUrl: `${syntheticBaseUrl}/models`,
       release: async () => {},
     }),
   });
   if (!discovered || !("provider" in discovered)) {
     throw new Error("Expected provider discovery");
   }
+  return discovered;
+}
+
+async function listedSyntheticIds(
+  cfg: OpenClawConfig,
+  snapshot: ModelCatalogSnapshot,
+  view: "default" | "all",
+  defaultModel?: string,
+) {
+  const visible = await resolveLogicalVisibleModelCatalog({
+    cfg,
+    catalog: snapshot.entries,
+    routeVariants: snapshot.routeVariants,
+    defaultProvider: "synthetic",
+    ...(defaultModel && {
+      defaultModel,
+      retainedModel: { provider: "synthetic", model: defaultModel },
+    }),
+    view,
+    metadataSnapshot,
+    evaluateEntry: async () =>
+      resolveLogicalModelCatalogEntryState({
+        evaluation: { availability: true, routeResolution: null },
+      }),
+  });
+  return visible.map(({ id }) => id);
+}
+
+function resolveSyntheticModel(
+  config: OpenClawConfig,
+  modelCatalog: ModelCatalogSnapshot,
+  agentDir: string,
+  id: string,
+) {
+  const preparedModelRuntime = {
+    ...createEmptyPreparedModelRuntimeFixture({
+      config,
+      agentDir,
+      metadataSnapshot,
+      createStores: createEmptyAgentDiscoveryStores,
+    }),
+    modelCatalog,
+  };
+  return resolveModelAsync("synthetic", id, preparedModelRuntime.agentDir, config, {
+    preparedModelRuntime,
+    skipAgentDiscovery: true,
+  });
+}
+
+it("publishes a listed row without capability metadata as unknown, not excluded", async () => {
+  const discovered = await discoverSyntheticModels([{ id: "voice-v2" }]);
+  expect(discovered.provider.models).toEqual([
+    expect.not.objectContaining({ inference: expect.anything() }),
+  ]);
+});
+
+it("keeps an unlikely-chat bare row out of the default view but runs a typed ref", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  const discovered = await discoverSyntheticModels([{ id: "voice-tts-2" }, { id: "chat-v2" }]);
   const snapshot = await build({
     config,
     entries: discovered.provider.models.map((model) => ({ ...model, provider: "synthetic" })),
     providerOutcomes: copyProviderCatalogOutcomes(discovered),
   });
-  const listed = async (view: "default" | "all") =>
-    (
-      await resolveLogicalVisibleModelCatalog({
-        cfg: config,
-        catalog: snapshot.entries,
-        routeVariants: snapshot.routeVariants,
-        defaultProvider: "synthetic",
-        view,
-        metadataSnapshot,
-        evaluateEntry: async () =>
-          resolveLogicalModelCatalogEntryState({
-            evaluation: { availability: true, routeResolution: null },
-          }),
-      })
-    ).map(({ id }) => id);
+  const listed = (view: "default" | "all") => listedSyntheticIds(config, snapshot, view);
   expect(await listed("default")).toEqual(["chat-v2"]);
   expect((await listed("all")).toSorted()).toEqual(["chat-v2", "voice-tts-2"]);
-  const preparedModelRuntime = {
-    ...createEmptyPreparedModelRuntimeFixture({
-      config,
-      agentDir: "unused:unlikely-chat",
-      metadataSnapshot,
-      createStores: createEmptyAgentDiscoveryStores,
-    }),
-    modelCatalog: snapshot,
-  };
-  const resolution = await resolveModelAsync(
-    "synthetic",
-    "voice-tts-2",
-    preparedModelRuntime.agentDir,
+  const resolution = await resolveSyntheticModel(
     config,
-    { preparedModelRuntime, skipAgentDiscovery: true },
+    snapshot,
+    "unused:unlikely-chat",
+    "voice-tts-2",
   );
   expect(resolution.error).toMatch(/^Unknown model: synthetic\/voice-tts-2\./);
 });
@@ -223,7 +240,6 @@ it("keeps an unlikely-chat bare row out of the default view but runs a typed ref
 it.each([{ input: ["text"], output: ["audio"] }])(
   "keeps an excluded pin with metadata %j and rejects it before execution",
   async (modalities) => {
-    const baseUrl = "https://synthetic.invalid/v1";
     const config: OpenClawConfig = {
       plugins: { enabled: false },
       agents: {
@@ -234,63 +250,22 @@ it.each([{ input: ["text"], output: ["audio"] }])(
       },
     };
     const originalConfig = JSON.stringify(config);
-    const discovered = await buildOpenAICompatibleLiveProviderCatalog({
-      providerId: "synthetic",
-      providerConfig: { baseUrl, api: "openai-completions", models: [] },
-      discoveryMode: "strict",
-      fetchGuard: async () => ({
-        response: Response.json({
-          data: [
-            { id: "voice-v2", modalities },
-            { id: "chat-v2", modalities: { input: ["text"], output: ["text"] } },
-          ],
-        }),
-        finalUrl: `${baseUrl}/models`,
-        release: async () => {},
-      }),
-    });
-    expect(discovered && "provider" in discovered).toBe(true);
-    if (!discovered || !("provider" in discovered)) {
-      throw new Error("Expected provider discovery");
-    }
+    const discovered = await discoverSyntheticModels([
+      { id: "voice-v2", modalities },
+      { id: "chat-v2", modalities: { input: ["text"], output: ["text"] } },
+    ]);
     const snapshot = await build({
       config,
       entries: discovered.provider.models.map((model) => ({
         ...model,
         provider: "synthetic",
-        baseUrl,
+        baseUrl: syntheticBaseUrl,
       })),
       providerOutcomes: copyProviderCatalogOutcomes(discovered),
     });
-    const visible = await resolveLogicalVisibleModelCatalog({
-      cfg: config,
-      catalog: snapshot.entries,
-      routeVariants: snapshot.routeVariants,
-      defaultProvider: "synthetic",
-      defaultModel: "voice-v2",
-      retainedModel: { provider: "synthetic", model: "voice-v2" },
-      view: "all",
-      metadataSnapshot,
-      evaluateEntry: async () =>
-        resolveLogicalModelCatalogEntryState({
-          evaluation: { availability: true, routeResolution: null },
-        }),
-    });
-    expect(visible.map(({ id }) => id)).toEqual(["chat-v2"]);
-    const preparedModelRuntime = {
-      ...createEmptyPreparedModelRuntimeFixture({
-        config,
-        agentDir: "unused:non-chat",
-        metadataSnapshot,
-        createStores: createEmptyAgentDiscoveryStores,
-      }),
-      modelCatalog: snapshot,
-    };
+    expect(await listedSyntheticIds(config, snapshot, "all", "voice-v2")).toEqual(["chat-v2"]);
     await expect(
-      resolveModelAsync("synthetic", "voice-v2", preparedModelRuntime.agentDir, config, {
-        preparedModelRuntime,
-        skipAgentDiscovery: true,
-      }),
+      resolveSyntheticModel(config, snapshot, "unused:non-chat", "voice-v2"),
     ).rejects.toMatchObject({
       reason: "format",
       code: "model_chat_unsupported",

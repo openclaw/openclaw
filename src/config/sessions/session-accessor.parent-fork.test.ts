@@ -344,6 +344,11 @@ it("branches the current parent CLI session and preserves writes made during pre
   await replaceSessionEntry(scope(childKey), {
     sessionId: "old-child",
     updatedAt: 1,
+    usageReport: { state: "available" },
+    inputTokens: 75,
+    cacheRead: 25,
+    estimatedCostUsd: 1,
+    promptCacheExpiresAt: 123,
     totalTokens: 88_876,
     totalTokensFresh: true,
     totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
@@ -393,6 +398,11 @@ it("branches the current parent CLI session and preserves writes made during pre
     label: "concurrent child",
     totalTokensFresh: false,
   });
+  expect(childEntry?.usageReport).toBeUndefined();
+  expect(childEntry?.inputTokens).toBeUndefined();
+  expect(childEntry?.cacheRead).toBeUndefined();
+  expect(childEntry?.estimatedCostUsd).toBeUndefined();
+  expect(childEntry?.promptCacheExpiresAt).toBeUndefined();
   expect([childEntry?.totalTokens, childEntry?.totalTokensVersion]).toEqual([undefined, undefined]);
   expect(childEntry?.cliSessionBindings).toEqual({
     "claude-cli": { ...binding, forkNextResume: true },

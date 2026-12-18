@@ -406,6 +406,7 @@ describe("registered progress refresh admission", () => {
         hasAvatar: false,
         updatedAt: profile.updatedAt,
       };
+      f.client.connect.caps = ["tool-events", "session-scoped-events"];
       const captured = await prepareGatewayOperatorRunAuthority({
         client: { ...f.client, connId: "original-owner-connection" },
         context: f.context,
@@ -420,6 +421,7 @@ describe("registered progress refresh admission", () => {
         sessionKey: f.scope.sessionKey,
         messageProvider: "webchat",
         chatType: "direct",
+        clientCaps: ["tool-events"],
         gatewayUiCommandTarget: { connId: "original-owner-connection", profileId: profile.id },
         traceAuthorized: true,
         senderIsOwner: true,
@@ -473,9 +475,9 @@ describe("registered progress refresh admission", () => {
           expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());
         }
         const runId = acceptedRunId(responses[0]!);
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         await rpcSourceTesting.get(runId)?.input.settlement.promise;
         expect(claim).not.toHaveBeenCalled();
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         expect(getAgentRunContext("original-work")).toMatchObject(visibleProjection);
         await steeringAccepted.promise;
         await f.finishDispatch();
