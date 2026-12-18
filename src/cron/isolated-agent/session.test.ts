@@ -15,6 +15,7 @@ vi.mock("../../config/sessions/reset-policy.js", async (importOriginal) => ({
   evaluateSessionFreshness: vi.fn().mockReturnValue({ fresh: true }),
 }));
 
+import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { evaluateSessionFreshness } from "../../config/sessions/reset-policy.js";
 import { resolveCronSession } from "./session.js";
 
@@ -310,3 +311,26 @@ it.each([true, false])(
     expect(result.sessionEntry).toMatchObject(selection);
   },
 );
+
+it.each([true, false])("keeps a confirmed Fast refusal for fresh runs (source=%s)", (source) => {
+  const declined = {
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    runtime: "claude-cli",
+    reason: "extra_usage_disabled",
+  };
+  const result = resolveWithStoredEntry({
+    sessionKey: "agent:main:cron:job-1",
+    ...(source ? { sourceSessionKey: "agent:main:dashboard:parent" } : {}),
+    forceNew: true,
+    entry: { fastMode: true, _fastModeDeclined: declined } as MockSessionStoreEntry,
+  });
+  expect(result.isNewSession).toBe(true);
+  const fields = { fastMode: true, ...result.sessionEntry };
+  const turn = { cfg: {}, provider: "anthropic", model: "claude-opus-5-5", sessionEntry: fields };
+  expect(resolveFastModeState({ ...turn, agentRuntimeId: "claude-cli" })).toMatchObject({
+    requestMode: false,
+    declinedReason: "extra_usage_disabled",
+  });
+  expect(resolveFastModeState({ ...turn, agentRuntimeId: "pi" }).requestMode).toBe(true);
+});
