@@ -1691,6 +1691,17 @@ it.each([
     priorStatus: "rolled-back" as const,
     priorCleanup,
   })),
+  ...(["succeeded", "rolled-back"] as const).flatMap((status) =>
+    (["unavailable-retained", "unavailable-custody", "unavailable-cancelled"] as const).map(
+      (priorCleanup) => ({
+        name: `review-14 terminal ${status} cleanup: ${priorCleanup}`,
+        captureFails: false,
+        cleanupFails: false,
+        priorStatus: status,
+        priorCleanup,
+      }),
+    ),
+  ),
   ...(["expired", "in-flight", "between retirements"] as const).map((cleanupDeadline) => ({
     name: `completed-trial cleanup deadline: ${cleanupDeadline}`,
     captureFails: false,
@@ -1798,6 +1809,18 @@ it.each([
               throw new DOMException("Cleanup cancelled", "AbortError");
             case "unexpected":
               throw new Error("Retirement accounting failed");
+            case "unavailable-retained":
+              throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(
+                new postgresRecovery.PreparedPostgresRecoveryRetainedError(
+                  "Published anchor digest changed; images retained",
+                ),
+              );
+            case "unavailable-custody":
+              throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(lost);
+            case "unavailable-cancelled":
+              throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(
+                new DOMException("Cleanup cancelled", "AbortError"),
+              );
             case "owner lost on return":
               revoked = true;
               return;
@@ -1943,11 +1966,14 @@ it.each([
         }
         return;
       }
-      if (priorCleanup && priorCleanup !== "retained") {
+      if (priorCleanup && priorCleanup !== "retained" && priorCleanup !== "unavailable-retained") {
         expect(capture).not.toHaveBeenCalled();
         expect(discard).toHaveBeenCalledTimes(priorCleanup === "already cancelled" ? 0 : 1);
         expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
-        expect(await readTrial()).toMatchObject({ runId: priorRunId, phase: "rolled-back" });
+        expect(await readTrial()).toMatchObject({
+          runId: priorRunId,
+          phase: priorStatus === "succeeded" ? "committed" : "rolled-back",
+        });
         expect(await readUpdateLock()).toBeNull();
         return;
       }

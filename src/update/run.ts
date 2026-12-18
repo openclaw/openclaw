@@ -61,6 +61,7 @@ import { canWriteUpdatePackage } from "./package-write-access.js";
 import {
   discardUpdatePostgresRecovery,
   PreparedPostgresRecoveryRetainedError,
+  PreparedPostgresRecoveryUnavailableError,
   prepareUpdatePostgresRecovery,
 } from "./postgres-recovery.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
@@ -192,7 +193,11 @@ export async function prepareUpdate(params: {
       if (error === cleanupDeadlineExpired) {
         return false;
       }
-      if (!(error instanceof PreparedPostgresRecoveryRetainedError)) {
+      const terminalRetention =
+        (trial.phase === "committed" || trial.phase === "rolled-back") &&
+        error instanceof PreparedPostgresRecoveryUnavailableError &&
+        error.cause instanceof PreparedPostgresRecoveryRetainedError;
+      if (!(error instanceof PreparedPostgresRecoveryRetainedError) && !terminalRetention) {
         throw error;
       }
       createSubsystemLogger("update").warn(

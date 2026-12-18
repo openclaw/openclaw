@@ -417,7 +417,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(fs.readFileSync(receipt)).toEqual(evidence);
   }, 90_000);
 
-  it("seals the compared copy and full image from one snapshot", async () => {
+  it("recaptures a prepared image changed after its fingerprint scan", async () => {
     const f = await fixture(41);
     const scan = backup.fingerprintPostgresUpdate;
     const copying = vi.spyOn(backup, "clonePostgresUpgrade");

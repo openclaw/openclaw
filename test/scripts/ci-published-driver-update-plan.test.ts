@@ -410,6 +410,11 @@ it("publishes a fixed fallback phase without overwriting detailed driver failure
   expect(f.read(file)).toBe(prior);
 });
 
+const cutoverGitHeader = [
+  "#!/bin/sh",
+  'stat() { echo "stat unavailable in fake git" >&2; return 1; }',
+];
+
 function runFakeCutover(
   marker: string,
   badOutput = "",
@@ -493,8 +498,8 @@ function runFakeCutover(
   const wrapper = "scripts/e2e/published-driver-postgres-cutover.sh";
   f.file(wrapper, readFileSync(wrapper, "utf8"));
   f.executable("git", [
-    "#!/bin/sh",
-    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; ls-tree) printf "100644 %s\\n" "$(stat -c %s -- "$2/package.json")";; cat-file) cat "$2/package.json";; show) [ "$4" = "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" ] && cat "$2/src/state/postgres-schema.generated/state.postgres.sql";; *) exit 2;; esac',
+    ...cutoverGitHeader,
+    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; ls-tree) printf "100644 %s\\n" "$(wc -c < "$2/package.json" | tr -d "[:space:]")";; cat-file) cat "$2/package.json";; show) [ "$4" = "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" ] && cat "$2/src/state/postgres-schema.generated/state.postgres.sql";; *) exit 2;; esac',
   ]);
   f.executable("docker", ["#!/bin/sh", "exit 99"]);
   f.file(
@@ -782,8 +787,8 @@ it.each([
   const digest = sha("payload/candidate.tgz"),
     manifestSha = sha("payload/install-smoke-candidate-payload.json");
   f.executable("git", [
-    "#!/bin/sh",
-    'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; ls-tree) printf "100644 %s\\n" "$(stat -c %s -- "$2/package.json")";; cat-file) cat "$2/package.json";; *) exit 2;; esac',
+    ...cutoverGitHeader,
+    'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; ls-tree) printf "100644 %s\\n" "$(wc -c < "$2/package.json" | tr -d "[:space:]")";; cat-file) cat "$2/package.json";; *) exit 2;; esac',
   ]);
   f.executable("docker", ["#!/bin/sh", "touch reached-docker; exit 42"]);
   if (variant === "filename") {

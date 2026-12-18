@@ -1,5 +1,11 @@
-import { expect, it } from "vitest";
-import { fingerprintPostgresUpdateContents } from "./postgres-generation.js";
+import { createHash } from "node:crypto";
+import { Client } from "pg";
+import { expect, it, vi } from "vitest";
+import { fingerprintPostgresUpdateDatabase } from "./database-backup-core.worker.js";
+import {
+  fingerprintPostgresGeneration,
+  fingerprintPostgresUpdateContents,
+} from "./postgres-generation.js";
 
 function fingerprint(namespace: string, definition: string) {
   return fingerprintPostgresUpdateContents(
@@ -116,4 +122,78 @@ it("keeps raw table and key-column names out of SQL namespace normalization", ()
       },
     );
   expect(contents("source")).not.toBe(contents("recovery"));
+});
+
+it("reads copied contents and the full image on one client in one repeatable-read transaction", async () => {
+  const client = new Client();
+  const anchor = { engine: "postgres" as const, namespace: "image", storeId: "store" };
+  let epoch = 0;
+  let transaction: number | undefined;
+  let table: string | undefined;
+  const readTransactions = new Set<number>();
+  const row = (name: string, snapshot: number) => JSON.stringify({ name, snapshot });
+  using query = vi.spyOn(Client.prototype, "query");
+  query.mockImplementation(function (this: Client, sql: string) {
+    expect(this).toBe(client);
+    if (sql.startsWith("BEGIN")) {
+      expect(sql).toMatch(/ISOLATION LEVEL REPEATABLE READ/iu);
+      expect(transaction).toBeUndefined();
+      transaction = ++epoch;
+    } else if (sql === "ROLLBACK" || sql === "COMMIT") {
+      transaction = undefined;
+    } else {
+      if (transaction === undefined) {
+        throw new Error("generation read outside a transaction");
+      }
+      if (sql.startsWith("SELECT m.store")) {
+        return { rows: [{ store: "state", store_id: anchor.storeId, version: "1", owned: true }] };
+      }
+      if (sql.startsWith("SELECT catalog::text")) {
+        return { rows: [{ catalog: "[]" }] };
+      }
+      if (sql.includes("AS whole")) {
+        return { rows: ["payload", "update_runs"].map((name) => ({ name, whole: true })) };
+      }
+      if (sql.startsWith("DECLARE ")) {
+        table = /FROM "image"\."([^"]+)"/u.exec(sql)?.[1];
+      } else if (sql.startsWith("FETCH ")) {
+        if (!table) {
+          throw new Error("expected a cursor for a generation table");
+        }
+        readTransactions.add(transaction);
+        return { rows: [{ row: row(table, transaction) }] };
+      } else if (sql.startsWith("CLOSE ")) {
+        table = undefined;
+      } else if (sql.includes("FROM pg_database")) {
+        return { rows: [{ oid: "1", name: "fixture", address: null, port: null }] };
+      }
+    }
+    return { rows: [] };
+  });
+
+  const scan = await fingerprintPostgresUpdateDatabase({ client, anchor, includeImage: true });
+  expect(readTransactions, "copied-content and full-image reads must share a snapshot").toEqual(
+    new Set([1]),
+  );
+  expect(transaction).toBeUndefined();
+  const firstSnapshot = (name: string) => ({
+    rows: 1,
+    sha256: createHash("sha256")
+      .update(row(name, 1) + "\n")
+      .digest("hex"),
+  });
+  const copied = {
+    store: "state",
+    version: 1,
+    catalog: [],
+    tables: { payload: firstSnapshot("payload") },
+    allocations: {},
+  };
+  expect(scan.contents).toBe(fingerprintPostgresUpdateContents(anchor, copied));
+  expect(scan.imageGeneration).toBe(
+    fingerprintPostgresGeneration(anchor, {
+      ...copied,
+      tables: { ...copied.tables, update_runs: firstSnapshot("update_runs") },
+    }),
+  );
 });

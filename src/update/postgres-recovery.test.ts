@@ -1887,3 +1887,77 @@ it("review-13 preserves an unaccounted clone instead of guessing its retirement 
     1,
   );
 });
+
+it.each(["capture", "replacement"] as const)(
+  "review-14 verifies retired %s anchors before any further retirement",
+  async (kind) => {
+    const f = fixture();
+    const second = path.join(f.root, "second.sqlite");
+    writeValue(second, "second-store");
+    await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, second] });
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    let name: string;
+    if (kind === "replacement") {
+      await f.scope.run(f.reuse);
+      recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+      fs.writeFileSync(
+        path.join(f.root, "release", ".restore"),
+        JSON.stringify({
+          v: 1,
+          runId: f.runId,
+          files: [{ live: f.sourcePath, preimage: f.targetPath }],
+        }),
+      );
+      const old = path.join(f.root, "old.sqlite");
+      writeValue(old, "old-image");
+      await retainPreparedPostgresRecoveryImage({
+        ...f,
+        anchorPath: old,
+        publication: { sourcePath: f.sourcePath, databaseIdentity: "a".repeat(64) },
+      });
+      using db = new DatabaseSync(path.join(root, "receipts.sqlite"));
+      name = db.prepare("SELECT anchor_name FROM replaced_postgres_recovery").get()!
+        .anchor_name as string;
+      db.exec("UPDATE replaced_postgres_recovery SET retired = 1");
+    } else {
+      using db = new DatabaseSync(path.join(root, "receipts.sqlite"));
+      name = db
+        .prepare("SELECT anchor_name FROM prepared_postgres_recovery WHERE source_path = ?")
+        .get(f.sourcePath)!.anchor_name as string;
+      db.prepare("UPDATE prepared_postgres_recovery SET retired = 1 WHERE source_path = ?").run(
+        f.sourcePath,
+      );
+    }
+    const anchor = path.join(root, name);
+    const original = fs.readFileSync(anchor);
+    const receipt = path.join(root, "receipts.sqlite");
+    const receiptHash = fingerprint(receipt);
+    for (const change of ["bytes", "directory", "symlink"] as const) {
+      fs.rmSync(anchor, { recursive: true });
+      if (change === "bytes") {
+        fs.writeFileSync(anchor, "unidentified recovery reference");
+      } else if (change === "directory") {
+        fs.mkdirSync(anchor);
+        fs.writeFileSync(path.join(anchor, "evidence"), "keep me");
+      } else {
+        const independent = path.join(f.root, "independent.sqlite");
+        fs.writeFileSync(independent, original);
+        fs.symlinkSync(independent, anchor);
+      }
+      await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow(/changed|inspection/u);
+      expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+      expect(fingerprint(receipt)).toBe(receiptHash);
+      if (change === "bytes") {
+        expect(fs.readFileSync(anchor, "utf8")).toBe("unidentified recovery reference");
+      } else if (change === "directory") {
+        expect(fs.readFileSync(path.join(anchor, "evidence"), "utf8")).toBe("keep me");
+      } else {
+        expect(fs.lstatSync(anchor).isSymbolicLink()).toBe(true);
+      }
+    }
+    fs.unlinkSync(anchor);
+    await discardPreparedPostgresRecovery(f);
+    expect(backup.retirePostgresUpgrade).toHaveBeenCalledOnce();
+    expect(fs.existsSync(root)).toBe(false);
+  },
+);

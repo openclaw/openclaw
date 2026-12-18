@@ -783,17 +783,33 @@ export async function discardPreparedPostgresRecovery(params: {
     throw new PreparedPostgresRecoveryUnavailableError(error);
   }
   const expected = new Set(["receipts.sqlite", ...images.map((capture) => capture.anchor_name)]);
-  const entries = new Set(fs.readdirSync(root));
-  if ([...entries].some((name) => !expected.has(name))) {
-    throw new PreparedPostgresRecoveryRetainedError(
-      "Incomplete prepared PostgreSQL recovery is retained for inspection",
-    );
-  }
-  if (images.some((capture) => capture.retired === 0 && !entries.has(capture.anchor_name))) {
-    throw new PreparedPostgresRecoveryRetainedError(
-      "Prepared PostgreSQL recovery anchor is missing; preserve it for inspection",
-    );
-  }
+  const verifyPrivateInventory = () => {
+    assertCurrent();
+    if (fs.readdirSync(root).some((name) => !expected.has(name))) {
+      throw new PreparedPostgresRecoveryRetainedError(
+        "Incomplete prepared PostgreSQL recovery is retained for inspection",
+      );
+    }
+    for (const image of images) {
+      assertCurrent();
+      const file = path.join(root, image.anchor_name);
+      const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!entry && image.retired === 1) {
+        continue;
+      }
+      if (!entry) {
+        throw new PreparedPostgresRecoveryRetainedError(
+          "Prepared PostgreSQL recovery anchor is missing; preserve it for inspection",
+        );
+      }
+      if (!entry.isFile() || sha256FileSync(file) !== image.anchor_sha256) {
+        throw new PreparedPostgresRecoveryRetainedError(
+          "Prepared PostgreSQL recovery anchor changed; preserve it for inspection",
+        );
+      }
+    }
+  };
+  verifyPrivateInventory();
   const sources = new Set(
     [...captures, ...publications, ...replacements].map((capture) => capture.source_path),
   );
@@ -897,6 +913,7 @@ export async function discardPreparedPostgresRecovery(params: {
       }
     }
   }
+  verifyPrivateInventory();
   assertCurrent();
   fs.rmSync(root, { recursive: true });
 }
