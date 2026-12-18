@@ -25,7 +25,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { resolveUserPath } from "../utils.js";
 import { readOutboundMediaFile } from "./bounded-read-file.js";
-import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS, readRemoteMediaBuffer } from "./fetch.js";
+import { readRemoteMediaBuffer } from "./fetch.js";
 import {
   pruneGeneratedHtmlProvenance,
   readGeneratedHtmlProvenance,
@@ -80,6 +80,7 @@ type WebMediaOptions = {
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   requestInit?: RequestInit;
   readIdleTimeoutMs?: number;
+  bodyTimeoutMs?: number;
   trustExplicitProxyDns?: boolean;
   workspaceDir?: string;
   localRoots?: readonly string[] | "any";
@@ -522,6 +523,7 @@ async function loadWebMediaInternal(
     fetchImpl,
     requestInit,
     readIdleTimeoutMs,
+    bodyTimeoutMs,
     trustExplicitProxyDns,
     workspaceDir,
     localRoots,
@@ -599,9 +601,10 @@ async function loadWebMediaInternal(
       fetchImpl,
       requestInit,
       readIdleTimeoutMs,
-      // Interactive tool loads (view_image, PDF) bound the whole download; channel
-      // monitors call the shared owner directly and keep idle-only semantics.
-      bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+      // The web-media loader keeps no built-in whole-download bound so channel
+      // sends and SDK plugins preserve their transfer contract; interactive tool
+      // callers opt in by passing bodyTimeoutMs (DEFAULT_MEDIA_TOTAL_TIMEOUT_MS).
+      bodyTimeoutMs,
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,
