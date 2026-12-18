@@ -13,15 +13,23 @@ import {
   buildApiKeyCredential,
   captureProviderApiKey,
 } from "openclaw/plugin-sdk/provider-auth-api-key";
-import { buildOpenAICompatibleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildOpenAICompatibleLiveModels,
+  buildOpenAICompatibleProviderCatalog,
+  readLiveModelCatalogStringField,
+  readLiveModelCatalogBooleanField,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-onboard";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildLitellmImageGenerationProvider } from "./image-generation-provider.js";
 import {
   applyLitellmConfig,
   applyLitellmModelConfig,
   buildLitellmModelDefinition,
+  buildManualLitellmModel,
   LITELLM_BASE_URL,
   LITELLM_DEFAULT_MODEL_REF,
 } from "./onboard.js";
@@ -34,6 +42,108 @@ function buildLitellmProvider(): ModelProviderConfig {
     api: "openai-completions",
     models: [buildLitellmModelDefinition()],
   };
+}
+
+// The starter is a fallback, not a guarantee that a deployment with the
+// same name serves those limits. Setup and refresh must agree on that boundary.
+function projectLitellmModels(rows: readonly unknown[], fallback = buildLitellmProvider()) {
+  // This release's projector treats exact seeds as authoritative. Project without
+  // seeds, then use the starter only for facts the deployment did not provide.
+  const live = { ...fallback, models: [] };
+  const starter = buildLitellmModelDefinition();
+  const selected = new Map<string, { row: unknown; model: ModelDefinitionConfig; rank: number }>();
+  for (const row of rows) {
+    const record = asOptionalRecord(row);
+    if (!record) {
+      continue;
+    }
+    const id = readLiveModelCatalogStringField(record, ["id", "model", "model_name", "modelName"]);
+    const seed = id === starter.id ? starter : undefined;
+    const info = asOptionalRecord(record.model_info);
+    const deployment = seed
+      ? { ...record, model_info: { maxInputTokens: seed.contextWindow, ...info } }
+      : record;
+    // A weak prior separates an unclassified row from a declared chat deployment.
+    const [model] = buildOpenAICompatibleLiveModels(
+      [deployment],
+      seed ? { ...live, maxTokens: seed.maxTokens } : live,
+      undefined,
+      "unlikely",
+    );
+    if (!model) {
+      continue;
+    }
+    const rank =
+      model.inference?.chat === false ? 1 : model.inference?.chatEvidence === "unlikely" ? 0 : 2;
+    const previous = selected.get(model.id);
+    if (previous && previous.rank > rank) {
+      continue;
+    }
+    if (seed) {
+      model.name =
+        readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??
+        seed.name;
+      model.reasoning =
+        readLiveModelCatalogBooleanField(record, [
+          "reasoning",
+          "supports_reasoning",
+          "supportsReasoning",
+          "thinking",
+        ]) ?? seed.reasoning;
+    }
+    const capabilities = asOptionalRecord(record.capabilities);
+    const image = readLiveModelCatalogBooleanField(capabilities?.image_input, "supported");
+    const thinking = readLiveModelCatalogBooleanField(capabilities?.thinking, "supported");
+    if (thinking === false) {
+      model.reasoning = false;
+    } else if (thinking && !seed) {
+      model.reasoning =
+        readLiveModelCatalogBooleanField(record, [
+          "reasoning",
+          "supports_reasoning",
+          "supportsReasoning",
+          "thinking",
+        ]) ?? true;
+    }
+    const listedInput = [record, asOptionalRecord(record.architecture), capabilities, info].some(
+      (source) =>
+        [source?.input_modalities, source?.inputModalities, source?.input].some(Array.isArray),
+    );
+    if (image === false) {
+      model.input = ["text"];
+    } else if (!listedInput && (image || seed)) {
+      model.input = image ? ["text", "image"] : seed!.input;
+    }
+    model.maxTokens = Math.min(model.maxTokens, model.contextWindow ?? Infinity);
+    if (previous?.rank === rank) {
+      const peer = previous.model;
+      const tighter =
+        (peer.contextWindow ?? Infinity) <= (model.contextWindow ?? Infinity)
+          ? previous
+          : { row, model, rank };
+      tighter.model.maxTokens = Math.min(peer.maxTokens, model.maxTokens);
+      if (peer.parameterCount !== model.parameterCount) {
+        delete tighter.model.parameterCount;
+      }
+      selected.set(model.id, tighter);
+    } else {
+      selected.set(model.id, { row, model, rank });
+    }
+  }
+  // Re-evaluate uncertainty using only eligible siblings, with no artificial prior.
+  const listing = buildOpenAICompatibleLiveModels(
+    [...selected.values()].map(({ row }) => row),
+    live,
+  );
+  return listing.map(({ id, inference }) => {
+    const model = selected.get(id)!.model;
+    if (inference) {
+      model.inference = inference;
+    } else {
+      delete model.inference;
+    }
+    return model;
+  });
 }
 
 function applyLitellmBaseUrl(cfg: OpenClawConfig, baseUrl: unknown): OpenClawConfig {
@@ -87,9 +197,12 @@ async function promptLitellmBaseUrl(ctx: ProviderAuthContext): Promise<string> {
   return (answer.trim() || configured || LITELLM_BASE_URL).replace(/\/+$/, "");
 }
 
-async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Promise<string> {
+async function promptLitellmModel(
+  ctx: ProviderAuthContext,
+  apiKey: string,
+): Promise<ModelDefinitionConfig> {
   const baseUrl = ctx.config.models?.providers?.litellm?.baseUrl ?? LITELLM_BASE_URL;
-  let modelIds: string[] = [];
+  const candidates = new Map<string, ModelDefinitionConfig>();
   let reason = "the proxy could not be reached or its request settings could not be resolved";
   try {
     const { discoverOpenAICompatibleLocalModels } =
@@ -106,14 +219,32 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
       discoverRuntimeContext: false,
     });
     if (result.kind === "success") {
-      modelIds = [
-        ...new Set(
-          result.rows.flatMap(({ model }) =>
-            typeof model.id === "string" && model.id.trim() ? [model.id.trim()] : [],
-          ),
-        ),
-      ];
-      reason = "the proxy returned an empty model list";
+      // Projection sorts its result. Keep the picker's first eligible deployment
+      // in proxy order, and omit weak chat evidence before saving strict config.
+      const models = projectLitellmModels(result.rows.map(({ model }) => model));
+      const byId = new Map(models.map((model) => [model.id, model]));
+      for (const { model } of result.rows) {
+        const id = readLiveModelCatalogStringField(model, [
+          "id",
+          "model",
+          "model_name",
+          "modelName",
+        ]);
+        if (!id) {
+          continue;
+        }
+        const candidate = byId.get(id);
+        if (
+          candidate &&
+          candidate.inference?.chat !== false &&
+          candidate.inference?.chatEvidence !== "unlikely"
+        ) {
+          candidates.set(id, candidate);
+        }
+      }
+      reason = result.rows.length
+        ? "the proxy returned no eligible chat models"
+        : "the proxy returned an empty model list";
     } else if (result.kind === "http-error") {
       reason = `the proxy returned HTTP ${result.status}`;
     } else if (result.kind === "invalid-response") {
@@ -124,6 +255,7 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
   }
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
+  const modelIds = [...candidates.keys()];
   if (modelIds.length > 0) {
     const selected = await ctx.prompter.select({
       message: "LiteLLM model",
@@ -133,8 +265,9 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
         { value: "", label: "Enter model ID manually" },
       ],
     });
-    if (selected) {
-      return selected;
+    const model = candidates.get(selected);
+    if (model) {
+      return model;
     }
   } else {
     await ctx.prompter.note(
@@ -142,13 +275,14 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
       "LiteLLM models",
     );
   }
-  return (
+  const id = (
     await ctx.prompter.text({
       message: "LiteLLM model ID",
       placeholder: "Model ID served by your proxy",
       validate: (value) => (value.trim() ? undefined : "Model ID is required"),
     })
   ).trim();
+  return buildManualLitellmModel(id);
 }
 
 export default definePluginEntry({
@@ -206,7 +340,7 @@ export default definePluginEntry({
                 : normalizeOptionalSecretInput(ctx.opts?.tokenProvider),
               env: ctx.env,
             });
-            const modelId = ctx.credentialOnly
+            const model = ctx.credentialOnly
               ? undefined
               : await promptLitellmModel({ ...ctx, config }, apiKey);
             return {
@@ -221,8 +355,8 @@ export default definePluginEntry({
                   ),
                 },
               ],
-              configPatch: modelId ? await applyLitellmModelConfig(config, modelId) : config,
-              ...(modelId ? { defaultModel: `${PROVIDER_ID}/${modelId}` } : {}),
+              configPatch: model ? applyLitellmModelConfig(config, model) : config,
+              ...(model ? { defaultModel: `${PROVIDER_ID}/${model.id}` } : {}),
             };
           },
           runNonInteractive: async (ctx: ProviderAuthMethodNonInteractiveContext) => {
@@ -267,7 +401,10 @@ export default definePluginEntry({
             providerId: PROVIDER_ID,
             buildProvider: buildLitellmProvider,
             allowExplicitBaseUrl: true,
-            modelDiscovery: { endpointPath: versionedBaseUrl ? "models" : "v1/models" },
+            modelDiscovery: {
+              endpointPath: versionedBaseUrl ? "models" : "v1/models",
+              projectRows: projectLitellmModels,
+            },
           });
         },
       },
