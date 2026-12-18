@@ -5,7 +5,6 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
-import { clearConfigCache } from "../config/config.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -156,7 +155,6 @@ afterEach(async () => {
     closeOpenClawAgentDatabasesForTest(directory);
   }
   testState.sessionStorePath = undefined;
-  clearConfigCache();
   tempDirs.cleanup();
 });
 

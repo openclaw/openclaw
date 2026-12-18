@@ -12,8 +12,8 @@ const posixIt = it.skipIf(process.platform === "win32").concurrent;
 const steps = {
   target: ["resolve_target", "Resolve OpenClaw target ref"],
   record: ["source_performance", "Record source performance revision"],
-  tested: ["kova", "Record tested revision"],
-  kova: ["kova", "Install OCM and Kova"],
+  tested: ["qa_lab", "Record tested revision"],
+  harness: ["qa_lab", "Prepare trusted QA harness"],
   baseline: ["source_performance", "Fetch previous source performance baseline"],
   prepare: ["publish", "Prepare clawgrit report commit"],
 } as const;
@@ -56,8 +56,25 @@ posixIt.for(Object.keys(steps) as PerformanceFixtureOptions["mode"][])(
     });
     expect(report.code, report.output).toBe(0);
     expect(report.readyAttempts.length).toBeGreaterThan(0);
+    if (mode === "baseline") {
+      expect(report.githubEnv).toContain(
+        `SOURCE_PERF_BASELINE_DIR=${report.runnerTemp}/openclaw-source-baseline/`,
+      );
+    }
     if (mode === "prepare") {
       expect(report.githubOutput).toContain("ready=true\n");
+      expect(report.performance?.sourceFiles.toSorted()).toEqual(
+        [
+          "qa-performance.json",
+          "qa-performance.md",
+          "gateway-cpu/gateway-startup-bench.json",
+          "cli-startup.json",
+          "extension-memory.json",
+          "sqlite-perf-smoke.json",
+          "mock-hello/run-001/qa-suite-summary.json",
+          "mock-hello/run-002/qa-suite-summary.json",
+        ].toSorted(),
+      );
     }
   },
 );

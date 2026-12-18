@@ -625,6 +625,7 @@ function maybeEmitFailureAlert(
     streakCount?: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
+    hadPotentialSideEffects?: boolean;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -712,7 +713,9 @@ function maybeEmitFailureAlert(
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let plainOnly =
+    params.hadPotentialSideEffects === true ||
+    params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
@@ -782,6 +785,9 @@ function maybeEmitFailureAlert(
     });
     return;
   }
+  if (params.hadPotentialSideEffects) {
+    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+  }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
@@ -814,6 +820,7 @@ export function finalizeCronFailureNotifications(
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
       terminalAuthRecovery?: CronAuthRecovery;
+      hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -851,6 +858,7 @@ export function finalizeCronFailureNotifications(
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
+      hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

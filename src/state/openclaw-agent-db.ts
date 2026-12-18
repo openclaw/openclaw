@@ -47,7 +47,11 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  assertAgentDatabaseAdmitted,
+  classifyAgentDatabaseFailure,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -472,13 +476,15 @@ function* openOpenClawAgentDatabaseSteps(
       if (!current || current.db === db) {
         invalidateOpenClawAgentDatabaseValidation(pathname, "a failed open");
       }
+      const refused = classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
       if (
+        !(refused instanceof AgentDatabaseAdmissionError) &&
         err instanceof Error &&
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      throw err;
+      throw refused;
     }
     assertCurrent({ db: selected, path: pathname });
     ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);

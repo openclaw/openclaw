@@ -15,7 +15,7 @@ import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.
 import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
-import { defaultSlotIdForKey } from "./slots.js";
+import { defaultSlotIdForKey, providesWorkspaceMemoryFeatures } from "./slots.js";
 
 export type PluginActivationState = PluginActivationStateLike;
 
@@ -416,10 +416,14 @@ export const resolveEffectiveEnableState = (
   toEnableStateResult(resolveEffectivePluginActivationState(params));
 
 export function resolveMemorySlotDecision(params: {
+  origin?: string;
   id: string;
   kind?: string | string[];
   slot: string | null | undefined;
   selectedId: string | null;
-}): { enabled: boolean; reason?: string; selected?: boolean } {
+}): { enabled: boolean; reason?: string; selected?: boolean; workspaceFeatures?: boolean } {
+  if (params.origin && providesWorkspaceMemoryFeatures(params.origin, params.id, params.slot)) {
+    return { enabled: true, workspaceFeatures: true };
+  }
   return resolveMemorySlotDecisionShared(params);
 }

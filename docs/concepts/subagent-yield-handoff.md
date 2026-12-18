@@ -119,7 +119,8 @@ later turn replaces the session row. Unrelated pause notices and tool-handoff
 turns do not abandon the waiting child. Missing or archived requester sessions
 close both claimed and unclaimed waits, including restored waits. The sweeper
 also reconciles claims whose requester finished before the child parked.
-Waiting for a live requester or owned descendants has no elapsed-time limit.
+Waiting for a live requester or owned descendants has no elapsed-time limit; a
+same-requester explicit followup ends a message wait (see Stable audience).
 The yielded batch retains the original requester run ID after releasing its
 execution binding. If completion delivery permanently fails without admitting a
 successor, settlement closes that exact parked lifecycle with a recorded error.
@@ -272,7 +273,10 @@ owner, so callbacks from the closed Gateway cannot settle the recovered wake.
   the existing task through the same exact-generation admission owner as explicit
   `mode: "resume"`. Task-owned completion remains the sole result delivery path.
   An explicit `mode: "followup"` keeps separate activity tracking and leaves the
-  child's original result or pending yield intact. Explicit plugin follow-ups
+  child's original result or pending yield intact, except a message wait: a
+  newer same-requester run that owes its own completion answers that wait, so
+  the registry detaches the paused row from its requester and settles it as
+  done with its acknowledgment, without an announcement or settle wake. Explicit plugin follow-ups
   naming a new requester continue to create their own delivery obligation.
   A default-delivery follow-up admitted before the pause publishes receives
   the paused row's requester, completion custody, and settlement obligation
