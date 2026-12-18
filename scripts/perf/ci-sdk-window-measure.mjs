@@ -456,6 +456,9 @@ export async function monitorSdkWindow(options) {
   });
   const sampleNow = () => {
     const snapshot = read();
+    if (snapshot.swapMax !== "0") {
+      throw new Error("SDK window observed an unknown or enabled swap limit");
+    }
     const current = snapshot.rows.find((row) => row.pid === root.pid);
     if (
       !current ||
