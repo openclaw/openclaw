@@ -20,6 +20,7 @@ import {
   readCallSessionCreation,
   resolveCallSessionCreation,
 } from "./call-session-creation.js";
+import { readCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -364,6 +365,7 @@ export async function createVoiceCallRuntime(params: {
                 agentRuntime,
               })
             : undefined;
+          const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
           return await runInServiceContext(() =>
             consultRealtimeVoiceAgent({
@@ -389,6 +391,7 @@ export async function createVoiceCallRuntime(params: {
               fastMode: effectiveConfig.realtime.consultFastMode,
               timeoutMs: effectiveConfig.responseTimeoutMs,
               spawnedBy: requesterSessionKey,
+              toolPolicyCeilingSessionKey,
               contextMode: requesterSessionKey ? "fork" : undefined,
               toolsAllow: (() => {
                 const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(

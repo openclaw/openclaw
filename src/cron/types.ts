@@ -185,6 +185,7 @@ export type CronRunOutcome = {
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;

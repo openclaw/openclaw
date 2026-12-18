@@ -29,6 +29,40 @@ async function expectWorkspaceEnv(
 }
 
 describe("workspace .env blocklist completeness", () => {
+  it.each([
+    ["sync", loadDotEnv],
+    ["async", loadDotEnvAsync],
+  ] as const)("ignores workspace cache and temp paths with the %s loader", async (_mode, load) => {
+    const { base, cwdDir, stateDir } = fixture;
+    const paths = {
+      NODE_COMPILE_CACHE: "workspace-cache",
+      TMPDIR: "workspace-tmpdir",
+      TMP: "workspace-tmp",
+      TEMP: "workspace-temp",
+    };
+    await writeEnvFile(path.join(cwdDir, ".env"), envContents({ ...paths, NODE_ENV: "test" }));
+    const initial = { HOME: base, OPENCLAW_STATE_DIR: stateDir };
+    const env: NodeJS.ProcessEnv = { ...initial };
+
+    await load({ env, cwd: cwdDir });
+
+    expect(env.NODE_ENV).toBe("test");
+    expect(Object.keys(paths).filter((key) => env[key] !== undefined)).toEqual([]);
+
+    await writeEnvFile(
+      path.join(stateDir, ".env"),
+      "NODE_COMPILE_CACHE=global-cache\nTMPDIR=global-tmpdir\nTMP=global-tmp\nTEMP=global-temp\n",
+    );
+    const trusted = { ...initial, TMP: "shell-tmp", TEMP: "shell-temp" };
+    await load({ env: trusted, cwd: cwdDir });
+    expect(trusted).toMatchObject({
+      NODE_COMPILE_CACHE: "global-cache",
+      TMPDIR: "global-tmpdir",
+      TMP: "shell-tmp",
+      TEMP: "shell-temp",
+    });
+  });
+
   it.each(["sync", "async"])(
     "keeps OCM, Yarn, and Corepack launch context trusted with the %s loader",
     async (mode) => {

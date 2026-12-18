@@ -63,7 +63,7 @@ job:
 - Skills are the steps the agent should follow each time. A skill is a folder
   with a `SKILL.md` file, and a skill in the workspace `skills/` directory is
   visible only to that agent. See [Skills](/tools/skills) and
-  [Creating skills](/tools/creating-skills).
+  [Creating skills](/tools/skills#create-a-skill).
 - Plugins and MCP servers are the tools and services the job needs, such as a
   chat channel, web search, or a third-party service. They are installed on the
   Gateway and shared between agents, and per-agent tool policy can restrict

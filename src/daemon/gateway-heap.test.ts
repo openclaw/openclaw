@@ -42,12 +42,9 @@ describe("Gateway service heap controls", () => {
     ).toEqual([]);
   });
 
-  it.each(['--max-old-space-size="6144'])(
-    "clears absent, unsafe, or invalid service options: %s",
-    (input) => {
-      expect(resolveGatewayHeapNodeOptions(input)).toBe("");
-    },
-  );
+  it('clears absent, unsafe, or invalid service options: --max-old-space-size="6144', () => {
+    expect(resolveGatewayHeapNodeOptions('--max-old-space-size="6144')).toBe("");
+  });
 
   it("preserves argv controls after a named gateway preload and ignores application flags", () => {
     const command = [

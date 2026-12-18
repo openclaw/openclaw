@@ -143,8 +143,7 @@ function checkNotesCoverage(
       facts.isTestOnly ||
       facts.isChangedLaneTest ||
       facts.surface === "testFixture" ||
-      filename.startsWith("scripts/e2e/") ||
-      filename === "config/test-mock-exports-baseline.txt"
+      filename.startsWith("scripts/e2e/")
     ) {
       continue;
     }

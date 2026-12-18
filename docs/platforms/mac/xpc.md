@@ -40,6 +40,10 @@ is unavailable, the node returns an error without running the command locally.
 
 The exec response deadline includes the requested command `timeoutMs`, the
 companion's 15-second approval window, and 5 seconds for transport overhead.
+When the node reports app execution during `system.run.prepare`, the Gateway
+allows that full window plus 5 seconds for the node to reply. A command with
+a 5-second limit still gets only 5 seconds to run. Update both the Gateway and
+the node worker to use this timing. Older workers keep their previous deadlines.
 An omitted timeout keeps the 20-second default; `timeoutMs: 0` disables the
 response deadline while preserving cancellation. After submission, a response
 deadline reports `TIMEOUT` and a lost or oversized reply reports `UNKNOWN`.

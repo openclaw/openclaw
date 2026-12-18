@@ -4,34 +4,18 @@ Before editing, read the installed Solid 2 `solid-js/CHEATSHEET.md`, especially 
 
 ## Measure
 
-`pnpm check:control-ui-controllers` is the enforced native-AST census for
-production `ui/src` and the bundled Workboard, Memory Core, Nostr, WhatsApp,
-ClawRouter, and X view directories. Tests and test helpers are excluded.
-Unlike the quick grep below, it counts generic calls,
-optional calls, computed literal method names, and named import aliases. It
-enforces zero feature-code render effects, zero direct TSX listeners, and zero
-DOM queries outside the explicit foreign-DOM owners in the guard, and option-free
-literal-only memos. Per-file baselines cover effects, untrack, listeners, DOM
-queries, flush, and both owner APIs; Solid owner/flush calls resolve actual imports
-including aliases and namespaces, excluding shadowed locals and domain methods.
-These baselines prevent counts from rising or moving into unrelated files. After
-removing calls, run `pnpm check:control-ui-controllers --prune` and commit the
-shrunk baselines with the source change. Moving an allowance requires a verified
-Git rename. Staged lint checks the index; CI and `--base <ref>` compare allowances
-against the merge base. Do not raise allowances.
-An existing allowance records the current count, not a permanent exception:
-verify its actual ownership and lifecycle against the categories below.
+`pnpm check:control-ui-controllers` scans `ui/src` and the bundled Workboard,
+Memory Core, Nostr, WhatsApp, ClawRouter, and X views. It rejects retired host
+and `requestUpdate` contracts even in tests. In production it also rejects
+rendering controller classes and lifecycle hooks, feature-code render effects,
+direct TSX listeners, DOM queries outside the named foreign-DOM owners,
+option-free literal-only memos, hand-written Solid `createComponent` outside
+the context adapter, and JSX `classList`. Native DOM `element.classList` is valid.
 
-The same guard bans hand-written Solid `createComponent` outside the named
-context adapter and bans JSX `classList` (native DOM `element.classList` is valid).
-It also ratchets `onCleanup` in TSX and the app/components/pages/plugins view
-modules, excluding `lib/reactive/**` and inline computation callbacks. Effect
-apply callbacks return teardown rather than registering cleanup. The
-`manualImport` baseline counts imports stored in bindings/assignments, passed
-directly to consumers, or chained with `.then` in those view modules. It excludes
-`lazy` callbacks, route modules, destructured non-JSX utility reads, and type imports.
-It is a syntactic census, not interprocedural data flow: review helper-based
-loaders and whether a stored import is component code before replacing it.
+Review effects, cleanup, owner APIs, and dynamic imports in the context of the
+resource they manage. Return teardown from effect apply callbacks. Use `lazy`
+for component imports and keep route loading in the route's `component` loader.
+The quick counts below can miss aliases, generic calls, and computed method names.
 
 Run from the repository root; scope paths to your area:
 
@@ -55,7 +39,7 @@ prod 'runWithOwner\(|getOwner\(' | wc -l
 | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Rendering controller (`hostConnected`, `requestUpdate`, `class …Controller` owned by a view)                 | `createThing(deps)` per the [controller recipe](idioms.md#replace-rendering-controllers): signals, memos, `createStore`, setup and returned teardown with `onSettled` | It is a plain TypeScript domain owner with synchronous non-UI state and no host/update semantics. Name it as an owner, not a controller.                                                                                             |
 | An effect that only copies another reactive value into a signal or store                                     | `createMemo`, or a writable derivation `createSignal(() => source())` with a stated reset policy                                                                      | Never for a copy. `untrack` and `ownedWrite: true` do not give the copied value separate ownership.                                                                                                                                  |
-| A conversion that raises the `createEffect` count                                                            | Setup/teardown in the owning function, derived values in memos, event updates in handlers                                                                             | The effect synchronizes with a real external system (DOM measurement, imperative widget, transport). Comment why.                                                                                                                    |
+| A `createEffect` without an external system                                                                  | Setup/teardown in the owning function, derived values in memos, event updates in handlers                                                                             | The effect synchronizes with a real external system (DOM measurement, imperative widget, transport).                                                                                                                                 |
 | `createRenderEffect` in feature code                                                                         | `createEffect(compute, apply)`                                                                                                                                        | Never outside `ui/src/lib/reactive/`.                                                                                                                                                                                                |
 | `untrack` silencing a warning or freezing props                                                              | Model the dependency: read in JSX, a memo, or the effect compute phase                                                                                                | An intentional initial reactive-prop snapshot named `initialX`, or internal use in `ui/src/lib/reactive/` primitives, including repeated projection reads. Effect apply, handlers, and `onSettled` already run untracked.            |
 | Direct `addEventListener` in a Solid component                                                               | A JSX handler (`onClick={(e) => props.onX(e)}`), or `lib/reactive/listener.ts` returning teardown from `onSettled` / effect apply                                     | Never in TSX. Plain owners may keep paired platform listeners (AbortSignal, IDB, Worker, WebSocket, RTC, MediaStream). Non-DOM platform listeners whose lifetime is the document, such as service-worker listeners, need no removal. |
@@ -88,8 +72,7 @@ Current examples to inspect with their callers:
 - `pages/cron/cron-page-presentation.ts` observes admitted request receipts and
   presents mutations without transferring admission to Solid.
 
-These explain the named integration, not an allowance to copy the pattern into
-an unrelated view. Use the shared primitive when it already owns the work.
+Use the shared primitive when it already owns the work.
 
 ## Order of work
 

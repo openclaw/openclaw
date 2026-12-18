@@ -151,6 +151,14 @@ export function withActiveSessions(
   const missing = active.sessions.filter(
     (row) => isSessionWorking(row) && !held.has(activityRowIdentity(row)),
   );
+  return withMissingActiveSessions(history, missing);
+}
+
+// Carried rows already passed the same activity and overlap checks as fresh Running rows.
+export function withMissingActiveSessions(
+  history: SessionsListResult,
+  missing: readonly GatewaySessionRow[],
+): SessionsListResult {
   return missing.length
     ? {
         ...history,
