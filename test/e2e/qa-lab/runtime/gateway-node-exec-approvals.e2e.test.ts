@@ -3,16 +3,17 @@ import path from "node:path";
 import type { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
 import { expect, it, vi } from "vitest";
 import { createQaGatewayChild, type QaGatewayChild } from "../../../../extensions/qa-lab/api.js";
-import {
-  GATEWAY_CLIENT_MODES,
-  GATEWAY_CLIENT_NAMES,
-} from "../../../../packages/gateway-protocol/src/client-info.js";
+import { GATEWAY_CLIENT_NAMES } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   loadOrCreateDeviceIdentity,
   type DeviceIdentity,
 } from "../../../../src/infra/device-identity.js";
-import { acquireGatewayTestClient } from "../../../helpers/gateway-client.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import {
+  approvePendingNodeSurface,
+  connectGatewayNodeOperator,
+  connectPairedGatewayNode,
+} from "./gateway-node-pairing.test-support.js";
 
 const TEST_TIMEOUT_MS = 180_000;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -169,13 +170,9 @@ it(
 );
 
 async function connectOperator(gateway: GatewayHandle): Promise<GatewayClient> {
-  return await connectClient(gateway, {
-    role: "operator",
-    clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+  return await connectGatewayNodeOperator(gateway, {
     clientDisplayName: "Gateway node approval QA operator",
-    mode: GATEWAY_CLIENT_MODES.BACKEND,
-    scopes: ["operator.admin", "operator.pairing", "operator.read", "operator.write"],
-    deviceIdentity: null,
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
   });
 }
 
@@ -185,94 +182,33 @@ async function connectNode(params: {
   operator?: GatewayClient;
   onEvent: (event: GatewayEvent) => void;
 }): Promise<GatewayClient> {
-  const connect = () =>
-    connectClient(params.gateway, {
-      role: "node",
-      clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
-      clientDisplayName: "Windows exec approval node",
-      mode: GATEWAY_CLIENT_MODES.NODE,
-      platform: "windows",
-      deviceFamily: "Windows",
-      scopes: [],
-      caps: ["system"],
-      commands: NODE_COMMANDS,
-      deviceIdentity: params.identity,
-      onEvent: params.onEvent,
-    });
-  try {
-    return await connect();
-  } catch (error) {
-    if (!params.operator || !isPairingRequired(error)) {
-      throw error;
-    }
-    await approvePendingNodePairing(params.operator, params.identity.deviceId);
-    return await connect();
-  }
-}
-
-async function connectClient(
-  gateway: GatewayHandle,
-  options: Parameters<typeof acquireGatewayTestClient>[0],
-): Promise<GatewayClient> {
-  return await acquireGatewayTestClient(
-    {
-      url: gateway.wsUrl,
-      token: gateway.token,
-      env: gateway.runtimeEnv,
-      clientVersion: "1.0.0",
-      platform: process.platform,
-      requestTimeoutMs: REQUEST_TIMEOUT_MS,
-      ...options,
-    },
-    {
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      timeoutMessage: `Gateway client connection timed out:\n${gateway.logs()}`,
-      closeMessage: "Gateway closed",
-      unrefTimeout: true,
-    },
-  );
-}
-
-function isPairingRequired(error: unknown): boolean {
-  const details =
-    error && typeof error === "object"
-      ? (error as { details?: { code?: unknown } }).details
-      : undefined;
-  return details?.code === "PAIRING_REQUIRED" || String(error).includes("PAIRING_REQUIRED");
-}
-
-async function approvePendingNodePairing(operator: GatewayClient, nodeId: string): Promise<void> {
-  type Pending = { requestId?: string; deviceId?: string; nodeId?: string; role?: string };
-  const waitPending = async (method: string, matches: (entry: Pending) => boolean) => {
-    let requestId: string | undefined;
-    await vi.waitFor(
-      async () => {
-        const result = await request<{ pending?: Pending[] }>(operator, method, {});
-        requestId = result.pending?.find(matches)?.requestId;
-        expect(requestId).toBeTruthy();
-      },
-      { timeout: REQUEST_TIMEOUT_MS, interval: 100 },
-    );
-    return requestId;
-  };
-  const deviceRequestId = await waitPending(
-    "device.pair.list",
-    (entry) => entry.deviceId === nodeId || entry.role === "node",
-  );
-  await request(operator, "device.pair.approve", { requestId: deviceRequestId });
-  const nodeRequestId = await waitPending("node.pair.list", (entry) => entry.nodeId === nodeId);
-  const approval = await approveNodeRequest(operator, nodeId, nodeRequestId);
-  expect(approval).toMatchObject({ requestId: nodeRequestId });
-}
-
-async function approveNodeRequest(operator: GatewayClient, nodeId: string, requestId?: string) {
-  const approval = await request<{ node: unknown }>(operator, "node.pair.approve", { requestId });
-  expect(approval.node).toMatchObject({
-    nodeId,
+  return await connectPairedGatewayNode({
+    gateway: params.gateway,
+    identity: params.identity,
+    operator: params.operator,
+    clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+    clientDisplayName: "Windows exec approval node",
+    platform: "windows",
+    deviceFamily: "Windows",
+    caps: ["system"],
     commands: NODE_COMMANDS,
-    approvedAtMs: expect.any(Number),
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    onEvent: params.onEvent,
+    onNodeApproved: (approval, requestId) => {
+      assertNodeApproval(params.identity.deviceId, approval);
+      expect(approval).toMatchObject({ requestId });
+    },
   });
-  return approval;
+}
+
+function assertNodeApproval(nodeId: string, approval: unknown) {
+  expect(approval).toMatchObject({
+    node: {
+      nodeId,
+      commands: NODE_COMMANDS,
+      approvedAtMs: expect.any(Number),
+    },
+  });
 }
 
 async function waitForConnectedNode(
@@ -282,7 +218,10 @@ async function waitForConnectedNode(
 ): Promise<void> {
   await vi.waitFor(
     async () => {
-      await approvePendingNodeSurface(operator, nodeId);
+      await approvePendingNodeSurface(operator, nodeId, {
+        requestTimeoutMs: REQUEST_TIMEOUT_MS,
+        onNodeApproved: (approval) => assertNodeApproval(nodeId, approval),
+      });
       const result = await request<{
         nodes?: Array<{
           nodeId?: string;
@@ -303,18 +242,6 @@ async function waitForConnectedNode(
     },
     { timeout: REQUEST_TIMEOUT_MS, interval: 100 },
   );
-}
-
-async function approvePendingNodeSurface(operator: GatewayClient, nodeId: string): Promise<void> {
-  const nodes = await request<{
-    pending?: Array<{ requestId?: string; nodeId?: string }>;
-  }>(operator, "node.pair.list", {});
-  for (const pending of nodes.pending ?? []) {
-    if (pending.nodeId !== nodeId || !pending.requestId) {
-      continue;
-    }
-    await approveNodeRequest(operator, nodeId, pending.requestId);
-  }
 }
 
 function createInvokeInbox() {

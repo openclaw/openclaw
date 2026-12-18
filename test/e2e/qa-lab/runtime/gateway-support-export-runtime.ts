@@ -39,7 +39,7 @@ type GatewaySupportExportSummary = {
   rawLogsIncluded: boolean;
 };
 
-function parseCliJson<T>(
+export function parseCliJson<T>(
   label: string,
   result: Awaited<ReturnType<OpenClawTestInstance["cli"]>>,
   parse: (value: unknown) => T = (value) => value as T,
@@ -59,7 +59,7 @@ function parseCliJson<T>(
   }
 }
 
-async function readZipEntries(file: string): Promise<Record<string, string>> {
+export async function readZipEntries(file: string): Promise<Record<string, string>> {
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const entries: Record<string, string> = {};
   for (const [name, entry] of Object.entries(zip.files)) {

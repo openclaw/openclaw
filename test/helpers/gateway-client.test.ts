@@ -20,7 +20,11 @@ type Connection = {
 };
 async function createAcquisitionPeer(
   context: Pick<TestContext, "onTestFinished">,
-  options: { holdStop?: boolean; stopError?: Error } = {},
+  options: {
+    holdStop?: boolean;
+    stopError?: Error;
+    closeFirstBeforeChallenge?: { code: number; reason: string };
+  } = {},
 ) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   const connection = createDeferred<Connection>();
@@ -38,6 +42,7 @@ async function createAcquisitionPeer(
   // oxlint-disable-next-line typescript/unbound-method -- Capture before spying; every call supplies the actual client via .call.
   const nativeStop = GatewayClient.prototype.stopAndWait;
   let firstConnection = true;
+  let closedFirstBeforeChallenge = false;
   if (!options.holdStop) {
     stopRelease.resolve();
   }
@@ -64,6 +69,14 @@ async function createAcquisitionPeer(
     return completion;
   });
   server.on("connection", (socket) => {
+    if (options.closeFirstBeforeChallenge && !closedFirstBeforeChallenge) {
+      closedFirstBeforeChallenge = true;
+      socket.close(
+        options.closeFirstBeforeChallenge.code,
+        options.closeFirstBeforeChallenge.reason,
+      );
+      return;
+    }
     sendMinimalGatewayConnectChallenge(socket);
     socket.on("message", (data) => {
       const frame = parseMinimalGatewayRequestFrame(data);
@@ -275,6 +288,31 @@ it("registers failed acquisition rollback before stop and retains its separate f
   await expect(acquisition).rejects.toBeInstanceOf(GatewayTestClientCleanupError);
   await expect(acquisition).rejects.toMatchObject({ errors: [reason, rollbackError] });
   await expect(registered[0]).rejects.toBe(rollbackError);
+});
+
+it("keeps acquiring across a transient close when ignoreClose matches", async (context) => {
+  const peer = await createAcquisitionPeer(context, {
+    closeFirstBeforeChallenge: { code: 1008, reason: "connect retry" },
+  });
+  const ignoreClose = vi.fn((code: number, reason: string) => {
+    return code === 1008 && reason.includes("connect retry");
+  });
+  const acquisition = peer.acquire({
+    timeoutMs: 5_000,
+    ignoreClose,
+  });
+  const connection = await withTestTimeout(
+    peer.connection,
+    5_000,
+    "client did not reconnect after ignored close",
+  );
+  peer.sendHello(connection);
+  const client = await acquisition;
+  expect(ignoreClose).toHaveBeenCalledWith(1008, "connect retry", expect.any(Object));
+  await expect(client.request("retained", {}, { timeoutMs: 1_000 })).resolves.toEqual({
+    retained: true,
+  });
+  expect(peer.stopCount()).toBe(0);
 });
 
 const rollbackError = new Error("synthetic failure after native client stop");

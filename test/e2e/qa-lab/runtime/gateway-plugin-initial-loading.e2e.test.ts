@@ -25,8 +25,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "../../../helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
@@ -184,36 +184,12 @@ it(
                     });
                   } else {
                     expect(body.tools?.some((tool) => tool.name === "initial_probe")).toBe(true);
-                    const item = {
-                      type: "function_call",
-                      id: "fc_initial",
-                      call_id: "call_initial",
+                    writeOpenAiResponsesToolCall(response, {
                       name: "initial_probe",
-                      arguments: "{}",
-                    };
-                    writeOpenAiResponsesSse(response, [
-                      {
-                        type: "response.output_item.added",
-                        output_index: 0,
-                        item: { ...item, arguments: "" },
-                      },
-                      {
-                        type: "response.function_call_arguments.delta",
-                        item_id: item.id,
-                        output_index: 0,
-                        delta: item.arguments,
-                      },
-                      { type: "response.output_item.done", output_index: 0, item },
-                      {
-                        type: "response.completed",
-                        response: {
-                          id: "resp_initial",
-                          status: "completed",
-                          output: [item],
-                          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-                        },
-                      },
-                    ]);
+                      itemId: "fc_initial",
+                      callId: "call_initial",
+                      responseId: "resp_initial",
+                    });
                   }
                 } catch (error) {
                   failure.resolve(error instanceof Error ? error : new Error(String(error)));

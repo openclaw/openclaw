@@ -16,8 +16,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "./helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
@@ -150,38 +150,19 @@ it.skipIf(process.platform === "win32")(
           return;
         }
         toolParentRequest = seen;
-        const item = {
-          type: "function_call",
-          id: "fc_blind_spawn",
-          call_id: "call_blind_spawn",
+        writeOpenAiResponsesToolCall(response, {
           name: "sessions_spawn",
-          arguments: JSON.stringify({
+          arguments: {
             task: TASKS.tool,
             model: TRIAL_REF,
             blind: true,
             context: "isolated",
             expectsCompletionMessage: false,
-          }),
-        };
-        writeOpenAiResponsesSse(response, [
-          { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-          {
-            type: "response.function_call_arguments.delta",
-            output_index: 0,
-            item_id: item.id,
-            delta: item.arguments,
           },
-          { type: "response.output_item.done", output_index: 0, item },
-          {
-            type: "response.completed",
-            response: {
-              id: "resp_blind_spawn",
-              status: "completed",
-              output: [item],
-              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-            },
-          },
-        ]);
+          itemId: "fc_blind_spawn",
+          callId: "call_blind_spawn",
+          responseId: "resp_blind_spawn",
+        });
       },
     });
     onTestFinished(() => server.close());

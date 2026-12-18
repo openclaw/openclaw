@@ -10,8 +10,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "./helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
@@ -44,43 +44,15 @@ it(
         }
         modelCalls += 1;
         if (modelCalls === 2) {
-          const item = {
-            type: "function_call",
-            id: "fc_proof",
-            call_id: "call_proof",
+          writeOpenAiResponsesToolCall(response, {
             name: "dispatch_action",
-            arguments: JSON.stringify({ id: "transcript_probe", args: {} }),
+            arguments: { id: "transcript_probe", args: {} },
+            itemId: "fc_proof",
+            callId: "call_proof",
+            responseId: "response_tool",
             status: "completed",
-          };
-          writeOpenAiResponsesSse(response, [
-            {
-              type: "response.output_item.added",
-              output_index: 0,
-              item: { ...item, arguments: "", status: "in_progress" },
-            },
-            {
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              item_id: item.id,
-              delta: item.arguments,
-            },
-            {
-              type: "response.function_call_arguments.done",
-              output_index: 0,
-              item_id: item.id,
-              arguments: item.arguments,
-            },
-            { type: "response.output_item.done", output_index: 0, item },
-            {
-              type: "response.completed",
-              response: {
-                id: "response_tool",
-                status: "completed",
-                output: [item],
-                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-              },
-            },
-          ]);
+            emitArgumentsDone: true,
+          });
         } else {
           writeOpenAiResponsesText(response, {
             text: modelCalls === 1 ? "SYNTHETIC_WARMUP" : "SYNTHETIC_FOLLOWUP_COMPLETE",

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -26,8 +25,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "../../../helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
@@ -51,29 +50,6 @@ type Plugin = { id: string; turnHandover: boolean; contextEngine?: boolean };
 type Scenario = { name: string; plugins: Plugin[]; handsOver: boolean; bundled?: Bundled };
 type Bundled = { id: string; tool: string };
 type EngineEvent = { event: string; generation: number; atMs: number; toolResults?: number };
-
-function writeToolCall(response: ServerResponse, name: string, id: string) {
-  const item = {
-    type: "function_call",
-    id: "fc_" + id,
-    call_id: "call_" + id,
-    name,
-    arguments: "{}",
-  };
-  writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: "resp_" + id,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
-}
 
 function contextEngineSource(id: string, events: string): string {
   return ` const log = (event, extra) => fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ event, generation, atMs: Date.now(), ...extra }) + "\\n");
@@ -242,7 +218,14 @@ it.for(scenarios)(
                 return;
               }
               const tool = written[steps.length % written.length]!.tool;
-              writeToolCall(response, tool, "s" + steps.length + "-" + outputs.length);
+              const id = "s" + steps.length + "-" + outputs.length;
+              writeOpenAiResponsesToolCall(response, {
+                name: tool,
+                itemId: "fc_" + id,
+                callId: "call_" + id,
+                responseId: "resp_" + id,
+                emitArgumentsDelta: false,
+              });
             } catch (error) {
               failure.resolve(error instanceof Error ? error : new Error(String(error)));
               throw error;

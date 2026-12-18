@@ -25,7 +25,12 @@ import { formatErrorMessage } from "../../../../src/infra/errors.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { withFixturePlugin } from "./fixture-plugin-config.ts";
 import { createMcpClientTempState } from "./mcp-client-temp-state.fixture.ts";
-import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.ts";
+import { createQaScriptEvidenceWriter } from "./script-evidence.ts";
+import {
+  parseQaScenarioProducerOptions,
+  type QaScenarioProducerOptions,
+} from "./script-options.js";
+import { produceQaScriptProof } from "./script-proof.js";
 
 const FIXTURE_PLUGIN_ID = "qa-real-transports-fixture";
 const FIXTURE_TOOL_NAME = "memory_search";
@@ -37,18 +42,6 @@ const SOURCE_PATH = "test/e2e/qa-lab/runtime/gateway-mcp-real-transports.ts";
 const requireFromHere = createRequire(import.meta.url);
 
 type ScenarioId = "gateway-smoke" | "mcp-gateway-connect-startup-retry" | "mcp-plugin-tools-call";
-
-type ProducerOptions = {
-  artifactBase: string;
-  repoRoot: string;
-  scenarioId: ScenarioId;
-};
-
-type ProofResult = {
-  details?: string;
-  durationMs: number;
-  status: QaScriptEvidenceStatus;
-};
 
 type GatewayFrameCapture = {
   connectFrames: Array<{ minProtocol: number; maxProtocol: number }>;
@@ -107,26 +100,6 @@ const SCENARIOS = {
     codeRefs: [SOURCE_PATH, "src/mcp/plugin-tools-serve.ts", "src/mcp/plugin-tools-handlers.ts"],
   },
 } as const;
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const readValue = (name: string) => {
-    const index = argv.indexOf(name);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  const scenarioId = readValue("--scenario");
-  if (!scenarioId || !(scenarioId in SCENARIOS)) {
-    throw new Error(`--scenario must be one of: ${Object.keys(SCENARIOS).join(", ")}`);
-  }
-  const artifactBase = readValue("--artifact-base");
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return {
-    artifactBase: path.resolve(artifactBase),
-    repoRoot: path.resolve(readValue("--repo-root") ?? process.cwd()),
-    scenarioId: scenarioId as ScenarioId,
-  };
-}
 
 async function createFixturePlugin() {
   // openclaw-temp-dir: allow standalone producer cleans this root in each scenario finally block
@@ -534,7 +507,9 @@ async function approvePendingMcpPairing(gateway: QaGatewayChild) {
   }
 }
 
-async function runGatewaySmokeProof(options: ProducerOptions): Promise<string> {
+async function runGatewaySmokeProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const gatewayOwner = createQaGatewayChild();
   let tempRoot: string | undefined;
   const keepTemp = process.env.OPENCLAW_QA_KEEP_TEMP === "1";
@@ -573,7 +548,9 @@ async function runGatewaySmokeProof(options: ProducerOptions): Promise<string> {
   return details;
 }
 
-async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise<string> {
+async function runMcpGatewayStartupRetryProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const fixture = await createFixturePlugin();
   let proxy: GatewayProxy | undefined;
   let mcp: McpClientHandle | undefined;
@@ -691,7 +668,9 @@ async function writePluginToolsConfig(root: string, pluginDir: string) {
   return configPath;
 }
 
-async function runMcpPluginToolsProof(options: ProducerOptions): Promise<string> {
+async function runMcpPluginToolsProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const fixture = await createFixturePlugin();
   // openclaw-temp-dir: allow standalone producer cleans and verifies this root in its finally block
   const runtimeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plugin-tools-mcp-"));
@@ -743,27 +722,8 @@ async function runMcpPluginToolsProof(options: ProducerOptions): Promise<string>
   return details;
 }
 
-async function produceProof(options: ProducerOptions): Promise<ProofResult> {
-  const startedAt = Date.now();
-  try {
-    const details =
-      options.scenarioId === "gateway-smoke"
-        ? await runGatewaySmokeProof(options)
-        : options.scenarioId === "mcp-gateway-connect-startup-retry"
-          ? await runMcpGatewayStartupRetryProof(options)
-          : await runMcpPluginToolsProof(options);
-    return { details, durationMs: Math.max(1, Date.now() - startedAt), status: "pass" };
-  } catch (error) {
-    return {
-      details: formatErrorMessage(error),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "fail",
-    };
-  }
-}
-
 async function runGatewayMcpRealTransportProducer(
-  options: ProducerOptions,
+  options: QaScenarioProducerOptions<ScenarioId>,
 ): Promise<QaEvidenceSummaryJson> {
   const scenario = SCENARIOS[options.scenarioId];
   const writer = createQaScriptEvidenceWriter({
@@ -780,13 +740,19 @@ async function runGatewayMcpRealTransportProducer(
       codeRefs: scenario.codeRefs,
     },
   });
-  const result = await produceProof(options);
+  const result = await produceQaScriptProof(options, (opts) =>
+    opts.scenarioId === "gateway-smoke"
+      ? runGatewaySmokeProof(opts)
+      : opts.scenarioId === "mcp-gateway-connect-startup-retry"
+        ? runMcpGatewayStartupRetryProof(opts)
+        : runMcpPluginToolsProof(opts),
+  );
   writer.appendLog(`${result.status}: ${result.details ?? "no details"}\n`);
   return await writer.write(result);
 }
 
 async function main(argv: readonly string[]) {
-  const options = parseOptions(argv);
+  const options = parseQaScenarioProducerOptions(argv, Object.keys(SCENARIOS) as ScenarioId[]);
   const evidence = await runGatewayMcpRealTransportProducer(options);
   const status = evidence.entries[0]?.result.status;
   console.log(`Gateway/MCP real transport evidence: ${QA_EVIDENCE_FILENAME}`);

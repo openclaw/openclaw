@@ -6264,7 +6264,6 @@
       "bun-all:test/scripts/fixtures-workspace.test.ts": 1,
       "bun-all:test/scripts/format-docs.test.ts": 1,
       "bun-all:test/scripts/format-generated-module.test.ts": 1,
-      "bun-all:test/scripts/frozen-node-test-compat.test.ts": 1,
       "bun-all:test/scripts/frv-cancellation.test.ts": 1,
       "bun-all:test/scripts/frv-cli.test.ts": 1,
       "bun-all:test/scripts/frv-logs.test.ts": 1,

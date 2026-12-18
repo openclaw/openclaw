@@ -11,8 +11,8 @@ import {
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "../../../helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { listenLoopback } from "./gateway-recovery.test-support.js";
@@ -179,25 +179,15 @@ function writeToolCall(
   callId: string,
   args: Record<string, unknown>,
 ): void {
-  const item = {
-    type: "function_call",
-    id: `fc_${callId}`,
-    call_id: callId,
+  writeOpenAiResponsesToolCall(response, {
     name,
-    arguments: JSON.stringify(args),
-  };
-  writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: `resp_${callId}`,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
+    arguments: args,
+    itemId: `fc_${callId}`,
+    callId,
+    responseId: `resp_${callId}`,
+    emitAdded: false,
+    emitArgumentsDelta: false,
+  });
 }
 
 function withModels(config: OpenClawConfig): OpenClawConfig {

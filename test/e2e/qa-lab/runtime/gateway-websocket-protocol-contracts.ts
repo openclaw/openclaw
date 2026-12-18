@@ -27,7 +27,9 @@ import { MAX_BUFFERED_BYTES, TICK_INTERVAL_MS } from "../../../../src/gateway/se
 import { formatErrorMessage } from "../../../../src/infra/errors.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { withFixturePlugin } from "./fixture-plugin-config.js";
-import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.ts";
+import { createQaScriptEvidenceWriter } from "./script-evidence.ts";
+import { parseQaProducerOptions, type QaProducerOptions } from "./script-options.js";
+import { produceQaScriptProof } from "./script-proof.js";
 
 const SCENARIO_ID = "gateway-websocket-protocol-contracts";
 const SCENARIO_SOURCE = "qa/scenarios/runtime/gateway-websocket-protocol-contracts.yaml";
@@ -37,17 +39,6 @@ const FIXTURE_SURFACE = "qa-websocket-surface";
 const FIXTURE_ROUTE = "/qa-websocket-surface";
 const FIXTURE_RESPONSE = "gateway-websocket-surface-ok";
 const FRAME_TIMEOUT_MS = 15_000;
-
-type ProducerOptions = {
-  artifactBase: string;
-  repoRoot: string;
-};
-
-type ProofResult = {
-  details?: string;
-  durationMs: number;
-  status: QaScriptEvidenceStatus;
-};
 
 type CloseInfo = {
   code: number;
@@ -64,19 +55,6 @@ function assertContract(condition: unknown, message: string): asserts condition 
   if (!condition) {
     throw new Error(message);
   }
-}
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const artifactIndex = argv.indexOf("--artifact-base");
-  const artifactBase = artifactIndex >= 0 ? argv[artifactIndex + 1] : undefined;
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  const repoIndex = argv.indexOf("--repo-root");
-  return {
-    artifactBase: path.resolve(artifactBase),
-    repoRoot: path.resolve(repoIndex >= 0 ? (argv[repoIndex + 1] ?? process.cwd()) : process.cwd()),
-  };
 }
 
 function rawDataText(data: RawData): string {
@@ -490,7 +468,7 @@ async function createFixturePlugin() {
   };
 }
 
-async function runProof(options: ProducerOptions): Promise<string> {
+async function runProof(options: QaProducerOptions): Promise<string> {
   const fixture = await createFixturePlugin();
   const gatewayOwner = createQaGatewayChild();
   let gateway: QaGatewayChild | undefined;
@@ -540,24 +518,7 @@ async function runProof(options: ProducerOptions): Promise<string> {
   return details;
 }
 
-async function produceProof(options: ProducerOptions): Promise<ProofResult> {
-  const startedAt = Date.now();
-  try {
-    return {
-      details: await runProof(options),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "pass",
-    };
-  } catch (error) {
-    return {
-      details: formatErrorMessage(error),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "fail",
-    };
-  }
-}
-
-async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
+async function runProducer(options: QaProducerOptions): Promise<QaEvidenceSummaryJson> {
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -578,13 +539,13 @@ async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJ
       ],
     },
   });
-  const result = await produceProof(options);
+  const result = await produceQaScriptProof(options, runProof);
   writer.appendLog(`${result.status}: ${result.details ?? "no details"}\n`);
   return await writer.write(result);
 }
 
 async function main(argv: readonly string[]) {
-  const evidence = await runProducer(parseOptions(argv));
+  const evidence = await runProducer(parseQaProducerOptions(argv));
   const status = evidence.entries[0]?.result.status;
   console.log(`Gateway WebSocket contract evidence: ${QA_EVIDENCE_FILENAME}`);
   console.log(`Gateway WebSocket contract status: ${status}`);

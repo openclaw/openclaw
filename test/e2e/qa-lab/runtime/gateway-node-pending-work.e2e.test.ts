@@ -4,10 +4,7 @@ import path from "node:path";
 import type { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
 import { expect, it, vi } from "vitest";
 import { createQaGatewayChild, type QaGatewayChild } from "../../../../extensions/qa-lab/api.js";
-import {
-  GATEWAY_CLIENT_MODES,
-  GATEWAY_CLIENT_NAMES,
-} from "../../../../packages/gateway-protocol/src/client-info.js";
+import { GATEWAY_CLIENT_NAMES } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type {
   NodePendingDrainResult,
   NodePendingEnqueueResult,
@@ -16,8 +13,12 @@ import {
   loadOrCreateDeviceIdentity,
   type DeviceIdentity,
 } from "../../../../src/infra/device-identity.js";
-import { acquireGatewayTestClient } from "../../../helpers/gateway-client.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import {
+  approvePendingNodeSurface,
+  connectGatewayNodeOperator,
+  connectPairedGatewayNode,
+} from "./gateway-node-pairing.test-support.js";
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const NODE_COMMANDS = ["camera.snap"];
@@ -220,14 +221,9 @@ function expectConnected(client: GatewayClient | undefined): GatewayClient {
 }
 
 async function connectOperator(gateway: QaGatewayChild): Promise<GatewayClient> {
-  return await connectClient({
-    gateway,
-    role: "operator",
-    clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+  return await connectGatewayNodeOperator(gateway, {
     clientDisplayName: "Gateway pending-work QA operator",
-    mode: GATEWAY_CLIENT_MODES.BACKEND,
-    scopes: ["operator.admin", "operator.pairing", "operator.read", "operator.write"],
-    deviceIdentity: null,
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
   });
 }
 
@@ -237,92 +233,20 @@ async function connectPairedNode(params: {
   operator: GatewayClient;
   onEvent: (event: { event: string; payload?: unknown }) => void;
 }): Promise<GatewayClient> {
-  const connect = () =>
-    connectClient({
-      gateway: params.gateway,
-      role: "node",
-      clientName: GATEWAY_CLIENT_NAMES.IOS_APP,
-      clientDisplayName: "QA iPad",
-      mode: GATEWAY_CLIENT_MODES.NODE,
-      platform: "iPadOS 26.4",
-      deviceFamily: "iPad",
-      scopes: [],
-      caps: ["camera"],
-      commands: NODE_COMMANDS,
-      permissions: { camera: true },
-      deviceIdentity: params.identity,
-      onEvent: params.onEvent,
-    });
-  try {
-    return await connect();
-  } catch (error) {
-    if (!isPairingRequired(error)) {
-      throw error;
-    }
-    await approvePendingNodePairing(params.operator, params.identity.deviceId);
-    return await connect();
-  }
-}
-
-async function connectClient(
-  params: { gateway: QaGatewayChild } & Omit<
-    Parameters<typeof acquireGatewayTestClient>[0],
-    "url" | "token" | "env" | "onHelloOk" | "onClose"
-  >,
-): Promise<GatewayClient> {
-  const { gateway, ...options } = params;
-  return acquireGatewayTestClient(
-    {
-      ...options,
-      url: gateway.wsUrl,
-      token: gateway.token,
-      env: gateway.runtimeEnv,
-      clientVersion: "1.0.0",
-      platform: options.platform ?? process.platform,
-      requestTimeoutMs: REQUEST_TIMEOUT_MS,
-    },
-    {
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      timeoutMessage: `Gateway client connection timed out:\n${gateway.logs()}`,
-      closeMessage: "Gateway closed",
-      unrefTimeout: true,
-    },
-  );
-}
-
-function isPairingRequired(error: unknown): boolean {
-  const details =
-    error && typeof error === "object"
-      ? (error as { details?: { code?: unknown } }).details
-      : undefined;
-  return details?.code === "PAIRING_REQUIRED" || String(error).includes("PAIRING_REQUIRED");
-}
-
-async function approvePendingNodePairing(operator: GatewayClient, nodeId: string): Promise<void> {
-  for (const kind of ["device", "node"] as const) {
-    let requestId: string | undefined;
-    await vi.waitFor(
-      async () => {
-        const { pending } = await operator.request<{
-          pending?: Array<{
-            requestId?: string;
-            deviceId?: string;
-            nodeId?: string;
-            role?: string;
-          }>;
-        }>(`${kind}.pair.list`, {});
-        const entry = pending?.find((candidate) =>
-          kind === "device"
-            ? candidate.deviceId === nodeId || candidate.role === "node"
-            : candidate.nodeId === nodeId,
-        );
-        expect(entry?.requestId).toBeTruthy();
-        requestId = entry?.requestId;
-      },
-      { timeout: REQUEST_TIMEOUT_MS, interval: 100 },
-    );
-    await operator.request(`${kind}.pair.approve`, { requestId });
-  }
+  return await connectPairedGatewayNode({
+    gateway: params.gateway,
+    identity: params.identity,
+    operator: params.operator,
+    clientName: GATEWAY_CLIENT_NAMES.IOS_APP,
+    clientDisplayName: "QA iPad",
+    platform: "iPadOS 26.4",
+    deviceFamily: "iPad",
+    caps: ["camera"],
+    commands: NODE_COMMANDS,
+    permissions: { camera: true },
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    onEvent: params.onEvent,
+  });
 }
 
 async function waitForNodeConnection(
@@ -335,7 +259,9 @@ async function waitForNodeConnection(
   await vi.waitFor(
     async () => {
       if (approve) {
-        await approvePendingNodeSurface(operator, nodeId);
+        await approvePendingNodeSurface(operator, nodeId, {
+          requestTimeoutMs: REQUEST_TIMEOUT_MS,
+        });
       }
       const result = await operator.request<{ nodes?: NodeRead[] }>("node.list", {});
       expect(
@@ -350,17 +276,6 @@ async function waitForNodeConnection(
     },
     { timeout: REQUEST_TIMEOUT_MS, interval: 100 },
   );
-}
-
-async function approvePendingNodeSurface(operator: GatewayClient, nodeId: string): Promise<void> {
-  const nodes = await operator.request<{
-    pending?: Array<{ requestId?: string; nodeId?: string }>;
-  }>("node.pair.list", {});
-  for (const pending of nodes.pending ?? []) {
-    if (pending.nodeId === nodeId && pending.requestId) {
-      await operator.request("node.pair.approve", { requestId: pending.requestId });
-    }
-  }
 }
 
 async function rejectBackgroundInvocation(

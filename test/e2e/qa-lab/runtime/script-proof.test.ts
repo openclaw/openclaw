@@ -36,6 +36,23 @@ it.each([
   expect(second.artifacts?.[0]).not.toBe(first.artifacts?.[0]);
 });
 
+it("omits artifacts when summaryFile is not provided", async () => {
+  vi.spyOn(Date, "now").mockReturnValueOnce(100).mockReturnValueOnce(140);
+  const options = { artifactBase: "artifacts" };
+  const runProof = vi.fn(async (received: typeof options) => {
+    expect(received).toBe(options);
+    return "proof passed without summary";
+  });
+  const result = await produceQaScriptProof(options, runProof);
+  expect(runProof).toHaveBeenCalledExactlyOnceWith(options);
+  expect(result).toEqual({
+    details: "proof passed without summary",
+    durationMs: 40,
+    status: "pass",
+  });
+  expect(Object.keys(result)).toEqual(["details", "durationMs", "status"]);
+});
+
 it.each(["synchronous", "asynchronous"])(
   "formats %s failures before the terminal clock",
   async (mode) => {

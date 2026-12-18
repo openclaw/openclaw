@@ -182,7 +182,16 @@ describe("consumer dispatch contract", () => {
     (workflow, title) => {
       const source = readFileSync(path.resolve(".github/workflows", workflow), "utf8");
       expect(source).toContain(`format('${title}', inputs.request_id)`);
-      expect(source).toMatch(/context.actor [!=]== "clawsweeper\[bot\]"/);
+      let authSource = source;
+      if (source.includes("uses: ./.github/workflows/mantis-authorize-actor.yml")) {
+        expect(source).toContain("allow-clawsweeper-request-id: true");
+        expect(source).toContain("request-id: ${{ inputs.request_id }}");
+        authSource = readFileSync(
+          path.resolve(".github/workflows", "mantis-authorize-actor.yml"),
+          "utf8",
+        );
+      }
+      expect(authSource).toMatch(/context.actor [!=]== "clawsweeper\[bot\]"/);
     },
   );
 });

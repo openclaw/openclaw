@@ -25,8 +25,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "../../../helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -68,32 +68,13 @@ export function writeToolCall(
   args: Record<string, unknown>,
 ): void {
   responseSequence += 1;
-  const item = {
-    type: "function_call",
-    id: `fc_${responseSequence}`,
-    call_id: `call_${responseSequence}`,
+  writeOpenAiResponsesToolCall(response, {
     name,
-    arguments: JSON.stringify(args),
-  };
-  writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    {
-      type: "response.function_call_arguments.delta",
-      item_id: item.id,
-      output_index: 0,
-      delta: item.arguments,
-    },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: `resp_${responseSequence}`,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
+    arguments: args,
+    itemId: `fc_${responseSequence}`,
+    callId: `call_${responseSequence}`,
+    responseId: `resp_${responseSequence}`,
+  });
 }
 
 export function workUntilSeen(marker: string, answer: string, maxBoundaries = 200) {

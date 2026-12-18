@@ -1,9 +1,8 @@
 // Deterministic Codex app-server boundary for native approval receipt proof.
-import fs from "node:fs";
-import readline from "node:readline";
 import {
   createFakeInitializeResponse,
   createFakeThreadStartResponse,
+  runFakeCodexAppServer,
 } from "../../../../scripts/e2e/lib/codex-app-server-fixture.mjs";
 
 const requestLog = process.env.OPENCLAW_QA_CODEX_NATIVE_APPROVAL_LOG;
@@ -19,81 +18,50 @@ const approvalRequestId = "approval-private-native-approval";
 const command = "printf PRIVATE_CODEX_NATIVE_APPROVAL_COMMAND";
 let activeTurn = false;
 
-function log(message) {
-  fs.appendFileSync(requestLog, `${JSON.stringify(message)}\n`);
-}
-
-function emit(message) {
-  log(message);
-  process.stdout.write(`${JSON.stringify(message)}\n`);
-}
-
-function sendResult(id, result) {
-  emit({ id, result });
-}
-
-function completeTurn() {
+function completeTurn(notify) {
   const completedAtMs = Date.now();
   const message = {
     type: "agentMessage",
     id: "message-codex-native-approval",
     text: "CODEX_NATIVE_APPROVAL_RECEIPT_OK",
   };
-  emit({
-    method: "item/completed",
-    params: { item: message, threadId, turnId, completedAtMs },
-  });
-  emit({
-    method: "turn/completed",
-    params: {
-      threadId,
-      turn: {
-        id: turnId,
-        items: [message],
-        itemsView: "full",
-        status: "completed",
-        error: null,
-        startedAt: Math.floor(completedAtMs / 1000),
-        completedAt: Math.floor(completedAtMs / 1000),
-        durationMs: 0,
-      },
+  notify("item/completed", { item: message, threadId, turnId, completedAtMs });
+  notify("turn/completed", {
+    threadId,
+    turn: {
+      id: turnId,
+      items: [message],
+      itemsView: "full",
+      status: "completed",
+      error: null,
+      startedAt: Math.floor(completedAtMs / 1000),
+      completedAt: Math.floor(completedAtMs / 1000),
+      durationMs: 0,
     },
   });
 }
 
-const input = readline.createInterface({ input: process.stdin });
-input.on("line", (line) => {
-  if (!line.trim()) {
-    return;
-  }
-  const message = JSON.parse(line);
-  log(message);
-
-  if (message.id === approvalRequestId && message.method === undefined) {
-    activeTurn = false;
-    completeTurn();
-    return;
-  }
-  if (message.id === undefined || typeof message.method !== "string") {
-    return;
-  }
-
-  switch (message.method) {
-    case "initialize":
+runFakeCodexAppServer({
+  requestLog,
+  logMode: "messages",
+  onResponse: ({ id, notify }) => {
+    if (id === approvalRequestId) {
+      activeTurn = false;
+      completeTurn(notify);
+    }
+  },
+  handlers: {
+    initialize: ({ sendResult }) =>
       sendResult(
-        message.id,
         createFakeInitializeResponse({
           name: "openclaw-qa-codex-native-approval",
           version: appServerVersion,
           userAgent: `openclaw/${appServerVersion} (test)`,
         }),
-      );
-      return;
-    case "account/login/start":
-      sendResult(message.id, { type: message.params?.type });
-      return;
-    case "model/list":
-      sendResult(message.id, {
+      ),
+    "account/login/start": ({ params, sendResult }) => sendResult({ type: params?.type }),
+    "model/list": ({ sendResult }) =>
+      sendResult({
         data: ["gpt-5.6-luna"].map((model) => ({
           id: model,
           model,
@@ -107,26 +75,18 @@ input.on("line", (line) => {
           inputModalities: ["text"],
         })),
         nextCursor: null,
-      });
-      return;
-    case "config/read":
-      sendResult(message.id, { config: {}, origins: {}, layers: [] });
-      return;
-    case "configRequirements/read":
-      sendResult(message.id, { requirements: null });
-      return;
-    case "account/read":
-      sendResult(message.id, {
+      }),
+    "account/read": ({ sendResult }) =>
+      sendResult({
         account: {
           type: "chatgpt",
           email: "qa-codex-native-approval@example.com",
           planType: "pro",
         },
         requiresOpenaiAuth: true,
-      });
-      return;
-    case "account/rateLimits/read":
-      sendResult(message.id, {
+      }),
+    "account/rateLimits/read": ({ sendResult }) =>
+      sendResult({
         rateLimits: {
           limitId: "codex",
           limitName: "Codex",
@@ -139,22 +99,19 @@ input.on("line", (line) => {
           rateLimitReachedType: null,
         },
         rateLimitsByLimitId: null,
-      });
-      return;
-    case "thread/start":
+      }),
+    "thread/start": ({ params, sendResult }) =>
       sendResult(
-        message.id,
         createFakeThreadStartResponse({
-          params: message.params,
+          params,
           threadId,
           sessionId: "session-private-native-approval",
           version: appServerVersion,
         }),
-      );
-      return;
-    case "turn/start":
+      ),
+    "turn/start": ({ emit, sendResult }) => {
       activeTurn = true;
-      sendResult(message.id, {
+      sendResult({
         turn: {
           id: turnId,
           items: [],
@@ -184,8 +141,6 @@ input.on("line", (line) => {
           },
         });
       });
-      return;
-    default:
-      sendResult(message.id, {});
-  }
+    },
+  },
 });

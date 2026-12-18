@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import JSZip from "jszip";
 import {
   emitDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -26,6 +25,7 @@ import {
   type GatewayStabilityRuntimeOptions,
   parseGatewayStabilityRuntimeOptions,
 } from "./gateway-stability-runtime-contract.js";
+import { parseCliJson, readZipEntries } from "./gateway-support-export-runtime.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
 const SOURCE_PATH = "test/e2e/qa-lab/runtime/gateway-stability-runtime.ts";
@@ -68,37 +68,6 @@ type GatewayStabilitySummary = {
   supportArchive: string;
   supportBytes: number;
 };
-
-function parseCliJson<T>(
-  label: string,
-  result: Awaited<ReturnType<OpenClawTestInstance["cli"]>>,
-  parse: (value: unknown) => T = (value) => value as T,
-): T {
-  if (result.code !== 0) {
-    throw new Error(
-      `${label} failed with exit ${String(result.code)}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-    );
-  }
-  try {
-    return parse(JSON.parse(result.stdout) as unknown);
-  } catch (error) {
-    throw new Error(
-      `${label} returned invalid JSON: ${formatErrorMessage(error)}\n${result.stdout}`,
-      { cause: error },
-    );
-  }
-}
-
-async function readZipEntries(file: string): Promise<Record<string, string>> {
-  const zip = await JSZip.loadAsync(await fs.readFile(file));
-  const entries: Record<string, string> = {};
-  for (const [name, entry] of Object.entries(zip.files)) {
-    if (!entry.dir) {
-      entries[name] = await entry.async("string");
-    }
-  }
-  return entries;
-}
 
 function createWriter(options: GatewayStabilityRuntimeOptions) {
   return createQaScriptEvidenceWriter({

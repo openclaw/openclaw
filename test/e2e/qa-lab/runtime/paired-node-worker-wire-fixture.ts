@@ -43,6 +43,7 @@ import type { NodeWorkerWorkspaceRuntime } from "../../../../src/node-host/node-
 import { VERSION } from "../../../../src/version.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../helpers/promise.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
+import { isPairingRequired } from "./gateway-node-pairing.test-support.js";
 
 const execFileAsync = promisify(execFile);
 const NODE_DISPLAY_NAME = "QA Gateway-bundle worker node";
@@ -346,14 +347,6 @@ export async function connectWireClient(params: {
       unrefTimeout: true,
     },
   );
-}
-
-function isPairingRequired(error: unknown): boolean {
-  const details =
-    error && typeof error === "object"
-      ? (error as { details?: { code?: unknown } }).details
-      : undefined;
-  return details?.code === "PAIRING_REQUIRED" || String(error).includes("PAIRING_REQUIRED");
 }
 
 async function approveNodePairing(operator: GatewayClient, nodeId: string): Promise<void> {

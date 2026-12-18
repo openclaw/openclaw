@@ -3964,12 +3964,6 @@ jobs:
           vitest-worker-seed: ${{ steps.worker-seed-download.outcome == 'success' && 'true' || 'false' }}
           node-compile-cache: "true"
 
-      - name: Apply frozen Node test compatibility
-        if: needs.preflight.outputs.checkout_revision == 'f773aa06a1a93b36b050f1a3f4b57d3d91311541'
-        uses: ./.ci-harness/.github/actions/frozen-node-test-compat
-        with:
-          target-sha: *checkout_sha
-
       - name: Setup pinned Bun test runtime
         if: matrix.requires_bun == true
         uses: *ci_setup_test_bun

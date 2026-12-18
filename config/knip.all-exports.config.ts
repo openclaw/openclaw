@@ -53,9 +53,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/e2e/bombadil/notifications.ts!",
   "test/e2e/bombadil/no-internal-ids.js!",
-  "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
-  // The isolated live steering launcher is invoked directly by its documented command.
-  "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.

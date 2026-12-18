@@ -22,18 +22,13 @@ import {
 } from "../../../helpers/fixture-receipts.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
-import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.js";
+import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 import { parseQaProducerOptions, type QaProducerOptions } from "./script-options.js";
+import { produceQaScriptProof } from "./script-proof.js";
 
 const FIXTURE_PLUGIN_ID = "qa-voice-call-runtime";
 const FIXTURE_REALTIME_PROVIDER_ID = "qa-voice-call-realtime";
 const SOURCE_PATH = "test/e2e/qa-lab/runtime/voice-call-gateway.ts";
-
-type ProofResult = {
-  details?: string;
-  durationMs: number;
-  status: QaScriptEvidenceStatus;
-};
 
 async function createFixturePlugin(repoRoot: string, outputRoot: string, receiptEndpoint: string) {
   const sourceDir = path.join(
@@ -492,23 +487,6 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
   }
 }
 
-async function produceProof(options: QaProducerOptions): Promise<ProofResult> {
-  const startedAt = Date.now();
-  try {
-    return {
-      details: await runVoiceCallProof(options),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "pass",
-    };
-  } catch (error) {
-    return {
-      details: formatErrorMessage(error),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "fail",
-    };
-  }
-}
-
 async function runVoiceCallGatewayProducer(
   options: QaProducerOptions,
 ): Promise<QaEvidenceSummaryJson> {
@@ -531,7 +509,7 @@ async function runVoiceCallGatewayProducer(
       ],
     },
   });
-  const result = await produceProof(options);
+  const result = await produceQaScriptProof(options, runVoiceCallProof);
   writer.appendLog(`${result.status}: ${result.details ?? "no details"}\n`);
   return await writer.write(result);
 }

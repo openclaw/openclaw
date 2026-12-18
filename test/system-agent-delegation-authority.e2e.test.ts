@@ -9,8 +9,8 @@ import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
 import { writeSecretStoreEntry } from "../src/secrets/store/secret-store.js";
 import { connectProofClient } from "./helpers/gateway-integration-fixtures.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "./helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
@@ -60,43 +60,15 @@ function text(response: ServerResponse, value: string) {
 
 function call(response: ServerResponse, args: Record<string, unknown>) {
   const id = randomUUID();
-  const item = {
-    type: "function_call",
-    id: `fc_${id}`,
-    call_id: `call_${id}`,
+  writeOpenAiResponsesToolCall(response, {
     name: "openclaw",
-    arguments: JSON.stringify(args),
+    arguments: args,
+    itemId: `fc_${id}`,
+    callId: `call_${id}`,
+    responseId: `resp_${id}`,
     status: "completed",
-  };
-  writeOpenAiResponsesSse(response, [
-    {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, status: "in_progress", arguments: "" },
-    },
-    {
-      type: "response.function_call_arguments.delta",
-      item_id: item.id,
-      output_index: 0,
-      delta: item.arguments,
-    },
-    {
-      type: "response.function_call_arguments.done",
-      item_id: item.id,
-      output_index: 0,
-      arguments: item.arguments,
-    },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: `resp_${id}`,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
+    emitArgumentsDone: true,
+  });
 }
 
 it(
