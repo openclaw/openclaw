@@ -457,7 +457,12 @@ describe("Telegram registered action authority and input contracts", () => {
     const history = interruptTopicHistoryScan();
     try {
       expect(
-        await listTelegramDirectoryPeersFromConfig({ cfg, accountId, query: "topics:456", limit: 1 }),
+        await listTelegramDirectoryPeersFromConfig({
+          cfg,
+          accountId,
+          query: "topics:456",
+          limit: 1,
+        }),
       ).toEqual([{ kind: "user", id: "456:topic:79", threadOwnerId: "123456" }]);
       expect(history.queries).toEqual([[key(77), key(78), key(79)]]);
     } finally {
