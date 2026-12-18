@@ -1153,7 +1153,7 @@ Idle artifact sweeps skip the allocation lease when all observed checkout direct
 
 If checkout deletion fails or is interrupted, OpenClaw preserves the completed capture at `refs/openclaw/removals/<id>`. A later removal refuses to replace that capture with files from a possibly partial checkout. Preserve the remaining files, recorded branch, snapshot refs, and shared-state database for recovery. Inspect the original removal error and Git worktree registration before attempting cleanup; do not repeatedly force removal or prune registrations. A normal completed removal, successful restore, or snapshot expiry clears this recovery ref. A failure after checkout removal can leave its branch retained and require operator reconciliation before restore can recreate that branch.
 
-Scheduled cleanup pauses between snapshots when time runs out. Failed expiry checks normally wait 30 minutes before retry. Manual cleanup can retry immediately. Git retires each snapshot and its recovery refs together. If a lock fails or the snapshot or restore receipt changes, cleanup reports the failure and preserves all those refs. No migration is needed.
+Scheduled cleanup pauses between snapshots when time runs out. After an expiry check fails, scheduled cleanup waits 30 minutes to retry. If the same snapshot fails again, the next wait is one hour. Manual cleanup can retry immediately. Git retires each snapshot and its recovery refs together. If a lock fails or the snapshot or restore receipt changes, cleanup reports the failure and preserves all those refs. No migration is needed.
 
 For an interrupted **ordinary clean snapshot** removal, use the exact pending commit:
 
