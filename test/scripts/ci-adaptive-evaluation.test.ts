@@ -177,7 +177,7 @@ describe("recorded adaptive evaluation", () => {
         } else {
           for (const file of observations.invocations[0]!.files) {
             if (scope === "project") {
-              file.project = "other";
+              file.project = `other-${file.project}`;
             } else {
               file.pool = "other";
             }
