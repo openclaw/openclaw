@@ -69,6 +69,43 @@ describe("telegram thread bindings", () => {
     createForumTopicMock.mockReset();
   });
 
+  it.each([
+    { rotation: "replacement", token: "654321:replacement" },
+    { rotation: "renewal", token: "123456:renewed" },
+  ])("checks the private fork manager after bot $rotation", async ({ rotation, token }) => {
+    const { prepareTelegramConversationFork } = await import("./conversation-fork.js");
+    const accountId = "default";
+    const original = await createManager({ accountId });
+    const prepared = await prepareTelegramConversationFork({
+      cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+      accountId,
+      source: { conversationId: "456:topic:77" },
+      channelContext: { chat: { topicId: 77, botUserId: 123456 } },
+      isGroup: false,
+      senderId: "456",
+      assertCurrent: vi.fn(),
+    });
+    if (!prepared.ok) {
+      throw new Error(prepared.reason);
+    }
+    createForumTopicMock.mockImplementationOnce(async () => {
+      await original.stop();
+      await createManager({ accountId, cfg: { channels: { telegram: { botToken: token } } } });
+      return { chatId: "456", topicId: 89, name: "Forked conversation" };
+    });
+    const result = prepared.create("agent:main:fork:private");
+    if (rotation === "replacement") {
+      await expect(result).rejects.toThrow(/456:topic:89 was created.*Telegram bot changed/);
+      expect(await storedBindings()).toEqual([]);
+      expect(getTelegramThreadBindingManager(accountId)?.listBindings()).toEqual([]);
+      return;
+    }
+    await result;
+    const saved = await storedBindings();
+    expect(saved).toMatchObject([{ conversationId: "456:topic:89", botUserId: 123456 }]);
+    expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
+  });
+
   it("honors the account's topic creation switch for child placement", async () => {
     const accountId = "default";
     await createManager({

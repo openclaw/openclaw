@@ -157,6 +157,7 @@ async function initializeThreadBindingManager(
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
+    currentBotUserId,
     shouldPersistMutations: () => persist,
     getIdleTimeoutMs: () => idleTimeoutMs,
     getMaxAgeMs: () => maxAgeMs,
@@ -344,10 +345,7 @@ async function initializeThreadBindingManager(
         }
         const placement = prepared.placement === "child" ? "child" : "current";
         assertCurrent();
-        const { expectedBotUserId, ...metadata } = prepared.metadata;
-        if (privateTopic && expectedBotUserId !== undefined && expectedBotUserId !== botUserId) {
-          throw new Error("Telegram bot changed. Start the binding from its private topic again.");
-        }
+        const { metadata } = prepared;
         const existingBinding =
           placement === "current"
             ? manager.getByConversationId(prepared.conversation.conversationId)
