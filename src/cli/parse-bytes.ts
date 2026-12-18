@@ -26,23 +26,28 @@ export function parseByteSize(raw: string): number {
     throw invalidByteSize(raw, "empty");
   }
 
-  const m = /^(\d+(?:\.\d+)?)([a-z]+)?$/.exec(trimmed);
+  const m = /^(\d+)(?:\.(\d+))?([a-z]+)?$/.exec(trimmed);
   if (!m) {
     throw invalidByteSize(raw);
   }
 
-  const value = Number(m[1]);
-  if (!Number.isFinite(value)) {
+  const whole = Number(m[1]);
+  if (!Number.isSafeInteger(whole)) {
     throw invalidByteSize(raw);
   }
 
-  const unit = normalizeLowercaseStringOrEmpty(m[2] ?? "b");
+  const fraction = m[2] ?? "";
+  const unit = m[3] ?? "b";
   const multiplier = UNIT_MULTIPLIERS[unit];
-  if (!multiplier) {
+  if (typeof multiplier !== "number") {
     throw invalidByteSize(raw, `unknown unit "${unit}"`);
   }
 
-  const bytes = Math.round(value * multiplier);
+  const roundingDigits = Math.log2(multiplier) + 1;
+  const fractionDigits = fraction.slice(0, roundingDigits);
+  const scale = 10n ** BigInt(fractionDigits.length);
+  const scaledBytes = (BigInt(whole) * scale + BigInt(fractionDigits || "0")) * BigInt(multiplier);
+  const bytes = Number((scaledBytes + scale / 2n) / scale);
   if (!Number.isSafeInteger(bytes)) {
     throw invalidByteSize(raw);
   }

@@ -120,6 +120,9 @@ it.each(["../../x", "evil\nrecords"])(
 it.each([
   [parseByteSize, "10kb", 10 * 1024],
   [parseByteSize, `${Number.MAX_SAFE_INTEGER}.1`, Number.MAX_SAFE_INTEGER],
+  [parseByteSize, "9007199254740990.5", Number.MAX_SAFE_INTEGER],
+  [parseByteSize, "1.00048828124999999kb", 1024],
+  [parseByteSize, "1.00048828125kb", 1025],
   [parseDurationMs, "0.5s", 500],
   [parseDurationMs, "2.0235s", 2024],
   [parseDurationMs, "2023.5ms", 2024],
@@ -136,6 +139,7 @@ it.each([
   [parseByteSize, "", /Invalid byte size/],
   [parseByteSize, "nope", /Invalid byte size/],
   [parseByteSize, "9007199254740993", /Invalid byte size/],
+  [parseByteSize, "9007199254740991.5", /Invalid byte size/],
   [parseDurationMs, "", /Invalid duration/],
   [parseDurationMs, "-1s", /Invalid duration/],
   [parseDurationMs, "1h30", /Invalid duration/],
