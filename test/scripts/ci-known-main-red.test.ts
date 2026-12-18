@@ -281,6 +281,28 @@ async function expectKnown(options: Parameters<typeof classify>[0], expected = f
 }
 
 describe("main failure attribution", () => {
+  it("keeps changed PR lint incomparable with passing split full lint", async () => {
+    const changed = {
+      ...job,
+      name: "check-lint-core-1",
+      steps: [{ name: "Run changed lint", conclusion: "failure" }],
+    };
+    const classifier = failureClassifier({
+      mainJobs: [
+        {
+          ...changed,
+          id: 20,
+          conclusion: "success",
+          steps: [
+            { name: "Run scheduled core lint before SDK restore", conclusion: "success" },
+            { name: "Run hosted core lint stripe", conclusion: "success" },
+          ],
+        },
+      ],
+    });
+    expect(await classifier.classifyJob(changed)).toMatchObject({ class: "unknown" });
+  });
+
   it.each([
     [true, false],
     [false, true],
@@ -315,6 +337,16 @@ describe("main failure attribution", () => {
         prReport: log,
       });
       expect(await classifier.classifyJob(splitJob)).toMatchObject({ class: "pre-existing" });
+      const ordinary = {
+        ...splitJob,
+        steps: [{ name: "Run hosted core lint stripe", conclusion: "failure" }],
+      };
+      const unrecordedSplit = failureClassifier({
+        mainJobs: [{ ...ordinary, id: 20 }],
+        mainReport: log,
+        prReport: log,
+      });
+      expect(await unrecordedSplit.classifyJob(ordinary)).toMatchObject({ class: "unknown" });
       for (const partial of [phase(coreFailed!, "core"), phase(extensionFailed!, "extensions")]) {
         const incomplete = failureClassifier({
           mainJobs: [{ ...splitJob, id: 20 }],

@@ -142,8 +142,33 @@ it.each([
         : log.replace(/^.*##\[error\]Process completed with exit code 1\.\n/mu, "");
     };
     const log = phase(coreFailed!, "core") + "\n" + phase(extensionFailed!, "extensions");
-    expect(parseStaticFailureReport(log, "oxlint", true)).toEqual(
+    const expected = [
+      coreFailed ? "failure" : "success",
+      extensionFailed ? "failure" : "success",
+    ] as const;
+    expect(parseStaticFailureReport(log, "oxlint", true, expected)).toEqual(
       Array.from({ length: Number(coreFailed) + Number(extensionFailed) }, () => lintSignature),
+    );
+    expect(parseStaticFailureReport(log, "oxlint", true)).toEqual([]);
+    if (coreFailed !== extensionFailed) {
+      expect(parseStaticFailureReport(log, "oxlint", true, [expected[1], expected[0]])).toEqual([]);
+    }
+    const fresh = log.replace(
+      /(##\[endgroup\])/gu,
+      "$1\n[plugin-sdk boundary dts] fresh; skipping",
+    );
+    expect(parseStaticFailureReport(fresh, "oxlint", true, expected)).toHaveLength(
+      Number(coreFailed) + Number(extensionFailed),
+    );
+    const unexplained =
+      phase(false, "core").replace(
+        /(\[ci-static:oxlint:step\][^\n]*)/u,
+        "$1\n##[error]Process completed with exit code 1.",
+      ) +
+      "\n" +
+      phase(true, "extensions");
+    expect(parseStaticFailureReport(unexplained, "oxlint", true, ["failure", "failure"])).toEqual(
+      [],
     );
     for (const invalid of [
       log.replace('"id":"core:1"', '"id":"core:0"'),
@@ -151,7 +176,7 @@ it.each([
       `${log}\n##[error]Process completed with exit code 137.`,
       log.replaceAll("extensions", "core"),
     ]) {
-      expect(parseStaticFailureReport(invalid, "oxlint", true)).toEqual([]);
+      expect(parseStaticFailureReport(invalid, "oxlint", true, expected)).toEqual([]);
     }
   },
 );

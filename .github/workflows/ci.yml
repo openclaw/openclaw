@@ -4451,6 +4451,7 @@ jobs:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
       - name: Run scheduled core lint before SDK restore
+        id: scheduled_core_lint
         if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' }}
         env:
           CORE_STRIPE: ${{ matrix.stripe }}
@@ -4458,6 +4459,7 @@ jobs:
           OPENCLAW_CI_STATIC_EVIDENCE: *static_evidence
         run: |
           set -euo pipefail
+          trap 'status=$?; if [ "$status" -eq 124 ] || [ "$status" -ge 128 ]; then echo "continue=false"; else echo "continue=true"; fi >> "$GITHUB_OUTPUT"' EXIT
           source .ci-harness/scripts/ci-static-step.sh oxlint
           run_static_check node --import tsx scripts/run-oxlint-shards.mts \
             --only=core --split-core --core-stripe="$CORE_STRIPE/5" --threads=1
@@ -4465,7 +4467,7 @@ jobs:
 
       - name: Cache extension package boundary artifacts for hosted core lint
         id: sdk-boundary-cache
-        if: (needs.preflight.outputs.shared_sdk_declarations != 'true' || (!matrix.lint_selection_json && matrix.requires_sdk_declarations != true)) && toJSON(matrix.requires_sdk_declarations) != 'false' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.runner_profile == 'github' && !inputs.release_gate
+        if: ${{ !cancelled() && (success() || (env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true')) && (needs.preflight.outputs.shared_sdk_declarations != 'true' || (!matrix.lint_selection_json && matrix.requires_sdk_declarations != true)) && toJSON(matrix.requires_sdk_declarations) != 'false' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.runner_profile == 'github' && !inputs.release_gate }}
         uses: *ci_sdk_declarations
         with: *sdk_main_restore_inputs
 
@@ -4479,7 +4481,7 @@ jobs:
 
       - name: Prepare scheduled SDK publisher
         id: prepare_scheduled_sdk
-        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' && matrix.stripe == 1 && steps.sdk-boundary-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true' && matrix.stripe == 1 && steps.sdk-boundary-cache.outputs.cache-hit != 'true' }}
         env:
           OPENCLAW_LOCAL_CHECK: "0"
         run: node scripts/prepare-extension-package-boundary-artifacts.mts --mode=package-boundary
@@ -4509,7 +4511,7 @@ jobs:
         run: *run_changed_lint
 
       - name: Run hosted core lint stripe
-        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && !matrix.lint_selection_json && (success() || env.EARLY_SDK_PUBLICATION == 'true') && (env.EARLY_SDK_PUBLICATION != 'true' || steps.prepare_scheduled_sdk.outcome != 'failure') }}
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && !matrix.lint_selection_json && ((env.EARLY_SDK_PUBLICATION != 'true' && success()) || (env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true')) && (env.EARLY_SDK_PUBLICATION != 'true' || steps.prepare_scheduled_sdk.outcome != 'failure') }}
         env:
           CORE_STRIPE: ${{ matrix.stripe }}
           FROZEN_TARGET: *frozen_target
@@ -4539,7 +4541,7 @@ jobs:
             fi
           fi
           for stripe in "${stripes[@]}"; do
-            if [ "$EARLY_SDK_PUBLICATION" != "true" ]; then
+            if [ "${EARLY_SDK_PUBLICATION:-false}" != "true" ]; then
               run_static_check node --import tsx scripts/run-oxlint-shards.mts \
                 --only=core --split-core --core-stripe="$stripe/5" --threads=1
             fi

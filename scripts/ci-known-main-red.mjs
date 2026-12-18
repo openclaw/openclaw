@@ -104,6 +104,14 @@ async function compareSelectedScope(api, job, mainJob) {
     const steps = entry.steps?.filter(
       (step) => step.conclusion !== "skipped" && staticCheck(entry.name, step.name) === "oxlint",
     );
+    if (
+      steps?.length === 2 &&
+      ["Run scheduled core lint before SDK restore", "Run hosted core lint stripe"].every((name) =>
+        steps.some((step) => step.name === name),
+      )
+    ) {
+      return false;
+    }
     return steps?.length === 1 ? steps[0].name === "Run changed lint" : null;
   };
   const currentLint = lintMode(job);
@@ -223,7 +231,11 @@ async function jobFailures(api, job, requireComplete = true) {
         log,
         kind,
         requireComplete,
-        splitLint ? { steps: 2, failures: failed.length } : undefined,
+        splitLint
+          ? ["Run scheduled core lint before SDK restore", "Run hosted core lint stripe"].map(
+              (name) => job.steps.find((step) => step.name === name)?.conclusion,
+            )
+          : undefined,
       );
 }
 

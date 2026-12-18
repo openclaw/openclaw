@@ -312,14 +312,14 @@ function completeReport(lines, kind, allowSuccess = false) {
   return signatures;
 }
 
-function completeJobReport(lines, kind) {
+function completeJobReport(lines, kind, expected) {
   const steps = lines.flatMap((line, index) =>
     line.startsWith(`[ci-static:${kind}:step]`) ? [index] : [],
   );
   if (steps.length < 2) {
     return completeReport(lines, kind) ?? [];
   }
-  if (kind !== "oxlint") {
+  if (kind !== "oxlint" || !expected) {
     return [];
   }
   const signatures = [];
@@ -327,7 +327,7 @@ function completeJobReport(lines, kind) {
   let accountedFrames = 0;
   let accountedFailures = 0;
   const ids = new Set();
-  for (const step of steps) {
+  for (const [phaseIndex, step] of steps.entries()) {
     const first = lines.findIndex(
       (line, index) => index > previous && index <= step && line.startsWith("[ci-static:"),
     );
@@ -342,13 +342,17 @@ function completeJobReport(lines, kind) {
     while (end < lines.length && lines[end].trim() === "") {
       end++;
     }
-    if (/^##\[error\]Process completed with exit code \d+\.$/u.test(lines[end] ?? "")) {
+    const failed = /^##\[error\]Process completed with exit code \d+\.$/u.test(lines[end] ?? "");
+    if (failed !== (expected[phaseIndex] === "failure")) {
+      return [];
+    }
+    if (failed) {
       accountedFailures++;
       end++;
     }
     const section = lines.slice(start, end);
     const result = completeReport(section, kind, true);
-    if (result === null) {
+    if (result === null || (failed && result.length === 0)) {
       return [];
     }
     for (const line of section) {
@@ -385,9 +389,10 @@ function isRunnerTelemetry(line, kind) {
         line,
       )) ||
     (kind === "oxlint" &&
-      (/^(?:\[oxlint\] shard concurrency \d+ \(cpus=\d+, memGB=\d+\)|\[oxlint(?::[\w:./-]+)?\] (?:starting|still running after \d+s|passed|failed \(exit 1\)|FAILED \(exit 1\)))$/u.test(
-        line,
-      ) ||
+      (/^\[plugin-sdk boundary dts\] (?:fresh; skipping|emitted [1-9]\d* files)$/u.test(line) ||
+        /^(?:\[oxlint\] shard concurrency \d+ \(cpus=\d+, memGB=\d+\)|\[oxlint(?::[\w:./-]+)?\] (?:starting|still running after \d+s|passed|failed \(exit 1\)|FAILED \(exit 1\)))$/u.test(
+          line,
+        ) ||
         /^\[oxlint:timing\] id=[\w:-]{1,160} native_ms=\d+ parity_ms=\d+$/u.test(line))) ||
     /^> openclaw@[\w.+-]+ (?:tsgo(?::[\w:-]+)?|lint(?::[\w:-]+)?) \S+$/u.test(line) ||
     /^> node (?:--import (?:tsx|\.\/scripts\/tsx\.mjs) )?scripts\/run-(?:tsgo|oxlint)[\w.-]*\.[cm]?[jt]s\b[^\r\n]*$/u.test(
@@ -425,7 +430,7 @@ function legacyReport(lines, kind) {
  * @param {string} log
  * @param {"tsgo" | "oxlint"} kind
  * @param {boolean} [requireComplete]
- * @param {{steps: number, failures: number}} [expected]
+ * @param {ReadonlyArray<"success" | "failure">} [expected]
  * @returns {StaticSignature[]}
  */
 export function parseStaticFailureReport(log, kind, requireComplete, expected) {
@@ -438,15 +443,17 @@ export function parseStaticFailureReport(log, kind, requireComplete, expected) {
   }
   if (
     expected &&
-    (lines.filter((line) => line.startsWith(`[ci-static:${kind}:step]`)).length !==
-      expected.steps ||
+    (expected.length !== 2 ||
+      expected.some((outcome) => outcome !== "success" && outcome !== "failure") ||
+      lines.filter((line) => line.startsWith(`[ci-static:${kind}:step]`)).length !==
+        expected.length ||
       lines.filter((line) => /^##\[error\]Process completed with exit code \d+\.$/u.test(line))
-        .length !== expected.failures)
+        .length !== expected.filter((outcome) => outcome === "failure").length)
   ) {
     return [];
   }
   if (requireComplete || lines.some((line) => line.startsWith("[ci-static:"))) {
-    return completeJobReport(lines, kind);
+    return completeJobReport(lines, kind, expected);
   }
   return legacyReport(lines, kind);
 }
