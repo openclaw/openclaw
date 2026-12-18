@@ -17,6 +17,8 @@ const { values } = parseArgs({
     after: { type: "string" },
     "before-sha256": { type: "string" },
     "after-sha256": { type: "string" },
+    "before-layout": { type: "string", default: "archived" },
+    "after-only": { type: "boolean", default: false },
     stable: { type: "string", default: "2026.12.14" },
     pairs: { type: "string", default: "5" },
     sandboxes: { type: "string", default: "16" },
@@ -27,7 +29,9 @@ const { values } = parseArgs({
     output: { type: "string" },
   },
 });
-assert(values.before && values.after && values.output, "Required: --before --after --output");
+assert(values.after && values.output, "Required: --after --output");
+assert(values["after-only"] || values.before, "Required: --before unless --after-only");
+assert(["archived", "legacy"].includes(values["before-layout"]), "Invalid --before-layout");
 assert.match(values.stable, /^\d{4}\.\d{1,2}\.\d{1,2}(?:-[a-z0-9.-]+)?$/u);
 const integer = (name, min) => {
   const value = Number(values[name]);
@@ -38,9 +42,10 @@ const pairs = integer("pairs", 1);
 const sandboxes = integer("sandboxes", 1);
 const files = integer("files", 1);
 const largeBytes = integer("large-bytes", 1024);
-const packages = { before: path.resolve(values.before), after: path.resolve(values.after) };
+const arms = values["after-only"] ? ["after"] : ["before", "after"];
+const packages = Object.fromEntries(arms.map((arm) => [arm, path.resolve(values[arm])]));
 const packageDigests = {};
-for (const arm of ["before", "after"]) {
+for (const arm of arms) {
   assert.match(values[`${arm}-sha256`] ?? "", /^[a-f0-9]{64}$/u, `Required: --${arm}-sha256`);
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(packages[arm])) {
@@ -75,12 +80,14 @@ const json = (text) => {
 };
 const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
 const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
-const expected = { before: identity(packages.before), after: identity(packages.after) };
-assert.notEqual(
-  expected.before.commit,
-  expected.after.commit,
-  "Select distinct exact package builds",
-);
+const expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
+if (expected.before) {
+  assert.notEqual(
+    expected.before.commit,
+    expected.after.commit,
+    "Select distinct exact package builds",
+  );
+}
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
 const workloadId = randomUUID();
 const runtimePrefix = `ocum-${workloadId.slice(0, 8)}-`;
@@ -622,6 +629,7 @@ function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
   }
 }
 async function runSample(arm, sampleIndex, interrupt = false) {
+  const legacyBaseline = arm === "before" && values["before-layout"] === "legacy";
   const beforeLoad = os.loadavg();
   const fixtureState = await fixture(arm, sampleIndex);
   const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
@@ -661,6 +669,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     );
     firstFilesMs = performance.now() - began;
     firstFilesFinishedAtMs = Date.now();
+    await delay(Math.max(0, readyAtMs + 10_000 - Date.now()));
   } finally {
     healthRecords = await sampler.stop();
     activeHealthSampler = undefined;
@@ -686,42 +695,63 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     0,
     "Unrelated health request failed after Gateway readiness",
   );
-  if (!interrupt) {
+  if (!interrupt && !legacyBaseline) {
     assert(
       overlap.length > 0,
       "No successful health request overlapped a recorded migration operation",
     );
   }
   const healthMs = overlap.map((request) => request.ms);
+  const postReadyRequests = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      request.startedAtMs >= readyAtMs &&
+      request.startedAtMs < readyAtMs + 10_000,
+  );
+  assert(postReadyRequests.length > 0, "No health requests in fixed post-readiness window");
   const filesCutoverRequests = healthRecords.filter(
     (request) =>
       request.status === 200 &&
       request.startedAtMs < firstFilesFinishedAtMs &&
       request.finishedAtMs > firstFilesStartedAtMs,
   );
-  assert(filesCutoverRequests.length > 0, "No successful health request overlapped Files cutover");
+  if (!legacyBaseline) {
+    assert(
+      filesCutoverRequests.length > 0,
+      "No successful health request overlapped Files cutover",
+    );
+  }
   const replacement = inspect((await admit("main")).containerName);
   owned.add(replacement.Id);
-  assert.notEqual(replacement.Id, old.Id);
+  const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
+  const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
+  if (!legacyBaseline) {
+    assert.notEqual(replacement.Id, old.Id);
+  }
   assert.equal(
     replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
-    path.join(data, "sandboxes", "shared-a4d26868"),
+    workspacePath,
   );
-  assert.throws(() =>
+  const readPrivateMarker = () =>
     docker([
       "exec",
       replacement.Id,
       "cat",
       `/workspace/${path.basename(privatePath)}/private-marker`,
-    ]),
-  );
+    ]);
+  if (legacyBaseline) {
+    assert.equal(
+      readPrivateMarker(),
+      "private-data",
+      "Unpatched baseline no longer exposes private data",
+    );
+  } else {
+    assert.throws(readPrivateMarker);
+  }
   assert.equal(await fs.readFile(path.join(privatePath, "private-marker"), "utf8"), "private-data");
-  assert.equal(
-    (await fs.readdir(path.join(data, "sandboxes", "shared-a4d26868", "project"))).length,
-    files,
-  );
+  assert.equal((await fs.readdir(path.join(workspacePath, "project"))).length, files);
   assertPrivateRuntimes(privateRuntimes, "cutover");
-  const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
+  const targetPath = path.join(workspacePath, "large.dat");
   const target = await fs.stat(targetPath, { bigint: true });
   assert.equal(target.size, BigInt(largeBytes));
   const contents = JSON.parse(
@@ -729,7 +759,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "node",
       "-e",
       "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
-      "/data/sandboxes/shared-a4d26868/large.dat",
+      path.posix.join("/data/sandboxes", workspaceLeaf, "large.dat"),
       String(largeBytes),
     ]),
   );
@@ -754,11 +784,15 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "Old runtime retains automatic restart",
     );
     assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+  } else if (legacyBaseline) {
+    assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
+    assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
+    assert(existsSync(source), "Unpatched baseline removed the original shared file");
   } else {
     assert(existsSync(source), "Reviewed baseline did not retain the original shared file");
   }
   const coldCommands = commandCounts();
-  if (arm === "after") {
+  if (arm === "after" || legacyBaseline) {
     assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
   } else {
     assert(
@@ -770,16 +804,51 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   for (let index = 0; index < 10; index++) {
     warmHealthMs.push(await health());
   }
+  const preparedCommandStart = commandRecords().length;
+  const preparedSampler = await startHealthSampler();
+  const preparedFilesMs = [];
+  const preparedFilesIntervals = [];
+  let preparedHealthRecords;
+  try {
+    for (let index = 0; index < 5; index++) {
+      const began = performance.now();
+      const startedAtMs = Date.now();
+      assert.equal(
+        (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+          .content,
+        "shared-notes",
+      );
+      preparedFilesMs.push(performance.now() - began);
+      preparedFilesIntervals.push({ startedAtMs, finishedAtMs: Date.now() });
+    }
+  } finally {
+    preparedHealthRecords = await preparedSampler.stop();
+    activeHealthSampler = undefined;
+  }
+  const preparedHealthOverlap = preparedHealthRecords.filter((request) =>
+    preparedFilesIntervals.some(
+      (interval) =>
+        request.startedAtMs < interval.finishedAtMs && request.finishedAtMs > interval.startedAtMs,
+    ),
+  );
+  assert(preparedHealthOverlap.length > 0, "No health requests during prepared Files access");
+  assert(
+    preparedHealthRecords.every((request) => request.status === 200),
+    "Prepared Files access interrupted unrelated health requests",
+  );
+  const preparedCommands = commandCounts(commandRecords().slice(preparedCommandStart));
   await stopGateway();
   const restartMs = await launchGateway(`${arm} restart`);
+  const restartFilesStarted = performance.now();
   assert.equal(
     (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
       .content,
     "shared-notes",
   );
+  const restartFilesMs = performance.now() - restartFilesStarted;
   assertPrivateRuntimes(privateRuntimes, "restart");
   const allCommands = commandCounts();
-  if (arm === "after") {
+  if (arm === "after" || legacyBaseline) {
     assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
   }
   const row = {
@@ -794,10 +863,16 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     readyMs,
     firstFilesMs,
     restartMs,
+    restartFilesMs,
     coldCommands,
+    preparedCommands,
     allCommands,
     fileIdentity,
     healthMs,
+    postReadyHealthMs: postReadyRequests.map((request) => request.ms),
+    preparedFilesMs,
+    preparedHealthMs: preparedHealthOverlap.map((request) => request.ms),
+    preparedFiles: { intervals: preparedFilesIntervals, healthRecords: preparedHealthOverlap },
     migrationOverlap: { operations: migrationCommands, requests: overlap },
     filesCutover: {
       startedAtMs: firstFilesStartedAtMs,
@@ -814,6 +889,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
 }
 const distribution = (measurements) => {
   const sorted = measurements.toSorted((left, right) => left - right);
+  if (sorted.length === 0) {
+    return null;
+  }
   return {
     n: sorted.length,
     min: sorted[0],
@@ -833,6 +911,8 @@ try {
       expected,
       packageDigests,
       stable: values.stable,
+      beforeLayout: values["before-layout"],
+      arms,
       pairs,
       sandboxes,
       files,
@@ -858,18 +938,19 @@ try {
   );
   docker(["build", "-t", stableImage, context], { stdio: "inherit" });
   for (let index = 0; index < pairs; index++) {
-    for (const arm of ["before", "after"]) {
+    for (const arm of arms) {
       await runSample(arm, index);
+      process.stdout.write(`${JSON.stringify({ completed: { arm, index, pairs } })}\n`);
     }
   }
   if (!values["skip-interruption"]) {
     await runSample("after", "interruption", true);
   }
   const summary = {};
-  for (const arm of ["before", "after"]) {
+  for (const arm of arms) {
     const selected = samples.filter((sample) => sample.arm === arm && !sample.interrupt);
     summary[arm] = Object.fromEntries(
-      ["readyMs", "firstFilesMs", "restartMs"].map((key) => [
+      ["readyMs", "firstFilesMs", "restartMs", "restartFilesMs"].map((key) => [
         key,
         distribution(selected.map((sample) => sample[key])),
       ]),
@@ -881,17 +962,28 @@ try {
       selected.flatMap((sample) => sample.filesCutover.requests.map((request) => request.ms)),
     );
     summary[arm].warmHealthMs = distribution(selected.flatMap((sample) => sample.warmHealthMs));
+    for (const metric of ["postReadyHealthMs", "preparedFilesMs", "preparedHealthMs"]) {
+      summary[arm][metric] = distribution(selected.flatMap((sample) => sample[metric]));
+    }
     summary[arm].engineCalls = selected.map((sample) => sample.coldCommands);
+    summary[arm].preparedEngineCalls = selected.map((sample) => sample.preparedCommands);
   }
   const regressions = [];
   for (const metric of [
     "readyMs",
     "firstFilesMs",
     "restartMs",
+    "restartFilesMs",
     "duringUpgradeHealthMs",
     "duringFilesCutoverHealthMs",
     "warmHealthMs",
+    "postReadyHealthMs",
+    "preparedFilesMs",
+    "preparedHealthMs",
   ]) {
+    if (!summary.before?.[metric] || !summary.after?.[metric]) {
+      continue;
+    }
     for (const percentile of ["median", "p95"]) {
       const before = summary.before[metric][percentile];
       const after = summary.after[metric][percentile];
