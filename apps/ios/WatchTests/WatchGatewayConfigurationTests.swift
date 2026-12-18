@@ -33,9 +33,9 @@ struct WatchGatewayConfigurationTests {
         #expect(configuration.link.contextPath == "/gateways/team%2Fwatch")
         #expect(configuration.gatewayID == "watch-direct:https://" + host.lowercased() + ":443/gateways/team%2Fwatch")
         #expect(WatchGatewayConfiguration.httpBaseURL(for: paired.link)?.absoluteString
-            == "https://" + authority + ":443/gateways/team%2Fwatch")
+            == "https://" + authority + "/gateways/team%2Fwatch")
         #expect(paired.voiceConnection.websocketURLs.first?.absoluteString
-            == "wss://" + authority + ":443/gateways/team%2Fwatch")
+            == "wss://" + authority + "/gateways/team%2Fwatch")
         #expect(paired.link.bootstrapToken == nil)
 
         let restored = try JSONDecoder().decode(
@@ -46,12 +46,15 @@ struct WatchGatewayConfigurationTests {
 
     @Test func `direct Watch setup selects a secure endpoint without changing its namespace`() throws {
         let link = try #require(GatewayConnectDeepLink.fromSetupCode(
-            #"{"url":"ws://192.168.1.2:18789","urls":["wss://watch.example.invalid/team-a","wss://backup.example.invalid/team-b"],"bootstrapToken":"one-time-setup"}"#))
+            #"{"url":"ws://192.168.1.2:18789","urls":["wss://watch.example.invalid:8443/team-a","wss://backup.example.invalid/team-b"],"bootstrapToken":"one-time-setup"}"#))
         #expect(WatchGatewayConfiguration.httpBaseURL(for: link) == nil)
         let configuration = try #require(WatchGatewayConfiguration(setupLink: link, sentAtMs: 2))
         #expect(configuration.link.contextPath == "/team-a")
+        #expect(configuration.gatewayID == "watch-direct:https://watch.example.invalid:8443/team-a")
+        #expect(WatchGatewayConfiguration.httpBaseURL(for: configuration.link)?.absoluteString
+            == "https://watch.example.invalid:8443/team-a")
         #expect(configuration.voiceConnection.websocketURLs.map(\.absoluteString)
-            == ["wss://watch.example.invalid:443/team-a", "wss://backup.example.invalid:443/team-b"])
+            == ["wss://watch.example.invalid:8443/team-a", "wss://backup.example.invalid/team-b"])
     }
 
     @Test func `voice connection ownership keeps exact gateway bytes and pairing generation`() {
