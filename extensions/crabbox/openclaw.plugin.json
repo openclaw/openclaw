@@ -279,9 +279,9 @@
   "controlUi": {
     "panelIcon": "assets/console.svg",
     "navigationIcon": "assets/console.svg",
-    "entry": "dist/control-ui/743d3ec9334a94126022bd7def43491054b2ff0cae048c85aef929beeeec817e/index.js",
+    "entry": "dist/control-ui/de3c9ee132a80694af66d9f11a837f4424710d5ff77c6f80a0b73ff23837e945/index.js",
     "styles": [
-      "dist/control-ui/743d3ec9334a94126022bd7def43491054b2ff0cae048c85aef929beeeec817e/index.css"
+      "dist/control-ui/de3c9ee132a80694af66d9f11a837f4424710d5ff77c6f80a0b73ff23837e945/index.css"
     ]
   }
 }

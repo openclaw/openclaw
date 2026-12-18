@@ -316,6 +316,44 @@ describe("automatic Crabbox panel", () => {
       expect(open).toHaveBeenCalledTimes(opens);
     },
   );
+  it.each([
+    { owner: "current", opens: 0 },
+    { owner: "retired", opens: 1 },
+  ])(
+    "holds subsequent starts in the run until the $owner presentation is checked",
+    async ({ owner, opens }) => {
+      const { current, open, tool } = setup();
+      const notify = vi.fn();
+      const lookup = Promise.withResolvers<unknown>();
+      const read = vi.fn(() => lookup.promise);
+      const receive = watchCrabboxCalls(() => current, open, notify, read);
+      receive(tool("exec", "worker"));
+      receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: owner });
+      receive(tool("crabbox_run", "worker"));
+      receive(tool("crabbox", "worker"));
+      expect(open).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      const row = {
+        sessionId: "current",
+        lifecycleRevision: "first",
+        placement: { providerId: "crabbox", state: "active" },
+      };
+      lookup.resolve({ session: row });
+      await lookup.promise;
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(opens);
+      if (opens) {
+        expect(notify).toHaveBeenLastCalledWith(
+          expect.objectContaining({ name: "crabbox", sessionId: "current" }),
+        );
+      } else {
+        expect(notify).not.toHaveBeenCalled();
+      }
+      Object.assign(current, row);
+      receive(tool("exec", "worker"));
+      expect(open).toHaveBeenCalledTimes(opens);
+    },
+  );
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };
