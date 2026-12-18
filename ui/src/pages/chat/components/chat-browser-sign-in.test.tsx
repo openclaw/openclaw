@@ -35,10 +35,11 @@ it("shows the sign-in request when the first status read after notification fail
   );
 });
 
-it("retries a closed tab’s pending cancellation when chat reopens", async () => {
+it("keeps a failed cancellation available to retry when chat reopens", async () => {
   const request = vi
     .fn()
     .mockResolvedValueOnce({ pendingCancellationId: "closed" })
+    .mockRejectedValueOnce(new Error("Could not deliver cancellation"))
     .mockResolvedValue({ ok: true });
   const { view, sessionKey } = mount(request);
   await waitForSolid(() =>
@@ -49,5 +50,9 @@ it("retries a closed tab’s pending cancellation when chat reopens", async () =
       body: { id: "closed" },
     }),
   );
+  const retry = await waitForSolid(() => view.getByRole("button", { name: "Retry" }));
   expect(view.queryByRole("button", { name: "Open in browser" })).toBeNull();
+  retry.click();
+  await waitForSolid(() => expect(view.queryByRole("button", { name: "Retry" })).toBeNull());
+  expect(request.mock.calls[2]).toEqual(request.mock.calls[1]);
 });

@@ -23,7 +23,7 @@ export function BrowserSignIn(props: {
     source: props.source,
     sessionKey: props.sessionKey,
   }));
-  const [pending, setPending] = createSignal<string | null>(null);
+  const [pending, setPending] = createSignal<{ id: string; closed: boolean } | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let revision = 0;
@@ -44,11 +44,11 @@ export function BrowserSignIn(props: {
     source.snapshot.client === client &&
     source.snapshot.phase === "connected";
 
-  function display(id: string | null) {
+  function display(id: string | null, closed = false) {
     revision++;
     setBusy(false);
     setError("");
-    setPending(id);
+    setPending(id ? { id, closed } : null);
   }
 
   onSettled(() => {
@@ -70,9 +70,18 @@ export function BrowserSignIn(props: {
         }
         const id = response.pendingLoginId ?? response.login?.id;
         const closed = response.pendingCancellationId;
-        display(id && !ignored.has(id) ? id : null);
         if (closed && !ignored.has(closed)) {
-          await request("DELETE", closed);
+          try {
+            await request("DELETE", closed);
+          } catch {
+            if (current(version) && !ignored.has(closed)) {
+              display(closed, true);
+            }
+            return;
+          }
+        }
+        if (current(version)) {
+          display(id && !ignored.has(id) ? id : null);
         }
       } catch {
         if (version === revision) {
@@ -95,7 +104,7 @@ export function BrowserSignIn(props: {
         void read();
       } else if (event === "plugin.browser.login_ended") {
         ended?.add(payload);
-        if (untrack(pending) === payload) {
+        if (untrack(pending)?.id === payload) {
           display(null);
         }
       }
@@ -108,8 +117,8 @@ export function BrowserSignIn(props: {
   });
 
   async function act(cancel: boolean) {
-    const id = pending();
-    if (!id || busy()) {
+    const login = pending();
+    if (!login || busy()) {
       return;
     }
     const version = revision;
@@ -117,6 +126,7 @@ export function BrowserSignIn(props: {
     try {
       if (
         cancel &&
+        !login.closed &&
         !(await showConfirmDialog({
           title: t("browser.cancelSignInTitle"),
           message: t("browser.cancelSignInMessage"),
@@ -130,7 +140,7 @@ export function BrowserSignIn(props: {
       if (!current(version)) {
         return;
       }
-      await request(cancel ? "DELETE" : "POST", id);
+      await request(cancel ? "DELETE" : "POST", login.id);
       if (current(version)) {
         if (cancel) {
           display(null);
@@ -154,17 +164,29 @@ export function BrowserSignIn(props: {
 
   return (
     <Show when={pending()}>
-      <ChatActionCard icon="lock" title={t("browser.signInInTab")} subtitle={error()} inline>
-        <button type="button" class="btn btn--sm" disabled={busy()} onClick={() => void act(true)}>
-          {t("common.cancel")}
-        </button>
+      <ChatActionCard
+        icon="lock"
+        title={t(pending()?.closed ? "browser.signInNotifyFailed" : "browser.signInInTab")}
+        subtitle={pending()?.closed ? undefined : error()}
+        inline
+      >
+        <Show when={!pending()?.closed}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={busy()}
+            onClick={() => void act(true)}
+          >
+            {t("common.cancel")}
+          </button>
+        </Show>
         <button
           type="button"
           class="btn primary btn--sm"
           disabled={busy()}
-          onClick={() => void act(false)}
+          onClick={() => void act(pending()?.closed === true)}
         >
-          {t("browser.signInOpen")}
+          {t(pending()?.closed ? "common.retry" : "browser.signInOpen")}
         </button>
       </ChatActionCard>
     </Show>
