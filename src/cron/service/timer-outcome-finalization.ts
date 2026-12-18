@@ -133,6 +133,11 @@ export async function finalizeCompletedCronRunOutcomes(
   if (!outcomes.length) {
     return [];
   }
+  const receiptSettlements = outcomes.map(({ executionSettlement, jobId, runReceipt }) =>
+    executionSettlement && runReceipt
+      ? waitForExecutionSettlement(state, jobId, executionSettlement)
+      : undefined,
+  );
   const storeKey = state.deps.storeKey;
   const finalized: TimedCronRunOutcome[] = [];
   let committedSuccessfully = false;
@@ -200,12 +205,12 @@ export async function finalizeCompletedCronRunOutcomes(
         ) {
           continue;
         }
-        const { executionSettlement } = outcome;
-        if (!executionSettlement || !outcome.runReceipt) {
+        const receiptSettlement = receiptSettlements[index];
+        if (!receiptSettlement) {
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+          await receiptSettlement;
           const receiptInput = {
             ...input,
             snapshot: {

@@ -11,6 +11,7 @@ import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJobExecutionResult } from "../types.js";
+import { locked } from "./locked.js";
 import { stop } from "./ops-lifecycle.js";
 import { enqueueRun, waitForManualRun } from "./ops-run.js";
 import { waitForCronJobRun } from "./run-queue.js";
@@ -159,16 +160,22 @@ it.each([
 it("releases the receipt after grace when a timed-out run already reported changes", async () => {
   const f = await fixture();
   const timer = onTimer(f.state);
+  const release = createDeferred();
+  const writeDelayMs = 30_000;
   try {
     await f.started.promise;
     f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
-    await vi.advanceTimersByTimeAsync(1_000);
+    const write = locked(f.state, () => release.promise);
+    await vi.advanceTimersByTimeAsync(1_000 + writeDelayMs);
+    expect(f.finished()).toHaveLength(0);
+    release.resolve();
+    await write;
     await timer;
     expect(f.finished()).toHaveLength(1);
     expect(f.sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
       "may have made changes",
     );
-    await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS - 1);
+    await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS - writeDelayMs - 1);
     expect(f.receipt()).toBeDefined();
     await vi.advanceTimersByTimeAsync(1);
     await vi.waitFor(() => expect(f.receipt()).toBeUndefined());
@@ -179,6 +186,7 @@ it("releases the receipt after grace when a timed-out run already reported chang
     expect(f.current().state.lastStatus).toBe("ok");
     expect(f.sendCronFailureAlert).toHaveBeenCalledOnce();
   } finally {
+    release.resolve();
     await f.cleanup();
     await timer;
   }
