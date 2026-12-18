@@ -107,7 +107,7 @@ allowBuilds:
   node-pty: true
 
 packageExtensions:
-  "playwright-core@1.64.1":
+  "playwright-core@1.66.0":
     dependencies:
       acorn: 8.19.0
   # rc14 imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
@@ -123,7 +123,7 @@ packageExtensions:
 patchedDependencies:
   "@discord/embedded-app-sdk@2.5.0": patches/@discord__embedded-app-sdk@2.5.0.patch
   "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
-  playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
+  playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   "baileys@7.0.0-rc14": patches/baileys@7.0.0-rc14.patch
   "matrix-js-sdk@44.0.0": patches/matrix-js-sdk@44.0.0.patch
   "@novnc/novnc@1.7.0": patches/@novnc__novnc@1.7.0.patch

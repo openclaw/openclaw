@@ -40,7 +40,7 @@ it("allows approved pnpm patches together", () => {
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-    ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
+    ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
     ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
     ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],

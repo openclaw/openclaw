@@ -10,7 +10,7 @@
   "dependencies": {
     "@pierre/diffs": "1.6.2",
     "@shikijs/langs": "4.6.0",
-    "playwright-core": "1.64.1",
+    "playwright-core": "1.66.0",
     "typebox": "1.4.5",
     "zod": "4.6.7"
   },

@@ -15,7 +15,7 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
   ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
   ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-  ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
+  ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
   ["chrome-devtools-mcp@1.12.0", "patches/chrome-devtools-mcp@1.12.0.patch"],
   ["@novnc/novnc@1.7.0", "patches/@novnc__novnc@1.7.0.patch"],
   ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
