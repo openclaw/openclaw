@@ -364,19 +364,21 @@ describe("cron trigger evaluation", () => {
       }
       resolve(evaluated(true, { state: { owner: "late result" } }));
       await run;
+      await vi.waitFor(() =>
+        expect(h.events.filter((event) => event.action === "finished")).toEqual([
+          expect.objectContaining({
+            status: "error",
+            error:
+              mutation === "remove"
+                ? "Cron job removed by operator."
+                : "Cron job disabled by operator.",
+          }),
+        ]),
+      );
       expect(signal.aborted).toBe(true);
       expect(h.runSessionEvent).not.toHaveBeenCalled();
       expect(h.enqueueSystemEvent).not.toHaveBeenCalled();
       expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
-      expect(h.events.filter((event) => event.action === "finished")).toEqual([
-        expect.objectContaining({
-          status: "error",
-          error:
-            mutation === "remove"
-              ? "Cron job removed by operator."
-              : "Cron job disabled by operator.",
-        }),
-      ]);
       if (mutation === "disable") {
         expect(h.cron.getJob(jobId)).toMatchObject({
           enabled: false,

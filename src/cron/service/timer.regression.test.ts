@@ -235,7 +235,9 @@ describe("cron service timer regressions", () => {
     await running;
     runner.release();
     await vi.advanceTimersByTimeAsync(0);
-    expect(jobState(state, job.id)).toMatchObject({ lastStatus: "error", lastError: CANCELLED });
+    await vi.waitFor(() =>
+      expect(jobState(state, job.id)).toMatchObject({ lastStatus: "error", lastError: CANCELLED }),
+    );
     expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
   });
 
@@ -254,18 +256,20 @@ describe("cron service timer regressions", () => {
       });
       const running = tick(state);
       await runner.started;
+      let cancelledRunId: string | undefined;
       if (reason === "operator cancellation") {
         const receipt = inspectActiveCronRunReceipt({ storePath, jobId: job.id });
         if (!receipt) {
           throw new Error("Expected an admitted cron receipt");
         }
         const runId = "cron:" + job.id + ":" + receipt.startedAtMs + ":" + receipt.receiptId;
+        cancelledRunId = runId;
         requestActiveCronJobCancellation(job.id, CANCELLED);
         expect(onAbort).toHaveBeenCalledOnce();
         await awaitGateBeforeSettlement(running, runner.promise, "Cancellation waited for core");
         expect(
           readCronRunRecordsForTests(job.id).find((entry) => entry.runId === runId)?.error,
-        ).toBe(CANCELLED);
+        ).toBeUndefined();
       } else {
         expect(isCronJobActive(job.id)).toBe(true);
         advanceCronActiveJobGeneration();
@@ -275,6 +279,15 @@ describe("cron service timer regressions", () => {
       await running;
       await vi.advanceTimersByTimeAsync(0);
       await Promise.resolve();
+      if (cancelledRunId) {
+        await vi.waitFor(() =>
+          expect(
+            readCronRunRecordsForTests(job.id).find((entry) => entry.runId === cancelledRunId)
+              ?.error,
+          ).toBe(CANCELLED),
+        );
+        expect(jobState(state, job.id).lastError).toBe(CANCELLED);
+      }
       if (reason === "restart generation") {
         expect((await stored(job.id)).lastStatus).not.toBe("ok");
       }
@@ -476,6 +489,7 @@ describe("cron service timer regressions", () => {
       const queued = parallel ? undefined : scheduled ? tick(state) : manual(state, next.id);
       await advance();
       await notified.promise;
+      stalledRunner.release();
       if (parallel) {
         expect(jobState(state, next.id).runningAtMs).toBe(AT);
         expect(inspectActiveCronRunReceipt({ storePath, jobId: next.id })).toBeDefined();
@@ -486,10 +500,10 @@ describe("cron service timer regressions", () => {
       nextRunner.release();
       await Promise.all([active, queued]);
       expect(notice).toHaveBeenCalledOnce();
-      expect(jobState(state, stalled.id).lastStatus).toBe("error");
+      await vi.waitFor(() => expect(jobState(state, stalled.id).lastStatus).toBe("error"));
       expect(jobState(state, next.id).lastStatus).toBe("ok");
       if (parallel) {
-        expect(jobState(state, last.id).lastStatus).toBe("error");
+        await vi.waitFor(() => expect(jobState(state, last.id).lastStatus).toBe("error"));
         expect(notice).toHaveBeenCalledWith(
           expect.objectContaining({
             job: expect.objectContaining({ id: expect.stringMatching(/stalled$/) }),

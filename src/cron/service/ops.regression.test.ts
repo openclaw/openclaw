@@ -344,6 +344,11 @@ it("applies timeoutSeconds to manual cron.run isolated executions", async () => 
     expect(result).toEqual({ ok: true, ran: true });
     expect(abortAwareRunner.getObservedAbortSignal()?.aborted).toBe(true);
 
+    await vi.waitFor(() =>
+      expect(state.store?.jobs.find((entry) => entry.id === job.id)?.state.lastStatus).toBe(
+        "error",
+      ),
+    );
     const updated = state.store?.jobs.find((entry) => entry.id === job.id);
     expect(updated?.state.lastStatus).toBe("error");
     expect(updated?.state.lastError).toContain("timed out");
@@ -452,6 +457,9 @@ it.each(["removed", "disabled"] as const)(
       expect(abortSignal.reason).toBe(reason);
       await providerExited.promise;
       await expect(waitForManualRun(state, runId, 5_000)).resolves.toBe(true);
+      await vi.waitFor(() =>
+        expect(events.some((evt) => evt.action === "finished" && evt.runId === runId)).toBe(true),
+      );
 
       const completedEvents = events.filter(
         (evt) => evt.action === "finished" && evt.runId === runId,
