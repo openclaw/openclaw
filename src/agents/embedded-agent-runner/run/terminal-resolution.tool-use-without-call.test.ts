@@ -51,6 +51,21 @@ function toolUseStopWithoutCall(
 describe("terminal resolution for a tool-use stop without a tool call", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("reports an empty tool-use stop as a failed optional cron turn", async () => {
+    const input = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+
+    let resolved = await resolveEmbeddedRunTerminal(input);
+    if (resolved.action === "retry") {
+      resolved = await resolveEmbeddedRunTerminal(input);
+    }
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(resolved.result.meta.stopReason).toBe("error");
+  });
+
   it.each(["pseudo", "toolUse", "length"] as const)("recovers %s", async (kind) => {
     const pseudo = kind === "pseudo";
     const sessionKey = "agent:main:telegram:direct:user";

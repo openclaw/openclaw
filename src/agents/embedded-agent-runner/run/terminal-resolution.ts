@@ -219,7 +219,8 @@ export async function resolveEmbeddedRunTerminal(input: {
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
-        !isRejectedBeforeDispatch(attempt)) ||
+        !isRejectedBeforeDispatch(attempt) &&
+        input.attemptAssistant?.stopReason !== "toolUse") ||
         emptyAssistantReplyIsSilent ||
         input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
