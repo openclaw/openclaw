@@ -69,7 +69,6 @@ export async function walkScratchTree(
         throw new Error("scratch scan budget exhausted; entry retained");
       }
       result.visited++;
-      // Carry the inspection cadence across trees using the remaining pass budget.
       if (!command.remove && isScratchInspectionCheckpoint(inspectedBefore + result.visited)) {
         await pause(result);
       }

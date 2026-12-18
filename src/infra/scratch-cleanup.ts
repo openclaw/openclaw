@@ -230,7 +230,6 @@ export async function cleanScratch(params: {
                 progress(value as ScratchTreeResult);
                 checkpoint = (async () => {
                   try {
-                    // Recheck pressure during inspection without adding the deletion throttle.
                     await params.pause(remove ? DELETE_BATCH_DELAY_MS : 0);
                   } catch (error) {
                     refusal = { error };
@@ -349,7 +348,6 @@ export async function cleanScratch(params: {
         delete cursor.pending;
       }
     } catch (error) {
-      // Retain the same cursor as a budget yield. A new pass still prepares the target and checks custody.
       if (error instanceof ScratchCleanupPressureError && !params.signal?.aborted) {
         throw error;
       }

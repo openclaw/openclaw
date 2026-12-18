@@ -117,7 +117,6 @@ it("defers a large inspection before claiming the scratch tree when IO pressure 
       ),
     );
   }
-  // Directory visits run in the worker. Ignored coverage names count on the host.
   const coverage = { ...f.target, kind: "coverage" as const, root: directory };
   for (const target of [f.target, coverage]) {
     const pressure = new ScratchCleanupPressureError("host IO pressure");
