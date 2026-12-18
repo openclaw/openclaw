@@ -237,6 +237,7 @@ export function collectTestObservations(
     }
   }
   let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
+  let sortedInputs;
   return {
     version: 1,
     context: identity,
@@ -266,17 +267,17 @@ export function collectTestObservations(
         const prepared = preparedDependencies.get(file);
         let dependency = prepared;
         if (prepared.projected) {
-          const edges =
-            projection.inputs.size +
-            prepared.dependencies.filter((entry) => !projection.inputs.has(entry)).length;
+          const native = prepared.dependencies.filter((entry) => !projection.inputs.has(entry));
+          const edges = projection.inputs.size + native.length;
           if (edges > remainingEdges) {
             dependency = { dependencies: null, dependencyReason: "export-limit" };
           } else {
             remainingEdges -= edges;
             dependency = {
-              dependencies: [...new Set([...prepared.dependencies, ...projection.inputs])].toSorted(
-                (a, b) => a.localeCompare(b),
-              ),
+              dependencies: [
+                ...native.toSorted((a, b) => a.localeCompare(b)),
+                ...(sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
+              ],
               dependencyReason: undefined,
             };
           }
@@ -329,11 +330,13 @@ export function compactTestObservations(observations) {
         ...file,
         dependencies:
           file.dependencies?.map((dependency) => {
-            if (!indexes.has(dependency)) {
-              indexes.set(dependency, dependencyPaths.length);
+            let index = indexes.get(dependency);
+            if (index === undefined) {
+              index = dependencyPaths.length;
+              indexes.set(dependency, index);
               dependencyPaths.push(dependency);
             }
-            return indexes.get(dependency);
+            return index;
           }) ?? null,
       })),
     })),
@@ -344,17 +347,23 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const unique = [...new Map(lists.map((list) => [JSON.stringify(list), list])).values()].toSorted(
-    (left, right) => {
-      for (let index = 0; index < Math.min(left.length, right.length); index++) {
-        if (left[index] !== right[index]) {
-          return left[index] - right[index];
-        }
+  const uniqueByContent = new Map();
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) {
+        return left[index] - right[index];
       }
-      return left.length - right.length;
-    },
-  );
-  const references = new Map(unique.map((list, index) => [JSON.stringify(list), index]));
+    }
+    return left.length - right.length;
+  });
+  const references = new Map(unique.map((list, index) => [list, index]));
   let previous = [];
   const dependencySets = unique.map((list) => {
     let prefix = 0;
@@ -382,7 +391,7 @@ export function compactTestObservations(observations) {
           : {
               ...file,
               dependencies: null,
-              dependencySet: references.get(JSON.stringify(file.dependencies)),
+              dependencySet: references.get(canonicalLists.get(file.dependencies)),
             },
       ),
     })),
