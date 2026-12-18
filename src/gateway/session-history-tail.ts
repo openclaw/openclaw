@@ -245,6 +245,7 @@ type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<stri
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
   assistantErrorPending: boolean;
+  hasOlder: boolean;
   hasNewer: boolean;
   createRecovery: (messages: unknown[]) => {
     append: (messages: unknown[]) => void;
@@ -262,7 +263,7 @@ export async function readChatHistoryRecoveryContext(params: {
   const turns = new ChatTurnVisibility();
   const firstRuns = new Set<string>();
   const lastRuns = new Set<string>();
-  let firstTurn = (readChatHistoryMessageSeq(params.messages[0]) ?? 1) > 1;
+  let firstTurn = params.hasOlder;
   for (const message of params.messages) {
     if (isNewHistoryTurn(message)) {
       firstTurn = false;
@@ -499,6 +500,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     }
     const context = await readChatHistoryRecoveryContext({
       messages: result.filteredRawMessages,
+      hasOlder: (readSequence(result.filteredRawMessages[0]) ?? 1) > 1,
       hasNewer: offset > 0,
       assistantErrorPending: result.projection.assistantErrorPending,
       createRecovery: (messages) => {

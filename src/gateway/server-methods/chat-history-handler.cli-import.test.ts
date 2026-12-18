@@ -154,6 +154,42 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
     expect(ids(page)).not.toContain("sent-ack");
   }));
 
+it("keeps an imported command visible when its delivery is on an earlier page", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const runId = "status-check";
+    await append("user", "Check status", timestamp, { idempotencyKey: runId + ":user" });
+    await append("assistant", "Delivered answer", timestamp + 1, {
+      provider: "openclaw",
+      model: "delivery-mirror",
+      __openclaw: { runId },
+    });
+    const tool = {
+      type: "tool_use",
+      name: "Read",
+      id: "read-notes",
+      input: { file_path: "notes.md" },
+    };
+    const call = native("command", "assistant", [tool], timestamp + 2, "question");
+    const end = native(
+      "final",
+      "assistant",
+      [{ type: "text", text: "NO_REPLY" }],
+      timestamp + 3,
+      "command",
+    );
+    await write([
+      native("question", "user", "Check status", timestamp),
+      { ...call, message: { ...call.message, stop_reason: "tool_use" } },
+      { ...end, message: { ...end.message, stop_reason: "end_turn" } },
+    ]);
+    const read = await historyReader(scope.sessionKey);
+    for (const params of [{}, { messageId: "command", limit: 1 }, { offset: 1, limit: 1 }]) {
+      const row = messageWithId(await read(params), "command");
+      expect(row).toMatchObject({ __openclaw: { runId } });
+      expect(row).not.toHaveProperty("__openclaw.silentTurnActivity");
+    }
+  }));
+
 it.each(["silent", "visible", "error"] as const)(
   "keeps only the expected activity after a silent CLI turn followed by %s",
   (outcome) =>

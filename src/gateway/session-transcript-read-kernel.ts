@@ -351,6 +351,7 @@ export async function filterSessionMessageHistoryVisibility(
     recovery.append([result.message]);
     const context = await readChatHistoryRecoveryContext({
       assistantErrorPending: true,
+      hasOlder: false,
       hasNewer: true,
       messages: [result.message],
       createRecovery: () => recovery,

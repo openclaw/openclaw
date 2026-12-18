@@ -174,6 +174,7 @@ export async function readChatHistoryPageKernel(
     if (newestPageSeq !== undefined) {
       const recoveryContext = await readChatHistoryRecoveryContext({
         messages: localMessages,
+        hasOlder: (readSequence(localMessages[0]) ?? 1) > 1,
         hasNewer: direction === "older" || readPage.offset > 0,
         assistantErrorPending: projection.assistantErrorPending,
         createRecovery: (messages) => {
