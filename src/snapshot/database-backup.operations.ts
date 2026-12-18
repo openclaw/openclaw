@@ -532,7 +532,6 @@ export async function clonePostgresUpgradeInWorker(params: {
       },
     });
     try {
-      params.assertCurrent();
       using privateAnchor = openNodeSqliteDatabase(params.anchorPath);
       privateAnchor.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(namespace);
       return { namespace, databaseIdentity };
@@ -560,7 +559,9 @@ export async function retirePostgresUpgradeInWorker(params: {
   config: OpenClawConfig;
   activeAnchors: string[];
   databaseIdentity?: string;
+  assertCurrent: () => void;
 }) {
+  params.assertCurrent();
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   for (const activePath of params.activeAnchors) {
     const active = readBackupEngine(activePath);
@@ -587,6 +588,7 @@ export async function retirePostgresUpgradeInWorker(params: {
     }
     await assertDatabasePortNamespaceOwner(client, anchor.namespace);
     await readPostgresStoreMetadata(client, anchor);
+    params.assertCurrent();
     await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
   });
 }
@@ -654,7 +656,7 @@ export type BackupTask =
       operation: "fingerprint-update";
       params: { sourcePath: string; config: OpenClawConfig; includeImage?: boolean };
     }
-  | { operation: "retire-upgrade"; params: PostgresUpgradeRetirement }
+  | { operation: "retire-upgrade"; params: Omit<PostgresUpgradeRetirement, "assertCurrent"> }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }
   | { operation: "capture"; params: Omit<Capture, "assertCurrent"> }
   | { operation: "restore"; params: Omit<Restore, "assertCurrent"> }

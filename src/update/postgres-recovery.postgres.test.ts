@@ -17,7 +17,12 @@ import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-a
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
 import { encodeRun } from "../infra/update-run-codec.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import * as backupCore from "../snapshot/database-backup-core.worker.js";
 import * as backup from "../snapshot/database-backup.js";
+import {
+  clonePostgresUpgradeInWorker,
+  retirePostgresUpgradeInWorker,
+} from "../snapshot/database-backup.operations.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
@@ -247,6 +252,63 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     };
   }
 
+  it("review-13 records a committed clone anchor before reporting post-commit cancellation", async () => {
+    const f = await fixture();
+    const target = path.join(f.root, "committed-clone.sqlite");
+    let cancelled = false;
+    let completedNamespace: string | undefined;
+    const clone = backupCore.clonePostgresSchema;
+    vi.spyOn(backupCore, "clonePostgresSchema").mockImplementationOnce(async (...args) => {
+      const result = await clone(...args);
+      completedNamespace = result.namespace;
+      cancelled = true;
+      return result;
+    });
+    const copied = await clonePostgresUpgradeInWorker({
+      sourcePath: f.sourcePath,
+      anchorPath: target,
+      config: f.config,
+      assertCurrent() {
+        if (cancelled) {
+          throw new Error("cancelled after clone commit");
+        }
+      },
+    });
+    expect(cancelled).toBe(true);
+    expect(completedNamespace).toBe(copied.namespace);
+    expect(readBackupEngine(target)).toMatchObject({
+      engine: "postgres",
+      namespace: copied.namespace,
+    });
+    expect(await f.value(target)).toBe('"before-capture"');
+    await backup.retirePostgresUpgrade(target, f.config, [f.sourcePath], copied.databaseIdentity);
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  });
+
+  it("review-13 refuses retirement after cancellation on the admitted connection", async () => {
+    const f = await fixture();
+    const target = path.join(f.root, "retirement-image.sqlite");
+    const clone = await backup.clonePostgresUpgrade(f.sourcePath, target, f.config);
+    let checks = 0;
+    await expect(
+      retirePostgresUpgradeInWorker({
+        anchorPath: target,
+        config: f.config,
+        activeAnchors: [f.sourcePath],
+        databaseIdentity: clone.databaseIdentity,
+        assertCurrent() {
+          if (++checks === 2) {
+            throw new Error("retirement cancelled before DROP");
+          }
+        },
+      }),
+    ).rejects.toThrow("retirement cancelled before DROP");
+    expect(checks).toBe(2);
+    expect(await f.value(target)).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+    await backup.retirePostgresUpgrade(target, f.config, [f.sourcePath], clone.databaseIdentity);
+  });
+
   it.each(["unchanged", "after capture", "during capture", "history only"] as const)(
     "preserves committed PostgreSQL writes through cutover and frozen rollback: %s",
     async (change) => {
@@ -434,6 +496,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       f.config,
       expect.any(Array),
       expect.stringMatching(/^[a-f0-9]{64}$/u),
+      undefined,
     );
     expect(
       (await f.client.query("SELECT to_regnamespace($1) AS value", [captured.namespace])).rows[0]

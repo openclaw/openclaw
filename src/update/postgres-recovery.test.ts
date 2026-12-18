@@ -309,16 +309,19 @@ it.each(["changed source", "failed image scan", "failed copy"])(
     const f = fixture();
     const controller = new AbortController();
     const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
-    vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (source, target) => {
-      fs.copyFileSync(source, target);
-      if (failure === "changed source") {
-        writeValue(source, "acknowledged-during-capture");
-      }
-      if (failure === "failed copy") {
-        throw new Error("copy failed");
-      }
-      return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
-    });
+    vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(
+      async (source, target, _config, _signal, _identity, onCompleted) => {
+        fs.copyFileSync(source, target);
+        onCompleted?.({ namespace: "prepared", databaseIdentity: "a".repeat(64) });
+        if (failure === "changed source") {
+          writeValue(source, "acknowledged-during-capture");
+        }
+        if (failure === "failed copy") {
+          throw new Error("copy failed");
+        }
+        return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
+      },
+    );
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
       if (failure === "failed image scan" && args[3]) {
         throw new Error("image unavailable");
@@ -336,6 +339,7 @@ it.each(["changed source", "failed image scan", "failed copy"])(
       f.config,
       [f.sourcePath],
       "a".repeat(64),
+      controller.signal,
     );
     const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
     expect(fs.readdirSync(root)).toEqual(["receipts.sqlite"]);
@@ -417,6 +421,7 @@ it("retires unused prepared images while protecting their live sources", async (
     f.config,
     [f.sourcePath],
     "a".repeat(64),
+    undefined,
   );
   expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(false);
   expect(fs.existsSync(f.sourcePath)).toBe(true);
@@ -780,6 +785,7 @@ it("excludes ordinary file preimages from prepared database retirement", async (
     f.config,
     [f.sourcePath, f.sourcePath, f.targetPath],
     "a".repeat(64),
+    undefined,
   );
 });
 
@@ -940,7 +946,8 @@ it.each([false, true])(
     const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
     vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (...args) => {
       if (created) {
-        await copy(...args);
+        const result = await copy(...args);
+        args[5]?.(result);
       }
       throw new Error("online clone unavailable");
     });
@@ -956,7 +963,8 @@ it("retains failed online clone evidence when retirement is uncertain", async ()
   const f = fixture();
   const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
   vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (...args) => {
-    await copy(...args);
+    const result = await copy(...args);
+    args[5]?.(result);
     throw new Error("online clone unavailable");
   });
   vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(new Error("retirement unknown"));
@@ -1112,6 +1120,7 @@ it("records the creating database identity for a replaced fresh publication", as
     f.config,
     expect.any(Array),
     changedIdentity,
+    undefined,
   );
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
   expect(fs.existsSync(manifest)).toBe(true);
@@ -1140,7 +1149,7 @@ it.each(["absent", "unreadable"] as const)(
     const root = path.join(f.root, "release", ".postgres-recovery");
     const kept = path.join(
       root,
-      `retained-${createHash("sha256").update(old).digest("hex")}.sqlite`,
+      `unidentified-${createHash("sha256").update(old).digest("hex")}.sqlite`,
     );
     expect(fs.readFileSync(kept)).toEqual(old);
   },
@@ -1572,7 +1581,7 @@ it.each([false, true])(
       true,
     );
     const root = path.join(f.root, "release", ".postgres-recovery");
-    const retained = path.join(root, `retained-${fingerprint(old)}.sqlite`);
+    const retained = path.join(root, `unidentified-${fingerprint(old)}.sqlite`);
     expect(fs.readFileSync(retained)).toEqual(fs.readFileSync(old));
     using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
     expect(db.prepare("SELECT * FROM replaced_postgres_recovery").all()).toEqual([]);
@@ -1720,4 +1729,161 @@ it("records an online clone before cancellation is delivered with the worker res
   await discardPreparedPostgresRecovery(f);
   expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
   expect(fs.existsSync(root)).toBe(false);
+});
+
+it.each([false, true])(
+  "review-13 stops an existing publication retry when its required image is missing, unknown=%s",
+  async (unknown) => {
+    const f = fixture();
+    await f.prepare();
+    await f.scope.run(f.reuse);
+    recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+    const file = path.join(f.root, "release", ".restore");
+    const existing = {
+      v: 1 as const,
+      runId: f.runId,
+      files: [
+        { live: f.sourcePath, preimage: f.targetPath },
+        ...["-wal", "-shm", "-journal", ".seal"].map((suffix) => ({
+          live: f.sourcePath + suffix,
+          preimage: null,
+        })),
+      ],
+    };
+    fs.writeFileSync(file, JSON.stringify(existing));
+    if (unknown) {
+      fs.writeFileSync(
+        path.join(f.root, "release", ".postgres-recovery", "unclaimed.sqlite"),
+        "unknown evidence",
+      );
+    }
+    vi.mocked(backup.readPostgresBackupFamily).mockRejectedValue(
+      new Error("selected rollback namespace is absent"),
+    );
+    await expect(
+      f.scope.run(() =>
+        publishStateUpgradeRestore(
+          { file, stateDir: f.root, runId: f.runId, generation: "candidate", existing },
+          {
+            targets: [{ path: f.sourcePath, engine: "postgres" }],
+            config: f.config,
+            allowPreparedPostgres: true,
+          },
+        ),
+      ),
+    ).rejects.toThrow("selected rollback namespace is absent");
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("review-13 never retires through a changed private clone anchor", async () => {
+  const f = fixture();
+  const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+    if (args[3]) {
+      writeValue(args[0], "different-recovery-image");
+    }
+    return scan(...args);
+  });
+  await expect(f.prepare()).rejects.toThrow(/changed|inspection/u);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  expect(fs.readdirSync(root).filter((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))).toHaveLength(
+    1,
+  );
+  using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+  expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").all()).toEqual([
+    { retired: 0 },
+  ]);
+});
+
+it.each([false, true])(
+  "review-13 keeps unknown and known identical anchors separate, knownFirst=%s",
+  async (knownFirst) => {
+    const f = fixture();
+    await f.prepare();
+    const old = path.join(f.root, "old-image.sqlite");
+    fs.copyFileSync(f.sourcePath, old);
+    const known = () =>
+      retainPreparedPostgresRecoveryImage({
+        ...f,
+        anchorPath: old,
+        publication: { sourcePath: f.sourcePath, databaseIdentity: "b".repeat(64) },
+      });
+    const unknown = () => retainPreparedPostgresRecoveryImage({ ...f, anchorPath: old });
+    await (knownFirst ? known() : unknown());
+    await (knownFirst ? unknown() : known());
+    const root = path.join(f.root, "release", ".postgres-recovery");
+    using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+    const knownName = db
+      .prepare("SELECT anchor_name FROM replaced_postgres_recovery")
+      .get()?.anchor_name;
+    expect(knownName).toEqual(expect.any(String));
+    const anchors = fs
+      .readdirSync(root)
+      .filter(
+        (name) =>
+          name !== "receipts.sqlite" && fingerprint(path.join(root, name)) === fingerprint(old),
+      );
+    expect(anchors.filter((name) => name !== knownName)).toHaveLength(2);
+    await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow(/Incomplete|inspection/u);
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it("review-13 initializes cleanup accounting for a fallback clone without online preparation", async () => {
+  const f = fixture();
+  const old = path.join(f.root, "completed-fallback.sqlite");
+  fs.copyFileSync(f.sourcePath, old);
+  await retainPreparedPostgresRecoveryImage({
+    ...f,
+    anchorPath: old,
+    publication: { sourcePath: f.sourcePath, databaseIdentity: "b".repeat(64) },
+  });
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+  expect(
+    db
+      .prepare("SELECT source_path, database_identity, retired FROM replaced_postgres_recovery")
+      .all(),
+  ).toEqual([{ source_path: f.sourcePath, database_identity: "b".repeat(64), retired: 0 }]);
+});
+
+it("review-13 refuses new retirement when cancellation arrives during anchor verification", async () => {
+  const f = fixture();
+  await f.prepare();
+  const controller = new AbortController();
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  const readDigest = cryptoDigest.sha256FileSync;
+  vi.spyOn(cryptoDigest, "sha256FileSync").mockImplementation((file) => {
+    const result = readDigest(file);
+    if (path.dirname(file) === root && path.basename(file) !== "receipts.sqlite") {
+      controller.abort(new Error("deadline expired while checking anchor"));
+    }
+    return result;
+  });
+  await expect(
+    discardPreparedPostgresRecovery({ ...f, signal: controller.signal }),
+  ).rejects.toThrow("deadline expired while checking anchor");
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+  expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").all()).toEqual([
+    { retired: 0 },
+  ]);
+});
+
+it("review-13 preserves an unaccounted clone instead of guessing its retirement identity", async () => {
+  const f = fixture();
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (source, target) => {
+    fs.copyFileSync(source, target);
+    throw new Error("unknown clone completion");
+  });
+  await expect(f.prepare()).rejects.toThrow(/unrecorded|inspection/u);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  expect(fs.readdirSync(root).filter((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))).toHaveLength(
+    1,
+  );
 });

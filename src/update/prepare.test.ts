@@ -20,6 +20,7 @@ import {
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
+import * as updateRunWrites from "../infra/update-run-write.async.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
@@ -61,6 +62,7 @@ import {
   root,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
+import * as releaseStore from "./store.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
@@ -911,8 +913,8 @@ describe("package release conversion", () => {
           .mockImplementationOnce(async () => {
             elapsedMs = 60_001;
           });
-        expect(
-          await prepareUpdate({
+        await expect(
+          prepareUpdate({
             runId: retry.runId,
             runningRoot: target.checkout,
             runningVersion: "2026.11.6",
@@ -920,7 +922,10 @@ describe("package release conversion", () => {
             timeoutMs: 60_000,
             node,
           }),
-        ).toMatchObject({ status: "pending" });
+        ).rejects.toMatchObject({
+          name: "TimeoutError",
+          message: expect.stringContaining("pending"),
+        });
         clock.mockRestore();
         expect(
           discard.mock.calls.map(([request]) => [
@@ -930,6 +935,10 @@ describe("package release conversion", () => {
         ).toEqual([[run.runId, true]]);
         discard.mockRestore();
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: retry.runId });
+        expect(await getUpdateRunAsync(retry.runId)).toMatchObject({
+          phase: "activating",
+          status: "running",
+        });
         expect(await getUpdateRunAsync(run.runId)).toMatchObject({
           status: "failed",
           reason: "interrupted",
@@ -1436,7 +1445,17 @@ if (process.argv[2] !== 'install') {
 
 registerAlreadyCurrentUpdateTests();
 
-it("keeps a pending PostgreSQL trial available to the launcher on an already-current request", async () => {
+it.each([
+  {
+    mode: "postgres",
+    name: "keeps a pending PostgreSQL trial available to the launcher on an already-current request",
+  },
+  {
+    mode: "ledger",
+    name: "keeps the matching no-op trial when superseded ledger settlement fails",
+  },
+  { mode: "changed", name: "keeps a trial changed during superseded no-op ledger settlement" },
+] as const)("$name", async ({ mode }) => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   vi.stubEnv("HOME", root);
   const prefix = resolvePrefix();
@@ -1446,7 +1465,9 @@ it("keeps a pending PostgreSQL trial available to the launcher on an already-cur
   const recoveryDir = path.join(prefix, "releases/candidate/.postgres-recovery");
   const version = "2026.11.21";
   await fs.mkdir(serving, { recursive: true });
-  await fs.mkdir(recoveryDir, { recursive: true });
+  if (mode === "postgres") {
+    await fs.mkdir(recoveryDir, { recursive: true });
+  }
   await fs.writeFile(
     path.join(serving, "package.json"),
     JSON.stringify({ name: "openclaw", version }),
@@ -1475,6 +1496,20 @@ it("keeps a pending PostgreSQL trial available to the launcher on an already-cur
       attempts: 0,
     } as const;
     await writeTrial(pending);
+    const activated = { ...pending, phase: "trial", attempts: 1 } as const;
+    const finish = updateRunWrites.finishUpdateRunAsync;
+    if (mode !== "postgres") {
+      vi.spyOn(updateRunWrites, "finishUpdateRunAsync").mockImplementation(async (id, ...args) => {
+        if (id === prior.runId && mode === "ledger") {
+          throw new Error("Prior ledger write failed");
+        }
+        const result = await finish(id, ...args);
+        if (id === prior.runId && mode === "changed") {
+          await writeTrial(activated);
+        }
+        return result;
+      });
+    }
     const run = await createUpdateRunAsync({ trigger: "cli" });
     const discard = vi
       .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
@@ -1489,11 +1524,18 @@ it("keeps a pending PostgreSQL trial available to the launcher on an already-cur
       tag: version,
       node,
     });
-    expect(await readTrial()).toEqual(pending);
-    expect(result).toMatchObject({ status: "failed", reason: "update-running" });
-    expect((await getUpdateRunAsync(prior.runId))?.status).toBe("running");
+    expect(await readTrial()).toEqual(mode === "changed" ? activated : pending);
+    expect(result).toMatchObject({
+      status: "failed",
+      reason: mode === "ledger" ? "update-failed" : "update-running",
+    });
+    expect((await getUpdateRunAsync(prior.runId))?.status).toBe(
+      mode === "changed" ? "failed" : "running",
+    );
     expect(discard).not.toHaveBeenCalled();
-    expect((await fs.stat(recoveryDir)).isDirectory()).toBe(true);
+    if (mode === "postgres") {
+      expect((await fs.stat(recoveryDir)).isDirectory()).toBe(true);
+    }
   } finally {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
@@ -1595,6 +1637,15 @@ describe("update preflight", () => {
 
 it.each([
   { name: "success", captureFails: false, cleanupFails: false, priorStatus: null },
+  ...(
+    ["cancelled in flight", "owner lost on return", "owner lost before publication"] as const
+  ).map((captureLoss) => ({
+    name: "capture authority: " + captureLoss,
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: null,
+    captureLoss,
+  })),
   { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
   ...(["expired", "in-flight"] as const).map((failedDeadline) => ({
     name: "failed capture deadline: " + failedDeadline,
@@ -1652,6 +1703,8 @@ it.each([
   async (scenario) => {
     const { captureFails, cleanupFails, priorStatus } = scenario;
     const priorCleanup = "priorCleanup" in scenario ? scenario.priorCleanup : undefined;
+    const captureLoss = "captureLoss" in scenario ? scenario.captureLoss : undefined;
+    let captureObservedCancellation = false;
     const cancelled = new AbortController();
     const lost = new Error("Maintenance custody lost during cleanup");
     let revoked = false;
@@ -1714,6 +1767,12 @@ it.each([
         expect(params.signal.aborted).toBe(false);
         preparedRoot = params.releaseRoot;
         await fs.mkdir(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"));
+        if (captureLoss === "cancelled in flight") {
+          cancelled.abort(lost);
+          captureObservedCancellation = params.signal.aborted && params.signal.reason === lost;
+        } else if (captureLoss === "owner lost on return") {
+          revoked = true;
+        }
         if (captureFails) {
           if (failedDeadline) {
             now = failedDeadline === "expired" ? deadline : deadline - 1;
@@ -1807,6 +1866,22 @@ it.each([
         );
         await fs.writeFile(path.join(runningRoot, "openclaw.mjs"), "console.log('other');");
       }
+      if (captureLoss) {
+        const scope = createOpenClawDatabaseMaintenanceScope({
+          signal: cancelled.signal,
+          assertOwnerCurrent() {
+            if (revoked) {
+              throw lost;
+            }
+          },
+        });
+        const publish = releaseStore.publishStaging;
+        vi.spyOn(releaseStore, "publishStaging").mockImplementationOnce(async (...args) => {
+          const release = await publish(...args);
+          vi.spyOn(maintenance, "getOpenClawDatabaseMaintenanceScope").mockReturnValueOnce(scope);
+          return release;
+        });
+      }
       if (
         priorCleanup === "already cancelled" ||
         priorCleanup === "owner lost on return" ||
@@ -1846,8 +1921,28 @@ it.each([
         runningVersion: "2026.11.6",
         channel: "dev",
         ...(cleanupDeadline || failedDeadline ? { timeoutMs } : {}),
+        onProgress(record) {
+          if (captureLoss === "owner lost before publication" && record.phase === "activating") {
+            revoked = true;
+          }
+        },
         node,
       });
+      if (captureLoss) {
+        expect(capture).toHaveBeenCalledOnce();
+        if (captureLoss === "cancelled in flight") {
+          expect(captureObservedCancellation).toBe(true);
+        }
+        expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(await readTrial()).toBeNull();
+        expect(await readUpdateLock()).toBeNull();
+        if (captureLoss !== "owner lost before publication") {
+          expect((await getUpdateRunAsync(run.runId))?.steps).not.toContainEqual(
+            expect.objectContaining({ step: "recovery:prepare", status: "completed" }),
+          );
+        }
+        return;
+      }
       if (priorCleanup && priorCleanup !== "retained") {
         expect(capture).not.toHaveBeenCalled();
         expect(discard).toHaveBeenCalledTimes(priorCleanup === "already cancelled" ? 0 : 1);

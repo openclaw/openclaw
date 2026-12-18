@@ -416,7 +416,8 @@ function runFakeCutover(
   {
     hasLogicalMinReader = false,
     packedOpenclaw,
-  }: { hasLogicalMinReader?: boolean; packedOpenclaw?: string } = {},
+    selectedDdlBytes,
+  }: { hasLogicalMinReader?: boolean; packedOpenclaw?: string; selectedDdlBytes?: number } = {},
 ) {
   const f = fixture("cutover-failure");
   const source = "a".repeat(40),
@@ -457,16 +458,20 @@ function runFakeCutover(
       break;
   }
   f.file("builder.json", JSON.stringify(builder));
+  const ddl = [
+    'CREATE TABLE "schema_meta" (',
+    '  "meta_key" text NOT NULL,',
+    '  "schema_version" bigint NOT NULL,',
+    ...(hasLogicalMinReader ? ['  "min_reader" bigint,'] : []),
+    '  PRIMARY KEY ("meta_key")',
+    ");",
+    "-- sélection",
+  ].join("\n");
   f.file(
     "src/src/state/postgres-schema.generated/state.postgres.sql",
-    [
-      'CREATE TABLE "schema_meta" (',
-      '  "meta_key" text NOT NULL,',
-      '  "schema_version" bigint NOT NULL,',
-      ...(hasLogicalMinReader ? ['  "min_reader" bigint,'] : []),
-      '  PRIMARY KEY ("meta_key")',
-      ");",
-    ].join("\n"),
+    selectedDdlBytes === undefined
+      ? ddl
+      : ddl + " ".repeat(selectedDdlBytes - Buffer.byteLength(ddl)),
   );
   f.file("src/package.json", pkg);
   f.file(
@@ -540,6 +545,18 @@ it.each([
     expect(result.stderr).toContain("invalid or oversized cutover package metadata");
     expect(existsSync(f.file("evidence"))).toBe(false);
     expect(existsSync(f.file("reached-docker"))).toBe(false);
+  },
+);
+
+it.each([0, 1])(
+  "bounds selected PostgreSQL DDL by bytes before decoding (overflow: %i)",
+  (extra) => {
+    const { f, result } = runFakeCutover("", "", { selectedDdlBytes: 1024 * 1024 + extra });
+    expect(existsSync(f.file("evidence/public/provenance.json"))).toBe(extra === 0);
+    if (extra) {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("invalid cutover successor metadata");
+    }
   },
 );
 

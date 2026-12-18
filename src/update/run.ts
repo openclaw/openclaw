@@ -149,15 +149,10 @@ export async function prepareUpdate(params: {
     "Recovery cleanup deadline expired",
     "TimeoutError",
   );
-  const discardRecovery = async (
-    options: Pick<
-      Parameters<typeof discardUpdatePostgresRecovery>[0],
-      "releaseRoot" | "runId" | "requireRestoreManifest"
-    >,
-  ) => {
+  const recoveryAuthority = (expired: DOMException) => {
     const scope = getOpenClawDatabaseMaintenanceScope();
     const controller = new AbortController();
-    const expire = () => controller.abort(cleanupDeadlineExpired);
+    const expire = () => controller.abort(expired);
     const cancelDeadline = scheduleAbsoluteDeadline(deadline, expire);
     const signal = scope?.signal
       ? AbortSignal.any([scope.signal, controller.signal])
@@ -169,15 +164,21 @@ export async function prepareUpdate(params: {
       }
       signal.throwIfAborted();
     };
+    return { assertCurrent, signal, [Symbol.dispose]: cancelDeadline };
+  };
+  const discardRecovery = async (
+    options: Pick<
+      Parameters<typeof discardUpdatePostgresRecovery>[0],
+      "releaseRoot" | "runId" | "requireRestoreManifest"
+    >,
+  ) => {
+    using guard = recoveryAuthority(cleanupDeadlineExpired);
+    const { assertCurrent, signal } = guard;
+    assertCurrent();
     try {
-      assertCurrent();
-      try {
-        await discardUpdatePostgresRecovery({ ...options, env, assertCurrent, signal });
-      } finally {
-        assertCurrent();
-      }
+      await discardUpdatePostgresRecovery({ ...options, env, assertCurrent, signal });
     } finally {
-      cancelDeadline();
+      assertCurrent();
     }
   };
   const discardPriorRecovery = async (trial: Trial) => {
@@ -228,17 +229,22 @@ export async function prepareUpdate(params: {
         path.dirname(path.resolve(prefix, supersededTrial.target)),
         ".postgres-recovery",
       );
-      if (
-        (await fs.lstat(recovery).catch(ignoreMissingPath)) ||
-        !isDeepStrictEqual(await readTrial(prefix), supersededTrial)
-      ) {
-        return fail(
+      const stillPendingWithoutRecovery = async () =>
+        !(await fs.lstat(recovery).catch(ignoreMissingPath)) &&
+        isDeepStrictEqual(await readTrial(prefix), supersededTrial);
+      const activationInProgress = () =>
+        fail(
           "update-running",
           "A prepared update is awaiting or undergoing activation. Let the Gateway finish that update before trying again.",
         );
+      if (!(await stillPendingWithoutRecovery())) {
+        return activationInProgress();
+      }
+      await interruptSuperseded(supersededTrial.runId);
+      if (!(await stillPendingWithoutRecovery())) {
+        return activationInProgress();
       }
       await removeTrial(prefix);
-      await interruptSuperseded(supersededTrial.runId);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
     await finishRun({ status: "skipped", reason: "already-current" });
@@ -673,17 +679,25 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      if (verdict.candidate?.postgresRecoverySources?.length) {
+      const sources = verdict.candidate?.postgresRecoverySources;
+      using capture = sources?.length
+        ? recoveryAuthority(
+            new DOMException("Recovery preparation deadline expired", "TimeoutError"),
+          )
+        : undefined;
+      if (capture && sources) {
         const startedAtMs = Date.now();
         await recordStep({ step: "recovery:prepare", status: "in_progress", startedAtMs });
+        capture.assertCurrent();
         preparedRecovery = true;
         const recovery = await prepareUpdatePostgresRecovery({
           releaseRoot,
           runId: params.runId,
-          sourcePaths: verdict.candidate.postgresRecoverySources,
+          sourcePaths: sources,
           env,
-          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          signal: capture.signal,
         });
+        capture.assertCurrent();
         await verifyServingRelease(serving, env);
         await recordStep({
           step: "recovery:prepare",
@@ -743,6 +757,7 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving, env);
+      capture?.assertCurrent();
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
@@ -766,8 +781,9 @@ export async function prepareUpdate(params: {
       if (supersededTrial) {
         await interruptSuperseded(supersededTrial.runId);
         if (!(await discardPriorRecovery(supersededTrial))) {
-          createSubsystemLogger("update").warn(
-            "The update trial is pending; its deadline expired during cleanup of the previous trial.",
+          throw new DOMException(
+            "The update trial is pending; cleanup of the previous trial timed out.",
+            "TimeoutError",
           );
         }
       }

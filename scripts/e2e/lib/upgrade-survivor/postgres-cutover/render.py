@@ -395,7 +395,10 @@ elif sys.argv[1] == "public-receipts":
         sys.exit("invalid cutover driver receipts")
 elif sys.argv[1] == "public-builds":
     try:
-        builds = public_builds(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.stdin.read())
+        ddl_limit = 1024 * 1024
+        ddl = sys.stdin.buffer.read(ddl_limit + 1)
+        require(len(ddl) <= ddl_limit)
+        builds = public_builds(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), ddl.decode("utf-8"))
     except (KeyError, ValueError, TypeError, RecursionError, OSError):
         sys.exit("invalid cutover successor metadata")
     print(json.dumps(builds))

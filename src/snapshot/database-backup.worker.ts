@@ -49,7 +49,9 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
     );
   }
   if (task.operation === "retire-upgrade") {
-    return control.runNativeSection(() => retirePostgresUpgradeInWorker(task.params));
+    return control.runNativeSection(() =>
+      retirePostgresUpgradeInWorker({ ...task.params, assertCurrent: control.throwIfCancelled }),
+    );
   }
   if (task.operation === "discard") {
     return control.runNativeSection(() =>

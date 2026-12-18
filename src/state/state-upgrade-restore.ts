@@ -12,6 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   discardPreparedPostgresRecovery,
+  PreparedPostgresRecoveryUnavailableError,
   retainPreparedPostgresRecoveryImage,
   recordPreparedPostgresRecoveryPublication,
   reusePreparedPostgresRecovery,
@@ -198,7 +199,10 @@ export async function publishStateUpgradeRestore(
         assertCurrent,
         signal: getOpenClawDatabaseMaintenanceScope()?.signal,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof PreparedPostgresRecoveryUnavailableError) {
+        throw error;
+      }
       log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
     }
     assertCurrent();
@@ -259,6 +263,7 @@ export async function publishStateUpgradeRestore(
     );
   }
   const files: RestoreFile[] = [];
+  let publicationAccountingComplete = true;
   for (const target of plan.targets) {
     const live = target.path;
     const publishTarget = async () => {
@@ -346,6 +351,7 @@ export async function publishStateUpgradeRestore(
             if (reused) {
               throw error;
             }
+            publicationAccountingComplete = false;
             log.warn(
               "Prepared PostgreSQL recovery publication receipt was unavailable; private evidence is retained for inspection.",
             );
@@ -395,7 +401,10 @@ export async function publishStateUpgradeRestore(
   }
   assertCurrent();
   writeRestoreManifest(restore, manifest);
-  await retirePrepared();
+  if (publicationAccountingComplete) {
+    await retirePrepared();
+  }
+  assertCurrent();
   return completeProspectiveFiles(restore, manifest, prospective, assertManifestOwnerCurrent);
 }
 

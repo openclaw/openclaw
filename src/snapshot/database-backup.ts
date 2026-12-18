@@ -363,13 +363,16 @@ export function retirePostgresUpgrade(
   config: OpenClawConfig,
   activeAnchors: string[],
   databaseIdentity?: string,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   return runBackupTask<void>(
     {
       operation: "retire-upgrade",
       params: { anchorPath, config, activeAnchors, databaseIdentity },
     },
     () => {},
+    signal,
   );
 }
 
