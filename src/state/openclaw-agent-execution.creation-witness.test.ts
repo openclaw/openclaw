@@ -958,3 +958,115 @@ it.each(["missing", "stale"] as const)(
     expect(fs.readFileSync(options.path)).toHaveLength(0);
   },
 );
+
+it("reconciles concurrent valid database creation during startup preparation without bypassing explicit witnesses", async ({
+  signal,
+}) => {
+  const seedOptions = fixture();
+  openOpenClawAgentDatabase(seedOptions);
+  await closeOpenClawAgentDatabaseByPathAsync(seedOptions.path, seedOptions.agentId);
+  const seedBytes = fs.readFileSync(seedOptions.path);
+  const copySeedDatabase = (targetPath: string) => {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, seedBytes);
+  };
+
+  const options = fixture();
+  let createdConcurrently = false;
+  const observer = probe.admission(workerAdmission, (request, grant, authorize) => {
+    authorize(request, () => {
+      if (!createdConcurrently && isPreparing(request, "shared-owner")) {
+        createdConcurrently = true;
+        copySeedDatabase(options.path);
+      }
+      return grant();
+    });
+  });
+  try {
+    await withinTest(
+      prepareOpenClawAgentDatabaseExecution(options, () => {}, signal),
+      signal,
+    );
+    expect(createdConcurrently).toBe(true);
+    expect(fs.existsSync(options.path)).toBe(true);
+  } finally {
+    observer.mockRestore();
+  }
+
+  const foreignOptions = fixture();
+  let injectedForeign = false;
+  const foreignObserver = probe.admission(workerAdmission, (request, grant, authorize) => {
+    authorize(request, () => {
+      if (!injectedForeign && isPreparing(request, "shared-owner")) {
+        injectedForeign = true;
+        fs.mkdirSync(path.dirname(foreignOptions.path), { recursive: true });
+        fs.writeFileSync(foreignOptions.path, "not a sqlite database");
+      }
+      return grant();
+    });
+  });
+  try {
+    await expect(
+      withinTest(
+        prepareOpenClawAgentDatabaseExecution(foreignOptions, () => {}, signal),
+        signal,
+      ),
+    ).rejects.toThrow();
+    expect(injectedForeign).toBe(true);
+    expect(fs.readFileSync(foreignOptions.path, "utf8")).toBe("not a sqlite database");
+  } finally {
+    foreignObserver.mockRestore();
+  }
+
+  const witnessedOptions = fixture();
+  const creator = await captureOpenClawAgentDatabaseExecutionAsync(
+    witnessedOptions,
+    {},
+    "observed-absence",
+  );
+  let createdUnderWitness = false;
+  const witnessObserver = probe.admission(workerAdmission, (request, grant, authorize) => {
+    authorize(request, () => {
+      if (!createdUnderWitness && isPreparing(request, "shared-owner")) {
+        createdUnderWitness = true;
+        copySeedDatabase(witnessedOptions.path);
+      }
+      return grant();
+    });
+  });
+  try {
+    await expect(
+      withinTest(
+        prepareOpenClawAgentDatabaseExecution(witnessedOptions, () => {}, signal),
+        signal,
+      ),
+    ).rejects.toThrow(/changed before creating open/);
+    expect(createdUnderWitness).toBe(true);
+  } finally {
+    witnessObserver.mockRestore();
+    await creator.release();
+  }
+});
+
+it("does not inherit a path creation witness when borrowing an already-materialized file", async ({
+  signal,
+}) => {
+  const seedOptions = fixture();
+  openOpenClawAgentDatabase(seedOptions);
+  await closeOpenClawAgentDatabaseByPathAsync(seedOptions.path, seedOptions.agentId);
+  const seedBytes = fs.readFileSync(seedOptions.path);
+
+  const options = fixture();
+  const creator = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "observed-absence");
+  try {
+    fs.mkdirSync(path.dirname(options.path), { recursive: true });
+    fs.writeFileSync(options.path, seedBytes);
+    const borrower = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+    await using _ = onExit(() => borrower.release());
+    await expect(withinTest(borrower.prepare(source(), signal), signal)).rejects.toThrow(
+      /captured creating reference/,
+    );
+  } finally {
+    await creator.release();
+  }
+});

@@ -1,4 +1,6 @@
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { isSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
   readDatabasePathIdentity,
   readDatabasePathIdentitySync,
@@ -86,6 +88,9 @@ export async function captureAgentDeletionDatabaseExecution(
   return captureOpenClawAgentDatabaseExecutionAsync(options);
 }
 
+const AGENT_DATABASE_TARGET_CHANGED_BEFORE_CREATE_ERROR =
+  "Agent database target changed before creating open";
+
 export async function prepareOpenClawAgentDatabaseIdentity(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
@@ -102,19 +107,47 @@ export async function prepareOpenClawAgentDatabaseIdentity(
     return await runOpenClawAgentWorkerWrite(
       options,
       async () => {
-        assertPrepared();
-        execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
-        assertPrepared();
-        const source = createSessionWorkerExecutionSource(
-          assertPrepared,
-          `Agent ${options.agentId} database preparation admission expired`,
-        );
-        await execution.prepare(
-          onRegistryChange ? { ...source, onRegistryChange } : source,
-          signal,
-        );
-        assertPrepared();
-        return execution.fileIdentity;
+        const pathname = resolveOpenClawAgentSqlitePath(options);
+        const prepareOnce = async (allowConcurrentCreateRetry: boolean) => {
+          assertPrepared();
+          const hadExistingCreationWitness =
+            executions.get(pathname)?.creationIdentity !== undefined ||
+            creationClaims.captureAgentCreationClaim(options) !== undefined;
+          const captured = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+          execution = captured;
+          assertPrepared();
+          const source = createSessionWorkerExecutionSource(
+            assertPrepared,
+            `Agent ${options.agentId} database preparation admission expired`,
+          );
+          try {
+            await captured.prepare(
+              onRegistryChange ? { ...source, onRegistryChange } : source,
+              signal,
+            );
+          } catch (error) {
+            if (
+              allowConcurrentCreateRetry &&
+              !hadExistingCreationWitness &&
+              captured.capturedIdentity.key.startsWith("path:") &&
+              error instanceof Error &&
+              !isSqliteWorkerError(error, "outcome-unknown") &&
+              formatErrorMessage(error).includes(AGENT_DATABASE_TARGET_CHANGED_BEFORE_CREATE_ERROR)
+            ) {
+              await captured.release();
+              execution = undefined;
+              return undefined;
+            }
+            throw error;
+          }
+          assertPrepared();
+          return captured.fileIdentity;
+        };
+        const prepared = await prepareOnce(true);
+        if (prepared !== undefined) {
+          return prepared;
+        }
+        return await prepareOnce(false);
       },
       undefined,
       signal,
@@ -283,7 +316,10 @@ function captureAgentDatabaseExecution(
   return existing.borrow(
     pathname,
     constraints.expectedIdentity,
-    expectedCreationIdentity ?? (inheritCreationIdentity ? existing.creationIdentity : undefined),
+    expectedCreationIdentity ??
+      (inheritCreationIdentity && !constraints.expectedIdentity
+        ? existing.creationIdentity
+        : undefined),
     constraints.requestedPath,
     observed,
   );
