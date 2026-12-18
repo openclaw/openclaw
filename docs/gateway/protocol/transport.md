@@ -251,6 +251,26 @@ For `chat.send`, reconnect retries preserve the original submission key;
 recorded user messages and input receipts prevent duplicate dispatch even after
 cache expiry or restart. See [chat submission idempotency](/gateway/protocol/rpc-session-control).
 
+### Long-operation receipts
+
+If a client offers `long-operation-receipts-v1` and `hello-ok.features.capabilities`
+echoes it, the Gateway sends a matching `{status: "accepted"}` when the handler
+starts. This is not completion or approval. Wait for the final response or error.
+Without opt-in, these operations return only their final response:
+
+- `agents.avatar.generate`, `ollama.pull.start`, `worktrees.restore`, `projects.add`
+  with `gitUrl`, `/download` or `POST /dashboard` on `browser.request` or `browser.dashboard.request`.
+- `openclaw.chat`, `sessions.companion.ask`, `sessions.dispatch`, `sessions.move`,
+  `sessions.reclaim`, `sessions.compact` without `maxLines`.
+- `plugins.install`, `skills.install`, `talk.session.close` without discard or disposition.
+- `wizard.next`, `web.login.wait`, `openclaw.setup.activate`, `openclaw.setup.auto`,
+  `openclaw.setup.verify`, `openclaw.setup.welcome.start`, `update.report` with
+  `action: "submit"`.
+- `terminal.upload`, `device.scopes.waitUpgrade`, `exec.approval.waitDecision`,
+  `plugin.approval.waitDecision`, `agent.wait` and `question.waitAnswer` for
+  waits of at least 60 seconds. The default agent poll is short; an unbounded
+  question wait qualifies.
+
 ### Profile binding
 
 Use profile binding only when `hello-ok.features.capabilities` includes
