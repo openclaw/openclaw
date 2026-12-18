@@ -3,12 +3,20 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { isAgentBootstrapEvent } from "../../../hooks/internal-hook-types.js";
+import {
+  registerInternalHook,
+  unregisterInternalHook,
+  type InternalHookHandler,
+} from "../../../hooks/internal-hooks.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../workspace-bootstrap-read.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const addedTempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -53,6 +61,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       ...(options.contextInjection ? { contextInjection: options.contextInjection } : {}),
     };
     return await prepareEmbeddedAttemptBootstrap({
+      modelProfile: options.attempt?.runtimePlan?.modelProfile,
       attempt: {
         sessionId: "session-1",
         sessionKey: "agent:main:session-1",
@@ -70,6 +79,128 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       isRawModelRun: options.isRawModelRun ?? false,
     });
   }
+
+  it("budgets replacement content and skips raw bootstrap hooks", async () => {
+    const root = await makeWorkspace("profile-hook", {
+      "AGENTS.md": "a".repeat(7500),
+      "SOUL.md": "disk-only",
+      "IDENTITY.md": "i".repeat(1024),
+      "USER.md": "u".repeat(2000),
+    });
+    const projectText = "p".repeat(9000);
+    const project = await makeWorkspace("profile-project", {
+      "AGENTS.md": projectText,
+    });
+    const route = { provider: "fixture", modelId: "unnamed", workspaceDir: root };
+    const { modelProfile } = prepareCandidateModelProfile({
+      ...route,
+      runtime: "openclaw",
+      selectedModel: { parameterCount: 3_000_000_000 },
+    });
+    const runtimePlan = { modelProfile } as NonNullable<EmbeddedRunAttemptParams["runtimePlan"]>;
+    const calls: string[] = [];
+    const replacement = "HOOK:" + "s".repeat(4995);
+    const hook: InternalHookHandler = (event) => {
+      if (!isAgentBootstrapEvent(event)) {
+        return;
+      }
+      const ctx = event.context;
+      calls.push(ctx.workspaceDir);
+      if (ctx.workspaceDir !== root) {
+        return;
+      }
+      ctx.bootstrapFiles = ctx.bootstrapFiles.map((file) =>
+        file.name === "SOUL.md"
+          ? { name: file.name, path: "./SOUL.md", missing: false, content: replacement }
+          : file,
+      );
+    };
+    registerInternalHook("agent:bootstrap", hook);
+    try {
+      const attempt = { runtimePlan };
+      const raw = await prepare(root, project, { attempt, isRawModelRun: true });
+      expect(raw).toMatchObject(noInjection);
+      expect(calls).toEqual([]);
+      expect(
+        await prepare(root, project, {
+          attempt: { runtimePlan, operation: "settled-tool-finalization" },
+        }),
+      ).toMatchObject(noInjection);
+      expect(calls).toEqual([]);
+      const result = await prepare(root, project, { attempt });
+      expect(calls).toEqual([root, project]);
+      const files = result.contextFiles;
+      const soul = files.find((f) => f.path === path.join(root, "SOUL.md"));
+      expect(soul?.content).toContain("HOOK:");
+      expect(soul?.content.length).toBeLessThanOrEqual(2000);
+      expect(result.bootstrapInjectionStats.find((file) => file.name === "SOUL.md")).toMatchObject({
+        origin: { kind: "agent-workspace", rootPath: root },
+        rawChars: 5000,
+        injectedChars: soul?.content.length,
+        truncated: true,
+        profileBudget: { maxChars: 2000, remainingChars: 4000 },
+      });
+      expect(files).toContainEqual(instructions(project, projectText));
+      const charged = files.filter((f) =>
+        ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"].some(
+          (name) => f.path === path.join(root, name),
+        ),
+      );
+      expect(charged).toHaveLength(4);
+      expect(charged.reduce((n, f) => n + f.content.length, 0)).toBeLessThanOrEqual(11500);
+      const prompt = await buildAttemptSystemPrompt({
+        isRawModelRun: false,
+        embeddedSystemPrompt: { workspaceDir: project, contextFiles: files },
+        transformSystemPrompt: (text) => text,
+      });
+      expect(prompt.systemPrompt).toContain("HOOK:");
+      expect(prompt.systemPrompt).not.toContain("disk-only");
+      expect(prompt.systemPrompt).not.toContain(replacement);
+    } finally {
+      unregisterInternalHook("agent:bootstrap", hook);
+    }
+  });
+
+  it("applies the selected profile to actual workspace files before sandbox remapping", async () => {
+    const text = "x".repeat(5_000);
+    const workspace = await makeWorkspace("profile-workspace", { "SOUL.md": text });
+    const render = async (parameterCount: number, selection?: string) => {
+      const { modelProfile } = prepareCandidateModelProfile({
+        provider: "fixture",
+        modelId: "unnamed",
+        runtime: "openclaw",
+        selectedModel: { parameterCount },
+        config: { agents: { defaults: { modelProfile: selection } } },
+      });
+      return await prepare(workspace, workspace, {
+        effectiveWorkspace: path.join(workspace, "sandbox"),
+        attempt: {
+          runtimePlan: { modelProfile } as NonNullable<EmbeddedRunAttemptParams["runtimePlan"]>,
+        },
+      });
+    };
+    const small = await render(596_049_920);
+    const soul = small.contextFiles.find(
+      (file) => file.path === path.join(workspace, "sandbox", "SOUL.md"),
+    );
+    expect(soul?.content).toContain("truncated");
+    expect(soul?.content.length).toBeLessThanOrEqual(2_000);
+    expect(small.bootstrapInjectionStats.find((file) => file.name === "SOUL.md")).toMatchObject({
+      rawChars: text.length,
+      injectedChars: soul?.content.length,
+      truncated: true,
+      profileBudget: { maxChars: 2_000 },
+    });
+    for (const result of [
+      await render(596_049_920, "openclaw/base"),
+      await render(20_000_000_001),
+    ]) {
+      expect(result.contextFiles).toContainEqual(
+        contextFile(path.join(workspace, "sandbox", "SOUL.md"), text),
+      );
+    }
+    expect(await fs.readFile(path.join(workspace, "SOUL.md"), "utf8")).toBe(text);
+  });
 
   it.each([
     ["always", false, true, "default", "full", "none", false, true],
