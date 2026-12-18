@@ -1035,7 +1035,8 @@ describe("Telegram registered action authority and input contracts", () => {
             ...directoryContext,
           })
         ).entries;
-      expect(await list()).toMatchObject([{ id: "456:topic:77", name: old.name }]);
+      expect(await list()).toEqual([]);
+      expect(await cache.lookup("456:77")).toEqual(old);
       const privateDeletion = await invoke(
         "thread-delete",
         { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
@@ -1133,7 +1134,9 @@ describe("Telegram registered action authority and input contracts", () => {
     const cache = stateApi.openKeyedStoreV2({ namespace, maxEntries: 2048 });
     const old = { name: "Earlier", updatedAt: 17, observedAt: 16 };
     await cache.register("456:77", old);
-    await cache.register("456:78", old);
+    const owned = { ...old, name: "Replacement", botUserId: 654321 };
+    await cache.register("456:78", owned);
+    await cache.register("456:79", old);
     const remove = () =>
       invoke(
         "thread-delete",
@@ -1169,7 +1172,7 @@ describe("Telegram registered action authority and input contracts", () => {
           ...directoryContext,
         })
       ).entries;
-    const sibling = { kind: "user", id: "456:topic:78", name: old.name };
+    const sibling = { kind: "user", id: "456:topic:78", name: owned.name };
     expect.soft(await list()).toEqual([sibling]);
     resetTelegramTopicNameCacheForTest();
     expect.soft(await list()).toEqual([sibling]);
@@ -1187,6 +1190,8 @@ describe("Telegram registered action authority and input contracts", () => {
     const afterReplay = await list();
     expect(afterReplay).toHaveLength(2);
     expect(afterReplay).toContainEqual(sibling);
+    expect(await cache.lookup("456:78")).toEqual(owned);
+    expect(await cache.lookup("456:79")).toEqual(old);
     expect(afterReplay).toContainEqual({ kind: "user", id: "456:topic:77", name: undefined });
     expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
   });
