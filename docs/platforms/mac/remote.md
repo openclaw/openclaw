@@ -350,7 +350,7 @@ To configure from the UI instead:
 3. Choose the connection and supply details from the Gateway owner through a source you trust:
    - **Gateway address or setup code**: paste a trusted URL, such as `wss://gateway.example.ts.net`, or a setup code into **Address or setup code**. Local/LAN `ws://` URLs remain supported.
    - **SSH tunnel**: enter **SSH target** as `user@host` (optional `:port`) and **Gateway port on the remote host**. Under **SSH details**, you can set **Identity file**, **Project root**, and **CLI path**. Discovery does not supply these values.
-4. Enter the destination's **Gateway token** or **Gateway password** when required. Changing the destination clears the form's saved credentials. Leave both fields empty only if that route already has device pairing, does not require a shared credential, or the setup code includes the ordinary Gateway credential.
+4. Enter the destination's **Gateway token** or **Gateway password** when required. Leave both fields empty if the saved connection uses a SecretRef, already has device pairing, needs no shared credential, or the setup code supplies one. Changing the destination clears the form's saved credentials.
 5. Choose **Save connection** to apply the connection. **Cancel** leaves the saved connection unchanged. A failed save keeps the editor open and shows the error.
 6. Choose **Test** to check the saved connection. The app checks SSH reachability when applicable, then authenticates and calls the Gateway health RPC. Connection, authentication, and pairing errors appear here; this check does not require a CLI on this Mac. Health checks and WebChat use the saved transport automatically.
 
@@ -358,7 +358,7 @@ A setup code imports its address and any supplied TLS certificate pin automatica
 
 Existing configured connections remain in place on upgrade. This setup flow does not require the Mac app and Gateway to have identical release versions; their Gateway protocol and the features you use must still be compatible. Explicit `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` values in the app's launch environment continue to override the form's credentials. Update that environment before connecting to a different Gateway.
 
-The Mac app reads `gateway.remote.token` and `gateway.remote.password` only as plain strings; it does not resolve SecretRefs for them. If `gateway.remote.password` is a SecretRef and no other credential is available, a missing-password rejection names that setting, and a verified-identity rejection adds the same hint to the Gateway's guidance. To keep the reference in config, start the app with `OPENCLAW_GATEWAY_PASSWORD` set; otherwise enter the password under **Change connection**.
+OpenClaw resolves [SecretRefs](/gateway/secrets/secretref-contract) for `gateway.remote.token` and `gateway.remote.password` on this Mac. If Dashboard can't read the saved sign-in details, restore access to the provider or unlock your vault, then choose **Reload**.
 
 Direct connections do not use discovered SSH details for silent node-pairing approval; approve new nodes in the approval panel. Existing pairings stay in place. Configured SSH connections and the app's own local node keep their existing approval policy.
 

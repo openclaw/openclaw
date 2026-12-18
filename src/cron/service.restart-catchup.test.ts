@@ -146,7 +146,7 @@ describe("CronService restart catch-up", () => {
     ["current", "due"],
     ["current", "force"],
   ] as const)(
-    "keeps expired %s one-shot delivery stale for catch-up but fresh for Run now (%s)",
+    "keeps expired %s one-shot delivery stale for catch-up but fresh and final for Run now (%s)",
     async (sessionTarget, mode) => {
       const restartedAt = Date.now();
       const scheduledAt = restartedAt - 4 * 60 * 60_000;
@@ -163,14 +163,16 @@ describe("CronService restart catch-up", () => {
           }),
         ],
         {
-          runIsolatedAgentJob: async ({ job: executionJob }) => {
-            stale = resolveStaleCronDeliveryError({
-              job: executionJob,
-              runStartedAt: Date.now(),
-              cfgWithAgentDefaults: {},
-            });
-            return { status: "ok", delivered: stale === undefined };
-          },
+          runIsolatedAgentJob: vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(
+            async ({ job: executionJob }) => {
+              stale = resolveStaleCronDeliveryError({
+                job: executionJob,
+                runStartedAt: Date.now(),
+                cfgWithAgentDefaults: {},
+              });
+              return { status: "ok", delivered: stale === undefined };
+            },
+          ),
         },
       );
       const { cron, state } = createCronServiceWithStateForTest(deps);
@@ -187,6 +189,10 @@ describe("CronService restart catch-up", () => {
           expect.objectContaining({ action: "finished", delivered: mode === "force" }),
         );
         expect(stale === undefined).toBe(mode === "force");
+        vi.setSystemTime(restartedAt + 120_000);
+        await onTimer(state);
+        await cron.waitForIdle();
+        expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
       } finally {
         cron.stop();
         await cron.waitForIdle();
@@ -513,9 +519,11 @@ describe("CronService restart catch-up", () => {
     expect(deps.runSessionEvent).not.toHaveBeenCalled();
     const firstAt = time("2025-12-13T17:02:00Z");
     expect(cron.getJob("recurring")?.state.nextRunAtMs).toBe(firstAt);
-    expect(cron.getJob("one-shot")?.state.nextRunAtMs).toBe(firstAt + 5_000);
     vi.setSystemTime(firstAt);
     await onTimer(state);
+    expect(deps.runSessionEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ job: expect.objectContaining({ id: "recurring" }) }),
+    );
     vi.setSystemTime(firstAt + 5_000);
     await onTimer(state);
     expect(deps.runSessionEvent).toHaveBeenCalledTimes(2);

@@ -488,6 +488,7 @@ export async function acquireGatewayLock(
           await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
             contendedLockPath = contended;
           });
+          opts.assertCurrent?.();
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,
@@ -510,6 +511,7 @@ export async function acquireGatewayLock(
             await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
               contendedLockPath = contended;
             });
+            opts.assertCurrent?.();
             await postgres.acquire((contended) => {
               contendedLockPath = contended;
             });

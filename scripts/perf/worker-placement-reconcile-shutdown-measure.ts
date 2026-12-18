@@ -118,7 +118,6 @@ setRuntimeConfigSnapshot(config);
 if (values["open-existing"]) {
   const prior = JSON.parse(await fs.readFile(path.join(stateDir, "result.json"), "utf8"));
   assert.equal(prior.script, "worker-placement-reconcile-shutdown-measure.ts");
-  const admission = await import("../../src/infra/sqlite-database-admission.js");
   const diagnostics = await import("../../src/infra/diagnostic-events.js");
   const gates: Array<Record<string, string | number | boolean>> = [];
   const unsubscribe = diagnostics.onInternalDiagnosticEvent(
@@ -141,7 +140,6 @@ if (values["open-existing"]) {
     await sleep(startAt - Date.now());
   }
   const started = performance.now();
-  const sealMatched = admission.readSqliteDatabaseCleanClose(databasePath);
   try {
     agentDb.openOpenClawAgentDatabase({ agentId: "main" });
     const openMs = performance.now() - started;
@@ -154,11 +152,9 @@ if (values["open-existing"]) {
       sqliteVersion: process.versions.sqlite,
       sameRuntime:
         prior.nodeVersion === process.version && prior.sqliteVersion === process.versions.sqlite,
-      sealMatched,
-      sealReused: sealMatched && fullScans === 0,
       openMs,
       fullScans,
-      integrityGateMode: fullScans > 0 ? "full" : sealMatched ? "seal-reuse" : "not-emitted",
+      integrityGateMode: fullScans > 0 ? "full" : "not-emitted",
       integrityGateReason: gates.at(-1)?.integrityGateReason ?? null,
       gates,
     };
