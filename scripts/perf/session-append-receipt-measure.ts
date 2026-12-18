@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 import { deserialize, GCProfiler, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -428,7 +428,7 @@ try {
         const raw = await writerProfile.stop();
         writeFileSync(path.join(output, "writer.heapprofile"), raw);
         const profile: HeapProfiler.SamplingHeapProfile = JSON.parse(raw);
-        writerSampledBytesPerAppend = allocated(profile.head) / census.length;
+        writerSampledBytesPerAppend = sumSampledHeapBytes(profile.head) / census.length;
       }
     }
   }
@@ -445,9 +445,6 @@ try {
   Reflect.deleteProperty(globalThis, evictionKey);
   Reflect.deleteProperty(globalThis, authorityCaptureKey);
   rmSync(stateRoot, { recursive: true, force: true });
-}
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
 }
 const componentCensus = [];
 for (const [operation, frames] of authorityFrames.entries()) {
@@ -624,7 +621,7 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
       workerCpuUsPerAppend: workerCpuUs / iterations,
       metricsBefore,
       metricsAfter: getWorkerMessageMetrics(),
-      sampledBytesPerReceipt: profile ? allocated(profile.head) / iterations : undefined,
+      sampledBytesPerReceipt: profile ? sumSampledHeapBytes(profile.head) / iterations : undefined,
       gc: pauses,
       memoryBefore,
       memoryAfter,

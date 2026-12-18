@@ -1,10 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
@@ -505,13 +502,11 @@ it.for([
           const handoff = delayed.mock.results[0]?.value;
           assert.isDefined(handoff);
           if (order === "after a refused withdrawal") {
-            const entered = createDeferred();
-            const refuse = createDeferred();
+            const enteredGate = createEnteredGate();
             using _ = vi
               .spyOn(withdrawal, "discardSessionPendingInput")
               .mockImplementationOnce(async () => {
-                entered.resolve();
-                await refuse.promise;
+                await enteredGate.hold();
                 return false;
               });
             const removal = fixture.invited.request(
@@ -520,14 +515,11 @@ it.for([
               { signal },
             );
             try {
-              await withinTest(
-                awaitGateBeforeSettlement(entered.promise, removal, "withdrawal was not attempted"),
-                signal,
-              );
+              await enteredGate.waitForEntry(removal, "withdrawal was not attempted", signal);
               expect(source.input.withdrawalHolds).toBe(1);
               await downgrade();
             } finally {
-              refuse.resolve();
+              enteredGate.release();
               await expect(removal).resolves.toMatchObject({ aborted: false, runIds: [] });
             }
             expect(source.input.withdrawalHolds).toBe(0);
@@ -537,18 +529,16 @@ it.for([
               ok: false,
               error: new Error("unavailable notice snapshot"),
             });
-            const entered = createDeferred();
-            const resume = createDeferred();
+            const enteredGate = createEnteredGate();
             const inject = ChatInject.injectGatewayAssistantMessage;
             using delayedNotice = vi.spyOn(ChatInject, "injectGatewayAssistantMessage");
             delayedNotice.mockImplementationOnce(async (...args) => {
-              entered.resolve();
-              await resume.promise;
+              await enteredGate.hold();
               return await inject(...args);
             });
             const change = downgrade();
             try {
-              await withinTest(Promise.race([change, entered.promise]), signal);
+              await withinTest(Promise.race([change, enteredGate.entered]), signal);
               release.resolve();
               await handoff;
               await fixture.sender.request(
@@ -557,26 +547,21 @@ it.for([
                 { signal },
               );
             } finally {
-              resume.resolve();
+              enteredGate.release();
               await change;
             }
             expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
           } else if (order === "after claiming but before starting execution") {
-            const claimed = createDeferred();
-            const start = createDeferred();
+            const claimedGate = createEnteredGate();
             const execute = agentExecution.executeAgentTurn;
             using delayedStart = vi.spyOn(agentExecution, "executeAgentTurn");
             delayedStart.mockImplementationOnce(async (params) => {
-              claimed.resolve();
-              await start.promise;
+              await claimedGate.hold();
               return await execute(params);
             });
             release.resolve();
             try {
-              await withinTest(
-                awaitGateBeforeSettlement(claimed.promise, handoff, "send never claimed its turn"),
-                signal,
-              );
+              await claimedGate.waitForEntry(handoff, "send never claimed its turn", signal);
               const operation = source.input.claim?.operation;
               assert.isDefined(operation);
               expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
@@ -591,14 +576,14 @@ it.for([
               const change = downgrade();
               try {
                 await published();
-                start.resolve();
+                claimedGate.release();
                 await withinTest(waitForAbortSignal(source.input.abortSignal, handoff), signal);
               } finally {
                 proceed.resolve();
                 await change;
               }
             } finally {
-              start.resolve();
+              claimedGate.release();
             }
           } else if (order === "while the notice read is held") {
             const metadata = createDeferred();
@@ -917,14 +902,12 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
       const sessionKey = await sharedSession(fixture, signal, "Next turn after Stop");
       await startHeld(fixture, signal, "sender", sessionKey, "hold-first");
       await until(() => replies.held("hold-first"), "streaming run");
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const save = transcriptPersistence.persistAbortedPartial;
       using _ = vi
         .spyOn(transcriptPersistence, "persistAbortedPartial")
         .mockImplementation(async (params) => {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return await save(params);
         });
       try {
@@ -933,13 +916,13 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
           { agentId: "main", sessionKey, runId: "hold-first" },
           { signal },
         );
-        await entered.promise;
+        await enteredGate.entered;
         await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
         await new Promise((resolve) => {
           setTimeout(resolve, 2_000);
         });
         expect(replies.held("hold-next")).toBe(false);
-        release.resolve();
+        enteredGate.release();
         await until(() => replies.held("hold-next"), "next turn streaming");
         const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
         assert.isDefined(entry);
@@ -958,7 +941,7 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
         expect(partial).toBeGreaterThan(-1);
         expect(next).toBeGreaterThan(partial);
       } finally {
-        release.resolve();
+        enteredGate.release();
         replies.release("hold-next");
       }
     },

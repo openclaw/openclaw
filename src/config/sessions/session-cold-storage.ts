@@ -247,6 +247,7 @@ async function archiveSessionColdBatch(
         ...included,
         ...batch.cleanupSessionIds,
       ]);
+      const cleanupBudget = { deferredMs: 0 };
       let remainingSweepUnits = MAX_SWEEP_UNITS_PER_BATCH;
       for (const sessionId of sweepIds) {
         let afterSeq = pendingSweep?.sessionId === sessionId ? pendingSweep.afterSeq : -1;
@@ -265,6 +266,7 @@ async function archiveSessionColdBatch(
             source,
             assertCurrent,
             options.signal,
+            { cleanupBudget },
           );
           const unit = swept.sweep!;
           if (unit.rows === 0 || unit.phaseComplete) {
@@ -309,6 +311,7 @@ async function archiveSessionColdBatch(
           source,
           assertCurrent,
           options.signal,
+          { cleanupBudget },
         );
       }
       assertCurrent();
@@ -513,7 +516,7 @@ export async function restoreSessionColdTranscript(
         initial.source,
         assertCurrent,
         signal,
-        preparation.acceptSourceValidation,
+        { acceptSourceValidation: preparation.acceptSourceValidation },
       );
       if (result.turnRebound) {
         throw new SessionColdTurnReboundError(result.turnRebound);

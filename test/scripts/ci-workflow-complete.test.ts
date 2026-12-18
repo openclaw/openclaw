@@ -266,13 +266,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
       "$@"
     }
     node() {
-      if [ "$1" = '--input-type=module' ]; then
-        return 1
-      elif [ "$1" = '-e' ]; then
-        if [ "$#" -ge 3 ] && [ "$3" = 'check:baseline-ratchets' ]; then
-          [ "$HAS_BASELINE_RATCHETS" = 'true' ]
-          return
-        fi
+      if [ "$1" = '-e' ]; then
         if [ "$FAIL_SCRIPT" != '' ] && [[ "$2" == *"$FAIL_SCRIPT"* ]]; then return 1; fi
       else
         printf 'CHECK node %s\n' "$*"
@@ -294,9 +288,8 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:env-var-count",
+        FAIL_COMMAND: "check:lint-disables",
         FAIL_SCRIPT: "",
-        HAS_BASELINE_RATCHETS: "false",
         ...env,
       },
     },
@@ -393,27 +386,15 @@ describe("CI check failure collection", () => {
     }
   });
 
-  it("finishes every frozen baseline ratchet after the first failure", () => {
-    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
-      RATCHET_BASE_REF: "base",
-      RATCHET_PR_HEAD_SHA: "",
-    });
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
-    expect(result.stdout).toContain("CHECK check:lint-disables");
-    expect(result.stdout).toContain("CHECK plugins:inventory:check");
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
-  });
-  it("preserves the combined baseline runner's failure", () => {
-    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
-      RATCHET_BASE_REF: "base",
-      RATCHET_PR_HEAD_SHA: "",
-      HAS_BASELINE_RATCHETS: "true",
-      FAIL_COMMAND: "check:baseline-ratchets",
+  it("preserves the repository check runner's failure", () => {
+    const result = runChecks("checks-repository-checks", "Run repository checks", {
+      CHECK_BASE_REF: "base",
+      CHECK_PR_HEAD_SHA: "",
+      FAIL_COMMAND: "check:repository-checks",
     });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
-      "CHECK check:baseline-ratchets --base base",
+      "CHECK check:repository-checks --base base --no-merge-base",
     ]);
   });
   it("runs protocol checks after bundled tests fail", () => {
@@ -427,13 +408,17 @@ describe("CI check failure collection", () => {
     expect(result.stdout).toContain("CHECK test:bundled");
     expect(result.stdout).toContain("CHECK protocol:check");
   });
-  it("finishes main-push security ratchets and protocol checks after a failure", () => {
-    const result = runChecks("security-fast", "Check main push ratchets and protocol additions", {
-      BASE_SHA: "base",
+  it("finishes main-push repository and protocol checks after a failure", () => {
+    const result = runChecks("security-fast", "Check main push repository and protocol checks", {
+      PROTOCOL_SINCE_BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:database-workers",
+      "CHECK check:sql-portability",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(
@@ -715,7 +700,6 @@ ${check.run}
       "1234",
       ...(row.extended ? ["--extended"] : []),
     ]);
-    expect(args.includes("--foundation-admission-only")).toBe(false);
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
@@ -1138,7 +1122,7 @@ describe("PR failure reporting", () => {
           headRepository,
           runAttempt,
           preflightResult,
-          jobResults: { "checks-baseline-ratchets": workloadResult },
+          jobResults: { "checks-repository-checks": workloadResult },
           preflightOutputs: { run_checks_node_core_nondist: "false" },
         }),
       ).toBe(admitted);
@@ -1150,7 +1134,7 @@ describe("PR failure reporting", () => {
     ]) {
       expect(
         evaluateWorkflowExpression(report.if, {
-          jobResults: { "checks-baseline-ratchets": "failure" },
+          jobResults: { "checks-repository-checks": "failure" },
           ...overrides,
         }),
       ).toBe(false);
@@ -1355,7 +1339,7 @@ describe("PR failure reporting", () => {
         for (const failureReportResult of ["success", "failure", "skipped"]) {
           const context = {
             runAttempt,
-            jobResults: { "checks-baseline-ratchets": "failure" },
+            jobResults: { "checks-repository-checks": "failure" },
             failureReportResult,
             preflightOutputs: { run_checks_node_core_nondist: String(nodeSelected) },
             failureReportOutputs: { known_main_red_attempt: String(runAttempt) },

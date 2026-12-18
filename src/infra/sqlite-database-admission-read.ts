@@ -28,6 +28,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   state: {
     registry: SqliteDatabaseAdmissionRegistry;
     suspended: WeakSet<DatabaseSync>;
+    connections: WeakMap<DatabaseSync, Admission>;
     local: WeakMap<DatabaseSync, Map<string, StagedAdmissionFact>>;
     ddlRevisions: WeakMap<DatabaseSync, number>;
     schemaDirty: WeakSet<DatabaseSync>;
@@ -166,11 +167,19 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   function getSqliteDatabaseAdmission<T>(
     database: DatabaseSync | PostgresSqlConnection,
     key: SqliteDatabaseFactKey<T>,
-    options: { existingOnly?: boolean; refresh?: boolean } = {},
+    options: { existingOnly?: boolean; refresh?: boolean; retainedOnly?: boolean } = {},
   ): T | undefined {
     const anchor = sqlPublicationAnchor(database);
     if (!anchor.isOpen || state.suspended.has(anchor)) {
       return undefined;
+    }
+    // Write listeners must not acquire a reference or wait on a worker exchange.
+    if (options.retainedOnly) {
+      const retained = state.connections.get(anchor);
+      const fact = retained?.facts.get(key.name);
+      return retained && fact && !isRetired(retained) && valid(retained, fact)
+        ? readSqliteDatabaseAdmissionFact(fact, key)
+        : undefined;
     }
     const record = admission(anchor, options.existingOnly !== true && !database.isTransaction);
     if (!record) {

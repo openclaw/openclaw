@@ -26,6 +26,7 @@ import {
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -62,6 +63,7 @@ import {
   cancelQueuedMessageEdit,
   updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { createHost as createToolStreamHost } from "./tool-stream.test-helpers.ts";
 
@@ -1073,6 +1075,88 @@ describe("chat state render lifecycle", () => {
     activity.mockClear();
     replacement.chatRunId = null;
     expect(activity).not.toHaveBeenCalled();
+  });
+
+  it("reloads post-Stop history instead of accepting an older in-flight result", async () => {
+    const staleHistory = createDeferred<ChatHistoryResult>();
+    const refreshStarted = createDeferred();
+    const sessionKey = "agent:main:stop-finished";
+    const active: ChatHistoryResult = {
+      messages: [],
+      sessionInfo: {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: 1,
+        sessionId: "same-session",
+        hasActiveRun: true,
+        activeRunIds: ["finished-run"],
+        status: "running",
+      },
+      inFlightRun: { runId: "finished-run", text: "Old response" },
+    };
+    onTestFinished(() => staleHistory.resolve(active));
+    const completed: ChatHistoryResult = {
+      messages: [],
+      sessionInfo: {
+        ...active.sessionInfo!,
+        hasActiveRun: false,
+        activeRunIds: [],
+        lastRunId: "finished-run",
+        status: "done",
+      },
+    };
+    let historyReads = 0;
+    const request = vi.fn((method: string) => {
+      if (method === "chat.history") {
+        historyReads++;
+        return historyReads === 1
+          ? Promise.resolve(active)
+          : historyReads === 2
+            ? staleHistory.promise
+            : Promise.resolve(completed);
+      }
+      return Promise.resolve(
+        method === "sessions.abort" ? { ok: true, status: "aborted", abortedRunId: null } : {},
+      );
+    });
+    const client = createTestGatewayClient(request);
+    const context = createChatPageStateContext();
+    Object.assign(context.gateway.snapshot, { client, phase: "connected" });
+    const { controller } = createOwner(createRenderer());
+    const state = createPageState(context, controller.createRenderLifecycle(), {
+      sessionKey,
+      dispatchEvent: () => true,
+    });
+    Object.assign(state, {
+      client,
+      connected: true,
+      hello: sessionMutationGatewayHello(),
+      hasPendingInitialTurn: () => false,
+    });
+    controller.attach(state);
+    await loadChatHistory(state);
+    expect(state.chatRunId).toBe("finished-run");
+    const olderRead = loadChatHistory(state);
+    const refresh = state.refreshCurrentChat!;
+    state.refreshCurrentChat = () => {
+      const pending = refresh();
+      refreshStarted.resolve();
+      return pending;
+    };
+    state.chatMessage = "Keep this draft";
+    const stopped = handleAbortChat(state, { preserveDraft: true, scope: "session" });
+    await refreshStarted.promise;
+    staleHistory.resolve(active);
+    await Promise.all([olderRead, stopped]);
+
+    expect(historyReads).toBe(3);
+    expect(request.mock.calls.filter(([method]) => method.endsWith(".abort"))).toHaveLength(1);
+    expect(request).toHaveBeenCalledWith(
+      "sessions.abort",
+      expect.objectContaining({ key: sessionKey, userInitiated: true }),
+    );
+    expect(state.chatRunId).toBeNull();
+    expect(state.chatMessage).toBe("Keep this draft");
   });
 
   function createObserverState(

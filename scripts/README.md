@@ -149,6 +149,29 @@ file contents. For path comparisons, use `git diff --name-only --no-renames`.
 Rename detection can fetch old contents and hide the original path when a
 generator input moves.
 
+## Roll back native app locale files
+
+1. Confirm `pnpm native:i18n:check` passes on a synced `main`. In a source PR,
+   change `outputVersion: 3` to `outputVersion: 2` in the per-locale call from
+   `main()` in `scripts/native-app-i18n.ts`. Keep both readers and the restore check in place.
+2. Let **Native App Locale Refresh** run incrementally on its pinned source revision.
+   For both flat and grouped inputs, the writer requires every ID to carry forward unchanged.
+   A retired ID, a missing translation or a requested retranslation stops that locale
+   and blocks publication. Resolve the difference under v3 before retrying the rollback.
+3. Compare the checksum below on the workflow's source revision and its generated
+   revision. Verify `pnpm native:i18n:check` passes and
+   `jq --slurp --exit-status 'all(.[]; .version == 2)' apps/.i18n/native/*.json`
+   prints `true`. Restore v2-only tooling after the generated revision has landed.
+
+The checksum covers every locale, ID and translated string in either format.
+
+```bash
+set -o pipefail
+digest=$(jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
+  .value as $text | (.key | split(" ")[]) | [$locale, ., $text]] | sort' \
+  apps/.i18n/native/*.json | shasum -a 256) && printf '%s\n' "$digest"
+```
+
 ## Exact memory search benchmark
 
 Use `scripts/bench-memory-search.mjs` against a disposable PostgreSQL database
@@ -1249,20 +1272,17 @@ use. Only the selected guard rules affect the exit status.
 
 ## Script Families
 
-The database-worker ratchet always analyzes current sources, including personal
-credential writers. Its historical inventory reuses the build-artifact cache
-under `.artifacts`: the key includes the base Git tree, analyzer/config source,
-native compiler/API bytes, Node version, platform and checkout path. One base
-generation is retained per cache root; changed inputs or damaged outputs rebuild
-it. The complete semantic program is preserved on cache misses.
+`pnpm check:database-workers` validates worker boundaries, deprecated SDK
+compatibility, and personal credential writers against current sources. Use
+`pnpm db:worker-inventory:check` to verify the generated inventory.
 
-`pnpm check:database-dialect-ratchet` also runs `check-sql-portability.mts`.
+`pnpm check:sql-portability` runs `check-sql-portability.mts`.
 It rejects multi-argument `fn("max" | "min", [...])` (including `fn.agg`),
 equivalent raw SQL, and negative literal LIMITs in production `src`, `extensions`,
 and `packages` code and SQL source files. Use the existing database-engine expression helpers. This
 is a syntax check: it does not infer the values of variable argument lists or
 prove general control-flow reachability.
-The existing `--staged` mode checks the index, including this portability guard.
+Both checks accept `--staged` to read the index.
 
 A physically SQLite-only owner or an explicitly `!postgres`-guarded expression
 can put `/* pg-sqlite-only: <specific owner or guard reason> */` immediately before

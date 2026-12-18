@@ -15,6 +15,10 @@ import { createQaGatewayChild } from "./gateway-child.js";
 import { redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
 import { parseQaCliJsonOutput } from "./json.js";
+import {
+  assertQaPerformanceAnswer,
+  QA_PERFORMANCE_EXPECTED_ANSWER as expectedAnswer,
+} from "./performance-answer.js";
 import { compressQaPerformanceTraces } from "./performance-artifacts.js";
 import {
   QA_PERFORMANCE_METHOD,
@@ -41,7 +45,6 @@ import { getQaProvider } from "./providers/index.js";
 import { startQaProviderServer } from "./providers/server-runtime.js";
 
 const harnessRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const expectedAnswer = "QA_PERFORMANCE_OK";
 type ProviderTiming = { startedAt: number; finishedAt: number; status: string };
 type GatewayHandle = Awaited<ReturnType<ReturnType<typeof createQaGatewayChild>["start"]>>;
 type PerformanceGateway = Pick<
@@ -82,7 +85,7 @@ async function probeQaPerformanceHealth(url: string) {
   }
 }
 
-export function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
+function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
   const live = lane === "live-openai-candidate";
   if (!model) {
     return getQaProvider(live ? "live-frontier" : "mock-openai").defaultModel();
@@ -139,27 +142,6 @@ async function targetCommand(root: string, profileDir?: string): Promise<QaGatew
   throw new Error("target has no built CLI entry: dist/index.js, dist/index.mjs or openclaw.mjs");
 }
 
-export function assertQaPerformanceAnswer(value: unknown, answer = expectedAnswer) {
-  if (!isRecord(value)) {
-    throw new Error("final assistant answer is not structured");
-  }
-  if (Array.isArray(value.messages)) {
-    const last = value.messages.findLast((item) => isRecord(item) && item.role === "assistant");
-    if (!isRecord(last) || extractGatewayMessageText(last).trim() !== answer) {
-      throw new Error("final assistant history answer did not match the requested marker");
-    }
-    return;
-  }
-  const result = isRecord(value.result) ? value.result : value;
-  const payloads = Array.isArray(result.payloads) ? result.payloads : [];
-  const final = payloads.findLast(
-    (item) => isRecord(item) && typeof item.text === "string" && item.text.trim(),
-  );
-  if (!isRecord(final) || typeof final.text !== "string" || final.text.trim() !== answer) {
-    throw new Error("final assistant answer did not match the requested marker");
-  }
-}
-
 async function readProviderTimings(file: string, after: number): Promise<ProviderTiming[]> {
   const text = await fs.readFile(file, "utf8").catch((error: unknown) => {
     if (extractErrorCode(error) === "ENOENT") {
@@ -197,7 +179,7 @@ async function listArtifacts(root: string, prefix = ""): Promise<string[]> {
   return files.flat();
 }
 
-export async function runQaPerformanceCell(
+async function runQaPerformanceCell(
   options: Options,
   cell: QaPerformanceCell,
   repeat: number,
@@ -753,11 +735,11 @@ export async function runQaPerformanceCell(
           process.kill(gatewayPid, "SIGUSR1");
         }
         const deadline = Date.now() + 60_000;
+        const marker = `complete-${String(gatewayPid)}.json`;
         for (;;) {
-          candidateTransport?.sync();
-          const completed = (await fs.readdir(profileDir)).some((file) =>
-            file.startsWith("complete-"),
-          );
+          const completed = candidateTransport
+            ? candidateTransport.exists(path.join(profileDir, marker))
+            : (await fs.readdir(profileDir)).includes(marker);
           if (completed) {
             break;
           }

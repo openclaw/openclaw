@@ -14,6 +14,7 @@ import {
   requireAllocationSpace,
   WORKTREE_SETUP_HEADROOM_BYTES,
 } from "./capacity.js";
+import { readCachedWorktreeAutoSetupMerge } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { resolveWorktreeSourceProfile } from "./checkout-profiles.js";
 import {
@@ -302,9 +303,13 @@ export async function materializeRepositoryWorktree(
   // Git tracks a remote-tracking start point unless branch.autoSetupMerge disables it; "simple"
   // and "inherit" would not track origin's default from an openclaw/* branch either.
   const autoSetupMerge = base.upstream
-    ? (await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)).stdout
+    ? ((await readCachedWorktreeAutoSetupMerge(
+        repository.commonDir,
+        params.provisionIgnoredFiles === false,
+      )) ??
+      (await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)).stdout
         .trim()
-        .toLowerCase()
+        .toLowerCase())
     : undefined;
   if (base.upstream && ["", "true", "yes", "on", "1", "always"].includes(autoSetupMerge ?? "")) {
     // Best effort, like Git's own tracking setup: a missing upstream does not fail the create.

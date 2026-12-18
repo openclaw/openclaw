@@ -161,9 +161,11 @@ type FileCursor = {
   bytes: number;
 };
 
+type ClaimedWrites = Array<QueuedWrite | undefined>;
+
 const queue = new Map<number | symbol, QueuedWrite>();
 let nextRecordSlot = 0;
-let activeBatch: QueuedWrite[] | null = null;
+let activeBatch: ClaimedWrites | null = null;
 let activeIndex = 0;
 let droppedCount = 0;
 let droppedTarget: FileLogQueueEntry | null = null;
@@ -278,7 +280,7 @@ function prepareWrite(
   entry: FileLogQueueEntry,
   currentBytes: number,
   synchronous: boolean,
-  entries: QueuedWrite[],
+  entries: ClaimedWrites,
   index: number,
 ): { payload: string; payloadBytes: number; nextIndex: number } {
   let payloadBytes = Buffer.byteLength(entry.payload, "utf8");
@@ -311,7 +313,7 @@ function prepareWrite(
   return { payload: payloads.join(""), payloadBytes, nextIndex };
 }
 
-async function writeEntries(entries: QueuedWrite[]): Promise<void> {
+async function writeEntries(entries: ClaimedWrites): Promise<void> {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     if (processExiting) {
@@ -322,6 +324,7 @@ async function writeEntries(entries: QueuedWrite[]): Promise<void> {
       return;
     }
     if ("batch" in entry) {
+      entries[index] = undefined;
       activeIndex = ++index;
       await writeBatch(entry.batch).then(entry.resolve, entry.reject);
       continue;
@@ -373,17 +376,17 @@ async function writeEntries(entries: QueuedWrite[]): Promise<void> {
       cursors.delete(file);
       warnAboutDroppedRecords(entry, false);
     } finally {
-      for (const written of entries.slice(index, batch.nextIndex)) {
-        if ("payload" in written) {
+      for (; index < batch.nextIndex; index++) {
+        const written = entries[index];
+        if (written && "payload" in written) {
           written.payload = "";
         }
       }
-      index = batch.nextIndex;
     }
   }
 }
 
-function writeEntriesSync(entries: QueuedWrite[]): void {
+function writeEntriesSync(entries: ClaimedWrites): void {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     const entry = entries[index];

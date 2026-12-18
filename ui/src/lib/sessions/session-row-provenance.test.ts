@@ -25,6 +25,30 @@ describe("session row provenance", () => {
     expect(provenance.mergeRow(merged, cleared).lastAssistantMessage).toBeUndefined();
   });
 
+  it("respects cleared fields when retaining child links from the active list", () => {
+    const provenance = createSessionRowProvenance();
+    const active = row({
+      snapshotAt: 10,
+      childSessions: ["agent:main:active"],
+      derivedTitle: "Preview",
+      lastAssistantMessage: { text: "Earlier reply", timestamp: 9 },
+    });
+    const all = row({
+      snapshotAt: 20,
+      rowMode: "compact",
+      childSessions: ["agent:main:active", "agent:main:archived"],
+    });
+    provenance.observeReadRow(active, 1, undefined, false);
+    provenance.observeReadRow(all, 2, undefined, "all");
+    provenance.observeClears(all, ["lastAssistantMessage"]);
+    const merged = provenance.mergeRow(active, all);
+    for (const result of [merged, provenance.mergeRow(merged, active)]) {
+      expect(result.lastAssistantMessage).toBeUndefined();
+      expect(result.derivedTitle).toBe("Preview");
+      expect(result.childSessions).toEqual(active.childSessions);
+    }
+  });
+
   it("retains the sampling time of an unchanged accepted row", () => {
     const provenance = createSessionRowProvenance();
     const initial = row({ label: "Current", snapshotAt: 100 });
@@ -78,6 +102,7 @@ describe("session row provenance", () => {
       const expectedDetails = structuredClone(details);
       const descriptor = row({
         ...details,
+        channel: "example",
         updatedAt: 100,
         snapshotAt: 100,
         label: "Before",
@@ -89,6 +114,7 @@ describe("session row provenance", () => {
       provenance.observeReadRow(reads[1], 2);
       const merged = provenance.mergeRow(reads[0], reads[1]);
       expect(merged).toMatchObject({ label: "Current", ...expectedDetails });
+      expect(merged.channel).toBe(rowMode === "dashboard" ? "example" : undefined);
 
       const cleared = row({ updatedAt: 300, snapshotAt: 300, label: "Current" });
       provenance.observeReadRow(cleared, 3);

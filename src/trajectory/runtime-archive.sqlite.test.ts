@@ -541,6 +541,19 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   const log = vi.fn();
   try {
+    const listing = vi.fn();
+    await exportTrajectoriesCommand(
+      { agent: "main", raw: true, list: true, limitRuns: "1", json: true },
+      { log: listing, error: vi.fn(), exit: vi.fn() },
+    );
+    const listed = listing.mock.calls[0];
+    assert(listed);
+    expect(JSON.parse(listed[0])).toEqual({
+      agentId: "main",
+      acknowledgedThrough: 0,
+      registeredThrough: 1,
+      runs: [{ cursor: 1, sessionId: "a", runId: "worker-run", lastSeq: loaded?.run.lastSeq }],
+    });
     await exportTrajectoriesCommand(
       { agent: "main", outputDir: path.join(archiveDir, "archives"), raw: true, json: true },
       { log, error: vi.fn(), exit: vi.fn() },

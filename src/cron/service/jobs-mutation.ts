@@ -101,21 +101,20 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
-  if (
-    !schedulingInputsChanged &&
-    job.state.runningAtMs === undefined &&
+  const retryEdited =
     job.state.restartRetryConsumed &&
     resolveCronJobConfigRevision(job) !==
       resolveCronJobConfigRevision({
         ...nextJob,
+        enabled: job.enabled,
         name: job.name,
         displayName: job.displayName,
         description: job.description,
         ...(resolveForcePreservedOneShotAtMs(job) !== undefined
           ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
           : {}),
-      })
-  ) {
+      });
+  if (retryEdited && !schedulingInputsChanged && job.state.runningAtMs === undefined) {
     delete nextJob.state.restartRetryConsumed;
     delete nextJob.state.startupCatchupAtMs;
     delete nextJob.state.admissionDeferred;
@@ -124,6 +123,8 @@ export function finalizeUpdatedJob(params: {
       nextJob.enabled = false;
     }
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now, { preserveEveryAnchor: true });
+  } else if (retryEdited) {
+    nextJob.state.restartRetryConsumed = true;
   }
 
   const deferred = nextJob.state.admissionDeferred;

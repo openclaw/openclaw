@@ -37,9 +37,8 @@ test("tools.effective rejects a mismatched configured agent for a non-global ses
     }),
     "utf-8",
   );
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await replaceSessionEntry(
     { storePath, sessionKey: "agent:main:abc" },
     { sessionId: "sess-main-agent", updatedAt: 1 },
@@ -60,6 +59,5 @@ test("tools.effective rejects a mismatched configured agent for a non-global ses
     testState.sessionStorePath = undefined;
     await fs.writeFile(configPath, "{}\n", "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 });

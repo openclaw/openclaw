@@ -71,7 +71,7 @@ pnpm release:check
 ```
 
 `release:check` runs generated config/docs and plugin checks (config schema,
-config docs baseline, plugin SDK exports and surface budget, plugin
+config docs hash, Plugin SDK exports and shipped API compatibility, plugin
 versions/inventory), writes the package dist inventory, runs
 `npm pack --dry-run`, rejects forbidden packed files, installs the tarball into
 a temp prefix, runs postinstall, and smokes bundled channel entrypoints.

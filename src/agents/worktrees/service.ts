@@ -428,7 +428,9 @@ export class ManagedWorktreeService {
       if (collision.state === "pending" && worktreeOwnerMatches(collision.record, params)) {
         throw new WorktreePendingContentionError(collision.record.id);
       }
-      const conflict = params.gitInventory.branches.has(`refs/heads/${collision.record.branch}`)
+      const conflict = (await params.gitInventory.hasBranch(
+        `refs/heads/${collision.record.branch}`,
+      ))
         ? `branch already exists: ${collision.record.branch}. `
         : "";
       throw new Error(
@@ -488,6 +490,7 @@ export class ManagedWorktreeService {
       configuredRoot: this.getConfig?.().worktreeRoot,
       repository,
       gitInventory: params.gitInventory,
+      pendingSlots: slots,
       suppliedName,
       suggestedName: params.suggestedName ?? inferredName,
       worktreeId: publication.id,
@@ -521,7 +524,10 @@ export class ManagedWorktreeService {
       { ...params, env: this.env, id: `branches:${pending.repoRoot}` },
       async (admission) => {
         const currentSlots = await readPendingWorktrees(this.env);
-        const currentRecords = await readRegistryWorktrees(this.env, { liveOnly: true });
+        const currentRecords = await readRegistryWorktrees(this.env, {
+          liveOnly: true,
+          reservationCandidatesFor: pending,
+        });
         const currentCollision =
           currentRecords.find(
             (record) =>

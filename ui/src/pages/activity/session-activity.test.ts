@@ -63,6 +63,15 @@ it("records the first Activity page without comparing rows", () => {
   expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
 });
 
+it("keeps the last retained title when Activity aliases share a session", () => {
+  const row = { ...active, agentId: "main", key: "main" };
+  const canonical = { ...row, key: "agent:main:main", derivedTitle: "Latest" };
+  const previous = listing([{ ...row, derivedTitle: "Earlier" }, canonical]);
+  const provenance = createSessionRowProvenance();
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions).toEqual([canonical]);
+});
+
 it("orders refreshed membership by the activity timestamps actually displayed", () => {
   const provenance = createSessionRowProvenance();
   const older = {
@@ -256,14 +265,14 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
     const first = {
       ...active,
       lastActivityAt: 200,
-      ...(summary === "primary" ? {} : { parentSessionKey: "agent:work:second" }),
+      parentSessionKey: "agent:work:second",
     };
     const second = {
       ...active,
       key: "agent:work:second",
       sessionId: "second-session",
       lastActivityAt: 100,
-      ...(summary === "primary" ? {} : { childSessions: [first.key] }),
+      childSessions: [first.key],
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
@@ -279,15 +288,12 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       return {
         agentId: active.agentId,
         reason: "patch",
-        session:
-          summary === "primary"
-            ? changed
-            : {
-                ...first,
-                updatedAt,
-                activitySummary: { state: "current", text: "The child's new recap." },
-              },
-        ancestorSessions: summary === "primary" ? [] : [changed],
+        session: {
+          ...first,
+          updatedAt,
+          activitySummary: { state: "current", text: "The child's new recap." },
+        },
+        ancestorSessions: [changed],
       };
     };
     controller.invalidate(event(300, 300));
@@ -373,8 +379,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     vi.useFakeTimers();
     const { client, request, controller } = setup();
     const childKey = "agent:work:subagent:child";
-    const excluded =
-      coverage === "excluded" || coverage === "excluded-chain" || coverage === "scoped-out-parent";
+    const excluded = coverage === "excluded-chain";
     const parent = {
       ...active,
       key: coverage === "excluded-chain" ? "agent:work:subagent:parent" : "agent:work:parent",
@@ -393,7 +398,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
         sessionId: "child-session",
         updatedAt: 200,
         snapshotAt: 200,
-        ...(coverage === "excluded" ? {} : { spawnedBy: parent.key }),
+        spawnedBy: parent.key,
       },
       ...(coverage === "incomplete"
         ? {}

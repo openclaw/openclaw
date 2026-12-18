@@ -358,7 +358,9 @@ A setup code imports its address and any supplied TLS certificate pin automatica
 
 Existing configured connections remain in place on upgrade. This setup flow does not require the Mac app and Gateway to have identical release versions; their Gateway protocol and the features you use must still be compatible. Explicit `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` values in the app's launch environment continue to override the form's credentials. Update that environment before connecting to a different Gateway.
 
-Direct connections no longer use discovered SSH details for silent node-pairing approval; use the existing approval panel. This does not revoke existing pairings. Configured SSH connections and the app's own local node keep their existing approval policy.
+The Mac app reads `gateway.remote.token` and `gateway.remote.password` only as plain strings; it does not resolve SecretRefs for them. If `gateway.remote.password` is a SecretRef and no other credential is available, a missing-password rejection names that setting, and a verified-identity rejection adds the same hint to the Gateway's guidance. To keep the reference in config, start the app with `OPENCLAW_GATEWAY_PASSWORD` set; otherwise enter the password under **Change connection**.
+
+Direct connections do not use discovered SSH details for silent node-pairing approval; approve new nodes in the approval panel. Existing pairings stay in place. Configured SSH connections and the app's own local node keep their existing approval policy.
 
 <a id="web-chat" />
 
