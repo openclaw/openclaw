@@ -3,7 +3,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -410,7 +410,10 @@ export function createChatState<TState extends ChatPageHost>(
 
   function privateDraftSource(state: TState, draft = chatDraftForPersistence(state)) {
     if (
-      isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
       (draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||

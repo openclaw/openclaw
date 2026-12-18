@@ -28,6 +28,7 @@ import type {
   RunEntryTerminalBehavior,
 } from "./run-entry-terminal.js";
 import type { AuthProfileFailurePolicy } from "./run/auth-profile-failure-policy.types.js";
+import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 export type RunEntryModelResolve = {
@@ -46,6 +47,7 @@ export type ResolvedRunEntryModelSelection = {
 } & Pick<PluginHookBeforeModelResolveResult, "fallbacksOverride">;
 
 export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
+  modelWorkState?: RunModelWorkState;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
   modelFallbackAvailability?: ModelFallbackAvailability;
