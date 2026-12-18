@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import type {
-  OpenKeyedStoreOptions,
-  PluginStateKeyedStore,
-} from "openclaw/plugin-sdk/plugin-state-runtime";
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
+
+export {
+  configureMemoryCoreState,
+  type MemoryCoreOpenKeyedStore,
+} from "./memory-core-state-store.js";
 
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
-export const DREAMING_DAILY_INGESTION_NAMESPACE = "dreaming-daily-ingestion";
-export const DREAMING_SESSION_INGESTION_FILES_NAMESPACE = "dreaming-session-ingestion-files";
-export const DREAMING_SESSION_INGESTION_SEEN_NAMESPACE = "dreaming-session-ingestion-seen";
+export const SESSION_EVIDENCE_NAMESPACE = "memory-session-lineage";
+export const SESSION_BACKFILL_FILES_NAMESPACE = "session-backfill-files";
+export const SESSION_BACKFILL_SEEN_NAMESPACE = "session-backfill-seen";
 export const SESSION_BACKFILL_REWIND_NAMESPACE = "session-backfill-rewind";
 export const DREAMING_MEMORY_BACKUP_NAMESPACE = "dreaming-memory-backups";
 export const SHORT_TERM_RECALL_NAMESPACE = "short-term-recall";
@@ -23,10 +24,6 @@ const DREAMING_WORKSPACE_STATE_MAX_ENTRIES = 50_000;
 const WORKSPACE_STATE_YIELD_EVERY = 10;
 export const SHORT_TERM_LOCK_MAX_ENTRIES = 4_096;
 export const SESSION_SEEN_HASHES_PER_CHUNK = 512;
-
-export type MemoryCoreOpenKeyedStore = <T>(
-  options: OpenKeyedStoreOptions,
-) => PluginStateKeyedStore<T>;
 
 type WorkspaceValue<T> = {
   version: 1;
@@ -50,27 +47,6 @@ type WriteMemoryCoreWorkspaceEntriesParams<T> = MemoryCoreWorkspaceParams & {
 type WriteMemoryCoreWorkspaceEntryParams<T> = MemoryCoreWorkspaceParams &
   MemoryCoreWorkspaceEntry<T>;
 
-const dreamingState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
-  key: "memory-core:dreaming-state",
-  errorMessage: "memory-core dreaming SQLite state store is not configured",
-});
-
-export const configureMemoryCoreDreamingState = dreamingState.setRuntime;
-
-export function openMemoryCoreStateStore<T>(
-  options: OpenKeyedStoreOptions,
-): PluginStateKeyedStore<T> {
-  const store = dreamingState.getRuntime()<T>(options);
-  const assertCurrent = captureMemoryMutationAuthority();
-  if (!assertCurrent) {
-    return store;
-  }
-  if (!store.withCurrent) {
-    throw new Error("Memory mutations require a host with action-bound SQLite stores");
-  }
-  return store.withCurrent({ assertCurrent });
-}
-
 export function normalizeMemoryCoreWorkspaceKey(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir).replace(/\\/g, "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -90,10 +66,11 @@ export function memoryCoreStateReference(namespace: string, workspaceDir: string
   return `plugin-state:${MEMORY_CORE_PLUGIN_ID}/${namespace}/${memoryCoreWorkspaceStateKey(workspaceDir)}`;
 }
 
-export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
+function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
     maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    ...(namespace === SESSION_EVIDENCE_NAMESPACE ? { overflowPolicy: "reject-new" as const } : {}),
   });
 }
 
@@ -170,12 +147,6 @@ export async function writeMemoryCoreWorkspaceEntry<T>(
       value: params.value,
     },
   );
-}
-
-export async function clearMemoryCoreWorkspaceNamespace(
-  params: MemoryCoreWorkspaceParams,
-): Promise<void> {
-  await writeMemoryCoreWorkspaceEntries({ ...params, entries: [] });
 }
 
 export async function deleteMemoryCoreWorkspaceEntry(params: {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -44,8 +45,9 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
 
 it.each([
   [200_000, undefined, 64_000],
-  [1_000_000, undefined, 64_000],
-  [2_000_000, undefined, 64_000],
+  [400_000, undefined, 128_000],
+  [1_000_000, undefined, 320_000],
+  [2_000_000, undefined, 640_000],
   [32_000, undefined, 10_240],
   [200_000, 5_000, 5_000],
 ] as const)(
@@ -111,7 +113,7 @@ it("normalizes configured handoff byte sizes and active transcript limits", () =
   ).toBe(131_072);
 });
 
-it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
+it("scales default switch history by target context window and honors contextHandoff overrides", () => {
   const history: AgentMessage[] = [
     userTurn("initial goal"),
     reply("openai/gpt-5", "a".repeat(30_000)),
@@ -119,21 +121,30 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     reply("openai/gpt-5", "b".repeat(45_000)),
     userTurn("resume"),
   ];
-  const defaultCut = selectNativeSwitchHistory({
+  const smallWindowCut = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 200_000,
+  });
+  expect(smallWindowCut?.record?.omitted).toBeGreaterThan(0);
+
+  const largeWindowDefault = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
     contextTokens: 1_000_000,
   });
-  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
+  expect(largeWindowDefault).toBeUndefined();
 
   const raised = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 1_000_000,
+    contextTokens: 200_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
   });
   expect(raised).toBeUndefined();
@@ -143,10 +154,20 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 1_000_000,
+    contextTokens: 200_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
   });
   expect(disabled).toBeUndefined();
+
+  const tightenedLarge = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "64kb" } } } },
+  });
+  expect(tightenedLarge?.record?.omitted).toBeGreaterThan(0);
 });
 
 let clock = 1_000;
@@ -748,4 +769,40 @@ describe("idle return", () => {
     expect(next.idle).toBe(true);
     expect(next.messages).toEqual([...first.messages, ...round]);
   });
+});
+
+it("never gives a quoted scheduler notice the latest user pin under a tight cap", () => {
+  const mirror = {
+    ...reply("openclaw/delivery-mirror", "PAUSED_FLEET_JOB was paused."),
+    openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+  };
+  const history = [
+    ...projectTranscriptForModel(
+      [
+        userTurn("GOAL: keep the fleet healthy"),
+        ...Array.from({ length: 4 }, (_, index) => [
+          userTurn(`filler ${index} ${"f".repeat(5_000)}`),
+          reply("openai/gpt-5", `filler answer ${index} ${"g".repeat(5_000)}`),
+        ]).flat(),
+        userTurn(`LATEST REQUEST ${"r".repeat(3_000)}`),
+        reply("openai/gpt-5", `LATEST ANSWER ${"a".repeat(8_000)}`),
+        mirror,
+      ],
+      userTurn("Fix it"),
+    ),
+  ];
+  const text = (messages: readonly AgentMessage[]) => JSON.stringify(messages);
+  expect(text(history)).toContain("Scheduler notice shown to the user");
+  const switched = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "10kb" } } } },
+  });
+  expect(switched?.record?.omitted).toBeGreaterThan(0);
+  const kept = text(switched?.messages ?? []);
+  expect(kept).toContain("GOAL: keep the fleet healthy");
+  expect(kept).toContain("LATEST REQUEST");
 });

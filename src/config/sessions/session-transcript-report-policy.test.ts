@@ -3,8 +3,10 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
+import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import {
   isContextExcludedForeignFailureReceipt,
+  selectTranscriptReport,
   TranscriptReportNavigation,
 } from "./session-transcript-report-policy.js";
 
@@ -40,6 +42,67 @@ it("recognizes only an excluded failure receipt attributed to a different run", 
       "current-run",
     ),
   ).toBe(false);
+});
+
+it("selects the matching report on the active branch without rereading other decoded results", () => {
+  const rows = [
+    { id: "first", parentId: null, runId: "a" },
+    { id: "other-branch", parentId: "first", runId: "a" },
+    { id: "sibling", parentId: "first", runId: "b" },
+  ].map(({ id, parentId, runId }) => ({
+    type: "custom_message",
+    id,
+    parentId,
+    timestamp: "2026-12-15T01:00:00.000Z",
+    customType: "status",
+    content: id,
+    display: false,
+    details: { runId },
+  }));
+  const navigation = new TranscriptReportNavigation(
+    rows.map((event, seq) => ({ seq, event, facts: projectSessionTranscriptReportFacts(event) })),
+  );
+  const reads: number[] = [];
+  const select = (customRunId?: string) =>
+    selectTranscriptReport(
+      navigation.facts(),
+      (seq) => {
+        reads.push(seq);
+        return rows[seq];
+      },
+      { kind: "custom", customTypes: ["status"], customRunId },
+    ).latest;
+  expect(select("new")).toBeUndefined();
+  expect(reads).toEqual([]);
+  expect(select("a")?.content).toBe("first");
+  expect(reads).toEqual([0]);
+  expect(select()?.content).toBe("sibling");
+});
+
+it("snapshots matching custom sequences in branch order before replaying their bodies", () => {
+  const rows = [
+    { id: "root", parentId: null },
+    { id: "sibling", parentId: "root" },
+    { id: "selected", parentId: "root" },
+    { id: "unrelated", parentId: "selected" },
+    { id: "leaf", parentId: "unrelated" },
+  ];
+  const navigation = new TranscriptReportNavigation(
+    rows.map((row, seq) => ({
+      seq,
+      facts: {
+        kind: "canonical" as const,
+        hasParentId: true,
+        entry: { type: "custom" as const, ...row },
+      },
+    })),
+  );
+  const candidates = new Set([4, 2, 1, 0]);
+  const sequences = navigation.customBranchSequences("leaf", candidates);
+  candidates.clear();
+  expect(Array.from(sequences ?? [])).toEqual([0, 2, 4]);
+  expect(navigation.customBranchSequences("missing")).toBeUndefined();
+  expect(navigation.customBranchSequences(null)).toEqual([]);
 });
 
 it("folds each historical store snapshot before reading the next payload", () => {

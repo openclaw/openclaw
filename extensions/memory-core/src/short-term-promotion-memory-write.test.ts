@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   commitMemoryContent,
   hashMemoryContent,
-  MemoryWriteConflictError,
   readMemoryContent,
   resolveMemoryWritePath,
 } from "./short-term-promotion-memory-write.js";
@@ -224,7 +223,7 @@ it.each([[false, false], ...(readOnlyParentRejectsWrites ? [[true, false]] : [])
     const memoryPath = await setupMemoryFile(externalEdit, readOnlyParent);
     await expect(
       commit(memoryPath, removal ? null : `${original}- replacement entry\n`),
-    ).rejects.toBeInstanceOf(MemoryWriteConflictError);
+    ).rejects.toMatchObject({ name: "MemoryWriteConflictError" });
     expect(await fs.readFile(memoryPath, "utf-8")).toBe(externalEdit);
   },
 );

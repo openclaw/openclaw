@@ -9,6 +9,7 @@ import {
   useSessionActivityControllerFixture,
 } from "./session-activity-controller.test-support.ts";
 import { ACTIVITY_SUMMARY_ENSURE_METHOD, createSessionActivity } from "./session-activity-owner.ts";
+import * as sessionActivity from "./session-activity.ts";
 
 type BackfillResponse =
   | SessionsListResult
@@ -246,6 +247,88 @@ describe("Activity recap generation", () => {
     request.mockRestore();
     request = vi.spyOn(client, "request");
     routeRunningReads(client, request);
+  });
+
+  const replayKeyReads = async (index = 0) => {
+    const published = controller.result!.sessions[index]!;
+    const key = published.key;
+    const readKey = vi.fn(() => key);
+    Object.defineProperty(published, "key", { get: readKey });
+    await controller.load(client, filters, "query", true);
+    return readKey.mock.calls.length;
+  };
+
+  it("skips recap keys on an unchanged query with no attempts or retries", async () => {
+    const current = row(undefined, {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request.mockResolvedValueOnce(listing([current]));
+    await controller.load(client, filters, "query", true);
+
+    expect(await replayKeyReads()).toBe(0);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops checking visibility after finding every tracked recap", async () => {
+    const source = row();
+    const current = row("agent:main:other", {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request
+      .mockResolvedValueOnce(listing([source, current]))
+      .mockResolvedValueOnce(updating(source));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(0, "updating");
+
+    expect(await replayKeyReads()).toBe(1);
+    expect(await replayKeyReads(1)).toBe(0);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
+    const kept = row();
+    const returning = row("agent:main:returning");
+    request
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(kept, returning))
+      .mockResolvedValueOnce(listing([kept]))
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(returning));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(1, "updating");
+    await controller.load(client, filters, "refresh", true);
+    expect(request).toHaveBeenCalledTimes(3);
+    await controller.load(client, filters, "refresh", true);
+    await waitForSummary(1, "updating");
+    expectEnsure(returning);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const target = row("shared");
+    const other = row("shared", {
+      agentId: "work",
+      sessionId: "other",
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    const unrelated = row("agent:main:other", { activitySummary: other.activitySummary });
+    await startBackfill([...first, target, other, unrelated]);
+
+    const { agentId } = unrelated;
+    const readAgent = vi.fn(() => agentId);
+    Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    let readsAtDispatch = -1;
+    request.mockImplementationOnce(async () => {
+      readsAtDispatch = readAgent.mock.calls.length;
+      return updating(target);
+    });
+    held.resolve({ sessions: [] });
+    await waitForSummary(20, "updating");
+
+    expect(readsAtDispatch).toBe(0);
+    expectEnsure(target);
+    expect(controller.result!.sessions[21]).toEqual(other);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
@@ -644,16 +727,68 @@ it("shows Recent while the running read is still pending and closes on a late de
   expect(controller.denied).toBe(true);
 });
 
+it("skips the Recent index until a working row needs a lookup", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const idle = {
+    ...active,
+    key: "agent:work:idle",
+    sessionId: "idle",
+    status: "done" as const,
+    hasActiveRun: false,
+    activeRunIds: [],
+  };
+  const other = { ...active, key: "agent:work:other", sessionId: "other" };
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  request.mockResolvedValueOnce(sessionActivityListing([idle]));
+  await controller.load(client, filters);
+  request.mockResolvedValueOnce(sessionActivityListing([active, other]));
+  await controller.load(client, filters, "refresh");
+  expect(identity).not.toHaveBeenCalled();
+
+  request.mockResolvedValueOnce(sessionActivityListing([active, other]));
+  await controller.load(client, filters, "refresh");
+  expect(identity).toHaveBeenCalledTimes(4);
+  expect(controller.result?.sessions).toEqual([active, other]);
+  expect(controller.runningExtras.size).toBe(0);
+});
+
+it("skips membership scans when Running has nothing to add or remove", async () => {
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValue(sessionActivityListing([active]));
+  const entry = controller.load(client, { personId: null, time: "7d", query: "" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([active]);
+
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  running.resolve(sessionActivityListing([]));
+  await entry;
+  expect(identity).not.toHaveBeenCalled();
+  expect(controller.result?.sessions).toEqual([active]);
+  expect(controller.runningExtras.size).toBe(0);
+});
+
 it("marks running rows merged from outside the history window", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const older = { ...active, key: "agent:work:older-run", sessionId: "older-run", updatedAt: 1 };
-  routeRunningReads(client, request, [older]);
-  request.mockResolvedValueOnce(
-    sessionActivityListing([{ ...active, hasActiveRun: false }], { hasMore: true, totalCount: 2 }),
-  );
-  await controller.load(client, filters);
-  expect(controller.result?.sessions).toHaveLength(2);
-  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+  const newer = { ...active, key: "agent:work:newer-run", sessionId: "newer-run", updatedAt: 200 };
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  const recent = { ...active, hasActiveRun: false };
+  request.mockResolvedValueOnce(sessionActivityListing([recent], { hasMore: true, totalCount: 2 }));
+  const entry = controller.load(client, filters);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([recent]);
+
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  running.resolve(sessionActivityListing([older, { ...active }, newer]));
+  await entry;
+  expect(controller.result?.sessions).toEqual([newer, recent, older]);
+  expect([...controller.runningExtras]).toEqual([
+    JSON.stringify(["work", newer.key]),
+    JSON.stringify(["work", older.key]),
+  ]);
+  expect(identity.mock.calls.map(([row]) => row.key)).toEqual([newer.key, older.key]);
 });
 
 it("reads older running work again after a reconnect", async () => {
@@ -916,12 +1051,18 @@ it("keeps an accepted older run through a same-scope reconnect until Running set
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   await controller.load(client, filters, "query", false, false);
   running = createDeferred<SessionsListResult>();
+  const checkRunning = vi.spyOn(sessionActivity, "withActiveSessions");
+  request.mockResolvedValueOnce(sessionActivityListing([other], { ts: 2, hasMore: false }));
   const reconnect = controller.load(client, filters, "reconnect");
-  await vi.waitFor(() => expect(controller.loading).toBe(true));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(controller.result?.ts).toBe(2));
+  expect(controller.loading).toBe(true);
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
-  running.resolve(sessionActivityListing([]));
+  expect(controller.result?.totalCount).toBe(1);
+  expect(checkRunning).not.toHaveBeenCalled();
+  running.resolve(sessionActivityListing([], { ts: 3 }));
   await reconnect;
+  expect(checkRunning).toHaveBeenCalledTimes(1);
+  expect(checkRunning.mock.calls[0]?.[1].ts).toBe(3);
   expect(controller.result?.sessions).toEqual([other]);
   expect(controller.runningExtras.size).toBe(0);
 

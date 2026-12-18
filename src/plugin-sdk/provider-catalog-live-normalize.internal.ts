@@ -133,6 +133,9 @@ const CHAT_MODEL_KIND =
 const NON_CHAT_MODEL_KIND =
   /(?:^|[_-])(?:embed(?:dings?)?|rerank(?:er|ing)?|image|video|audio|speech|tts|stt|asr|transcri(?:be|ption)|music|inpaint|upscale|realtime|moderation|decisions?|evaluation|ocr|search|completion)(?:$|[_-])/;
 
+const CHAT_MODEL_ENDPOINT =
+  /(?:^|[./:])(?:chat|responses?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/i;
+
 function readLiveModelKinds(record: Record<string, unknown> | undefined): Map<string, string[]> {
   const kinds = new Map<string, string[]>();
   for (const field of ["type", "task", "model_type", "modelType", "pipeline_tag", "mode"]) {
@@ -175,14 +178,21 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   }
   const kinds = [...readLiveModelKinds(record).values()].flat();
   const chatKind = kinds.some((kind) => CHAT_MODEL_KIND.test(kind));
-  const capabilityStrings = readLiveModelStringArray(
-    [record, ...nestedRecords],
-    ["capabilities", "features", "endpoints", "supported_endpoints"],
-  );
-  const chatEndpoint = capabilityStrings.some((value) =>
-    /(?:^|[./:])(?:chat|responses?|generate|completions?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/.test(
-      value,
-    ),
+  // A generic generate or legacy completions endpoint says nothing about
+  // chat. Ollama's completion capability is affirmative, even on mixed models.
+  const chatEndpoint = [record, ...nestedRecords].some((source) =>
+    ["capabilities", "features", "endpoints", "supported_endpoints"].some((key) => {
+      const values = source?.[key];
+      return (
+        Array.isArray(values) &&
+        values.some(
+          (value) =>
+            typeof value === "string" &&
+            ((key === "capabilities" && value.trim().toLowerCase() === "completion") ||
+              CHAT_MODEL_ENDPOINT.test(value.trim())),
+        )
+      );
+    }),
   );
   if (!chatKind && !chatEndpoint && kinds.some((kind) => NON_CHAT_MODEL_KIND.test(kind))) {
     return false;
@@ -264,6 +274,139 @@ export function readEligibleOpenAICompatibleLiveModelId(
   return id;
 }
 
+function readLiveModelMaxTokens(record: Record<string, unknown>) {
+  return readLiveModelPositiveIntegerFromRecords(
+    [
+      record,
+      asOptionalRecord(record.top_provider),
+      asOptionalRecord(record.capabilities),
+      asOptionalRecord(record.model_info),
+    ],
+    [
+      "max_completion_tokens",
+      "maxCompletionTokens",
+      "max_output_tokens",
+      "maxOutputTokens",
+      "output_token_limit",
+      "outputTokenLimit",
+      "max_tokens",
+      "maxTokens",
+    ],
+  );
+}
+
+export type OpenAICompatibleModelDiscoveryRow = {
+  model: Record<string, unknown>;
+  props?: Record<string, unknown>;
+};
+
+type LiveCatalogCandidate = {
+  source: OpenAICompatibleModelDiscoveryRow;
+  id: string;
+  chat: boolean | undefined;
+  servingTokens: number | undefined;
+  peers?: Record<string, unknown>[];
+};
+
+export type SelectedLiveCatalogRow = OpenAICompatibleModelDiscoveryRow &
+  Omit<LiveCatalogCandidate, "source">;
+
+function catalogLimit({ source, servingTokens }: LiveCatalogCandidate) {
+  return servingTokens ?? readLiveModelContextWindow(source.model) ?? Infinity;
+}
+
+function preferDeployment(next: LiveCatalogCandidate, previous: LiveCatalogCandidate) {
+  const nextLimit = catalogLimit(next);
+  const previousLimit = catalogLimit(previous);
+  if (nextLimit !== previousLimit) {
+    return nextLimit < previousLimit;
+  }
+  if ((next.servingTokens === undefined) !== (previous.servingTokens === undefined)) {
+    return next.servingTokens !== undefined;
+  }
+  return (
+    (readLiveModelMaxTokens(next.source.model) ?? Infinity) <
+    (readLiveModelMaxTokens(previous.source.model) ?? Infinity)
+  );
+}
+
+export function selectLiveCatalogRows(
+  rows: readonly OpenAICompatibleModelDiscoveryRow[],
+  options?: {
+    accept?: (model: Record<string, unknown>) => boolean;
+    prefer?: (model: Record<string, unknown>) => boolean;
+  },
+) {
+  const selected = new Map<string, LiveCatalogCandidate>();
+  for (const source of rows) {
+    const { model } = source;
+    const id = readEligibleOpenAICompatibleLiveModelId(model);
+    if (!id || options?.accept?.(model) === false) {
+      continue;
+    }
+    const next: LiveCatalogCandidate = {
+      source,
+      id,
+      chat: readLiveModelChatCapability(model),
+      servingTokens: asPositiveSafeInteger(model.max_model_len),
+    };
+    const previous = selected.get(id);
+    if (!previous) {
+      selected.set(id, next);
+      continue;
+    }
+    // An endpoint can publish a chat and an embedding under one ID. A bare
+    // duplicate can't turn an explicit negative into a chat model.
+    if (previous.chat !== next.chat) {
+      if (next.chat === true || previous.chat === undefined) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    if (options?.prefer && options.prefer(model) !== options.prefer(previous.source.model)) {
+      if (options.prefer(model)) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    // For equally eligible rows keep the tighter ceiling, and withhold
+    // conflicting parameter counts instead of guessing from listing order.
+    const peers = previous.peers ?? [previous.source.model];
+    peers.push(model);
+    const chosen = preferDeployment(next, previous) ? next : previous;
+    chosen.peers = peers;
+    selected.set(id, chosen);
+  }
+  return [...selected.values()];
+}
+
+export function projectLiveCatalogRow({
+  source,
+  ...entry
+}: LiveCatalogCandidate): SelectedLiveCatalogRow {
+  const selected = { ...source, ...entry };
+  // The proxy routes by public ID. A larger context deployment can still
+  // impose a smaller output limit than the row selected for input.
+  if (entry.peers) {
+    const output = entry.peers.reduce(
+      (limit, peer) => Math.min(limit, readLiveModelMaxTokens(peer) ?? Infinity),
+      Infinity,
+    );
+    if (output < (readLiveModelMaxTokens(source.model) ?? Infinity)) {
+      selected.model = { ...source.model, max_completion_tokens: output };
+    }
+  }
+  const count = asPositiveSafeInteger(source.model.parameterCount);
+  if (
+    count !== undefined &&
+    entry.peers?.some((peer) => asPositiveSafeInteger(peer.parameterCount) !== count)
+  ) {
+    const { parameterCount: _count, ...model } = selected.model;
+    selected.model = model;
+  }
+  return selected;
+}
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
@@ -281,7 +424,6 @@ function buildOpenAICompatibleLiveModel(
   }
   const capabilities = asOptionalRecord(record.capabilities);
   const architecture = asOptionalRecord(record.architecture);
-  const topProvider = asOptionalRecord(record.top_provider);
   const modelInfo = asOptionalRecord(record.model_info);
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
@@ -339,19 +481,7 @@ function buildOpenAICompatibleLiveModel(
     template?.contextWindow ??
     128_000;
   const maxTokens =
-    readLiveModelPositiveIntegerFromRecords(
-      [record, topProvider, capabilities, modelInfo],
-      [
-        "max_completion_tokens",
-        "maxCompletionTokens",
-        "max_output_tokens",
-        "maxOutputTokens",
-        "output_token_limit",
-        "outputTokenLimit",
-        "max_tokens",
-        "maxTokens",
-      ],
-    ) ??
+    readLiveModelMaxTokens(record) ??
     fallback.maxTokens ??
     template?.maxTokens ??
     resolveDefaultModelMaxTokens(contextWindow);
@@ -433,7 +563,18 @@ export function buildOpenAICompatibleLiveModels(
   unknownModelChatEvidence?: "unlikely",
   metadataPolicy?: "account" | "configured",
 ): ModelDefinitionConfig[] {
-  const listing = rows.map((row) => ({
+  // An account can expose several deployments under one public ID. Refresh must
+  // pick the same eligible row as setup before it applies the account limits.
+  const selectedRows =
+    metadataPolicy === "account"
+      ? selectLiveCatalogRows(
+          rows.flatMap((row) => {
+            const model = asOptionalRecord(row);
+            return model ? [{ model }] : [];
+          }),
+        ).map((entry) => projectLiveCatalogRow(entry).model)
+      : rows;
+  const listing = selectedRows.map((row) => ({
     row,
     kinds: [...readLiveModelKinds(asOptionalRecord(row))].map(([field, values]) => ({
       field,

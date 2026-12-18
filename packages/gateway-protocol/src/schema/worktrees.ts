@@ -32,6 +32,7 @@ const WorktreeRunEndCleanupSchema = Type.Union([
       ],
     }),
     at: Type.Integer({ minimum: 0 }),
+    reason: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
   }),
   closedObject({
     outcome: Type.Literal("failed"),
@@ -101,6 +102,11 @@ export const WorktreesRemoveParamsSchema = closedObject({
   force: Type.Optional(Type.Boolean()),
   retryPreserved: Type.Optional(Type.Boolean()),
   ifLossless: Type.Optional(Type.Boolean()),
+  ownerCleanup: Type.Optional(
+    closedObject({
+      terminalBefore: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    }),
+  ),
   exactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -210,6 +216,19 @@ export const WorktreesGcResultSchema = closedObject({
   protectionReasons: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 0 }))),
   limitsSatisfied: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
   evictions: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 0 }))),
+  idleSkips: Type.Optional(
+    closedObject({
+      notIdle: Type.Integer({ minimum: 0 }),
+      ownerKind: Type.Integer({ minimum: 0 }),
+    }),
+  ),
+  removalPressure: Type.Optional(
+    closedObject({
+      waits: Type.Integer({ minimum: 0 }),
+      waitedMs: Type.Integer({ minimum: 0 }),
+      waitingSince: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+    }),
+  ),
 });
 
 export const WorktreesRecoverFileParamsSchema = closedObject({

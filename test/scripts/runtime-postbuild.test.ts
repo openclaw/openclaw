@@ -85,7 +85,6 @@ function buildFixture(files: Record<string, string> = {}) {
   }
   return {
     ...fixture,
-    rootDir: fixture.root,
     build: (options: Parameters<typeof postbuild>[1] = {}) => postbuild(fixture.root, options),
   };
 }
@@ -412,11 +411,8 @@ describe("runtime postbuild static assets", () => {
 
   it.each([{ rootPresent: false, output: "extensions" }])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
-    async ({ rootPresent, output }) => {
+    async ({ output }) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
-      if (rootPresent) {
-        await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
-      }
       await writeText(rootDir, "extensions/demo/assets/viewer.js", "viewer\n");
       copyStaticExtensionAssetsToRuntimeOverlay({
         rootDir,

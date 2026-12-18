@@ -916,6 +916,10 @@ first-party UI with live data — no sandbox frame or capability grant:
   Without `boardId` it aggregates every board. With `boardId` it scopes to that
   board (cards created without an explicit board id live on `default`).
 
+Granted HTML dashboard widgets can use the read bindings `workboard.cards.list`,
+`workboard.stats`, and `workboard.boards.list`, and the action verb
+`workboard.dispatch` (see [plugin capability declarations](/web/dashboard-architecture#plugin-capability-declarations)).
+
 ## Diagnostics
 
 Diagnostics are computed from local card metadata. Built-in checks flag:

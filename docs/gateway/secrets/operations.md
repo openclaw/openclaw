@@ -54,7 +54,9 @@ Secret activation runs on:
 - Config reload hot-apply path
 - Config reload restart-check path
 - Manual reload via `secrets.reload`
-- Gateway config write RPC preflight (`config.set` / `config.apply` / `config.patch`), validating active-surface SecretRefs within the submitted config payload before persisting edits
+- Gateway config write preflight (`config.set` / `config.apply` / `config.patch`), which checks active SecretRefs before saving. For eligible preference-only edits, preflight can reuse the active snapshot instead of reading unchanged references again.
+
+If you rotate a value without changing its SecretRef, run `openclaw secrets reload` on the running Gateway. Saving an unrelated preference may leave the previous value in use.
 
 Activation contract:
 
@@ -202,7 +204,7 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-OpenClaw intentionally does not write rollback backups containing historical plaintext secret values.
+Before applying a secrets plan, OpenClaw warns that no config backup will be made and lists existing `.bak`, numbered `.bak`, and `.last-good` copies that still contain the keys being moved. It never prints key values and leaves existing copies unchanged. Restoring one can bring the old key back into use. Rotate the affected keys with your provider and update the referenced secrets.
 </Warning>
 
 Safety model:

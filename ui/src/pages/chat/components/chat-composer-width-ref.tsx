@@ -1,4 +1,4 @@
-import { createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
@@ -26,27 +26,27 @@ export function transcriptColumnWidth(transcript: HTMLElement) {
 }
 
 function ColumnCap(props: {
-  transcript: () => HTMLElement | null | undefined;
+  transcript: HTMLElement | null | undefined;
   shell: () => HTMLElement | undefined;
 }) {
+  const transcript = createMemo(() => props.transcript);
   const cap = () => {
-    const transcript = props.transcript();
+    const element = transcript();
     props
       .shell()
       ?.style.setProperty(
         "max-width",
-        transcript?.isConnected
-          ? `min(var(--chat-thread-max-width), max(48rem, ${transcriptColumnWidth(transcript)}px))`
+        element?.isConnected
+          ? `min(var(--chat-thread-max-width), max(48rem, ${transcriptColumnWidth(element)}px))`
           : null,
       );
   };
-  const schedule = createLayoutMeasurement(() => props.transcript(), cap, {
-    targets: (transcript) =>
-      [props.shell(), transcript].filter((node): node is HTMLElement => Boolean(node)),
+  createLayoutMeasurement(transcript, cap, {
+    targets: (element) =>
+      [props.shell(), element].filter((node): node is HTMLElement => Boolean(node)),
     changeTiming: "sync",
   });
   onSettled(() => {
-    schedule();
     const stopResize = listen(window, "resize", cap);
     return () => {
       stopResize();
@@ -72,7 +72,7 @@ export function ComposerWidthEdge(props: {
     <Show when={props.options().onComposerWidthChange}>
       <Show when={props.options().chatMessageMaxWidth}>
         <ColumnCap
-          transcript={() => props.options().getTranscriptElement?.()}
+          transcript={props.options().getTranscriptElement?.()}
           shell={() => props.shell?.()}
         />
       </Show>

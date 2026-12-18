@@ -415,11 +415,8 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       ...(macosNodeParts
         ? (macosNodeParts === 2 ? [1, 2] : [1, 2, 3]).map((part) => `test:macos:ci:${part}`)
         : []),
-      "check:assertion-safety",
-      "check:env-var-count",
       "check:lint-disables",
-      "check:test-timeout-race-ratchet",
-      "check:test-mock-exports",
+      "check:repository-checks",
     ];
     const packageScripts = options.bundledPlanner
       ? Object.fromEntries(scriptNames.map((name) => [name, "true"]))
@@ -609,6 +606,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       "ci-node-test-capacity.mts",
       "vitest-shard-metadata.mts",
       "ci-skills-python-plan.mjs",
+      "ci-test-observation-paths.mts",
       "ci-test-observations.mjs",
       "changed-path-facts.mjs",
     ]) {
