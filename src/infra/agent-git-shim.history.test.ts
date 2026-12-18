@@ -365,8 +365,9 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       "--filter=blob:none",
     ];
     const update = "refs/heads/main:refs/remotes/probe/snapshot";
-    git(origin, ["tag", "probe-tag", "HEAD"]);
-    git(origin, ["update-ref", "refs/heads/-topic", "HEAD"]);
+    const remoteHead = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+    git(origin, ["tag", "probe-tag", remoteHead]);
+    git(origin, ["update-ref", "refs/heads/-topic", remoteHead]);
     const supportsRefStdin =
       spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
     const supportsRefExclude =
@@ -443,7 +444,7 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
         ? "refs/tags/probe-tag"
         : args.find((arg) => arg.includes(":refs/remotes/probe/"))?.split(":")[1];
       if (destination) {
-        expect(git(linked, ["rev-parse", destination])).toBe(git(origin, ["rev-parse", "HEAD"]));
+        expect(git(linked, ["rev-parse", destination]).trim()).toBe(remoteHead);
       }
       if (args[0] === "for-each-ref") {
         expect(result.stdout).toBe(git(linked, args, input));
