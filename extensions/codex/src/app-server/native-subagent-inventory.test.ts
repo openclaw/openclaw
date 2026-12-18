@@ -537,7 +537,9 @@ describe("native pending assignment inventory through registered monitor admissi
       const gate = createDeferred<void>();
       const initial = createDeferred<void>();
       const wait = vi.fn((_signal?: AbortSignal) => gate.promise);
-      if (action === "refresh") wait.mockReturnValueOnce(initial.promise);
+      if (action === "refresh") {
+        wait.mockReturnValueOnce(initial.promise);
+      }
       let closed = true;
       const source = createNativeSubagentCompletionCustodyFixture(() => (closed ? wait : true));
       const capture = vi
@@ -2124,7 +2126,9 @@ describe("native pending assignment inventory through registered monitor admissi
       const missing = state === "missing" || state === "disconnect";
       const disconnected = state === "disconnect";
       const rows = missing ? [successor, pending] : [pending, successor];
-      for (const row of rows) await f.record(row);
+      for (const row of rows) {
+        await f.record(row);
+      }
       const first = finalHistory(submission.predecessorNativeTurnId, "Original result");
       const next = () => finalHistory(successor.nativeTurnId, "Next result");
       const partial = state.endsWith("unavailable")
@@ -2234,7 +2238,9 @@ describe("native pending assignment inventory through registered monitor admissi
       const outcomes = [] as boolean[];
       const replacement = { ...recorded, nativeTurnId: "replacement" };
       interceptMutation(f, async (mutation, commit) => {
-        if (mutation.kind !== "consume-native-subagent-assignment" || intercepted) return commit();
+        if (mutation.kind !== "consume-native-subagent-assignment" || intercepted) {
+          return commit();
+        }
         if (
           (mode === "absent" && mutation.assignment.runId === recorded.runId) ||
           (mode === "replacement" &&
@@ -2242,8 +2248,11 @@ describe("native pending assignment inventory through registered monitor admissi
             mutation.supersededBy)
         ) {
           intercepted = true;
-          if (mode === "absent") await consumeAssignment(f, recorded, f.newBindingStore());
-          else expect(await f.record(replacement)).toBe(true);
+          if (mode === "absent") {
+            await consumeAssignment(f, recorded, f.newBindingStore());
+          } else {
+            expect(await f.record(replacement)).toBe(true);
+          }
           const applied = await commit();
           outcomes.push(applied);
           return applied;
@@ -2287,6 +2296,86 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["malformed submissions", "lost acknowledgement"])(
+    "recovers a healthy worker independently of %s",
+    async (failure) => {
+      const f = await fixture({ sqlite: true });
+      const { second } = initialAndRecorded(f);
+      const later = {
+        ...second,
+        runId: "codex-thread:child-thread:turn:later",
+        nativeTurnId: "later",
+      };
+      const peer = {
+        ...second,
+        runId: "codex-thread:peer:turn:peer-turn",
+        childThreadId: "peer",
+        nativeTurnId: "peer-turn",
+      };
+      for (const row of [second, later, peer]) {
+        expect(await f.record(row)).toBe(true);
+      }
+      const key = bindingStoreKey(f.identity);
+      const damaged = failure === "malformed submissions";
+      if (damaged) {
+        const original = f.state.lookup(key);
+        assert(original?.state === "active");
+        f.state.register(key, {
+          ...original,
+          nativeSubagentSubmissions: { version: 1, receipts: [{}] },
+        });
+      }
+      const delivered = createDeferred<void>();
+      const retried = createDeferred<void>();
+      interceptMutation(f, async (mutation, commit) => {
+        const applied = await commit();
+        if (applied && mutation.kind === "consume-native-subagent-assignment") {
+          if (!damaged && mutation.supersededBy) {
+            throw new Error("Retirement acknowledgement lost after commit");
+          }
+          if (mutation.assignment.runId === peer.runId) {
+            delivered.resolve();
+          }
+          if (mutation.assignment.runId === later.runId) {
+            retried.resolve();
+          }
+        }
+        return applied;
+      });
+      const client = createClient();
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(
+          finalHistory("later", "Later result"),
+          threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+        ),
+      );
+      client.setThreadRead(
+        "peer",
+        finalHistory(peer.nativeTurnId, "Healthy result", { childThreadId: "peer" }),
+      );
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+      await parent.unregister();
+      await delivered.promise;
+      const results = () => f.deliver.mock.calls.map(([e]) => e.result);
+      expect(results()).toEqual(["Healthy result"]);
+      expect(await f.assignments()).toEqual(damaged ? [second, later] : [later]);
+      if (damaged) {
+        const remaining = f.state.lookup(key);
+        assert(remaining?.state === "active");
+        const { nativeSubagentSubmissions: _invalid, ...fixed } = remaining;
+        f.state.register(key, fixed);
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      await retried.promise;
+      expect(results()).toEqual(["Healthy result", "Later result"]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
   it.each(["wait", "detach"])(
     "settles an earlier answer despite a later retirement conflict (%s)",
     async (delivery) => {
@@ -2303,7 +2392,9 @@ describe("native pending assignment inventory through registered monitor admissi
         nativeTurnId: "next-turn",
         runId: "codex-thread:child-thread:turn:next-turn",
       };
-      for (const row of [earlier, interrupted, successor]) await f.record(row);
+      for (const row of [earlier, interrupted, successor]) {
+        await f.record(row);
+      }
       expect(await save()).toBe(true);
       expect(await save({ ...submission, callId: "conflict" })).toBe(true);
       const completed = prependHistory(
@@ -4266,6 +4357,62 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["generic", "named", "advance", "earlier"] as const)(
+    "keeps an ambiguous first turn on the owning row (%s)",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { first, second } = initialAndRecorded(f);
+      await f.record(first);
+      await f.record(second);
+      const client = createClient();
+      const newest = finalHistory(second.nativeTurnId, "Next result");
+      client.setThreadRead("child-thread", newest);
+      client.setThreadTurns("child-thread", {
+        data: [
+          {
+            id: mode === "earlier" ? "earlier" : second.nativeTurnId,
+            status: "completed",
+            itemsView: "notLoaded",
+            items: [],
+          },
+        ],
+        nextCursor: null,
+      });
+      const earlier = { ...first, nativeTurnId: "earlier" };
+      const writes: boolean[] = [];
+      interceptMutation(f, async (mutation, commit) => {
+        if (
+          mutation.kind === "record-native-subagent-assignment" &&
+          mutation.firstTurn &&
+          !writes.length
+        ) {
+          if (mode === "advance") {
+            expect(await f.record(earlier)).toBe(true);
+          } else {
+            await consumeAssignment(f, mode === "generic" ? first : second, f.newBindingStore());
+          }
+          const applied = await commit();
+          writes.push(applied);
+          return applied;
+        }
+        return commit();
+      });
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      const untouched = mode === "earlier";
+      expect(writes).toEqual(untouched ? [] : [false]);
+      expect(await f.assignments()).toEqual(
+        untouched
+          ? [first, second]
+          : mode === "advance"
+            ? [earlier, second]
+            : [mode === "generic" ? second : first],
+      );
+      expect(f.deliver).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     "wait",
     "early receipt",
@@ -4337,8 +4484,12 @@ describe("native pending assignment inventory through registered monitor admissi
         await vi.advanceTimersByTimeAsync(2_000);
         expect(parent.listPendingChildren()).toHaveLength(0);
         expect(await f.assignments()).toEqual([saved, named]);
-        await f.record({ ...saved, nativeTurnId: named.nativeTurnId });
-        expect(await f.assignments()).toEqual([named]);
+        client.setThreadTurns("child-thread", {
+          data: [
+            { id: named.nativeTurnId, status: "completed", items: [], itemsView: "notLoaded" },
+          ],
+          nextCursor: "more",
+        });
       } else {
         await client.notify({
           method: "rawResponseItem/completed",

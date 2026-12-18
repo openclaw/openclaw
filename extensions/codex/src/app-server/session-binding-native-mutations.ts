@@ -22,6 +22,7 @@ import {
 export type CodexNativeSubagentBindingMutation =
   | {
       kind: "record-native-subagent-assignment";
+      firstTurn?: CodexNativeSubagentPendingAssignment;
       owner: CodexNativeSubagentHistoryOwner;
       assignment: CodexNativeSubagentPendingAssignment;
     }
@@ -76,6 +77,8 @@ export function mutateNativeSubagentBinding({
     const { supersededBy, interruptedTurnId, consumedSuccessor } =
       mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
     const changed = mutateNativePendingAssignments({
+      firstTurn:
+        mutation.kind === "record-native-subagent-assignment" ? mutation.firstTurn : undefined,
       supersededBy,
       interruptedTurnId,
       consumedSuccessor,

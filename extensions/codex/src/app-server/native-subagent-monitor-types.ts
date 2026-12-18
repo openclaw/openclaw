@@ -277,6 +277,7 @@ export type ThreadRecovery = {
   awaitingTurn?: "history" | "submission" | "fork";
   precedingTurnIds?: ReadonlySet<string>;
   initialTurnId?: string;
+  confirmedInitialTurnId?: string;
   forkedFromId?: string;
   interruptedTurnIds?: ReadonlySet<string>;
   priorInterruptions?: readonly string[];

@@ -826,8 +826,15 @@ export class CodexNativeSubagentAssignmentInventory {
             break;
           }
           const retirement = savedSuccessor(saved, recovery, pending, batch.acknowledged, worker);
-          if (retirement) {
-            const successor = retirement.supersededBy;
+          const first = recovery?.confirmedInitialTurnId;
+          const successor =
+            retirement?.supersededBy ??
+            (first && !saved.nativeTurnId && recovery?.parentThreadId === saved.nativeParentThreadId
+              ? pending.find(
+                  (row) => sameWorker(row, saved) && row.nativeTurnId === first && !row.submission,
+                )
+              : undefined);
+          if (successor) {
             if (
               successor.submission &&
               !findCodexNativeSuccessorTurn(
@@ -842,29 +849,34 @@ export class CodexNativeSubagentAssignmentInventory {
               defer(saved);
               continue;
             }
-            let retired = false;
+            let applied = false;
+            const assertCurrent = () => {
+              this.dependencies.assertCurrent(state);
+              if (
+                !active() ||
+                revision !== batch.writeRevision ||
+                !this.canObserve(state, childThreadId)
+              ) {
+                throw new Error("Native assignment recovery changed during retirement.");
+              }
+            };
+            // enqueue reports the error. Defer only this worker so another
+            // child's saved answer can still settle in this scan.
             await this.enqueue(state, async () => {
-              retired = await store.consume(
-                saved,
-                () => {
-                  this.dependencies.assertCurrent(state);
-                  if (
-                    !active() ||
-                    revision !== batch.writeRevision ||
-                    !this.canObserve(state, childThreadId)
-                  ) {
-                    throw new Error("Native assignment recovery changed during retirement.");
-                  }
-                },
-                retirement,
-              );
-            });
+              applied = retirement
+                ? await store.consume(saved, assertCurrent, retirement)
+                : await store.record(saved, assertCurrent, { firstTurn: successor });
+            }).catch(() => undefined);
             if (!active()) {
               return;
             }
-            if (!retired) {
+            if (!applied) {
               defer(saved, pending.some((row) => row.runId === successor.runId) ? "worker" : "row");
               continue;
+            }
+            if (!retirement) {
+              batch.refresh = true;
+              break;
             }
             const retiredTurns = new Set(batch.retired.get(saved.runId));
             for (const id of recovery?.interruptedTurnIds ?? []) {

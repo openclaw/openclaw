@@ -392,7 +392,9 @@ class Monitor {
             const known = this.knownChildren.get(childThreadId);
             const target = this.resolveChildReceiptOwner(state, childThreadId);
             const history = observed?.childThreadId === childThreadId ? observed : undefined;
-            const turn = history?.turns.find((entry) => entry.turnId === nativeTurnId);
+            const turn = history?.turns.find(
+              (observedTurn) => observedTurn.turnId === nativeTurnId,
+            );
             trackers.get(target)?.push({
               runId,
               childThreadId,

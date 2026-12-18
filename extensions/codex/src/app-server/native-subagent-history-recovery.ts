@@ -259,7 +259,35 @@ export class CodexNativeSubagentHistoryRecovery {
       recovery.resumable = false;
       threadState = "other";
     }
+    // A partial thread/read can begin with a follow-up. Confirm the oldest
+    // turn independently before joining an unbound run to a saved turn.
+    let confirmedInitialTurnId: string | undefined;
+    if (
+      needsInitial &&
+      initialTurnId &&
+      options.savedTurnIds?.includes(initialTurnId) &&
+      recovery.nativeTurnId === initialTurnId &&
+      (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed")
+    ) {
+      const page = await this.client
+        .request(
+          "thread/turns/list",
+          {
+            threadId: childThreadId,
+            sortDirection: "asc",
+            limit: 1,
+            itemsView: "notLoaded",
+          },
+          { timeoutMs: THREAD_READ_TIMEOUT_MS },
+        )
+        .catch(() => undefined);
+      const oldest = Array.isArray(page?.data) && page.data.length === 1 ? page.data[0] : undefined;
+      if (oldest?.id === initialTurnId && readNativeTurnEnd(oldest) === recovery.nativeTurnState) {
+        confirmedInitialTurnId = initialTurnId;
+      }
+    }
     return {
+      confirmedInitialTurnId,
       parentThreadId: readThreadParentThreadId(thread),
       agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
       nativeTurnId: recovery.nativeTurnId,

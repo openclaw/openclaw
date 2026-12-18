@@ -67,6 +67,7 @@ export type CodexNativeSubagentAssignmentStore = {
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
+    condition?: { firstTurn: CodexNativeSubagentPendingAssignment },
   ): Promise<boolean>;
   consume(
     assignment: CodexNativeSubagentPendingAssignment,
@@ -203,6 +204,7 @@ export function mutateNativePendingAssignments(params: {
   owner: CodexNativeSubagentHistoryOwner;
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
+  firstTurn?: CodexNativeSubagentPendingAssignment;
   supersededBy?: CodexNativeSubagentPendingAssignment;
   interruptedTurnId?: string;
   consumedSuccessor?: true;
@@ -232,6 +234,25 @@ export function mutateNativePendingAssignments(params: {
     (params.consume && existing?.nativeTurnId !== assignment.nativeTurnId)
   ) {
     return { applied: false };
+  }
+  // A writer may bind either row while we check history. Require both
+  // original identities before the normal merge preserves the named result.
+  const first = params.firstTurn;
+  if (first) {
+    if (
+      params.consume ||
+      assignment.nativeTurnId ||
+      assignment.recordedCompletion ||
+      !first.nativeTurnId ||
+      first.submission ||
+      first.childThreadId !== assignment.childThreadId ||
+      first.runId !== codexNativeSubagentRunId(first.childThreadId, first.nativeTurnId) ||
+      !isDeepStrictEqual(existing, assignment) ||
+      !assignments.some((row) => isDeepStrictEqual(row, first))
+    ) {
+      return { applied: false };
+    }
+    assignment = { ...assignment, nativeTurnId: first.nativeTurnId };
   }
   const successor = params.supersededBy;
   if (

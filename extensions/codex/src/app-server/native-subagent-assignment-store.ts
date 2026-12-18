@@ -48,10 +48,10 @@ export function createNativeSubagentAssignmentStore(params: {
       await assertCurrentAsync();
       return assignments;
     },
-    record: (assignment, assertSourceCurrent) =>
+    record: (assignment, assertSourceCurrent, condition) =>
       bindingStore.mutate(
         identity,
-        { kind: "record-native-subagent-assignment", owner, assignment },
+        { kind: "record-native-subagent-assignment", owner, assignment, ...condition },
         assertSourceCurrent,
         params.authority,
       ),
