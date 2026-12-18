@@ -821,7 +821,7 @@
   "ui/src/lib/session-rename.ts",
   "ui/src/lib/sessions/catalog-key.ts",
   "ui/src/lib/sessions/catalog-project-grouping.ts",
-  "ui/src/lib/sessions/child-session-query.ts",
+  "ui/src/lib/sessions/child-session-data.ts",
   "ui/src/lib/sessions/context-budget.ts",
   "ui/src/lib/sessions/custom-groups.ts",
   "ui/src/lib/sessions/drag.ts",
