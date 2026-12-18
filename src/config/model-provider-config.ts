@@ -119,7 +119,7 @@ function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boo
         )
       );
     }
-    if (key === "supportsTemperature") {
+    if (key === "supportsTemperature" || key === "emitsReasoningInContent") {
       return typeof value !== "boolean";
     }
     if (key === "codeMode") {
