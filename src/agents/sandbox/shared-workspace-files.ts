@@ -90,13 +90,13 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   const prior = await readSharedWorkspaceFilesMigration(key);
   params.assertCurrent?.();
   if (prior && prior.phase !== "pending") {
-    return;
+    return undefined;
   }
   const protectedPaths = params.canonicalProtectedPaths.filter(
     (value) => value !== rootDir && isPathInside(rootDir, value),
   );
   if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {
-    return;
+    return undefined;
   }
   return async () => {
     params.assertCurrent?.();

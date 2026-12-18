@@ -214,8 +214,8 @@ async function holdReservationInChild(signal: AbortSignal) {
   const nextMessage = () =>
     Promise.race([
       once(child, "message", { signal }).then(([message]) => message),
-      exited.then(([code, signal]) => {
-        throw new Error(`Reservation process exited before reporting (${code ?? signal})`);
+      exited.then(([code, exitSignal]) => {
+        throw new Error(`Reservation process exited before reporting (${code ?? exitSignal})`);
       }),
     ]);
   try {
