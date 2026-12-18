@@ -26,7 +26,7 @@ import {
 } from "./models.fetch.js";
 import {
   normalizeLmstudioProviderConfig,
-  resolveLmstudioCanonicalModelKey,
+  resolveLmstudioListedModel,
   resolveLmstudioInferenceBase,
   resolveLmstudioServerBase,
 } from "./models.js";
@@ -234,16 +234,19 @@ export async function createLmstudioEmbeddingProvider(
     try {
       signal?.throwIfAborted();
       try {
-        const prepared = await prepareLmstudioModelForInference({
-          baseUrl,
-          apiKey,
-          headers: headerOverrides,
-          ssrfPolicy,
-          modelKey: client.model,
-          requestedContextLength,
-          timeoutMs: 120_000,
-          signal,
-        });
+        const prepared = await prepareLmstudioModelForInference(
+          {
+            baseUrl,
+            apiKey,
+            headers: headerOverrides,
+            ssrfPolicy,
+            modelKey: client.model,
+            requestedContextLength,
+            timeoutMs: 120_000,
+            signal,
+          },
+          "embedding",
+        );
         if (initializeIdentity) {
           client.model = prepared.modelKey;
           maxInputTokens = Math.max(1, prepared.contextLength - 4);
@@ -293,10 +296,12 @@ export async function createLmstudioEmbeddingProvider(
         ) {
           client.model = model;
         } else {
-          client.model = resolveLmstudioCanonicalModelKey({
-            modelKey: model,
-            models: discovered.models,
-          });
+          client.model =
+            resolveLmstudioListedModel({
+              modelKey: model,
+              models: discovered.models,
+              modelType: "embedding",
+            })?.key?.trim() ?? model;
         }
       });
     } catch (error) {
