@@ -24,6 +24,8 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { CRON_RUN_ENDED_ERROR, cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -41,6 +43,8 @@ import { registerSessionsSendResumeTests } from "./openclaw-tools.sessions-resum
 import { registerSessionsSendRejectedSteeringTests } from "./openclaw-tools.sessions-steering.rejection.cases.js";
 import {
   activeRun,
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
   registerSessionsSendActiveSteeringTests,
   createSessionsSendTestCaller,
 } from "./openclaw-tools.sessions-steering.test-support.js";
@@ -267,6 +271,54 @@ describe("sessions tools", () => {
       });
     },
   );
+
+  it("refuses a followup to a sealed run until cleanup returns its transcript to the job", async () => {
+    const jobKey = "agent:main:cron:digest";
+    const sessionId = "digest-run";
+    const runKey = `${jobKey}:run:${sessionId}`;
+    await seedSession(jobKey, sessionId);
+    await seedSession(runKey, sessionId, {
+      cronRunContinuation: { phase: "ready", basePersisted: true, lifecycleRevision: "digest" },
+    });
+    callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+      if (request.method !== "agent") {
+        return {};
+      }
+      cronRunAcceptance(agentParams(request).sessionKey ?? "", undefined);
+      return { status: "accepted", runId: "digest-followup" };
+    });
+    const send = (id: string) =>
+      withGatewayToolCallerIdentity(createSessionsSendTestCaller(mainKey), () =>
+        sessionSender(mainKey).execute(id, {
+          sessionKey: jobKey,
+          message: "Check the report.",
+          mode: "followup",
+          timeoutSeconds: 0,
+        }),
+      );
+    const close = await setSessionsSendTestActiveRun(
+      sessionId,
+      createDurableSessionsSendTestRun("in-progress").handle,
+      runKey,
+      mainKey,
+      TEST_CONFIG,
+    );
+    try {
+      expect((await send("during")).details).toMatchObject({
+        status: "error",
+        sessionKey: jobKey,
+        error: CRON_RUN_ENDED_ERROR,
+      });
+    } finally {
+      await close();
+    }
+    await removeCronRunContinuationSessionIfIdle(runKey);
+    expect((await send("after")).details).toMatchObject({ status: "accepted", sessionKey: jobKey });
+    expect(gatewayCalls("agent").map((call) => agentParams(call).sessionKey)).toEqual([
+      runKey,
+      jobKey,
+    ]);
+  });
 
   it("sessions_send requires canonical message instead of hidden alias text", async () => {
     await expect(
