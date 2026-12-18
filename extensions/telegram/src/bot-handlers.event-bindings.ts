@@ -302,6 +302,7 @@ export function createTelegramEventBindings({
             accountId,
             ctx.me?.id ?? opts.botInfo?.id,
             params.explicitBotUserId,
+            params.botApiEndpointId,
           )
         ) {
           return;

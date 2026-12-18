@@ -21,6 +21,7 @@ import {
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { telegramTopicCreationBlock } from "./accounts.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
@@ -126,6 +127,7 @@ async function initializeThreadBindingManager(
   );
 
   const apiRoot = mergeTelegramAccountConfig(params.cfg, accountId).apiRoot;
+  const endpoint = telegramApiEndpointId(apiRoot);
   function bindingTopic(conversationId: string) {
     const address = telegramTargetForAccount(conversationId, accountId);
     const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
@@ -143,14 +145,35 @@ async function initializeThreadBindingManager(
     };
   }
 
+  const aliases: string[] = [];
+  let foreign = 0;
   const restored = (await loadBindingsFromStore(runtime, accountId)).filter((entry) => {
+    if (entry.topicEndpoint !== undefined && entry.topicEndpoint !== endpoint) {
+      foreign++;
+      return false;
+    }
     const topic = bindingTopic(entry.conversationId);
     if (topic.forum) {
       entry.forum = topic.forum;
     }
     // A reassigned username must not restore a binding in a different forum.
-    return topic.scope !== "unresolved-forum";
+    if (topic.scope === "unresolved-forum") {
+      aliases.push(entry.conversationId);
+      return false;
+    }
+    return true;
   });
+  if (aliases.length) {
+    const examples = aliases.slice(0, 5).map((id) => id.slice(0, 96).replace(/[^\w:@.-]/g, "?"));
+    createSubsystemLogger("telegram/bindings").warn(
+      `Skipped ${aliases.length} saved username topic bindings for ${accountId} (${examples.join(", ")}). Verify each forum and bind the session again using the numeric Telegram forum ID and topic ID. The saved bindings are unchanged.`,
+    );
+  }
+  if (foreign) {
+    createSubsystemLogger("telegram/bindings").warn(
+      `Skipped ${foreign} saved topic bindings for ${accountId} on a different Bot API endpoint. Restore the original apiRoot and restart the account to use them.`,
+    );
+  }
   const unverified = new Set<string>();
   await withForumBindingVisibility(
     restored,
@@ -204,7 +227,7 @@ async function initializeThreadBindingManager(
   };
 
   const activeBinding = (binding: TelegramThreadBindingRecord | undefined) =>
-    selectActiveTelegramBinding(params.cfg, binding, explicitOwner);
+    selectActiveTelegramBinding(params.cfg, binding, explicitOwner, endpoint);
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
@@ -489,7 +512,12 @@ async function initializeThreadBindingManager(
         const mutation = captureBindingMutation(manager, runtime, conversationId);
         const record = fromSessionBindingInput({
           accountId,
-          existing: selectActiveTelegramBinding(params.cfg, mutation.previous, { botUserId }),
+          existing: selectActiveTelegramBinding(
+            params.cfg,
+            mutation.previous,
+            { botUserId },
+            endpoint,
+          ),
           input: {
             targetSessionKey,
             targetKind,
@@ -501,6 +529,9 @@ async function initializeThreadBindingManager(
           record.botUserId = botUserId;
         }
         const forum = nativeTopicCreated ? bindingTopic(conversationId).forum : topic?.forum;
+        if (botUserId || forum) {
+          record.topicEndpoint = endpoint;
+        }
         if (forum) {
           record.forum = forum;
         }
@@ -653,12 +684,14 @@ async function topicBindingsAt(accountId: string, conversationId: string) {
 export function observeTelegramTopicBindings(
   accountId: string,
   conversationId: string,
+  endpoint: string,
   botUserId?: number,
 ) {
   return queueBindingWork(accountId, async () => {
     const { stored, live } = await topicBindingsAt(accountId, conversationId);
     const owned = [...stored, ...live].filter(
-      (binding) => botUserId && binding.botUserId === botUserId,
+      (binding) =>
+        binding.topicEndpoint === endpoint && botUserId && binding.botUserId === botUserId,
     );
     return [...new Set(owned.map(telegramBindingRevision))];
   });
@@ -667,11 +700,13 @@ export function observeTelegramTopicBindings(
 export async function unbindDeletedTelegramTopic(
   accountId: string,
   conversationId: string,
+  endpoint: string,
   revisions?: string[],
 ) {
   const captured = revisions && new Set(revisions);
   const matches = (binding: TelegramThreadBindingRecord) =>
-    !captured || captured.has(telegramBindingRevision(binding));
+    binding.topicEndpoint === endpoint &&
+    (!captured || captured.has(telegramBindingRevision(binding)));
   const active = await queueBindingWork(accountId, async () => {
     const { manager, runtime, stored, live } = await topicBindingsAt(accountId, conversationId);
     const selected = live.filter(matches);
@@ -683,8 +718,12 @@ export async function unbindDeletedTelegramTopic(
         await removeDeletedTopicBinding(runtime, row);
       }
     }
-    const retainedBinding =
-      captured !== undefined && [...live, ...stored].some((row) => !row.botUserId);
+    // Pre-upgrade rows cannot prove which endpoint owns this address.
+    const retainedBinding = [...live, ...stored].some(
+      (row) =>
+        row.topicEndpoint === undefined ||
+        (captured !== undefined && row.topicEndpoint === endpoint && !row.botUserId),
+    );
     return { manager, live: selected, retainedBinding };
   });
   for (const expected of active.live) {

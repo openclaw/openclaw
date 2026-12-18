@@ -10,6 +10,7 @@ import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 import { resolveTelegramAccountBotId } from "./token.js";
@@ -44,13 +45,14 @@ type TopicEntry = {
   observedAt?: number;
   botUserId?: number;
   observedByBotId?: number;
+  topicEndpoint?: string;
   contentRevision?: string;
   updatedAt: number;
 };
 
 type TopicDetails = Omit<
   TopicEntry,
-  "updatedAt" | "contentRevision" | "botUserId" | "observedByBotId"
+  "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
 type CachedTopic = TopicEntry & { retired?: true };
 type TopicNameStore = Map<string, CachedTopic>;
@@ -58,6 +60,7 @@ type TopicNameStore = Map<string, CachedTopic>;
 type AccountTopicScope = {
   accountId: string;
   apiRoot?: string;
+  topicEndpoint: string;
   accountScope: string;
   cacheId: string;
   owner: string;
@@ -99,7 +102,7 @@ function telegramForumCreatorScope(chatId: number | string, scope?: TelegramTopi
     return undefined;
   }
   if (typeof scope !== "string") {
-    return scope.owner;
+    return { ...scope, cacheId: topicCacheId(scope.owner) };
   }
   const split = scope.indexOf(ACCOUNT_SCOPE_SEPARATOR);
   return split > 0 ? scope.slice(0, split) : undefined;
@@ -125,9 +128,11 @@ export function resolveTelegramTopicNameCacheScope(params: {
       }),
   });
   const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
+  const apiRoot = mergeTelegramAccountConfig(params.cfg, accountId).apiRoot;
   return {
     accountId,
-    apiRoot: mergeTelegramAccountConfig(params.cfg, accountId).apiRoot,
+    apiRoot,
+    topicEndpoint: telegramApiEndpointId(apiRoot),
     accountScope,
     cacheId: topicCacheId(accountScope),
     owner: scope,
@@ -287,7 +292,12 @@ async function retirePendingTopics(
     const id = cacheKey(chatId, saved.threadId);
     const entry = state.store.get(id);
     const revision = contentRevision(entry);
-    if (entry && unattributed(entry) && (revision === saved.stored || revision === saved.memory)) {
+    if (
+      entry &&
+      sameTopicEndpoint(entry, scope) &&
+      unattributed(entry) &&
+      (revision === saved.stored || revision === saved.memory)
+    ) {
       state.store.set(id, { ...entry, retired: true });
     }
   }
@@ -297,8 +307,16 @@ function topicObservationOwner(entry?: TopicEntry) {
   return entry?.botUserId ?? entry?.observedByBotId;
 }
 
+function sameTopicEndpoint(entry: TopicEntry, scope?: TelegramTopicCacheScope) {
+  return (
+    typeof scope !== "object" ||
+    entry.topicEndpoint === undefined ||
+    entry.topicEndpoint === scope.topicEndpoint
+  );
+}
+
 function topicForBot(entry: CachedTopic | undefined, scope?: TelegramTopicCacheScope) {
-  if (entry?.retired) {
+  if (entry && (entry.retired || !sameTopicEndpoint(entry, scope))) {
     return undefined;
   }
   const botUserId = typeof scope === "object" ? scope.botUserId : undefined;
@@ -361,6 +379,10 @@ export async function updateTopicMetadata(
         : {}),
       updatedAt: nextUpdatedAt(state),
     };
+    // A cache touch cannot attribute an older label to the current endpoint.
+    if (typeof scope === "object" && (!existing || applyTitle)) {
+      merged.topicEndpoint = scope.topicEndpoint;
+    }
     // Reads refresh the eviction timestamp. A pending private delete must survive
     // those touches, but never clear a later observation at the same address.
     if (direct) {
@@ -545,6 +567,9 @@ export async function observeTelegramTopicForDeletion(
     // A failed write can leave newer details in memory. Snapshot each copy
     // independently and never use the current token to claim an unowned row.
     const revision = (entry?: TopicEntry) => {
+      if (entry && !sameTopicEndpoint(entry, scope)) {
+        return null;
+      }
       const observedBot = topicObservationOwner(entry);
       return observedBot === undefined || observedBot === scope.botUserId
         ? contentRevision(entry)
@@ -562,46 +587,60 @@ export async function forgetTelegramTopic(
   chatId: string,
   threadId: number,
   observations: readonly TelegramTopicCacheObservation[],
+  endpoint: string,
 ) {
   const key = cacheKey(chatId, threadId);
   for (const saved of observations) {
     await writeTopicStore(saved, async (state) => {
-      if (saved.privateTopic) {
-        const { stored, memory } = saved.privateTopic;
-        if (stored !== null) {
-          const current = await state.persistentStore.observe(key);
-          const row = current.value;
-          if (row && !row.retired && contentRevision(row) === stored) {
-            // A pre-upgrade label has no proven owner. Retire that revision from
-            // discovery without assigning it to the deleting bot or erasing it.
-            const result = await state.persistentStore.compareAndApply(
-              key,
-              current.comparison,
-              row.botUserId === undefined
-                ? { operation: "update", action: "set", value: { ...row, retired: true } }
-                : { operation: "delete", action: "delete" },
-            );
-            if (result.status === "conflict") {
-              throw new Error("Telegram topic metadata changed during cleanup.");
-            }
-          }
-        }
-        // A restart may have rehydrated the stored version into memory.
-        const cached = state.store.get(key);
-        const revision = contentRevision(cached);
-        if (revision !== memory && revision !== stored) {
-          return;
-        }
-        if (cached && cached.botUserId === undefined) {
-          state.store.set(key, { ...cached, retired: true });
-          return;
-        }
-      } else if (chatId.startsWith("-")) {
-        await state.persistentStore.delete(key);
-      } else {
+      const snapshot = saved.privateTopic;
+      if (!snapshot && !chatId.startsWith("-")) {
         throw new Error("Missing private Telegram topic ownership.");
       }
-      state.store.delete(key);
+      // Forum names and creators can share storage with another Bot API.
+      // A private cleanup must also match the exact pre-delete observation.
+      const matches = (row: CachedTopic, inMemory: boolean) => {
+        if (row.retired) {
+          return false;
+        }
+        if (!snapshot) {
+          return row.topicEndpoint === endpoint;
+        }
+        if (
+          row.topicEndpoint !== endpoint &&
+          (row.topicEndpoint !== undefined || row.botUserId !== undefined)
+        ) {
+          return false;
+        }
+        const revision = contentRevision(row);
+        return revision === snapshot.stored || (inMemory && revision === snapshot.memory);
+      };
+      // Retire pre-upgrade private labels without erasing the original value
+      // or allowing a replacement bot to inherit it after a restart.
+      const retire = (row: CachedTopic) => snapshot && row.botUserId === undefined;
+      if (!snapshot || snapshot.stored !== null) {
+        const current = await state.persistentStore.observe(key);
+        const row = current.value;
+        if (row && matches(row, false)) {
+          const result = await state.persistentStore.compareAndApply(
+            key,
+            current.comparison,
+            retire(row)
+              ? { operation: "update", action: "set", value: { ...row, retired: true } }
+              : { operation: "delete", action: "delete" },
+          );
+          if (result.status === "conflict") {
+            throw new Error("Telegram topic metadata changed during cleanup.");
+          }
+        }
+      }
+      const cached = state.store.get(key);
+      if (cached && matches(cached, true)) {
+        if (retire(cached)) {
+          state.store.set(key, { ...cached, retired: true });
+        } else {
+          state.store.delete(key);
+        }
+      }
     });
   }
 }

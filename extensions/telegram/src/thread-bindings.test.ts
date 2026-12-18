@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -385,7 +386,7 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toEqual([binding]);
   });
 
-  it.each(["store", "row"] as const)(
+  it.each(["store", "row", "number", "false", "object"] as const)(
     "keeps other bindings available when a forum deletion %s is unreadable",
     async (failure) => {
       const { getTelegramRuntime } = await import("./runtime.js");
@@ -434,7 +435,12 @@ describe("telegram thread bindings", () => {
             plugin_id: "telegram",
             namespace: "@retained.telegram.topic-discovery",
             entry_key: key,
-            value_json: "invalid",
+            value_json: {
+              row: "invalid",
+              number: "1",
+              false: "false",
+              object: '{"cleanup":{}}',
+            }[failure],
             created_at: Date.now(),
             expires_at: null,
           }),
@@ -445,19 +451,25 @@ describe("telegram thread bindings", () => {
         expect(manager.getByConversationId(dm)).toBeDefined();
         expect(manager.getByConversationId(blocked)).toBeUndefined();
         expect(manager.getByConversationId(deleted)).toBeUndefined();
-        expect(Boolean(manager.getByConversationId(live))).toBe(failure === "row");
+        expect(Boolean(manager.getByConversationId(live))).toBe(failure !== "store");
         await expect(
           bind(accountId, "agent:main:subagent:other", {
             conversation: conversationFor(accountId, blocked),
             placement: "current",
           }),
-        ).rejects.toThrow(failure === "store" ? /receipt store unavailable/ : /corrupt JSON/);
+        ).rejects.toThrow(
+          failure === "store"
+            ? /receipt store unavailable/
+            : failure === "row"
+              ? /corrupt JSON/
+              : /saved Telegram deletion record/,
+        );
         await manager.stop();
         expect(await storedBindings()).toEqual(saved);
       } finally {
         intercept.mockRestore();
       }
-      if (failure === "row") {
+      if (failure !== "store") {
         await progress.delete(key);
       }
       const restored = await createManager({ accountId });
@@ -495,7 +507,16 @@ describe("telegram thread bindings", () => {
       lastActivityAt: Date.now(),
     };
     await fixture.store.register(resolveStoredBindingKey(binding), binding);
+    const logger = runtimeEnv.createSubsystemLogger("telegram/bindings");
+    using warning = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    using subsystem = vi.spyOn(runtimeEnv, "createSubsystemLogger").mockReturnValue(logger);
     const manager = await createManager({ accountId });
+    expect(subsystem).toHaveBeenCalledWith("telegram/bindings");
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /1 saved username.*default.*telegram:@builds:77.*numeric Telegram forum ID/,
+      ),
+    );
     expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
     expect.soft(manager.listBySessionKey(targetSessionKey)).toEqual([]);
     expect(await storedBindings()).toEqual([binding]);
@@ -503,7 +524,12 @@ describe("telegram thread bindings", () => {
       conversation: conversationFor(accountId, "-1002:topic:77"),
       placement: "current",
     });
-    expect(manager.listBindings()).toMatchObject([{ conversationId: "-1002:topic:77" }]);
+    expect(manager.listBindings()).toMatchObject([
+      { conversationId: "-1002:topic:77", topicEndpoint: "telegram" },
+    ]);
+    expect(await storedBindings()).toEqual(
+      expect.arrayContaining([binding, expect.objectContaining({ topicEndpoint: "telegram" })]),
+    );
   });
 
   it("records the private bot at bind time independently of caller metadata", async () => {

@@ -1,7 +1,8 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 
@@ -16,11 +17,72 @@ export type TelegramTopicCleanup = {
   bindings?: string[];
 };
 
-type TopicProgress =
-  | true
-  | { displayUntil: number }
-  | { cleanup: TelegramTopicCleanup }
-  | { retainedBinding: true };
+type DeletionReceipt = true | { cleanup: TelegramTopicCleanup } | { retainedBinding: true };
+type TopicProgress = DeletionReceipt | { displayUntil: number };
+
+function validCacheObservation(value: unknown, direct: boolean) {
+  if (
+    !isRecord(value) ||
+    typeof value.cacheId !== "string" ||
+    !/^[a-f0-9]{16}$/.test(value.cacheId)
+  ) {
+    return false;
+  }
+  if (!direct) {
+    return value.privateTopic === undefined;
+  }
+  const revision = (v: unknown) => v === null || (typeof v === "string" && v.length > 0);
+  const saved = value.privateTopic;
+  return isRecord(saved) && revision(saved.memory) && revision(saved.stored);
+}
+
+function validCleanup(cleanup: unknown, direct: boolean): cleanup is TelegramTopicCleanup {
+  if (!isRecord(cleanup)) {
+    return false;
+  }
+  const { accountId, cache, bindings } = cleanup;
+  return (
+    typeof accountId === "string" &&
+    accountId.trim().length > 0 &&
+    Array.isArray(cache) &&
+    cache.length === (direct ? 1 : 2) &&
+    cache.every((row) => validCacheObservation(row, direct)) &&
+    (direct
+      ? Array.isArray(bindings) &&
+        bindings.every((id) => typeof id === "string" && /^[a-f0-9]{64}$/.test(id))
+      : bindings === undefined)
+  );
+}
+
+// Only an absent key allows another delete. The store decodes JSON without
+// checking its shape, so validate every row before using it as a receipt.
+export function telegramTopicDeletionReceipt(
+  key: string,
+  value: unknown,
+): DeletionReceipt | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const parts = /^deleted\.[a-f0-9]{64}\.(?:([1-9]\d*)\.)?([1-9]\d*)$/.exec(key);
+  if (
+    parts &&
+    Number.isSafeInteger(Number(parts[2])) &&
+    (!parts[1] || Number.isSafeInteger(Number(parts[1])))
+  ) {
+    if (value === true) {
+      return true;
+    }
+    if (isRecord(value) && Object.keys(value).length === 1) {
+      if (value.retainedBinding === true) {
+        return { retainedBinding: true };
+      }
+      if (validCleanup(value.cleanup, Boolean(parts[1]))) {
+        return { cleanup: value.cleanup };
+      }
+    }
+  }
+  throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
+}
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
@@ -36,9 +98,7 @@ function deletionPrefix(accountId: string, chatId: string, botUserId?: number, a
   // A forum topic is shared by every bot on the same Telegram endpoint.
   // A separate root can point at a test network with overlapping chat IDs.
   const direct = !chatId.startsWith("-");
-  // Serialize the same URL prefix used for requests. Keep proxy paths, but
-  // collapse equivalent host casing, dot segments and default ports.
-  const root = new URL(`${normalizeTelegramApiRoot(apiRoot)}/`).href;
+  const root = telegramApiEndpointId(apiRoot);
   const chat = `deleted.${sha256Hex(JSON.stringify([root, direct ? accountId : null, chatId]))}.`;
   // A private cache retirement scan includes all prior bots on this account.
   return direct && botUserId ? `${chat}${botUserId}.` : chat;
@@ -72,18 +132,19 @@ export async function readTelegramTopicDeletions(
     const batch = keys.slice(offset, offset + maxLookupKeys);
     const rows = await store.lookupMany(batch);
     for (const [index, row] of rows.entries()) {
-      if (!row.ok) {
-        if (!unverified) {
+      const key = batch[index]!;
+      try {
+        if (!row.ok) {
           throw row.error;
         }
-        unverified.add(batch[index]!);
-        continue;
-      }
-      if (
-        row.value === true ||
-        (row.value && ("cleanup" in row.value || "retainedBinding" in row.value))
-      ) {
-        deleted.add(batch[index]!);
+        if (telegramTopicDeletionReceipt(key, row.value)) {
+          deleted.add(key);
+        }
+      } catch (error) {
+        if (!unverified) {
+          throw error;
+        }
+        unverified.add(key);
       }
     }
   }
@@ -146,7 +207,10 @@ async function* deletionEntries(prefix: string) {
     });
     for (const entry of page) {
       cursor = entry.key;
-      yield entry;
+      const value = telegramTopicDeletionReceipt(entry.key, entry.value);
+      if (value) {
+        yield { key: entry.key, value };
+      }
     }
     if (page.length < limit) {
       return;

@@ -2,6 +2,8 @@ import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { persistBindingMutation } from "./thread-bindings-persistence.js";
 import { resolveBindingKey } from "./thread-bindings-session.js";
@@ -129,7 +131,11 @@ export function selectActiveTelegramBinding(
   cfg: OpenClawConfig,
   binding: TelegramThreadBindingRecord | undefined,
   owner?: { botUserId?: number },
+  endpoint?: string,
 ) {
+  if (binding?.topicEndpoint !== undefined && binding.topicEndpoint !== endpoint) {
+    return undefined;
+  }
   if (binding?.forum?.deleted) {
     return undefined;
   }
@@ -148,6 +154,7 @@ export function listBindingsForAccount(
   initialOwner?: { botUserId?: number },
 ): TelegramThreadBindingRecord[] {
   let owner = initialOwner;
+  let endpoint: string | undefined;
   return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
     if (entry.accountId !== accountId) {
       return false;
@@ -158,7 +165,10 @@ export function listBindingsForAccount(
     if (entry.botUserId !== undefined) {
       owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
     }
-    return selectActiveTelegramBinding(cfg, entry, owner) !== undefined;
+    if (entry.topicEndpoint !== undefined) {
+      endpoint ??= telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot);
+    }
+    return selectActiveTelegramBinding(cfg, entry, owner, endpoint) !== undefined;
   });
 }
 

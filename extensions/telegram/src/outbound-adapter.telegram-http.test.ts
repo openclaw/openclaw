@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
@@ -641,7 +642,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    it.each(["renewed", "replacement", "unattributed"] as const)(
+    it.each(["renewed", "replacement", "unattributed", "changed endpoint"] as const)(
       "replays a queued Telegram recap with a %s bot identity",
       async (identity) => {
         using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
@@ -689,14 +690,25 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         expect(entries).toMatchObject([
           { preparedBatch: { entries: [{ payload: { channelData: payload.channelData } }] } },
         ]);
-        const ownerPath = "preparedBatch.entries.0.payload.channelData.telegram.expectedBotUserId";
+        const data = "preparedBatch.entries.0.payload.channelData.telegram.";
+        const account = actionCfg.channels!.telegram!;
+        const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
         if (identity === "unattributed") {
-          expect(entries[0]).not.toHaveProperty(ownerPath);
+          expect(entries[0]).not.toHaveProperty(data + "expectedBotUserId");
+          expect(entries[0]).not.toHaveProperty(data + "expectedApiEndpointId");
         } else {
-          expect(entries[0]).toHaveProperty(ownerPath, 123456);
+          expect(entries[0]).toHaveProperty(data + "expectedBotUserId", 123456);
+          expect(entries[0]).toHaveProperty(
+            data + "expectedApiEndpointId",
+            createHash("sha256").update(prefix).digest("hex").slice(0, 32),
+          );
         }
-        actionCfg.channels!.telegram!.botToken =
-          identity === "renewed" ? "123456:renewed" : "654321:replacement";
+        if (identity === "changed endpoint") {
+          account.apiRoot = prefix + "test";
+        } else {
+          account.botToken = identity === "renewed" ? "123456:renewed" : "654321:replacement";
+          account.apiRoot = prefix;
+        }
         const warn = vi.fn();
         await drainPendingDeliveries({
           drainKey: "telegram:recap",
@@ -706,8 +718,12 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           log: { info: () => {}, warn, error: () => {} },
           selectEntry: () => ({ match: true, bypassBackoff: true }),
         });
-        if (identity === "replacement") {
-          expect(warn).toHaveBeenCalledWith(expect.stringContaining("Telegram bot changed"));
+        if (identity === "replacement" || identity === "changed endpoint") {
+          const message =
+            identity === "replacement"
+              ? "Telegram bot changed"
+              : "Telegram Bot API endpoint changed";
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining(message));
           expect(requests).toEqual([]);
         } else {
           expectMethods("sendMessage");
