@@ -51,6 +51,10 @@ it("bounds native parser batches without losing ordered working-tree or staged d
   fs.writeFileSync(path.join(root, "src", "schema.sql"), "SELECT min(a,b);\n");
   fs.writeFileSync(path.join(root, "src", "safe.ts"), "export const answer = 42;\n");
   fs.writeFileSync(path.join(root, "src", "ignored.test.ts"), "rows.limit(-1);\n");
+  const generated = path.join(root, "src", "state", "postgres-schema.generated");
+  fs.mkdirSync(generated, { recursive: true });
+  fs.writeFileSync(path.join(generated, "agent.postgres.sql"), "SELECT max(a,b);");
+  fs.writeFileSync(path.join(generated, "sqlite-state-catalogs.ts"), "rows.limit(-1);");
   execFileSync("git", ["add", "."], { cwd: root });
   fs.writeFileSync(path.join(root, last), "rows.limit(1);\n");
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -191,7 +195,7 @@ it("honors expression-local SQLite markers and checks the selected production tr
   fs.writeFileSync(sqlFile, "-- stored query\nSELECT max(a, 0) FROM t LIMIT -1;");
   expect(main(root)).toBe(1);
   execFileSync("git", ["add", "."], { cwd: root });
-  fs.writeFileSync(sqlFile, "SELECT max(a) FROM t LIMIT 1;");
+  fs.writeFileSync(sqlFile, "SELECT max(a) FROM json_each(?) LIMIT 1;");
   expect(main(root)).toBe(0);
   expect(main(root, true)).toBe(1);
 });

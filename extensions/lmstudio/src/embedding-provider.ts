@@ -109,7 +109,11 @@ function resolveLmstudioEmbeddingBaseUrl(configuredBaseUrl?: string): string {
 
 export async function createLmstudioEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
-): Promise<{ provider: MemoryEmbeddingProvider; client: LmstudioEmbeddingClient }> {
+): Promise<{
+  provider: MemoryEmbeddingProvider;
+  client: LmstudioEmbeddingClient;
+  requestedInstanceId?: string;
+}> {
   if (options.dimensions !== undefined) {
     log.warn(
       "memory.search.outputDimensionality is not supported by the lmstudio provider; using the model's native dimensions. Remove outputDimensionality to silence this warning.",
@@ -219,6 +223,7 @@ export async function createLmstudioEmbeddingProvider(
   };
 
   let maxInputTokens: number | undefined;
+  let requestedInstanceId: string | undefined;
   const preloadPermits = createPermitPool(1);
   const preloadModel = async (
     signal?: AbortSignal,
@@ -241,6 +246,9 @@ export async function createLmstudioEmbeddingProvider(
             headers: headerOverrides,
             ssrfPolicy,
             modelKey: client.model,
+            // After warmup the embedding cache belongs to the canonical model.
+            // A reused instance name must never redirect vectors to a different model.
+            preferredInstanceId: model !== client.model ? model : undefined,
             requestedContextLength,
             timeoutMs: 120_000,
             signal,
@@ -279,8 +287,15 @@ export async function createLmstudioEmbeddingProvider(
   };
 
   if (providerConfig?.params?.preload !== false) {
-    await withLocalServiceLease(undefined, async () => await preloadModel(undefined, true));
-  } else if (model.includes("@")) {
+    const initial = await withLocalServiceLease(
+      undefined,
+      async () => await preloadModel(undefined, true),
+    );
+    requestedInstanceId = initial?.requestedInstanceId;
+  } else if (!remoteBaseUrl || model.includes("@")) {
+    // A native instance can have any name. List once without loading it.
+    // Explicit remote endpoints may expose only embeddings, so keep
+    // discovery there limited to the existing variant lookup.
     try {
       await withLocalServiceLease(undefined, async () => {
         const discovered = await fetchLmstudioModels({
@@ -296,16 +311,19 @@ export async function createLmstudioEmbeddingProvider(
         ) {
           client.model = model;
         } else {
-          client.model =
-            resolveLmstudioListedModel({
-              modelKey: model,
-              models: discovered.models,
-              modelType: "embedding",
-            })?.key?.trim() ?? model;
+          const match = resolveLmstudioListedModel({
+            modelKey: model,
+            models: discovered.models,
+            modelType: "embedding",
+          });
+          // Without preload we cannot revalidate a transient instance on each
+          // call. Keep both the wire target and the embedding cache on its owner.
+          client.model = match?.model.key?.trim() ?? model;
+          requestedInstanceId = match?.instance?.id?.trim();
         }
       });
     } catch (error) {
-      log.debug("lmstudio embedding variant discovery failed; using requested model", {
+      log.debug("lmstudio embedding model discovery failed; using requested model", {
         baseUrl,
         model,
         error: formatErrorMessage(error),
@@ -365,5 +383,6 @@ export async function createLmstudioEmbeddingProvider(
   return {
     provider,
     client,
+    requestedInstanceId,
   };
 }

@@ -3,7 +3,7 @@ export type RawAXNode = {
   nodeId?: string;
   ignored?: boolean;
   role?: { value?: string };
-  name?: { value?: string };
+  name?: { value?: string; sources?: { attribute?: string; value?: { value?: string } }[] };
   value?: { value?: string };
   description?: { value?: string };
   childIds?: string[];

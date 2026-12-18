@@ -1,5 +1,5 @@
 ---
-summary: "Local command equivalents, shrink-only ratchets, and Crabbox remote proof"
+summary: "Local command equivalents, repository checks, and Crabbox remote proof"
 title: "Local checks and Testbox"
 read_when:
   - You want to reproduce a CI lane on your own machine
@@ -276,8 +276,9 @@ user, system, or already-localized data.
 
 For staged checks, `pnpm check:changed --staged` compares the index with `HEAD`.
 Use `pnpm check:changed --staged --base <commit>` to compare the index with an
-explicit commit, including during a pending merge. Path selection, package
-classification, and the staged ratchets use that same base. Without `--staged`,
+explicit commit, including during a pending merge. Path selection and package classification use the same
+base. The lint disable, Control UI controller, database worker, and SQL
+portability checks inspect the index directly when selected. Without `--staged`,
 the default comparison base remains `origin/main`.
 
 Delegated staged checks carry the selected paths and comparison base to the
@@ -306,48 +307,36 @@ pre-commit run actionlint --all-files
 pre-commit run zizmor --all-files
 ```
 
-## Surface ratchets
+<a id="surface-ratchets" />
+
+## Repository checks
 
 Performance checks using `scripts/lib/check-limits.mts` report warnings in
 GitHub Actions. Local runs remain strict unless an update is in progress.
 
-`pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
-ratchets in two managed child slots, retaining all results after ordinary
-failures.
-One slot runs the database-worker inventory, the database-dialect ratchet and
-the Plugin SDK surface check in sequence, so their large TypeScript snapshots
-never overlap. The other slot runs smaller checks, including the Plugin SDK
-export check; both slots drain that queue once the large checks finish. Every PR
-runs both SDK checks: the SDK import closure reaches far outside
-`src/plugin-sdk`, so no changed-path rule can tell which changes move it.
-When current and historical source snapshots have identical paths and contents,
-the worker inventory reuses its fresh current analysis for comparison counts.
-Changed snapshots retain both full analyses and historical-cache validation.
-Frozen targets without the aggregate command retain their original commands.
+`pnpm check:repository-checks --base <commit> --no-merge-base` runs the CI
+checks in two parallel slots. Only `check:runtime-process-lifecycle` compares
+against the pinned commit. Both slots continue after ordinary check failures.
 
-`pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
-pins outside the session-store owner. Direct `null`/`undefined` presence checks
-do not compare identities and are excluded; adjacent comparisons between IDs
-and explicit pin names still count. Its per-file allowlist may only shrink.
-After removing counted sites, run the checker with `--prune` and verify again
-without pruning.
+One slot runs `check:database-workers`, `check:sql-portability`, and
+`plugin-sdk:surface:check` in sequence so their large TypeScript snapshots
+never overlap. The other runs the lint disable, process lifecycle, config docs,
+plugin inventory, and SDK export checks. Both slots take any remaining checks
+once the large checks finish. Changes outside `src/plugin-sdk` can affect the
+public SDK through its imports, so CI runs both SDK checks together.
 
-`pnpm check:provider-branching-ratchet` rejects growth in request and history
-branches keyed on a provider id, model id, API name or URL in `src/agents`,
-`packages/ai`, `packages/llm-core` and the provider replay helpers. Declare the
-behavior as model compat in the owning plugin instead. Its per-file allowlist
-may only shrink; after removing branches, run the checker with `--prune`.
+Keep session identity comparisons in the session store. Declare provider-specific
+request and history behavior as model compatibility settings in the owning plugin.
 
 The core test shard root budget is a shared cost signal that no single change
 owns, so it warns locally as well as in CI; rebalance the shard configurations
 in `test/tsconfig/` when it reports.
 
 Correctness checks stay blocking, including types, semantic lint, blanket lint
-disables, assertion safety, the test timeout race ratchet, missing or malformed
-evidence, failed commands, forbidden eager imports, and exactly-once ownership.
-Public SDK inventories and generated configuration-schema baselines remain
-contract guards. Runner matrix
-caps protect shared runner-registration capacity and remain blocking. Explicit
+disables, missing or malformed evidence, failed commands, forbidden eager imports,
+and exactly-once ownership. Public SDK inventories and the config schema hash
+remain contract guards. Runner matrix caps protect shared runner-registration
+capacity and remain blocking. Explicit
 benchmark qualification verdicts retain their requested acceptance criteria.
 
 GitHub rejects workflow files larger than 512,000 bytes before it starts any jobs.
@@ -356,36 +345,34 @@ GitHub rejects workflow files larger than 512,000 bytes before it starts any job
 
 ### Assertion inventory reports
 
-`pnpm check:assertion-safety --report <commit-or-ref>` writes a consistently ordered JSON
-inventory to stdout without changing the assertion baseline. The ref selects the
-committed source and baseline, including files omitted by a sparse checkout.
-Ordinary ratchet checks still inspect worktree or staged content; their `--base`
-option selects comparison ancestry, not source bytes.
+`pnpm report:assertion-safety <commit-or-ref>` writes a JSON inventory to
+stdout. The ref selects committed source, including files omitted by a sparse
+checkout. The report doesn't enforce a limit.
 
-The report records source Git object IDs, SHA-256 hashes of the executing
-collector and policy files, and the installed parser and Node versions. It lists
-zero-count files, excluded declaration/test-support files, missing baseline paths,
-syntax diagnostics, and every parsed assertion's current policy exemption.
-Positions use one-based lines/columns and half-open source-text spans.
+The report records source Git object IDs, SHA-256 hashes of the collector and
+policy files, and the installed parser and Node versions. It lists zero-count
+files, excluded declaration and test-support files, syntax diagnostics, and
+policy exemptions for parsed assertions. Positions use one-based lines and
+columns and half-open source-text spans.
 
-Unused allowance means the baseline exceeds the observed policy count. It is
-accounting evidence, not proof of a repair: adding a SAFETY marker can reduce
-the count while retaining the assertion. Exemptions describe the existing guard's
-decision; they do not validate the stated invariant. Assertion fingerprints hash
-the exact assertion text, so repeated hashes are ambiguous and whitespace changes
-can change a hash. The report does not match sites between revisions or classify
+An exemption doesn't validate the stated invariant. Assertion fingerprints
+hash the exact text, so repeated hashes are ambiguous and whitespace changes
+can change a hash. The report doesn't match sites between revisions or classify
 assertions semantically.
 
-Exit zero means inventory coverage is complete, not that the ratchet passed or
-debt was repaired. Parse failures or caught collection errors produce incomplete
-coverage and a nonzero exit; unknown counts and unused allowances stay `null`.
-Successful file records remain available when other files fail. A killed process
-can produce no report; absent or truncated output is incomplete evidence. Qualify
-the reported source, tooling and dependency inputs before comparing separate runs.
+Exit zero means inventory coverage is complete. Parse failures or collection
+errors produce a nonzero exit. Successful file records remain available when
+other files fail. Treat missing or truncated output as incomplete evidence.
+Check the source, tooling, and dependencies before comparing runs.
 
-### Config baseline count ratchet
+<a id="config-baseline-count-ratchet" />
 
-`pnpm config:docs:check` rejects undocumented config-surface growth and corrupt or stale count snapshots. When a reviewed product change intentionally adds schema paths, run `pnpm config:docs:gen`, inspect the core/channel/plugin count deltas and generated SHA-256 files, and commit the conscious baseline bump with the schema, help, labels, migration, and tests. Do not hand-edit the counts file to bypass the ratchet.
+### Config schema hash
+
+`pnpm config:docs:check` compares the hash of the config schema and UI hints
+with the recorded SHA-256 hash. For an intentional schema change, run `pnpm config:docs:gen` and
+review the updated hash. Commit it with the schema, help, labels, migration,
+and tests.
 
 Config authors must also tier new leaves for Settings. Add `advanced: false` or
 `advanced: true` at the leaf, or place the key beneath an ancestor whose tier
