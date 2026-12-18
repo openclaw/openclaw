@@ -351,8 +351,9 @@ in the Control UI back off from 500 milliseconds to eight seconds.
 Once a stop or restart is committed, the Gateway fences new admission, snapshots
 running sessions, writes their markers across independent stores in parallel, and
 aborts active runs. Marker persistence uses the remaining shutdown budget minus
-the cleanup reserve. Subagent settlement has a ten-second cap and starts after
-marker persistence alongside root cancellation.
+the cleanup reserve. Subagent settlement starts after marker persistence alongside
+root cancellation and uses the time left on the same cleanup deadline. Without a
+process cleanup budget, each step has a one-second fallback.
 If marker persistence times out, each eligible root's restart cancellation records
 resume intent in its existing terminal write. Runs that never finish that write remain
 eligible through the predecessor's persisted nonterminal identity. It joins accepted
@@ -445,6 +446,11 @@ blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names t
 steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
 ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
+
+On a requested stop, the resident update launcher waits for the Gateway's final
+stderr output before forwarding its exit code or signal. If a descendant keeps
+the pipe open or the log reader stalls, the launcher waits at most five seconds
+for that output. The supervisor can still end the service sooner.
 
 A previously recorded supervisor cleanup failure is reported as retained resources
 with its original owner details; it does not fail a later external stop. The Gateway

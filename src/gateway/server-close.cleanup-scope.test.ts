@@ -151,6 +151,21 @@ it("persists restart markers through a slow writer before cancelling its turns",
   }
 });
 
+it("accepts subagent settlement past ten seconds within the shutdown budget", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  const params = createGatewayCloseTestDeps({
+    terminateRunningSubagentsForShutdown: () => sleep(17_000),
+  });
+  const preparing = runWithProcessCleanupBudget(
+    { deadline: performance.now() + 83_000, warn() {} },
+    () => prepareGatewayClose(params, { reason: "gateway stopping", exitAfterClose: true }),
+  );
+  await vi.advanceTimersByTimeAsync(17_000);
+  await expect(completeGatewayClose(params, await preparing)).resolves.toMatchObject({
+    warnings: [],
+  });
+});
+
 it.each(
   ["session persistence", "subagent settlement"].flatMap((step) =>
     ["rejected", "slow", "timed out"].map((outcome) => ({ step, outcome })),

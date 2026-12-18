@@ -74,6 +74,7 @@ async function fixture(
       const fork = childProcess.fork;
       childProcess.fork = (...args) => {
         child = fork(...args);
+        child.once("exit", () => console.log("CHILD EXIT"));
         child.on("message", message => {
           if (message.type === "openclaw.trial") {
             setImmediate(() => console.log("MIGRATION SETTLED"));
@@ -537,6 +538,30 @@ describe("resident update launcher", () => {
       expect(await run.exited).toEqual([0, null]);
       expect(run.stdout()).toContain("CLEANUP COMPLETE");
       expect(run.stdout()).toContain(`TIMER ${GATEWAY_SERVICE_STOP_TIMEOUT_MS}`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([null, "SIGKILL"] as const)(
+    "drains a stopping Gateway's final diagnostic before forwarding its exit (signal %s)",
+    async (signal) => {
+      const exit = signal ? "process.kill(process.pid, 'SIGKILL')" : "process.exit(1)";
+      const { launcher, clock } = await fixture(
+        "",
+        undefined,
+        `process.stderr.write('x'.repeat(2 ** 20) + 'shutdown cause\\n', () => ${exit})`,
+      );
+      const run = start(launcher, undefined, clock, undefined, resolveTestNodeExecPath());
+      await output(run.child, "READY", run.stdout);
+      const closed = once(run.child, "close");
+      run.child.stderr.pause();
+      try {
+        run.child.kill("SIGTERM");
+        await output(run.child, "CHILD EXIT", run.stdout);
+      } finally {
+        run.child.stderr.resume();
+      }
+      expect(await closed).toEqual(signal ? [null, signal] : [1, null]);
+      expect(run.stderr().endsWith("shutdown cause\n")).toBe(true);
     },
   );
 
