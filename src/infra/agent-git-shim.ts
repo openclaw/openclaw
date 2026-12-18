@@ -243,7 +243,6 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
-    object_dir) "$git" "$@" rev-parse --path-format=absolute --git-path objects 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -863,10 +862,10 @@ filter_local_prefetch() {
   '
 }
 handle_prefetch_git() {
-  objects=$GIT_EXEC_PATH/.objects-$PPID
+  common=$GIT_EXEC_PATH/.common-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
   unset GIT_EXEC_PATH
-  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
+  if is_lazy_blob_fetch "$@" && [ -L "$common" ]; then
     chunk=$(
       count=0
       while [ "$count" -le 2048 ] && IFS= read -r oid; do
@@ -878,7 +877,12 @@ handle_prefetch_git() {
     chunk=\${chunk%.}
     if missing=$(filter_local_prefetch); then
       [ -n "$missing" ] || exit 0
-      printf '%s\\n' "$missing" | "$git" "$@"
+      # Git can walk every ref to check connectivity. Only wait after consuming the batch.
+      printf '%s\\n' "$missing" | {
+        command=fetch
+        pace_shared_walk "$@"
+        exec "$git" "$@"
+      }
       exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
@@ -1160,14 +1164,13 @@ check_local_prefetch() {
   if [ "$command" = commit ]; then
     hook=$(query_repository pre_commit_hook "$@") && [ -f "$hook" ] && [ -x "$hook" ] || return 0
   fi
-  objects=$(query_repository object_dir "$@") || return 0
   if prepare_prefetch_helpers; then
     GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
       /bin/sh -c '
-        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.common-$$" 2>/dev/null || :
         shift
         exec "$@"
-      ' sh "$objects" "$git" "$@"
+      ' sh "$common" "$git" "$@"
   else
     "$git" "$@"
   fi
