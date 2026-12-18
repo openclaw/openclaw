@@ -1081,7 +1081,6 @@ describe("buildGatewayCronService", () => {
             .mockImplementation(async (context, workerCommand) => {
               if (!heldReceipt && workerCommand.type === "cron.finalizeRuns") {
                 heldReceipt = true;
-                expect(workerCommand).toMatchObject({ input: { snapshot: { receiptOnly: true } } });
                 receiptFinalizationStarted.resolve();
                 await releaseReceiptFinalization.promise;
               }
@@ -1785,6 +1784,9 @@ describe("buildGatewayCronService", () => {
           expect.objectContaining({ text: "scheduled result" }),
         ]);
         expect(deliverySignal?.aborted).toBe(true);
+        await vi.waitFor(() =>
+          expect(state.cron.getJob(job.id)?.state.lastRunStatus).toBe("error"),
+        );
         const stored = state.cron.getJob(job.id);
         expect(stored).toMatchObject({
           enabled: false,

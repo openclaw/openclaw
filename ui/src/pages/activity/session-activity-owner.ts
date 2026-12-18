@@ -111,19 +111,22 @@ export function createSessionActivity(notify: () => void) {
   function applySummaryBatch(
     result: SessionsListResult,
     rows: readonly GatewaySessionRow[],
-    summaries: ReadonlyMap<string, GatewaySessionRow["activitySummary"]> | null,
+    summaries: ReadonlyMap<string, Pick<GatewaySessionRow, "activitySummary">> | null,
   ): void {
     currentResult = {
       ...result,
       sessions: result.sessions.map((row) => {
-        if (!rows.includes(row) || (summaries && !summaries.has(summaryRowKey(row)))) {
+        if (!rows.includes(row)) {
           return row;
         }
-        const activitySummary = summaries
-          ? summaries.get(summaryRowKey(row))
+        const update = summaries?.get(summaryRowKey(row));
+        if (summaries && !update) {
+          return row;
+        }
+        const activitySummary = update
+          ? update.activitySummary
           : { ...row.activitySummary, state: "unavailable" as const };
-        const next = historyRows.inheritRow({ ...row, activitySummary }, row);
-        return next;
+        return historyRows.inheritRow({ ...row, activitySummary }, row);
       }),
     };
   }
@@ -226,15 +229,18 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const rows: GatewaySessionRow[] = batch.flatMap((candidate) => {
+          const row = latestRows.get(summaryRowKey(candidate));
+          return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
+        });
         if (rows.length === 0) {
           continue;
         }
@@ -259,9 +265,7 @@ export function createSessionActivity(notify: () => void) {
           if (!current() || !currentResult) {
             return;
           }
-          const summaries = new Map(
-            result.sessions.map((row) => [summaryRowKey(row), row.activitySummary]),
-          );
+          const summaries = new Map(result.sessions.map((row) => [summaryRowKey(row), row]));
           applySummaryBatch(currentResult, rows, summaries);
         } catch {
           if (!current() || !currentResult) {

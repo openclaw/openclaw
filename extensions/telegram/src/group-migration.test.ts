@@ -26,6 +26,12 @@ describe("migrateTelegramGroupConfig", () => {
     expect(groups).toEqual({ "-100123": group });
   });
 
+  it("moves the selected account's group deny when its Telegram group id changes", () => {
+    const groups = { "-123": { tools: { deny: ["exec"] } } };
+    expect(migrate(config(groups, "Ops.Team"), "ops-team").migrated).toBe(true);
+    expect(groups).toEqual({ "-100123": { tools: { deny: ["exec"] } } });
+  });
+
   it("skips migration when new id already exists", () => {
     const groups = {
       "-123": { requireMention: true },

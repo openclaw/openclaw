@@ -751,6 +751,7 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -819,6 +820,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
       hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
@@ -836,13 +838,16 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (params.result.errorClassification?.kind === "aborted") {
+  const aborted = params.result.errorClassification?.kind === "aborted";
+  if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
   const streakCount =
     params.result.status === "error"
-      ? recordErrorStreak(incident, params.job, params.result)
+      ? aborted || params.result.interruptedByRestart
+        ? 1
+        : recordErrorStreak(incident, params.job, params.result)
       : undefined;
   if (params.replay) {
     return;
@@ -862,10 +867,12 @@ export function finalizeCronFailureNotifications(
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
-      consecutiveCount:
+      consecutiveCount: Math.max(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+        params.result.hadPotentialSideEffects ? 1 : 0,
+      ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,

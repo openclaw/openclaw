@@ -486,6 +486,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
         );
       }
     });
+    let executionPending = true;
+    const executionSettlement = runPromise.then(
+      (result) => {
+        executionPending = false;
+        hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
+        return { hadPotentialSideEffects };
+      },
+      () => {
+        executionPending = false;
+        return { hadPotentialSideEffects };
+      },
+    );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
@@ -495,7 +507,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
           )),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          executionSettlement: runPromise,
+          ...(executionPending ? { executionSettlement } : {}),
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
       const result =
@@ -503,7 +516,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
           ? first
           : {
               ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              executionSettlement: runPromise,
+              ...(executionPending ? { executionSettlement } : {}),
             };
       const outcome =
         result.status === "error" && hadPotentialSideEffects
