@@ -231,7 +231,7 @@ export async function collectRetiredWorktreeTemplates(
     cursor?: RetiredWorktreeTemplateCursor;
     presentFirst?: boolean;
   },
-  onError?: (error: unknown, id: string) => void,
+  onError?: (error: unknown, id: string) => void | Promise<void>,
 ): Promise<void> {
   if (
     !(await hasTemplatesAsync(env, options.commitGuard, options.workerAuthority)) ||
@@ -299,7 +299,7 @@ export async function collectRetiredWorktreeTemplates(
       } catch (error) {
         options.signal?.throwIfAborted();
         options.commitGuard();
-        onError?.(error, record.id);
+        await onError?.(error, record.id);
         log.warn(`retired worktree template cleanup failed: ${String(error)}`);
       }
     }
@@ -316,7 +316,7 @@ export async function collectWorktreeTemplates(
     readyOnly?: boolean;
     scope?: Pick<WorktreeTemplateRecord, "commonDir" | "worktreeRoot">;
   },
-  onError?: (error: unknown, id: string) => void,
+  onError?: (error: unknown, id: string) => void | Promise<void>,
 ): Promise<void> {
   const records = (
     await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
@@ -387,7 +387,7 @@ export async function collectWorktreeTemplates(
     } catch (error) {
       options.signal?.throwIfAborted();
       options.commitGuard();
-      onError?.(error, record.id);
+      await onError?.(error, record.id);
       log.warn(`worktree template cleanup failed: ${String(error)}`);
     }
     if (options.maxRemovals !== undefined && removed >= options.maxRemovals) {

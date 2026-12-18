@@ -213,7 +213,7 @@ replay and Bun-only smoke, plus the macOS runtime checks and two-binary test set
 Neither app nor CI advances when either gate fails. A Linux-only regression
 also stops the shared repin. Preserve the last tag admitted by both gates while
 investigating; a published prerelease alone is not admission. Record the exact
-tag and gate evidence in the PR. See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
+tag and gate evidence in the PR. See [CI runtime selection](../../ci/pipeline.md#test-runtime-selection).
 
 After the gates pass, download `manifest.json` and `SHA256SUMS` from that exact
 release and verify the manifest and asset checksums. Regenerate all six entries together:

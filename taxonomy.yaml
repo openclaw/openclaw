@@ -3207,7 +3207,6 @@ surfaces:
             coverageIds: [observability.trace-correlation-fields]
             description: Trace correlation fields on log records and linked diagnostic events.
         docs:
-          - docs/logging.md
           - docs/gateway/logging.md
           - docs/cli/logs.md
         search_anchors:
@@ -3347,7 +3346,7 @@ surfaces:
         docs:
           - docs/plugins/hooks.md
           - docs/gateway/opentelemetry.md
-          - docs/logging.md
+          - docs/gateway/logging.md
           - docs/plugins/sdk-subpaths.md
           - docs/plugins/reference/diagnostics-otel.md
           - docs/gateway/prometheus.md
@@ -6307,7 +6306,7 @@ surfaces:
             coverageIds: [wsl.layered-diagnostics]
             description: Layered diagnostics for auth/origin/CDP failures
         docs:
-          - docs/tools/browser-wsl2-windows-remote-cdp-troubleshooting.md
+          - docs/tools/browser/troubleshooting.md
           - docs/tools/browser.md
           - docs/web/control-ui.md
         search_anchors:
@@ -6473,7 +6472,6 @@ surfaces:
             description: Windows package locks, EBUSY/EPERM behavior, staged swaps, child-window
         docs:
           - docs/install/updating.md
-          - docs/ci.md
         search_anchors:
           - openclaw update
           - package locks
@@ -9542,7 +9540,7 @@ surfaces:
             description: Covers Feedback and group actions across message-tool discovery, upload-file, poll, read/search, and related actions and approvals behavior.
         docs:
           - docs/channels/msteams.md
-          - docs/tools/exec-approvals-advanced.md
+          - docs/tools/exec-approvals.md
         search_anchors:
           - Message action discovery
           - Polls and reactions
@@ -10132,7 +10130,7 @@ surfaces:
           - docs/plugins/codex-harness.md
           - docs/concepts/models.md
           - docs/concepts/oauth.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/authentication.md
         search_anchors:
           - Canonical OpenAI Model Routing
@@ -10227,8 +10225,8 @@ surfaces:
             description: "Exact coverage for turn ordering within Thread Lifecycle."
         docs:
           - docs/plugins/codex-harness.md
-          - docs/plugins/codex-harness-runtime.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/runtime-behavior.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/plugins/codex-native-plugins.md
         search_anchors:
           - Native Codex App-server Harness
@@ -11710,7 +11708,6 @@ surfaces:
           - docs/gateway/operator-scopes.md
           - docs/gateway/protocol.md
           - docs/tools/exec-approvals.md
-          - docs/tools/exec-approvals-advanced.md
           - docs/tools/elevated.md
           - docs/tools/deep-research.md
         search_anchors:
@@ -11753,7 +11750,7 @@ surfaces:
           - docs/gateway/sandboxing.md
           - docs/gateway/sandbox-vs-tool-policy-vs-elevated.md
           - docs/tools/multi-agent-sandbox-tools.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/config-tools.md
         search_anchors:
           - Sandbox Backends

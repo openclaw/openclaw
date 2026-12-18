@@ -6,6 +6,7 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   clearRuntimeConfigSnapshot,
   createMockSpeechProvider,
@@ -124,6 +125,40 @@ it("heads the first text payload with the job name and keeps its metadata", () =
   expect(labeled).toEqual([{ text: "[nightly]\ntick" }, { text: "more" }]);
   expect(getReplyPayloadMetadata(labeled[0]!)).toEqual(metadata);
   expect(source.text).toBe("tick");
+});
+
+it.each([
+  ["[[Daily Notes]] report ready", "[nightly]\n[[Daily Notes]] report ready"],
+  ["[[1,2]]", "[nightly]\n[[1,2]]"],
+  [
+    "[[reply_to_current]] [[audio_as_voice]][[Daily Notes]] report ready",
+    "[[reply_to_current]] [[audio_as_voice]][nightly]\n[[Daily Notes]] report ready",
+  ],
+  ["[[reply_to:42]] \n [[Daily Notes]] ready", "[[reply_to:42]][nightly]\n[[Daily Notes]] ready"],
+  [
+    "[[reply_to:42]]\n    [[reply_to:99]] ready",
+    "[[reply_to:42]]\n    [[reply_to:99]][nightly]\nready",
+  ],
+])("labels the report after directives only: %s", (input, expected) => {
+  const labeled = labelCronDeliveryPayloads([{ text: input }], { id: "nightly" }, labelsOn);
+  expect(labeled[0]?.text).toBe(expected);
+});
+
+it("keeps indented code blocks inert when labeling cron reports", () => {
+  const labeled = labelCronDeliveryPayloads(
+    [{ text: "    [[Daily Notes]] [[reply_to:42]] ready" }],
+    { id: "nightly" },
+    labelsOn,
+  );
+  expect(labeled[0]?.text).toBe("[nightly]\n\n    [[Daily Notes]] [[reply_to:42]] ready");
+  expect(parseReplyDirectives(labeled[0]!.text!).replyToTag).toBe(false);
+  const afterTag = labelCronDeliveryPayloads(
+    [{ text: "[[reply_to:42]]\n\n    [[reply_to:99]] ready" }],
+    { id: "nightly" },
+    labelsOn,
+  );
+  expect(afterTag[0]?.text).toBe("[[reply_to:42]][nightly]\n\n    [[reply_to:99]] ready");
+  expect(parseReplyDirectives(afterTag[0]!.text!).replyToId).toBe("42");
 });
 
 it("labels with the job id when the job has no name", () => {

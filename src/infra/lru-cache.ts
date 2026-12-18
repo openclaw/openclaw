@@ -61,6 +61,22 @@ export class LruCache<T> {
     this.delete(cacheKey);
     this.#entries.set(cacheKey, value);
     this.#bytes += this.#sizeOf?.(value) ?? 0;
+    this.#prune();
+  }
+
+  replaceExisting(cacheKey: string, value: T): boolean {
+    if (!this.#entries.has(cacheKey)) {
+      return false;
+    }
+    // Background refreshes change the retained charge without making an entry recently used.
+    const previous = this.#entries.get(cacheKey) as T;
+    this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
+    this.#entries.set(cacheKey, value);
+    this.#prune();
+    return true;
+  }
+
+  #prune(): void {
     for (const key of this.#entries.keys()) {
       if (this.#entries.size <= this.#maxEntries && this.#bytes <= this.#maxBytes) {
         break;
