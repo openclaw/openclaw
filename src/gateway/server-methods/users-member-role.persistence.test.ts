@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -82,23 +82,21 @@ it("does not redirect a role assignment through a profile merge during its write
 }) => {
   state.applyEnv();
   const { authority, member, other, service, context } = await memberFixture();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const write = profileWrites.setCanonicalUserProfileRole;
   using pausedWrite = vi.spyOn(profileWrites, "setCanonicalUserProfileRole");
   pausedWrite.mockImplementation(async (...args) => {
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
     return write(...args);
   });
   const [source, target] = [other, member];
   const pending = setRole(context, source.id, "reader");
   try {
     try {
-      await awaitGateBeforeSettlement(entered.promise, pending.request, "role request settled");
+      await gate.waitForEntry(pending.request, "role request settled");
       await profileWrites.mergeCanonicalUserProfiles(source.id, target.id);
     } finally {
-      release.resolve();
+      gate.release();
       await pending.request;
     }
     expect(pending.respond).toHaveBeenCalledExactlyOnceWith(
