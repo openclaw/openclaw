@@ -1,3 +1,4 @@
+import { projectLegacyRuntimeContextMessage } from "@openclaw/ai/internal/shared";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -340,8 +341,9 @@ function mergeConsecutiveUserTurns(
   previous: PersistedUserTurnMessage,
   current: PersistedUserTurnMessage,
 ): Extract<AgentMessage, { role: "user" }> {
-  const previousMessage = projectRecordedModelPrompt(previous);
-  const currentMessage = projectRecordedModelPrompt(current);
+  const previousMessage = projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(previous));
+  const { operatorMessage: _operatorMessage, ...currentMessage } =
+    projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(current));
   const mergedContent = [
     ...normalizeUserContentForMerge(previousMessage.content),
     ...normalizeUserContentForMerge(currentMessage.content),

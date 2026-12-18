@@ -531,6 +531,8 @@ self.addEventListener("fetch", (event) => {
         (key) =>
           key === "dashboard" ||
           key === "draft" ||
+          key === "message" ||
+          key === "transcript" ||
           key === "openclaw_mount_recovery" ||
           key === "__openclawSessionFacePreference" ||
           key === "__openclawSessionKey" ||

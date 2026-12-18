@@ -651,7 +651,7 @@ suite.define(() => {
     },
   );
 
-  it("folds checks and same-version rebuilds in real-shaped histories", async () => {
+  it("folds checks and lists same-version Git updates in real-shaped histories", async () => {
     await suite.withPage(pageOptions(1280), async ({ page }) => {
       await openUpdates(page, inPlaceRuns, inPlaceRuns[0]!);
       const timeline = page.locator(".updates-timeline");
@@ -661,23 +661,43 @@ suite.define(() => {
       expect(await latest.locator(".updates-event__meta").textContent()).toContain("52m 6s");
       await shot(page, "updates-real-in-place-1280");
     });
-    await suite.withPage(pageOptions(1280), async ({ page }) => {
-      await openUpdates(
-        page,
-        releaseGitRuns,
-        releaseGitRuns[0]!,
-        {},
-        "settings/updates?tab=history",
-      );
-      const timeline = page.locator(".updates-timeline");
-      await expect.poll(() => timeline.locator("[data-run-id]").count()).toBe(18);
-      expect(await timeline.locator(".updates-month").allTextContents()).toEqual([
-        "December 2026",
-        "November 2026",
-      ]);
-      expect(await timeline.textContent()).toContain("12 checks with no new version");
-      expect(await page.locator(".updates-facts").textContent()).toContain("Typical update");
-      await shot(page, "updates-real-release-git-history-1280");
-    });
+    // Every run here moved the checkout to a new commit, including same-version runs without after.sha
+    // or before.sha, so none fold into checks.
+    const gitChange = releaseGitRuns[1]!;
+    const unrecordedStart = releaseGitRuns.find((run) => run.target.sha?.startsWith("01762fd"))!;
+    for (const full of [false, true]) {
+      await suite.withPage(pageOptions(1280), async ({ page }) => {
+        await openUpdates(
+          page,
+          releaseGitRuns,
+          releaseGitRuns[0]!,
+          {},
+          full ? "settings/updates?tab=history" : "settings/updates",
+        );
+        const timeline = page.locator(".updates-timeline");
+        await expect.poll(() => timeline.locator("[data-run-id]").count()).toBeGreaterThan(1);
+        await shot(page, `updates-real-release-git-${full ? "history" : "recent"}-1280`);
+        const entry = timeline.locator(`[data-run-id="${gitChange.runId}"]`);
+        expect(await entry.count()).toBe(1);
+        expect(await entry.locator(".updates-event__title").textContent()).toBe(
+          "Updated to 2026.12.1 (240b40c)",
+        );
+        expect(await entry.locator(".updates-event__meta").textContent()).toContain("from f2e4336");
+        expect(await timeline.textContent()).not.toContain("no new version");
+        if (full) {
+          expect(await timeline.locator("[data-run-id]").count()).toBe(30);
+          expect(
+            await timeline
+              .locator(`[data-run-id="${unrecordedStart.runId}"] .updates-event__title`)
+              .textContent(),
+          ).toBe("Updated to 2026.11.10 (01762fd)");
+          expect(await timeline.locator(".updates-month").allTextContents()).toEqual([
+            "December 2026",
+            "November 2026",
+          ]);
+          expect(await page.locator(".updates-facts").textContent()).toContain("Typical update");
+        }
+      });
+    }
   });
 });

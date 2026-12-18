@@ -85,3 +85,40 @@ it("names the real cause in the reviewed report even when the step text is redac
   expect(prepared.body).toContain("- Cause: disk-full");
   expect(prepared.body).not.toContain("/private/customer");
 });
+
+it.each<{
+  label: string;
+  fence: UpdateRunRecord["steps"][number]["status"];
+  result: Parameters<typeof finishUpdateRunRecord>[1];
+  downtimeMs: number | null;
+}>([
+  {
+    label: "recorded fence on success",
+    fence: "completed",
+    result: { status: "succeeded", downtimeMs: 7 },
+    downtimeMs: 3_000,
+  },
+  {
+    label: "unfinished fence",
+    fence: "in_progress",
+    result: { status: "succeeded", downtimeMs: 7 },
+    downtimeMs: 7,
+  },
+  {
+    label: "rolled-back run",
+    fence: "completed",
+    result: { status: "failed", reason: "trial-failed" },
+    downtimeMs: null,
+  },
+])("measures downtime for a $label", ({ fence, result, downtimeMs }) => {
+  const record = running([
+    {
+      step: "waiting-for-active-work",
+      status: fence,
+      ...(fence === "completed" ? { endedAtMs: 1_000 } : {}),
+    },
+    { step: "restarting", status: "completed", endedAtMs: 4_000 },
+  ]);
+  finishUpdateRunRecord(record, result);
+  expect(record.downtimeMs).toBe(downtimeMs);
+});

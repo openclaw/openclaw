@@ -108,15 +108,11 @@ if (tool === "installer") {
 }
 `,
   );
-  // Exercise the restart helper itself below; this fixture checks workflow ordering.
   for (const tool of ["xcrun", "xcodebuild", "pnpm", "uname", "sysctl", "installer", "simslim"]) {
     const executable = path.join(bin, tool);
     writeFileSync(executable, `#!/bin/sh\nexec '${process.execPath}' '${runner}' '${tool}' "$@"\n`);
     chmodSync(executable, 0o755);
   }
-  // The build runner also uses Python to execute its logged shell command. Only
-  // intercept the restart helper; the inline build wrapper must still execute.
-  // Interpreter identity is stable across cases; wrappers and executions stay fixture-local.
   if (pythonExecutable === undefined) {
     const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
       encoding: "utf8",

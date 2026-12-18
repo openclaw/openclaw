@@ -84,26 +84,28 @@ export function captureBundledPluginStateOperationModules(params: {
   source: string;
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
-  preparedArtifact?: PluginGenerationArtifact;
+  preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
   const artifact =
-    params.preparedArtifact ??
+    params.preparedArtifact?.artifact ??
     (capture && capturePluginGenerationArtifact(capture.rootDir, capture.source));
   if (!artifact) {
     return undefined;
   }
   try {
-    const aliases = preparePluginLoaderAliases({
-      modulePath: params.source,
-      moduleUrl: import.meta.url,
-      devSourceRoot: params.devSourceRoot,
-      pluginSdkResolution: params.pluginSdkResolution,
-    });
-    if (aliases.packageRoot) {
-      artifact.linkHost(aliases.packageRoot);
+    if (!params.preparedArtifact?.hostRoot) {
+      const { packageRoot } = preparePluginLoaderAliases({
+        modulePath: params.source,
+        moduleUrl: import.meta.url,
+        devSourceRoot: params.devSourceRoot,
+        pluginSdkResolution: params.pluginSdkResolution,
+      });
+      if (packageRoot) {
+        artifact.linkHost(packageRoot);
+      }
     }
   } catch (error) {
     artifact.dispose();

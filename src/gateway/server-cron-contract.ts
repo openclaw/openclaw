@@ -8,6 +8,8 @@ import type { CronExitWatchers } from "./cron-exit-watchers.js";
 export type GatewayCronServiceContract = CronServiceContract & {
   getLoadedJobs(): readonly CronStoredJob[] | undefined;
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
+  /** Records an automation review; an offer survives only while the job keeps that definition. */
+  recordReview(id: string, review: NonNullable<CronStoredJob["state"]["review"]>): Promise<void>;
   getStoreKey?(): string;
   quiesceJobs(
     jobs: readonly { id: string; revision: string }[],

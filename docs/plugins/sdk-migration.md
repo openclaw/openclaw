@@ -272,8 +272,8 @@ method preserves synchronous completion and returns after the terminal outcome
 commits, with a migration warning, through 2026-12-31. Recorders
 without an accepted input keep their existing no-op behavior.
 
-Use `readSessionTranscriptCatalogTitleAsync` from
-`openclaw/plugin-sdk/session-transcript-runtime` for catalog titles. The
+Bundled integrations use `readSessionTranscriptCatalogTitleAsync` from the
+private-local `openclaw/plugin-sdk/session-transcript-runtime` subpath for catalog titles. The
 synchronous `readSessionTranscriptCatalogTitle` remains deprecated through
 2026-12-31.
 

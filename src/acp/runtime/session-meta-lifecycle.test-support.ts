@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 
-export function createAcpMeta(overrides: Partial<SessionAcpMeta> = {}): SessionAcpMeta {
+export function createAcpMeta(overrides: Partial<SessionAcpMeta>): SessionAcpMeta {
   return {
     backend: "fixture",
     agent: "main",

@@ -1,4 +1,3 @@
-// iOS version test support provides shared fixtures for iOS script tests.
 import { afterEach } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";

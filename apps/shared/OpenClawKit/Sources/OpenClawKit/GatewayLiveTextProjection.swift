@@ -1,6 +1,5 @@
 import OpenClawProtocol
 
-/// Native subscribers receive snapshots so bounded local queues can skip intermediate updates.
 struct GatewayLiveTextProjection {
     private struct Run: Hashable {
         let id: String
@@ -21,7 +20,6 @@ struct GatewayLiveTextProjection {
         self.assistants.removeAll()
     }
 
-    /// nil requests a new socket baseline; a suffix must never masquerade as a complete answer.
     mutating func project(_ event: EventFrame) -> EventFrame? {
         guard var payload = event.payload?.dictionaryValue,
               let runID = payload["runId"]?.stringValue

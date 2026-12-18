@@ -1,6 +1,7 @@
 import { listAgentRoles } from "../agents/agent-roles.js";
-import { parseConfigSetPath } from "../cli/config-cli-path.js";
+import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
@@ -8,6 +9,7 @@ import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { isReservedSystemAgentId } from "./agent-id.js";
 import {
+  formatSystemAgentConfigReviewPath,
   isSystemAgentSensitiveConfigPathEmbedding,
   isSystemAgentSensitiveConfigValue,
   redactSystemAgentConfigPath,
@@ -432,18 +434,20 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         ? `set agent ${operation.agentId}'s model to ${operation.model}`
         : `set agents.defaults.model.primary to ${operation.model}`;
     case "config-unset":
-      return `remove config ${redactSystemAgentConfigPath(operation.path)}`;
+      return `remove config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
     case "config-set": {
       const path = redactSystemAgentConfigPath(operation.path);
-      const value = isSystemAgentSensitiveConfigValue(operation.path, operation.value)
-        ? "<redacted>"
-        : operation.value;
-      return `set config ${path} to ${value}`;
+      const value =
+        path !== operation.path ||
+        isSystemAgentSensitiveConfigValue(operation.path, operation.value)
+          ? "<redacted>"
+          : escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)));
+      return `set config ${formatSystemAgentConfigReviewPath(path)} to ${value}`;
     }
     case "config-set-ref":
       return operation.secret === undefined
-        ? `set config ${redactSystemAgentConfigPath(operation.path)} to ${operation.source} SecretRef <redacted>`
-        : `save the provided secret in the secret store and point config ${redactSystemAgentConfigPath(operation.path)} at it`;
+        ? `set config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} to ${operation.source} SecretRef <redacted>`
+        : `save the provided secret in the secret store and point config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} at it`;
     case "setup":
       return `bootstrap OpenClaw setup for workspace ${shortenHomePath(resolveUserPath(operation.workspace ?? process.cwd()))}`;
     case "model-setup":
@@ -528,19 +532,31 @@ export function redactSensitiveCommandText(text: string): string {
     return "config set <invalid path> <redacted secret>";
   }
   if (operation.kind === "config-set") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const redactedPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(redactedPath);
     if (
-      displayPath !== operation.path ||
+      redactedPath !== operation.path ||
       isSystemAgentSensitiveConfigValue(operation.path, operation.value)
     ) {
       return `config set ${displayPath} <redacted secret>`;
     }
+    return `config set ${displayPath} ${escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)))}`;
+  }
+  if (operation.kind === "config-get") {
+    return `config get ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
+  }
+  if (operation.kind === "config-schema") {
+    return operation.path && operation.path !== "."
+      ? `config schema ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`
+      : "config schema .";
   }
   if (operation.kind === "config-unset") {
-    return `config unset ${redactSystemAgentConfigPath(operation.path)}`;
+    return `config unset ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
   }
   if (operation.kind === "config-set-ref") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(
+      redactSystemAgentConfigPath(operation.path),
+    );
     return `config set-ref ${displayPath} <redacted reference>`;
   }
   return text;

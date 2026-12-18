@@ -16,7 +16,7 @@ export const SessionsSendToolSchema = Type.Object({
       maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
       pattern: "\\S",
       description:
-        "Sender-written preview, required when the message exceeds 280 characters. Write one short paragraph of at most 280 characters. The full message remains expandable.",
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),

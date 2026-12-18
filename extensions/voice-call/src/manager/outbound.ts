@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { readCallToolPolicyCeilingSessionKey } from "../call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -82,6 +83,10 @@ export async function initiateCall(
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
   const requesterSessionKey = opts.requesterSessionKey?.trim();
+  const placingCall = opts.placingCallId ? ctx.activeCalls.get(opts.placingCallId) : undefined;
+  const originRequesterSessionKey = placingCall
+    ? readCallToolPolicyCeilingSessionKey(placingCall)
+    : undefined;
   const agentId = normalizeAgentId(opts.agentId ?? ctx.config.agentId);
   const brief = opts.brief;
   if (dtmfSequence) {
@@ -151,6 +156,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds

@@ -44,6 +44,17 @@ const PERMISSION_DESCRIPTION_MAX_LENGTH = 700;
 const PERMISSION_SAMPLE_LIMIT = 2;
 const PERMISSION_VALUE_MAX_LENGTH = 48;
 const COMMAND_PREVIEW_WITH_DETAILS_MAX_LENGTH = 80;
+const COMMAND_CWD_MAX_LENGTH = 80;
+// A long cwd keeps its root and its leaf; together they tell directories apart.
+const COMMAND_CWD_END_LENGTH = 38;
+// Characters the Gateway would escape or that render invisibly. Escaping them here keeps the
+// cwd line within its length cap after Gateway sanitizing.
+const COMMAND_CWD_HIDDEN_CHAR = String.raw`\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00a0\u034f\u115f\u1160\u1680\u2000-\u200a\u202f\u205f\u3000\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}`;
+const COMMAND_CWD_NEEDS_QUOTING_RE = new RegExp(
+  String.raw`[${COMMAND_CWD_HIDDEN_CHAR}]|^["\s]|\s$|\s\s`,
+  "u",
+);
+const COMMAND_CWD_ESCAPED_CHAR_RE = new RegExp(String.raw`[ ${COMMAND_CWD_HIDDEN_CHAR}]`, "gu");
 const APPROVAL_PREVIEW_SCAN_MAX_LENGTH = 4096;
 const APPROVAL_PREVIEW_OMITTED = "[preview truncated or unsafe content omitted]";
 const CONCRETE_TOOL_AUTO_APPROVAL_METHODS = new Set([
@@ -64,14 +75,27 @@ type SanitizedApprovalPreview = {
 type ApprovalNativeHookRelay = Pick<
   NativeHookRelayRegistrationHandle,
   "allowedEvents" | "generation" | "relayId"
->;
+> & { parentThreadId?: string };
+
+type ApprovalRun = Pick<CodexRunAttemptParams, "workspaceDir" | "onAgentEvent"> & {
+  hostCapabilities: Pick<
+    CodexRunAttemptParams["hostCapabilities"],
+    | "assertActive"
+    | "prepareMutableFileApproval"
+    | "runBeforeToolCall"
+    | "requestApproval"
+    | "waitForApproval"
+  >;
+};
 
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: CodexRunAttemptParams;
+  paramsForRun: ApprovalRun;
   threadId: string;
   turnId: string;
+  /** The turn cwd Codex resolves a command's `workdir` against. */
+  defaultCwd: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
   signal?: AbortSignal;
@@ -81,16 +105,30 @@ export async function handleCodexAppServerApprovalRequest(params: {
     approvalKind?: CodexApprovalKind,
   ) => void;
 }): Promise<JsonValue | undefined> {
-  const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
+  const rawParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
   if (
-    readString(requestParams, "threadId") !== params.threadId ||
-    readString(requestParams, "turnId") !== params.turnId
+    !rawParams ||
+    readString(rawParams, "threadId") !== params.threadId ||
+    readString(rawParams, "turnId") !== params.turnId
   ) {
     return undefined;
+  }
+  let requestParams = rawParams;
+  if (params.nativeHookRelay?.parentThreadId) {
+    if (!commandApprovalCapabilities(rawParams).once) {
+      return { decision: "decline" };
+    }
+    requestParams = {
+      ...rawParams,
+      availableDecisions: ["accept", "decline"],
+      proposedExecpolicyAmendment: null,
+      proposedNetworkPolicyAmendments: null,
+    };
   }
   const context = buildApprovalContext({
     method: params.method,
     requestParams,
+    defaultCwd: params.defaultCwd,
   });
   const emitEvent = (data: Omit<AgentApprovalEventData, "kind" | "title">) => {
     void params.paramsForRun.onAgentEvent?.({
@@ -208,7 +246,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
     }
     const policyOutcome = await runOpenClawToolPolicyForApprovalRequest({
       method: params.method,
-      requestParams,
+      requestParams: rawParams,
       paramsForRun: params.paramsForRun,
       context,
       nativeHookRelay: params.nativeHookRelay,
@@ -382,7 +420,11 @@ function buildApprovalResponse(
   };
 }
 
-function buildApprovalContext(params: { method: string; requestParams: JsonObject | undefined }) {
+function buildApprovalContext(params: {
+  method: string;
+  requestParams: JsonObject | undefined;
+  defaultCwd: string;
+}) {
   const itemId =
     readString(params.requestParams, "itemId") ??
     readString(params.requestParams, "callId") ??
@@ -444,10 +486,34 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
           : reasonPreview.omitted
             ? `Reason: ${APPROVAL_PREVIEW_OMITTED}`
             : `Request method: ${params.method}`);
+  // Codex sends cwd on every non-network command approval. Name it when the command does not
+  // run in the turn's own directory, ahead of the command so the length cap keeps it. The full
+  // path is shown; one with hidden characters or significant spaces is quoted with every space
+  // and hidden character escaped, so distinct directories never render alike.
+  const requestedCwd = kind === "exec" ? readString(params.requestParams, "cwd") : undefined;
+  const shownCwd =
+    !requestedCwd || requestedCwd === params.defaultCwd
+      ? undefined
+      : COMMAND_CWD_NEEDS_QUOTING_RE.test(requestedCwd)
+        ? `"${requestedCwd
+            .replace(/["\\]/g, "\\$&")
+            .replace(
+              COMMAND_CWD_ESCAPED_CHAR_RE,
+              (char) => `\\u{${char.codePointAt(0)?.toString(16).toUpperCase()}}`,
+            )}"`
+        : requestedCwd;
+  const cwdLines =
+    shownCwd === undefined
+      ? []
+      : shownCwd.length > COMMAND_CWD_MAX_LENGTH
+        ? [
+            `CWD: ${sliceUtf16Safe(shownCwd, 0, COMMAND_CWD_END_LENGTH)}...${sliceUtf16Safe(shownCwd, -COMMAND_CWD_END_LENGTH)}`,
+          ]
+        : [`CWD: ${shownCwd}`];
   const description =
     permissionLines.length > 0
       ? joinDescriptionLinesWithinLimit(permissionLines, PERMISSION_DESCRIPTION_MAX_LENGTH)
-      : [subject, ...commandDetailLines].join("\n");
+      : [...cwdLines, subject, ...commandDetailLines].join("\n");
   return {
     approvalKind,
     kind,
@@ -480,7 +546,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: CodexRunAttemptParams;
+  paramsForRun: ApprovalRun;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
@@ -498,6 +564,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
   }
   const outcome = await params.paramsForRun.hostCapabilities.runBeforeToolCall({
     toolName: policyRequest.toolName,
+    requiresUnchangedParams: true,
     params: policyRequest.params,
     ...(cwd ? { nativeOperation: { cwd } } : {}),
     ...(params.context.approvalId ? { toolCallId: params.context.approvalId } : {}),
@@ -541,9 +608,11 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       return undefined;
     }
     const turnId = readString(params.requestParams, "turnId");
+    const threadId = readString(params.requestParams, "threadId") ?? "";
     const payload: JsonObject = {
       hook_event_name: "PreToolUse",
-      session_id: readString(params.requestParams, "threadId") ?? "",
+      session_id: nativeHookRelay.parentThreadId ?? threadId,
+      ...(nativeHookRelay.parentThreadId ? { agent_id: threadId } : {}),
       openclaw_approval_mode: "report",
       tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),

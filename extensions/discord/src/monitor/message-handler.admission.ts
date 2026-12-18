@@ -138,6 +138,7 @@ async function resolveDiscordMessageAccess(
   const ingress = facts.isDirectMessage
     ? await resolveDiscordDmCommandAccess({
         ...common,
+        eventKind: "message",
         dmPolicy: policy.dmPolicy,
         configuredAllowFrom: policy.allowFrom ?? [],
       })

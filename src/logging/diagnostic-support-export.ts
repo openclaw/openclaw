@@ -46,6 +46,89 @@ const DEFAULT_LOG_MAX_BYTES = 1_000_000;
 const SUPPORT_EXPORT_CONFIG_MAX_BYTES = 8 * 1024 * 1024;
 const SUPPORT_EXPORT_PREFIX = "openclaw-diagnostics-";
 const SUPPORT_EXPORT_SUFFIX = ".zip";
+
+type SupportConfigFields = {
+  [key: string]: SupportConfigFields | string[] | ((value: unknown) => unknown);
+};
+
+const SUPPORT_SECRET_PROVIDER_FIELDS = {
+  source: ["env", "file", "exec", "store"],
+  timeoutMs: (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 120_000
+      ? value
+      : undefined,
+} satisfies SupportConfigFields;
+
+const SUPPORT_CONFIG_SECTIONS = {
+  tools: {
+    profile: ["minimal", "coding", "messaging", "full"],
+    exec: {
+      mode: ["deny", "allowlist", "ask", "auto", "full"],
+      security: ["deny", "allowlist", "full"],
+      ask: ["off", "on-miss", "always"],
+    },
+    elevated: { enabled: (value: unknown) => (typeof value === "boolean" ? value : undefined) },
+  },
+  messages: {
+    ackReaction: (value: unknown) =>
+      typeof value === "string" &&
+      (value === "" || value === "eyes" || /^\p{Extended_Pictographic}\uFE0F?$/u.test(value))
+        ? value
+        : undefined,
+  },
+  secrets: {
+    providers: (value: unknown) => {
+      const providers = asOptionalRecord(value);
+      if (!providers) {
+        return undefined;
+      }
+      const projected: Record<string, unknown> = {};
+      let i = 0;
+      for (const alias in providers) {
+        if (!Object.hasOwn(providers, alias)) {
+          continue;
+        }
+        if (++i > 1000) {
+          break;
+        }
+        const fields = projectSupportConfigFields(providers[alias], SUPPORT_SECRET_PROVIDER_FIELDS);
+        if (fields) {
+          projected[`<provider#${i}>`] = fields;
+        }
+      }
+      return Object.keys(projected).length ? projected : undefined;
+    },
+  },
+} satisfies SupportConfigFields;
+
+function projectSupportConfigFields(
+  value: unknown,
+  fields: SupportConfigFields,
+): Record<string, unknown> | undefined {
+  const record = asOptionalRecord(value);
+  if (!record) {
+    return undefined;
+  }
+  const projected: Record<string, unknown> = {};
+  for (const [key, rule] of Object.entries(fields)) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    const field = record[key];
+    const safe =
+      typeof rule === "function"
+        ? rule(field)
+        : Array.isArray(rule)
+          ? typeof field === "string" && rule.includes(field)
+            ? field
+            : undefined
+          : projectSupportConfigFields(field, rule);
+    if (safe !== undefined) {
+      projected[key] = safe;
+    }
+  }
+  return Object.keys(projected).length ? projected : undefined;
+}
 type SupportSnapshotReader = () => unknown;
 
 type DiagnosticSupportExportOptions = {
@@ -236,13 +319,20 @@ function readConfigExport(configPath: string, options: SupportRedactionContext):
       shape.agents = { count: sortedConfigEntryKeys(agents).length };
     }
 
-    return {
-      shape,
-      sanitized: sanitizeSupportConfigValue(
-        redactConfigObject(parsed.parsed, buildConfigSchemaCore().uiHints),
-        options,
-      ),
-    };
+    const sanitized = sanitizeSupportConfigValue(
+      redactConfigObject(parsed.parsed, buildConfigSchemaCore().uiHints),
+      options,
+    );
+    const sanitizedRoot = asOptionalRecord(sanitized);
+    if (sanitizedRoot) {
+      for (const [section, fields] of Object.entries(SUPPORT_CONFIG_SECTIONS)) {
+        if (Object.hasOwn(sanitizedRoot, section)) {
+          sanitizedRoot[section] =
+            projectSupportConfigFields(root[section], fields) ?? "<redacted>";
+        }
+      }
+    }
+    return { shape, sanitized };
   } catch (error) {
     return {
       shape: configShapeReadFailure({

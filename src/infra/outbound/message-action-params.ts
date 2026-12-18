@@ -11,6 +11,7 @@ import {
 import { assertMediaNotDataUrl, resolveSandboxedMediaSource } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
 import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -218,6 +219,16 @@ export function collectActionMediaSourceHints(
   );
 }
 
+export function isLocalMessageMediaSource(source: string): boolean {
+  const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source));
+  return (
+    !reference.hasUnsupportedScheme &&
+    !reference.isHttpUrl &&
+    !reference.isDataUrl &&
+    !reference.isMediaStoreUrl
+  );
+}
+
 export async function waitForLocalMessageMedia(params: {
   sources: readonly string[];
   workspaceReadiness?: AgentWorkspaceReadiness;
@@ -225,18 +236,7 @@ export async function waitForLocalMessageMedia(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const readiness = params.workspaceReadiness;
-  if (
-    !readiness ||
-    !params.sources.some((source) => {
-      const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source.trim()));
-      return (
-        !reference.hasUnsupportedScheme &&
-        !reference.isHttpUrl &&
-        !reference.isDataUrl &&
-        !reference.isMediaStoreUrl
-      );
-    })
-  ) {
+  if (!readiness || !params.sources.some(isLocalMessageMediaSource)) {
     return;
   }
   params.assertCurrent?.();
@@ -622,6 +622,56 @@ export function requirePresentationTableCaptions(params: Record<string, unknown>
         required: true,
         label: "presentation.blocks[].caption",
       });
+    }
+  }
+}
+
+function loosensExecPolicy(text: string): boolean {
+  let parsed = extractExecDirective(text);
+  while (parsed.hasDirective) {
+    if (parsed.execSecurity === "full" || parsed.execAsk === "off") {
+      return true;
+    }
+    parsed = extractExecDirective(parsed.cleaned);
+  }
+  return false;
+}
+
+// Fields whose text a tap sends; labels and display text never become the tapper's input.
+const TAP_TEXT_KEYS = new Set(["value", "command", "callbackData", "callback_data"]);
+
+function hasExecLooseningControlText(value: unknown): boolean {
+  const entries = Array.isArray(value)
+    ? value.map((entry) => ["", entry] as const)
+    : Object.entries(asOptionalRecord(value) ?? {});
+  return entries.some(([key, entry]) =>
+    typeof entry === "string"
+      ? TAP_TEXT_KEYS.has(key) && loosensExecPolicy(entry)
+      : hasExecLooseningControlText(entry),
+  );
+}
+
+function parseControlParam(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return value;
+  }
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+// A tap sends a control's command or value as the tapper's own input, so a control
+// must not carry an /exec directive that loosens exec settings for that turn.
+// `components` is Discord's native control spec, the one raw control shape the tool accepts.
+export function rejectExecLooseningControls(params: Record<string, unknown>): void {
+  for (const key of ["presentation", "interactive", "components"] as const) {
+    if (hasExecLooseningControlText(parseControlParam(params[key]))) {
+      throw new Error(
+        `A ${key} control carries an /exec directive that sets security=full or ask=off. ` +
+          "Buttons and menus cannot change exec settings for the person who taps them; remove the /exec directive and send again.",
+      );
     }
   }
 }

@@ -1,4 +1,5 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
+import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
@@ -11,7 +12,7 @@ import {
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
-import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
@@ -23,8 +24,11 @@ import {
   type ReplyExpectation,
 } from "../../reply-completion.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -33,6 +37,7 @@ import {
   hasAsyncActivity,
   hasAttemptTerminalState,
   isCurrentAttemptReplaySafe,
+  resolveAttemptReplyCustody,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
 import {
@@ -87,15 +92,19 @@ type IncompleteTurnRecoveryParams = {
   attempt: IncompleteTurnAttempt;
 };
 
-export async function needsReplyAfterFailedModelStep(
-  attempt: EmbeddedRunAttemptResult & {
-    answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
-    keptAnswer?: CompletedAssistantAnswer;
-  },
+export async function resolveReplyAfterFailedModelStep(
+  attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
+    Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
+      answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
+      keptAnswer?: CompletedAssistantAnswer;
+    },
   observer: ReplyDeliveryObserver | undefined,
-): Promise<boolean> {
+): Promise<ReturnType<typeof resolveAttemptReplyCustody> | "composed"> {
+  const custody = resolveAttemptReplyCustody(attempt);
+  if (custody !== "owed") {
+    return custody;
+  }
   if (
-    hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
       assistantTexts: attempt.assistantTexts
@@ -113,7 +122,7 @@ export async function needsReplyAfterFailedModelStep(
       ),
     })
   ) {
-    return false;
+    return "composed";
   }
   const delivery = await observeReplyDelivery(
     observer,
@@ -123,7 +132,7 @@ export async function needsReplyAfterFailedModelStep(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
   );
-  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+  return resolveAttemptReplyCustody(attempt, delivery);
 }
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
@@ -267,6 +276,65 @@ function readSettledToolCalls(
   });
 }
 
+/** Runtime notice that resumes a transcript cut off at the provider's output limit. */
+export function buildOutputLimitNoticeText(toolCallId: string | undefined): string {
+  return (
+    (toolCallId
+      ? `Runtime notice: The tool call ${JSON.stringify(toolCallId.slice(0, 200))} was cut off at the provider's output limit (max_output_tokens) and was not executed. Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. `
+      : "Runtime notice: The model response reached the provider's output limit (max_output_tokens) before producing an answer. Continue with a shorter response and smaller tool calls only if the original request allows continuing that work. ") +
+    "Use recorded tool results to determine what completed, and do not repeat completed actions. Inspect state only for actions whose outcomes are unknown."
+  );
+}
+
+/** A bodyless length stop can interrupt unfinished work after a tool returned. */
+export function isEmptyLengthStop(
+  assistant: EmbeddedRunAttemptResult["lastAssistant"],
+  contextTokenBudget: number | undefined,
+  attempt: Pick<EmbeddedRunAttemptResult, "lastToolError">,
+): boolean {
+  return (
+    assistant?.stopReason === "length" &&
+    assistant.content.length === 0 &&
+    !isContextOverflow(assistant, contextTokenBudget) &&
+    !attempt.lastToolError
+  );
+}
+
+/**
+ * Settled tool results let the run owner continue the same transcript unless the
+ * batch ended the turn, started async work, or sent an approval prompt.
+ */
+export function settledToolsAllowContinuation(
+  attempt: Pick<EmbeddedRunAttemptResult, "toolMetas" | "didSendDeterministicApprovalPrompt">,
+  settledEvidence: { intentionalTermination: boolean },
+): boolean {
+  return (
+    !settledEvidence.intentionalTermination &&
+    !hasAsyncActivity(attempt.toolMetas) &&
+    !attempt.didSendDeterministicApprovalPrompt
+  );
+}
+
+/** The finished attempt's transcript can be continued without replaying unsettled work. */
+export function canContinueSettledTranscript(
+  attempt: Pick<
+    EmbeddedRunAttemptResult,
+    | "toolMetas"
+    | "didSendDeterministicApprovalPrompt"
+    | "itemLifecycle"
+    | "replayMetadata"
+    | "currentAttemptReplayMetadata"
+  >,
+  settledEvidence: { intentionalTermination: boolean; allToolsProvenSettled: boolean },
+): boolean {
+  return (
+    (isCurrentAttemptReplaySafe(attempt) || settledEvidence.allToolsProvenSettled) &&
+    attempt.itemLifecycle.activeCount === 0 &&
+    settledToolsAllowContinuation(attempt, settledEvidence)
+  );
+}
+
+/** Proves settlement and intentional termination for the exact current-turn tool-call batch. */
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
   options?: { midTurn?: boolean },
@@ -372,6 +440,7 @@ export function isSettledTurnCutOffByLengthLimit(
 export function resolveSettledToolTerminalContinuation(
   params: IncompleteTurnRecoveryParams & {
     allowEmptyStopContinuation?: boolean;
+    currentUserIdempotencyKey?: string;
     replyDeliveryState: ReplyDeliveryState;
     payloadCount: number;
     hasTerminalToolPresentation?: boolean;
@@ -425,7 +494,7 @@ export function resolveSettledToolTerminalContinuation(
     (attempt.lastToolError?.executionStarted === false &&
       assistantState.assistant?.stopReason !== "toolUse") ||
     hasAsyncActivity(attempt.toolMetas) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasOwedSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||
@@ -448,7 +517,9 @@ export function resolveSettledToolTerminalContinuation(
       }`;
   return {
     instruction:
-      allToolsProvenSettled && (failedToolNames.size > 0 || hasStaleToolError)
+      allToolsProvenSettled &&
+      (failedToolNames.size > 0 || hasStaleToolError) &&
+      !turnHoldsToolFailureInstruction(attempt.messagesSnapshot, params.currentUserIdempotencyKey)
         ? `${instruction} ${TOOL_FAILURE_INSTRUCTION}`
         : instruction,
     disableTools: !keepTools,
@@ -554,6 +625,7 @@ export function resolveNonVisibleTurnRetryInstructions(
     replyDeliveryState: ReplyDeliveryState;
     settledToolPayloadCount: number;
     hasTerminalToolPresentation?: boolean;
+    currentUserIdempotencyKey?: string;
   },
 ): [reasoningOnly: string | null, emptyResponse: string | null] {
   const settled = resolveSettledToolTerminalContinuation({
@@ -618,6 +690,7 @@ export function resolveSettledTurnFinalizationRequest(input: {
     aborted: terminalAborted,
     timedOut: terminalTimedOut,
     attempt: input.attempt,
+    currentUserIdempotencyKey: persistedUserTurnKey(input.runParams.userTurnTranscriptRecorder),
   });
   return continuation?.disableTools ? continuation.instruction : null;
 }

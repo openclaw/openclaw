@@ -427,6 +427,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         stop: () => listeners.forEach((stop) => stop()),
       };
     }
+    const changed = element.getAttribute("src") !== url;
     updateImagePreview(
       element,
       url,
@@ -434,6 +435,19 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       knownImageSize(image),
       retainedImage?.status === "retaining",
     );
+    if (changed) {
+      element.style.visibility = "";
+      if (thumbnail?.url === url && element.decode) {
+        // Keep the reserved surface visible; only this preview waits for its pixels.
+        element.style.visibility = "hidden";
+        const reveal = () => {
+          if (element.getAttribute("src") === url) {
+            element.style.visibility = "";
+          }
+        };
+        void element.decode().then(reveal, reveal);
+      }
+    }
     return element;
   }
 
@@ -542,7 +556,7 @@ export type MessageImagesProps = {
   images: ImageBlock[];
   previewBounds?: ChatImagePreviewSize;
   options?: ImageRenderOptions;
-  previews?: JSX.Element[];
+  previews?: Array<(gallery: () => boolean) => JSX.Element>;
 };
 
 export function MessageImages(props: MessageImagesProps): JSX.Element {
@@ -629,14 +643,15 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
     return slots;
   });
   const count = () => props.images.length + (props.previews?.length ?? 0);
+  const gallery = () => count() > 1;
   return (
     <Show when={count()}>
       <div
         class={[
           "chat-message-images",
           {
-            "chat-message-images--single": count() === 1,
-            "chat-message-images--gallery": count() !== 1,
+            "chat-message-images--single": !gallery(),
+            "chat-message-images--gallery": gallery(),
             "chat-message-images--two-column": count() === 2 || count() === 4,
             "chat-message-images--five": count() === 5,
           },
@@ -651,7 +666,7 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
             />
           )}
         </For>
-        {props.previews}
+        <For each={props.previews}>{(render) => render(gallery)}</For>
       </div>
     </Show>
   );

@@ -28,7 +28,6 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 type Lane = { lane: string; activeCount: number; queuedCount: number; maxConcurrent: number };
 
-/** Real graceful restart, public cron RPCs, deterministic external model service. */
 export async function measureRestartLaneFlood(options: {
   signal: AbortSignal;
   cwd?: string;
@@ -197,7 +196,6 @@ export async function measureRestartLaneFlood(options: {
       await mkdir(instance.state.agentDir(), { recursive: true });
       const fixtureAgentDir = path.join(options.fixture, "agents", "main", "agent");
       if (process.platform === "darwin") {
-        // Node's best-effort reflink falls back to a full 35 GiB copy on macOS.
         execFileSync("/bin/cp", ["-cR", `${fixtureAgentDir}/.`, instance.state.agentDir()]);
       } else {
         await cp(fixtureAgentDir, instance.state.agentDir(), {
@@ -216,7 +214,6 @@ export async function measureRestartLaneFlood(options: {
     options.onProgress?.("initial client connected");
     if (options.fixture) {
       const started = performance.now();
-      // Finish cold fixture backfill before interrupting the measured turns.
       for (;;) {
         const usage: CostUsageSummary = await wait(
           client.request<CostUsageSummary>(

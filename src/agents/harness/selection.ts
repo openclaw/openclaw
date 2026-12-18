@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   bindTurnObjectScope,
   registerTurnObject,
@@ -18,14 +19,18 @@ import {
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
@@ -65,6 +70,7 @@ import {
   runAgentHarnessLifecycleAttempt,
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
+import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
@@ -336,11 +342,11 @@ export async function runAgentHarnessAttempt(
         async (attempt) => {
           registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
-            const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
+            const current = await assertAgentHarnessExecutionEnvironment(harness, {
               ...params,
               config: readRuntimeConfig(),
             });
-            if (nativePermissionsConsented && !currentConsent) {
+            if (nativePermissionsConsented && !current.consented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
@@ -352,6 +358,9 @@ export async function runAgentHarnessAttempt(
               readRunOperatorAuthority(params),
               params.cyberAccessProgram,
             );
+          }
+          if (!selection.builtIn) {
+            await scheduledNoticePrompt(internalParams.runId)?.();
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
@@ -436,6 +445,12 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,
@@ -451,10 +466,44 @@ export async function runAgentHarnessAttempt(
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
+          let nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, params);
+          const assertActive = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
           );
+          if (
+            nativePermissions.canOfferConsent &&
+            selection.ownerPluginId &&
+            params.sessionKey &&
+            assertActive &&
+            (await offerNativeRuntimeConsent({
+              config: params.config,
+              harness,
+              ownerPluginId: selection.ownerPluginId,
+              agentId: resolveSessionAgentId({
+                config: params.config,
+                agentId: params.agentId,
+                sessionKey: params.sessionKey,
+              }),
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              admittedRunContext: params.admittedRunContext,
+              turnSource: {
+                channel: params.messageChannel ?? params.messageProvider,
+                to: params.currentMessagingTarget ?? params.currentChannelId,
+                accountId: params.agentAccountId,
+                threadId: params.currentThreadTs,
+              },
+              assertActive,
+              signal: params.abortSignal,
+            }))
+          ) {
+            nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, {
+              ...params,
+              config: readRuntimeConfig(),
+            });
+          }
+          nativePermissionsConsented = nativePermissions.consented;
           let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
@@ -699,7 +748,10 @@ async function withoutInternalHarnessAuthority(
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
-  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
+  setToolPolicyScope: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
   if (builtIn) {

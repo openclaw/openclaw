@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -659,6 +659,27 @@ describe("sandbox browser lifecycle", () => {
     expect(dockerArgs("create")).toBeUndefined();
     expect(bridgeMocks.stopBrowserBridgeServer).not.toHaveBeenCalled();
     expect(BROWSER_BRIDGES.get("session:test")).toBe(bridge);
+  });
+
+  it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
+    const outside = tempDirs.make("openclaw-browser-outside-");
+    const source = path.join(testWorkspaceDir, "cache");
+    mkdirSync(source);
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    cfg.docker.binds = [`${source}:/cache:rw`];
+    await ensureTestSandboxBrowser({ cfg });
+    reuseCreatedBrowser();
+    dockerContainerState.mockResolvedValue({ exists: true, running: false });
+    await ensureTestSandboxBrowser({ cfg });
+    expect(dockerCalls("start")).toHaveLength(2);
+
+    renameSync(source, `${source}.orig`);
+    symlinkSync(outside, source);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
+      `Sandbox container "${browserName}" was not restarted.`,
+    );
+    expect(dockerCalls("start")).toHaveLength(2);
   });
 
   it("skips browser user binds that conflict with protected skill overlay container paths", async () => {

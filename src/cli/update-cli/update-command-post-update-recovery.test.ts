@@ -11,13 +11,13 @@ import type { PackageUpdateTransaction } from "../../infra/package-update-swap-c
 import { swapStagedPackageInstall } from "../../infra/package-update-swap.js";
 import { createPackageSwapFixture } from "../../infra/package-update-swap.test-support.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-conversation-notice.js";
 import {
   createUpdateRun,
   getUpdateRun,
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";

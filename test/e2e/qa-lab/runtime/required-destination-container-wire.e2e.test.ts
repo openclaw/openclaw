@@ -196,7 +196,6 @@ describe.runIf(process.env.OPENCLAW_DOCKER_NODE_WORKER_E2E === "1")(
                 deviceId: workerNode.identity.deviceId,
               }),
             ).resolves.toMatchObject({ placement: { state: "active" } });
-            // Delay only the real destruction acknowledgment; never substitute settlement or policy.
             const originalStop = workerNode.supervisor.stopEnvironment.bind(workerNode.supervisor);
             const stop = vi.spyOn(workerNode.supervisor, "stopEnvironment");
             stop.mockImplementationOnce(async (identity) => {

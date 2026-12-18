@@ -1,68 +1,52 @@
-import type { Component, OverlayHandle } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import { createOverlayHandlers } from "./tui-overlays.js";
 
 const createComponent = (): Component => ({ render: () => ["dummy"], invalidate() {} });
 
-function createHandle(hide = vi.fn()) {
-  return {
-    hide,
-    setHidden: vi.fn(),
-    isHidden: vi.fn(() => false),
-    focus: vi.fn(),
-    unfocus: vi.fn(),
-    isFocused: vi.fn(() => false),
-    getBounds: () => undefined,
-  } satisfies OverlayHandle;
-}
-
 describe("createOverlayHandlers", () => {
   it("routes overlays through the TUI overlay stack", () => {
-    const showOverlay = vi.fn();
-    const setFocus = vi.fn();
-    const handle = createHandle();
+    const handle = { ...createOverlayHandle(), hide: vi.fn() };
     let open = false;
-
     const host = {
-      showOverlay: (component: Component) => {
+      showOverlay: vi.fn(() => {
         open = true;
-        showOverlay(component);
         return handle;
-      },
+      }),
       hasOverlay: () => open,
       hideOverlay: vi.fn(),
-      setFocus,
+      setFocus: vi.fn(),
     };
 
     const { openOverlay, closeOverlay } = createOverlayHandlers(host, createComponent);
     const overlay = createComponent();
 
     expect(openOverlay(overlay)).toBe(handle);
-    expect(showOverlay).toHaveBeenCalledWith(overlay);
+    expect(host.showOverlay).toHaveBeenCalledWith(overlay);
 
     closeOverlay(handle);
     expect(handle.hide).toHaveBeenCalledTimes(1);
-    expect(setFocus).not.toHaveBeenCalled();
+    expect(host.setFocus).not.toHaveBeenCalled();
     expect(host.hideOverlay).not.toHaveBeenCalled();
   });
 
   it("restores fallback focus after nested handled overlays close", () => {
     let openCount = 2;
+    const closingHandle = () => ({
+      ...createOverlayHandle(),
+      hide: () => {
+        openCount -= 1;
+      },
+    });
+    const lowerOverlay = closingHandle();
+    const upperOverlay = closingHandle();
     const host = {
       showOverlay: vi.fn(),
-      hideOverlay: vi.fn(),
       hasOverlay: () => openCount > 0,
       setFocus: vi.fn(),
     };
     const fallback = createComponent();
-    const makeClosingHandle = () =>
-      createHandle(
-        vi.fn(() => {
-          openCount -= 1;
-        }),
-      );
-    const lowerOverlay = makeClosingHandle();
-    const upperOverlay = makeClosingHandle();
     const { closeOverlay } = createOverlayHandlers(host, () => fallback);
 
     closeOverlay(lowerOverlay);

@@ -3,6 +3,22 @@ import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createSessionActivity } from "./session-activity-owner.ts";
 
+export function routeRunningReads(
+  client: GatewayBrowserClient,
+  request: (...args: Parameters<GatewayBrowserClient["request"]>) => Promise<unknown>,
+  running: GatewaySessionRow[] | (() => Promise<unknown>) = [],
+) {
+  Object.defineProperty(client, "request", {
+    configurable: true,
+    value: (...args: Parameters<GatewayBrowserClient["request"]>) =>
+      (args[1] as { activeOnly?: boolean } | undefined)?.activeOnly === true
+        ? typeof running === "function"
+          ? running()
+          : Promise.resolve(sessionActivityListing(running))
+        : request(...args),
+  });
+}
+
 export function sessionActivityListing(
   sessions: GatewaySessionRow[],
   overrides: Partial<SessionsListResult> = {},
@@ -48,12 +64,10 @@ export function useSessionActivityControllerFixture() {
     setup(this: void) {
       const client = new GatewayBrowserClient({ url: "ws://fixture.invalid" });
       const request = vi.spyOn(client, "request").mockResolvedValue(listing([active]));
-      const publications: Array<readonly GatewaySessionRow[] | undefined> = [];
-      const controller = createSessionActivity(() => {
-        publications.push(controller.result?.sessions);
-      });
+      routeRunningReads(client, request);
+      const controller = createSessionActivity(() => {});
       controllers.add(controller);
-      return { client, request, controller, publications };
+      return { client, request, controller };
     },
   };
 }

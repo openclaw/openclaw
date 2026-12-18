@@ -86,10 +86,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gateway = self.gatewayID
         let agent = Self.normalizedAgentID(agentID)
         let now = Date().timeIntervalSince1970
-        let data: Data? = if depth < Self.maxHistoryPagesPerSession, count <= Self.maxHistoryPageMessagesPerSession {
-            try? JSONEncoder().encode(messages.map(Self.cacheableMessage))
+        let data: Data?
+        if depth < Self.maxHistoryPagesPerSession, count <= Self.maxHistoryPageMessagesPerSession {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            data = try? encoder.encode(messages.map(Self.cacheableMessage))
         } else {
-            nil
+            data = nil
         }
         do {
             try await queue.write { db in

@@ -22,17 +22,17 @@ group membership, provider restrictions, and configuration fields, use
 For most agents, start with the built-in tool categories, then adjust policy
 only when the agent should see fewer tools or needs explicit host access.
 
-| If you need to...                            | Use this first                                 | Then read                                                                                                                                              |
-| -------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Let an agent act with existing capabilities  | [Built-in tools](#built-in-tool-categories)    | [Tool categories](#built-in-tool-categories)                                                                                                           |
-| Control what an agent can call               | [Tool policy](#configure-access-and-approvals) | [Tools and custom providers](/gateway/config-tools)                                                                                                    |
-| Teach an agent a workflow                    | [Skills](#choose-tools-skills-or-plugins)      | [Skills](/tools/skills), [Creating skills](/tools/creating-skills), [Skill Workshop](/tools/skill-workshop), and [Self-learning](/tools/self-learning) |
-| Add a new integration or runtime surface     | [Plugins](#extend-capabilities)                | [Plugins](/tools/plugin) and [Build plugins](/plugins/building-plugins)                                                                                |
-| Run work later or in the background          | [Automation](/automation)                      | [Automation overview](/automation)                                                                                                                     |
-| Coordinate multiple agents or harnesses      | [Sub-agents](/tools/subagents)                 | [ACP agents](/tools/acp-agents) and [Agent send](/tools/agent-send)                                                                                    |
-| Orchestrate concurrent agents from code      | [Swarm](/tools/swarm)                          | [Code Mode](/tools/code-mode) and [Sub-agents](/tools/subagents)                                                                                       |
-| Search a large OpenClaw tool catalog         | [Tool Search](/tools/tool-search)              | [Tool Search](/tools/tool-search)                                                                                                                      |
-| Combine several tools in one compact program | [Code Mode](/tools/code-mode)                  | [Code Mode](/tools/code-mode)                                                                                                                          |
+| If you need to...                            | Use this first                                 | Then read                                                                                                                                                    |
+| -------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Let an agent act with existing capabilities  | [Built-in tools](#built-in-tool-categories)    | [Tool categories](#built-in-tool-categories)                                                                                                                 |
+| Control what an agent can call               | [Tool policy](#configure-access-and-approvals) | [Tools and custom providers](/gateway/config-tools)                                                                                                          |
+| Teach an agent a workflow                    | [Skills](#choose-tools-skills-or-plugins)      | [Skills](/tools/skills), [Creating skills](/tools/skills#create-a-skill), [Skill Workshop](/tools/skill-workshop), and [Self-learning](/tools/self-learning) |
+| Add a new integration or runtime surface     | [Plugins](#extend-capabilities)                | [Plugins](/tools/plugin) and [Build plugins](/plugins/building-plugins)                                                                                      |
+| Run work later or in the background          | [Automation](/automation)                      | [Automation overview](/automation)                                                                                                                           |
+| Coordinate multiple agents or harnesses      | [Sub-agents](/tools/subagents)                 | [ACP agents](/tools/acp-agents) and [Agent send](/tools/agent-send)                                                                                          |
+| Orchestrate concurrent agents from code      | [Swarm](/tools/swarm)                          | [Code Mode](/tools/code-mode) and [Sub-agents](/tools/subagents)                                                                                             |
+| Search a large OpenClaw tool catalog         | [Tool Search](/tools/tool-search)              | [Tool Search](/tools/tool-search)                                                                                                                            |
+| Combine several tools in one compact program | [Code Mode](/tools/code-mode)                  | [Code Mode](/tools/code-mode)                                                                                                                                |
 
 ## Choose tools, skills, or plugins
 
@@ -59,7 +59,7 @@ only when the agent should see fewer tools or needs explicit host access.
     Skills can live in a workspace, shared skill directory, managed OpenClaw
     skill root, or plugin package.
 
-    [Skills](/tools/skills) | [Skill Workshop](/tools/skill-workshop) | [Self-learning](/tools/self-learning) | [Creating skills](/tools/creating-skills) | [Skills config](/tools/skills-config)
+    [Skills](/tools/skills) | [Skill Workshop](/tools/skill-workshop) | [Self-learning](/tools/self-learning) | [Creating skills](/tools/skills#create-a-skill) | [Skills config](/tools/skills-config)
 
   </Step>
 
@@ -180,11 +180,14 @@ for the agent's `message` tool; CLI `message read --json` remains unchanged.
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)` (or a `sandbox:/` path link),
-and remote Markdown images use the normal outbound media policy. File links become
-attachments, not browser-local download URLs. Local files supplied through `media`,
-`attachments`, `MEDIA:`, or file links must be within the allowed
-`mediaAccess.localRoots`; local Markdown image paths stay literal text.
+`MEDIA:` directives, Markdown file links on a line that holds only file links (such
+as `[Download](file:///workspace/report.zip)`, or a `sandbox:/` path link), and remote
+Markdown images use the normal outbound media policy. Those file links become
+attachments, not browser-local download URLs. A file link inside a sentence, list
+item, or heading is a citation: it stays in the text with its label and nothing is
+uploaded. Local files supplied through `media`, `attachments`, `MEDIA:`, or file
+links must be within the allowed `mediaAccess.localRoots`; local Markdown image
+paths stay literal text.
 The action stays `send`; channel, account, destination, and thread stay locked to
 the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives
@@ -262,7 +265,7 @@ Choose the extension path by the job you need OpenClaw to do:
 - Build a new integration, provider, channel, tool, or hook with
   [Build plugins](/plugins/building-plugins).
 - Add or tune reusable agent instructions with [Skills](/tools/skills) and
-  [Creating skills](/tools/creating-skills).
+  [Creating skills](/tools/skills#create-a-skill).
 - Use [Plugin SDK](/plugins/sdk-overview) and
   [Plugin manifest](/plugins/manifest) when you need implementation
   contracts.

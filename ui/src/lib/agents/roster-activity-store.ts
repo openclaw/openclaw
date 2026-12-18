@@ -139,8 +139,10 @@ class RosterActivityStore {
       subscriptionError: this.context.sessions.eventSubscriptionError,
       cards: agentRosterCards(
         this.context.agents.state.agentsList ?? undefined,
-        result?.sessions.filter((row) => row.archived !== true) ?? [],
+        result?.sessions ?? [],
         (id) => this.context.agentIdentity.get(id),
+        result?.agentActivity,
+        result?.activityExclusions?.keys(),
       ),
     });
   }
@@ -191,6 +193,7 @@ class RosterActivityStore {
           rowMode: "sidebar",
           includeDerivedTitles: true,
           includeLastMessage: true,
+          includeAgentActivity: true,
           archivedFilter: "all",
           involvingMe: this.involvingMe,
           excludeDock: true,

@@ -382,6 +382,10 @@ vi.mock("./images.js", () => ({
 vi.mock("../../system-prompt-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../system-prompt-config.js")>()),
   buildConfiguredAgentSystemPrompt: () => "system prompt",
+  buildConfiguredAgentSystemPromptParts: () => ({
+    systemPrompt: "system prompt",
+    turnEnvironment: undefined,
+  }),
 }));
 
 vi.mock("../extra-params.js", async () => {

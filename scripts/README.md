@@ -43,6 +43,17 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Compare packaged SDK runtime exports
+
+Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`
+with two packed OpenClaw releases. The report lists missing JavaScript names
+and subpaths for SDK entries that had a `default` target and no `types`
+condition in the first package. It reads export statements without loading
+the modules. Missing targets and unresolved wildcard exports stop the scan.
+
+Use these differences to investigate internal consumers. A listed name
+does not establish a public contract. The typed SDK check stays separate.
+
 ## Test runtime in logs
 
 The Vitest wrappers report the selected test runtime and its version on stderr
@@ -137,6 +148,29 @@ The locale finalizers use `filter: blob:none` to fetch history without the old
 file contents. For path comparisons, use `git diff --name-only --no-renames`.
 Rename detection can fetch old contents and hide the original path when a
 generator input moves.
+
+## Roll back native app locale files
+
+1. Confirm `pnpm native:i18n:check` passes on a synced `main`. In a source PR,
+   change `outputVersion: 3` to `outputVersion: 2` in the per-locale call from
+   `main()` in `scripts/native-app-i18n.ts`. Keep both readers and the restore check in place.
+2. Let **Native App Locale Refresh** run incrementally on its pinned source revision.
+   For both flat and grouped inputs, the writer requires every ID to carry forward unchanged.
+   A retired ID, a missing translation or a requested retranslation stops that locale
+   and blocks publication. Resolve the difference under v3 before retrying the rollback.
+3. Compare the checksum below on the workflow's source revision and its generated
+   revision. Verify `pnpm native:i18n:check` passes and
+   `jq --slurp --exit-status 'all(.[]; .version == 2)' apps/.i18n/native/*.json`
+   prints `true`. Restore v2-only tooling after the generated revision has landed.
+
+The checksum covers every locale, ID and translated string in either format.
+
+```bash
+set -o pipefail
+digest=$(jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
+  .value as $text | (.key | split(" ")[]) | [$locale, ., $text]] | sort' \
+  apps/.i18n/native/*.json | shasum -a 256) && printf '%s\n' "$digest"
+```
 
 ## Exact memory search benchmark
 
@@ -1189,7 +1223,7 @@ the Vite config resolves this setting before Chokidar selects its native backend
 `lib/dev-tool.mts` selects the pinned Bun fork for local formatting and linting,
 with oxfmt and oxlint fallbacks. CI gates on oxfmt and oxlint and checks Bun
 parity in the same jobs. See the
-[local development tools reference](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork)
+[local development tools reference](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork)
 for overrides, staging, and benchmark details. On a clean AWS `c7a.8xlarge`,
 three interleaved runs measured `pnpm format` at 0.62 s with Bun versus 1.41 s
 with oxfmt, and `pnpm format:check` at 0.62 s versus 1.38 s. The loaded Mac
@@ -1224,22 +1258,31 @@ There is no lint-staged formatter configuration; staged-file formatting belongs
 to the hooks above. References in configuration, test fixtures, and scope
 classifiers do not invoke a formatter.
 
+## Find deprecated SDK imports
+
+Run `pnpm check:deprecated-api-usage --report-sdk-imports` to inventory imports
+under `src`, `packages` and `extensions` with the guard's usual test exclusions.
+Each row shows the registry status, the public import policy and separate value
+and type-only counts. The lines below the table point to the callers.
+
+A restricted path can also appear in the registry. Count each literal reference
+once. Mixed imports count as values. The report includes re-exports, dynamic
+imports and CommonJS calls. It does not resolve computed names or infer runtime
+use. Only the selected guard rules affect the exit status.
+
 ## Script Families
 
-The database-worker ratchet always analyzes current sources, including personal
-credential writers. Its historical inventory reuses the build-artifact cache
-under `.artifacts`: the key includes the base Git tree, analyzer/config source,
-native compiler/API bytes, Node version, platform and checkout path. One base
-generation is retained per cache root; changed inputs or damaged outputs rebuild
-it. The complete semantic program is preserved on cache misses.
+`pnpm check:database-workers` validates worker boundaries, deprecated SDK
+compatibility, and personal credential writers against current sources. Use
+`pnpm db:worker-inventory:check` to verify the generated inventory.
 
-`pnpm check:database-dialect-ratchet` also runs `check-sql-portability.mts`.
+`pnpm check:sql-portability` runs `check-sql-portability.mts`.
 It rejects multi-argument `fn("max" | "min", [...])` (including `fn.agg`),
 equivalent raw SQL, and negative literal LIMITs in production `src`, `extensions`,
 and `packages` code and SQL source files. Use the existing database-engine expression helpers. This
 is a syntax check: it does not infer the values of variable argument lists or
 prove general control-flow reachability.
-The existing `--staged` mode checks the index, including this portability guard.
+Both checks accept `--staged` to read the index.
 
 A physically SQLite-only owner or an explicitly `!postgres`-guarded expression
 can put `/* pg-sqlite-only: <specific owner or guard reason> */` immediately before
@@ -1336,3 +1379,28 @@ and process-reentry recovery, not a live Gateway restart. The configured route
 requires a synthetic adapter receipt. Provider usage fields are protocol fixtures,
 not token or billing measurements. No timing claim is made. The existing
 `scripts/perf/**` Knip entry covers this command and its same-file worker.
+
+## Package inventory timing
+
+Run `node --import tsx scripts/perf/npm-pack-inventory-measure.mts payload`
+or replace `payload` with `files` for the file-heavy fixture. Each run creates
+and removes its own synthetic package; reported duration excludes fixture setup.
+Compare five interleaved baseline/candidate runs with the same Node and npm.
+For process CPU/wall measurements, prepare once with
+`payload <fixture-directory> --prepare`, then measure with
+`payload <fixture-directory>` so setup and cleanup are outside the timed command.
+
+Package validation uses the selected npm's file-list libraries on POSIX with
+npm 11/12. Windows, packages with overrides, and unavailable libraries retain
+`npm pack --dry-run`. Inventory avoids archive compression and payload reads;
+the callers still copy or extract package contents before checking filenames.
+
+## Package import validation timing
+
+Run `node scripts/perf/package-dist-imports-measure.mjs <extracted-package-root>`
+to measure import collection and closure validation on a fixed package. Add
+`--module <baseline-module>` to select a preserved collector beside its matching
+`javascript-statements.mjs`. Use `--count` separately to count manifest parses
+and array checks; instrumentation is excluded from timing runs. Compare the
+reported graph hash across paired runs. Syntax parsing remains enabled for
+every statement, including those whose trees contain no possible import edges.

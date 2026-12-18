@@ -302,6 +302,15 @@ it("reuses the mounted session on render updates and loads its replacement on re
   expect(readRows).toHaveBeenCalledOnce();
 });
 
+it("describes the failed activity read without prescribing a recovery action", async () => {
+  mountPanel({ activityFails: true });
+  await vi.waitFor(() =>
+    expect(document.querySelector('.knowledge-session-panel [role="status"]')?.textContent).toBe(
+      "OpenClaw couldn’t load the requested session activity.",
+    ),
+  );
+});
+
 it("returns from an unavailable preview to the activity event that opened it, not the first matching record", async () => {
   const { detail } = mountPanel();
   await vi.waitFor(() => expect(cards()).toHaveLength(3));

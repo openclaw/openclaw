@@ -31,7 +31,7 @@ beforeEach(() => {
   run.mockReset();
   prepare.mockReset();
 });
-function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]> = {}) {
+function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]>) {
   return runWithModelFallback({
     ...fallbackOptions,
     operatorAuthority: source(),
@@ -82,7 +82,6 @@ it("lets the next turn retry a cooled-down model after its dispatch policy check
         ...candidate,
         operatorAuthority,
         resolveAgentHarnessRuntimeOverride: () => {
-          // Deny this candidate at dispatch after it passes initial selection.
           modelAllowed = false;
           return undefined;
         },

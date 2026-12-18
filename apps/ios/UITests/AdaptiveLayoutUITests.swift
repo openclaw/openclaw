@@ -3,66 +3,6 @@ import XCTest
 
 @MainActor
 final class AdaptiveLayoutUITests: XCTestCase {
-    func testNewSessionOptionsRemainReachableAtAccessibilitySize() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "--openclaw-initial-tab", "chat",
-            "--openclaw-initial-destination", "chat",
-            "--openclaw-screenshot-mode",
-            "--openclaw-ui-test-readiness",
-            "--openclaw-appearance", "light",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-        ]
-        app.launch()
-        defer { app.terminate() }
-
-        let showSidebar = app.buttons["RootTabs.Sidebar.Show"]
-        XCTAssertTrue(showSidebar.waitForExistence(timeout: 30))
-        showSidebar.tap()
-        let newChat = app.buttons["New Chat"]
-        XCTAssertTrue(newChat.waitForExistence(timeout: 5))
-        newChat.tap()
-        let input = app.textViews["chat-message-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        input.tap()
-        input.typeText("/new")
-        let options = app.buttons["chat-new-session-options"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-        options.tap()
-
-        let title = app.staticTexts["New Thread"]
-        let cancel = app.buttons["Cancel"]
-        let create = app.buttons["Create Thread"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(cancel.exists)
-        XCTAssertTrue(create.exists)
-        let window = app.windows.firstMatch.frame
-        let observation = XCTAttachment(string: [
-            "window=\(window)",
-            "title=\(title.frame)",
-            "cancel=\(cancel.frame); hittable=\(cancel.isHittable)",
-            "create=\(create.frame)",
-        ].joined(separator: "\n"))
-        observation.name = "new-session-accessibility-baseline"
-        observation.lifetime = .keepAlways
-        add(observation)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "new-session-accessibility-baseline"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        XCTAssertTrue(window.contains(title.frame), "New Thread title is clipped")
-        XCTAssertTrue(title.isHittable, "New Thread title is not visible")
-        for _ in 0..<3 where !cancel.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(window.contains(cancel.frame), "Cancel remains clipped after scrolling")
-        XCTAssertTrue(window.contains(create.frame), "Create Thread remains clipped after scrolling")
-        XCTAssertTrue(cancel.isHittable, "Cancel must be reachable")
-        cancel.tap()
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
-    }
-
     func testChatToolbarFitsCurrentWindow() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

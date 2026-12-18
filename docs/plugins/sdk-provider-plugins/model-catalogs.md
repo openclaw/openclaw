@@ -9,14 +9,12 @@ title: "Provider model catalogs"
 sidebarTitle: "Model catalogs"
 ---
 
-Catalog reference for provider plugins: shared live model discovery, catalog
-helpers, pricing normalization, and the narrower single-provider entry point.
-Part of the [Building provider plugins](/plugins/sdk-provider-plugins) guide.
+This [provider plugin guide](/plugins/sdk-provider-plugins) covers live discovery,
+catalog helpers, pricing and single-provider plugins.
 
-Every model row in a bundled manifest catalog needs a `name` a person would
-recognise, such as `"GPT-6 Luna"`. Leave the provider out of it: pickers and
-error messages show the provider's own name beside the model. A contract test
-fails when a row has no name, a name equal to its ID, or a name with "via".
+Give each bundled manifest model a recognisable `name`, such as `"GPT-6 Luna"`.
+Pickers and errors show the provider separately. Contract tests reject missing
+names, names matching the ID and names containing "via".
 
 For lightweight model-reference normalization, use
 `openclaw/plugin-sdk/model-ref-parse`. Its `normalizeGooglePreviewModelId`
@@ -49,17 +47,21 @@ provider requests.
 
 ## Live model discovery
 
-For interactive setup of an OpenAI-compatible custom endpoint, reuse
-`discoverOpenAICompatibleLocalModels` from `openclaw/plugin-sdk/provider-setup`.
-Pass the resolved API key, `rawResult: true`, and `discoverRuntimeContext: false`
-to list models without updating the runtime catalog. The optional
-`configuredProvider: { config, id }` resolves only that provider row's header and
-transport SecretRefs and applies its existing private-network, proxy, and TLS policy.
-The authored configuration keeps its original secret references. A catalog hook
-that consumes raw rows can set `captureServingLimits: true` when the server’s
-`max_model_len` is a serving ceiling. Valid observations apply only to the
-matching model, API, and endpoint in the accepted catalog; setup does not need
-this option.
+For OpenAI-compatible setup, call `discoverOpenAICompatibleLocalModels` from
+`openclaw/plugin-sdk/provider-setup` with the resolved API key, `rawResult: true`
+and `discoverRuntimeContext: false`. This lists models without updating the
+runtime catalog. Pass `configuredProvider: { config, id }` to resolve only that
+provider's header and transport SecretRefs and apply its private-network, proxy
+and TLS policy. Keep the secret references in config.
+
+Use `rows` for the original listing and download status. Build catalogs from
+`catalogRows`. For duplicate IDs, chat rows take precedence over embedding
+rows. Equally eligible chat rows use the tighter serving limit. Conflicting
+parameter counts leave size unknown.
+
+Catalog hooks can set `captureServingLimits: true` for servers enforcing
+`max_model_len`. Only the matching model, API and endpoint in the accepted
+catalog use that limit. Omit it during setup.
 
 If your provider exposes an OpenAI-compatible `/models` API, opt the
 single-provider helper into shared discovery. Bundled providers with such an
@@ -586,13 +588,41 @@ OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
 
-Both builders are called without arguments. Context-aware implementations use
-the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
-`ctx.manifestModelDefaults` contains deeply frozen model IDs and
-`compat.defaultThinkingLevel` values from host-admitted bundled profile
-associations. The provider must explicitly consume those defaults; the host
-does not replace custom output. No bundled association is enabled by this
-prerequisite.
+OpenClaw calls both builders without arguments. If your plugin uses the
+standard manifest builder, OpenClaw applies bundled profile defaults to
+exact model IDs in the static catalog and after live discovery. A custom
+builder or live `projectRows` function controls its own output.
+
+For a custom catalog, use `catalog.run(ctx)` and `catalog.staticRun(ctx)`.
+OpenClaw supplies `ctx.manifestModelDefaults` when it admits a bundled
+profile association. This read-only value contains model IDs and
+`compat.defaultThinkingLevel` values.
+
+Official plugins can pass `manifestModelDefaults` to
+`buildManifestModelProviderConfig` when building a static catalog. For a
+live catalog, first build `provider` from the models the account can use.
+The helper merges profile defaults last. To preserve an explicit account
+choice, start with the account's own compatibility data for that row and
+exclude its ID from the defaults. In this example the account chose a
+thinking level for `acme-large` only.
+
+```ts
+const accountChoices = new Set(["acme-large"]);
+const defaults = ctx.manifestModelDefaults;
+const eligible = defaults && {
+  models: defaults.models.filter((row) => !accountChoices.has(row.id)),
+};
+return applyProviderManifestModelDefaults(provider, eligible);
+```
+
+Track explicit choices from the account response. A catalog fallback
+alone does not count as a choice. The helper applies each remaining
+default only to an exact ID. It never adds a model or changes the
+original rows.
+
+Both helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared`
+module. Set `compat.pluginApi` to require a host that provides the helper
+and options your plugin uses.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from

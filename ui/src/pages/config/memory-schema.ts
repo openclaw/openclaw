@@ -10,14 +10,11 @@ export type MemoryEngineSelection = ReturnType<typeof resolveSlotSelection>;
 
 export const DEFAULT_MEMORY_ENGINE_ID = defaultSlotIdForKey("memory");
 
-const MEMORY_TABS: readonly MemoryTab[] = ["overview", "memories", "dreams", "settings"];
+const MEMORY_TABS: readonly MemoryTab[] = ["overview", "memories", "settings"];
 
 function normalizeMemoryTab(value: string | null | undefined): MemoryTab | null {
   if (value === "search") {
     return "settings";
-  }
-  if (value === "dreaming") {
-    return "dreams";
   }
   return MEMORY_TABS.find((tab) => tab === value) ?? null;
 }

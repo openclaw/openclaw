@@ -27,12 +27,14 @@ import {
   getOpenClawAgentMigrationSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
-import { openClawStateMigrationAssertions } from "../state/openclaw-state-db-maintenance.js";
+import {
+  getOpenClawStateReplaySchema,
+  openClawStateMigrationAssertions,
+} from "../state/openclaw-state-db-maintenance.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "../state/openclaw-state-db-schema-version.js";
-import { getOpenClawStateRuntimeSchema } from "../state/openclaw-state-schema-compatibility.js";
 import { gitBackupRedaction, redactGitBackupRow } from "./git-backup-sanitizer.js";
 import { hashSnapshotArtifact } from "./manifest.js";
 import { buildSnapshotValidator } from "./openclaw-snapshot-copy.js";
@@ -649,9 +651,12 @@ export async function restoreGitBackupDirectory(params: {
     database.exec(`PRAGMA user_version = ${manifest.userVersion};`);
     const ownerSchema =
       restoreIdentity.role === "global"
-        ? getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false })
-        : getOpenClawAgentMigrationSchema(manifest.userVersion);
+        ? getOpenClawStateReplaySchema(database, { includeVersionLazyAdditiveTables: false })
+        : restoreIdentity.role === "agent"
+          ? getOpenClawAgentMigrationSchema(manifest.userVersion)
+          : undefined;
     if (
+      ownerSchema &&
       restoreIdentity.role === "global" &&
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
     ) {
@@ -661,11 +666,11 @@ export async function restoreGitBackupDirectory(params: {
           database.exec(extractSqliteTableSchema(ownerSchema, table));
         }
       }
-    } else {
+    } else if (ownerSchema) {
       database.exec(ownerSchema);
     }
-    if (restoreIdentity.role === "agent") {
-      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema);
+    if (restoreIdentity.role === "agent" && ownerSchema) {
+      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema, { integrity: {} });
     }
     validateRestoredOwner(database, stagedPath, restoreIdentity, manifest.userVersion);
     const tables: GitBackupTableResult[] = [];

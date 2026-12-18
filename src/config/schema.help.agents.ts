@@ -75,6 +75,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional agent purpose shown on the Control UI chat welcome screen.",
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
+  "agents.entries.*.publicCard":
+    "Set an optional background color or public illustration for this agent’s session previews. This does not publish a session.",
+  "agents.entries.*.publicCard.backgroundColor":
+    "Optional solid background in #RRGGBB format instead of the default dark gradient. Text switches between light and dark for contrast.",
+  "agents.entries.*.publicCard.artwork":
+    "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
@@ -85,9 +91,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
   "agents.defaults.embeddedAgent.cyberFailover":
-    "Automatic same-model Daybreak escalation for replay-safe OpenAI cyber-policy refusals in the embedded runtime, subject to existing access and policy checks.",
+    "Automatic recovery from replay-safe provider safety refusals in the embedded runtime: the next configured fallback model for safety-classifier refusals (bio and cyber included), then same-model Daybreak escalation for an OpenAI cyber-policy refusal no fallback answered.",
   "agents.defaults.embeddedAgent.cyberFailover.mode":
-    'Enable automatic escalation ("auto", default) or keep provider refusals terminal ("off").',
+    'Enable automatic refusal recovery ("auto", default) or keep provider refusals terminal ("off").',
   "agents.defaults.embeddedAgent.cyberFailover.cooloffMs":
     "How long unavailable Daybreak access for the active model is skipped for the current session.",
   "agents.defaults.utilityModel":
@@ -106,6 +112,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.decisionModel":
     "Per-agent decision model. Unset inherits agents.defaults.decisionModel; an empty string disables decision calls for this agent.",
   "agents.entries.*.models": "Per-agent model catalog overrides keyed by full provider/model IDs.",
+  "agents.entries.*.modelProfile":
+    'Per-agent model behavior profile. Omit to inherit agents.defaults.modelProfile; "auto" selects automatically even when the default names a profile. Missing or incompatible profiles fail selection.',
   "agents.entries.*.modelPolicy":
     "Per-agent model override policy. An explicit allow list replaces the default policy for this agent.",
   "agents.entries.*.modelPolicy.allow":
@@ -150,6 +158,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Max image side length in pixels when sanitizing chat and tool-result image payloads (default: 1200).",
   "agents.defaults.imageQuality":
     'Image-tool media compression preference: "auto" adapts to provider/model limits and image count, "efficient" saves tokens and bytes, "balanced" keeps the current middle ground, and "high" preserves more detail for screenshots and document images.',
+  "agents.defaults.contextHandoff":
+    "Controls the bounded history cap sent when switching models, falling back, or resuming a large session after prompt cache expiry.",
+  "agents.defaults.contextHandoff.maxBytes":
+    'Fixed context handoff limit in bytes or a size string such as "256kb" or "1mb". By default, windowShare limits history to 8% of the target context window. Set to 0 with windowShare unset to keep full history, subject to compaction.maxActiveTranscriptBytes.',
+  "agents.defaults.contextHandoff.windowShare":
+    "Maximum share of the target model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (default: 0.08 when maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
   "agents.defaults.compaction":
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
@@ -163,7 +177,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.timeoutSeconds":
     "Seconds a built-in compaction model request may go without progress (default: 180). Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming is not cut off; the complete compaction stops after 10 windows. Plugin-owned compaction receives one window unless the engine explicitly declares onProgress in info.acceptedHostParams and reports progress; the same 10-window ceiling applies.",
   "agents.defaults.compaction.maxActiveTranscriptBytes":
-    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
+    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server, and for the history a direct API model receives after a model switch or fallback (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
   "agents.defaults.compaction.notifyUser":
     "When enabled, sends brief context-maintenance notices to the user: when compaction starts and completes (for example, '🧹 Compacting context...' and '🧹 Compaction complete'), and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state (for example, '⚠️ Memory maintenance temporarily failed; continuing your reply.'). Disabled by default to keep context maintenance silent and non-intrusive.",
   "agents.defaults.compaction.memoryFlush":

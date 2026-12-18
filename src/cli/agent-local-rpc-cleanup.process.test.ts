@@ -86,16 +86,24 @@ it(
     let running: { sessionId?: string; followUp: string } | undefined;
     let collected: string | undefined;
     let lastToolOutputs: unknown;
+    let escrowed: string | undefined;
     const release = path.join(root, "release");
     const replied = path.join(root, "replied");
     const finishedAfterReply = path.join(root, "finished-after-reply");
+    const daemonPid = path.join(root, "daemon-pid");
     const unpolled = nodeCommand(`const fs = require("node:fs");
       const timer = setInterval(() => {
         if (fs.existsSync(${JSON.stringify(replied)})) {
           clearInterval(timer);
-          setTimeout(() => fs.writeFileSync(${JSON.stringify(finishedAfterReply)}, "done"), 15000);
+          setTimeout(() => {
+            fs.writeFileSync(${JSON.stringify(finishedAfterReply)}, "done");
+            console.log(["UNPOLLED", "JOB", "DONE", 6 * 7].join("_"));
+          }, 15000);
         }
       }, 100);`);
+    const daemon =
+      nodeCommand(`require("node:fs").writeFileSync(${JSON.stringify(daemonPid)}, String(process.pid));
+      setInterval(() => {}, 1000);`);
     const command = nodeCommand(`const fs = require("node:fs");
       const timer = setInterval(() => {
         if (fs.existsSync(${JSON.stringify(release)})) {
@@ -154,7 +162,7 @@ it(
           listed = Array.isArray(findToolResult(body.input, "sessions")?.sessions);
           tool(
             response,
-            `text(await exec({command:${JSON.stringify(command)},yieldMs:1,timeoutSeconds:30})); await exec({command:${JSON.stringify(unpolled)},yieldMs:1,timeoutSeconds:60});`,
+            `text(await exec({command:${JSON.stringify(command)},yieldMs:1,timeoutSeconds:30})); await exec({command:${JSON.stringify(unpolled)},yieldMs:1,timeoutSeconds:60}); await exec({command:${JSON.stringify(daemon)},background:true});`,
             false,
           );
         } else if (parentRequests === 3) {
@@ -168,6 +176,11 @@ it(
             response,
             `let result; do { result = await process({action:"poll",sessionId:${JSON.stringify(running?.sessionId)},timeout:1000}); } while (result.status === "running"); text(result);`,
           );
+        } else if (parentRequests > 4) {
+          escrowed = JSON.stringify(body.input);
+          reply(
+            escrowed.includes("UNPOLLED_JOB_DONE_42") ? "parent complete" : "job result missing",
+          );
         } else {
           lastToolOutputs = Array.isArray(body.input)
             ? body.input
@@ -176,7 +189,7 @@ it(
             : body.input;
           collected = JSON.stringify(lastToolOutputs);
           await fs.writeFile(replied, "");
-          reply("parent complete");
+          reply("provisional answer");
         }
       },
     });
@@ -223,6 +236,13 @@ it(
       expect(running?.sessionId, result.stderr).toEqual(expect.any(String));
       expect(running?.followUp).toContain("Automatic completion wake is unavailable");
       expect(running?.followUp).not.toContain("Its exit wakes this conversation");
+      expect(parentRequests).toBe(5);
+      expect(escrowed).toContain("finished before this run ended");
+      expect(escrowed).toContain("UNPOLLED_JOB_DONE_42");
+      const pid = Number(await fs.readFile(daemonPid, "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(result.stderr).toContain("Left running after this run");
+      process.kill(pid, "SIGKILL");
       expect(collected).toContain("LOCAL_EXEC_DONE");
       expect(collected).not.toMatch(/\bexit -?\d+\b/);
       await expect(fs.readFile(finishedAfterReply, "utf8")).resolves.toBe("done");
@@ -232,6 +252,10 @@ it(
       expect(result.stderr).toContain("agent database clean-close receipt: written");
     } finally {
       await fs.writeFile(release, "ready");
+      await fs
+        .readFile(daemonPid, "utf8")
+        .then((pid) => process.kill(Number(pid), "SIGKILL"))
+        .catch(() => {});
       await server.close();
     }
   },

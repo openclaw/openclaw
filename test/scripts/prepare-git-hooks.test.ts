@@ -172,7 +172,6 @@ describe("configurePrepareGitHooks", () => {
         spawnGit(bin, args, { ...options, env }),
       warn,
     });
-    // Private overrides can mask a shared write, so compare config bytes as well as effective values.
     expect(unchangedFiles.map(contents)).toEqual(contentsBefore);
     expect(result).toEqual({
       configured: scenario.reason === "configured",

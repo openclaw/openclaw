@@ -110,7 +110,13 @@ export async function prepareHistoryStream(
         (event) => event.runId === runId && event.stream === "run_status",
       );
       const phase = startup?.data.phase;
-      if (phase === "waiting_for_model" || !markObservedActivity(Boolean(startup))) {
+      const replayFallback = events?.some(
+        (event) => event.stream === "lifecycle" && event.data.phase === "fallback",
+      );
+      if (
+        !replayFallback &&
+        (phase === "waiting_for_model" || !markObservedActivity(Boolean(startup)))
+      ) {
         if (startup && isChatRunStartupPhase(phase)) {
           reconcileChatRunStartup(state, {
             state: "status",

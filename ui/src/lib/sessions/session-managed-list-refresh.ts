@@ -19,6 +19,7 @@ import {
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
   sessionListReadNeedsEventRefresh,
+  negotiatedSessionList,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
   type ObservedSessionList,
@@ -161,7 +162,7 @@ export function createSessionManagedListRefresh(
     }
     const previous = entry.snapshot.result;
     const agentId = entry.query.agentId;
-    const observed = observations.accept(result, entry.snapshot, host.readState().result, agentId);
+    const observed = observations.accept(result, entry.snapshot, agentId);
     const nextResult =
       observed && next.append && requestParams.offset && previous
         ? appendSessionResults(previous, observed)
@@ -260,7 +261,12 @@ export function createSessionManagedListRefresh(
           if (!response && read.managed) {
             throw new Error("The session query did not return a result. Try again.");
           }
-          result = host.reconcileList(response, read.revision, read.params.agentId);
+          result = host.reconcileList(
+            response,
+            read.revision,
+            read.params.agentId,
+            read.params.archived,
+          );
           if (read.managed && response) {
             acceptManaged(read, response, result);
           }
@@ -359,13 +365,14 @@ export function createSessionManagedListRefresh(
       consumer?.completion.resolve(null);
       return null;
     }
-    const params = consumer
+    const query = consumer
       ? buildSessionListParams(consumer.options)
       : {
           ...entry.query,
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    const params = negotiatedSessionList(query, host.snapshot());
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>

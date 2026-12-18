@@ -15,6 +15,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { createPersonalPublicationFixture } from "./github-personal-publication.test-support.js";
 import {
   BRANCH,
   NEW_HEAD,
@@ -130,21 +131,28 @@ const workerTranscript = ({ agentId, sessionId, sessionKey } = REQUEST) =>
 
 describe("Gateway GitHub publication", () => {
   installGitHubPublicationTestHarness();
-  it("warns that retired publication methods fail instead of promising continued support", () => {
+  it("rejects retired publication methods and warns once for each replacement", async () => {
+    const { coordinator, action } = await createPersonalPublicationFixture();
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     try {
-      const coordinator = createGitHubPublicationCoordinator();
       withPluginRuntimePluginScope({ pluginId: "publication-compat-diagnostic" }, () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           expect(() => coordinator.deferOrphanedRequests()).toThrow(
             "Use deferOrphanedRequestsAsync and await completion.",
           );
+          expect(() => coordinator.read("absent")).toThrow("Use readAsync and await completion.");
+          expect(() => coordinator.personalStatus(action, action, "absent", undefined)).toThrow(
+            "Use personalStatusAsync and await completion.",
+          );
         }
       });
-      expect(warning).toHaveBeenCalledExactlyOnceWith(
-        "Plugin publication-compat-diagnostic: deferOrphanedRequests is deprecated; use deferOrphanedRequestsAsync instead. This method no longer performs publication work; use its replacement. Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required.",
-        { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
-      );
+      expect(warning).toHaveBeenCalledTimes(3);
+      for (const method of ["deferOrphanedRequests", "read", "personalStatus"]) {
+        expect(warning).toHaveBeenCalledWith(
+          `Plugin publication-compat-diagnostic: ${method} is deprecated; use ${method}Async instead. This method no longer performs publication work; use its replacement. Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required.`,
+          { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
+        );
+      }
     } finally {
       warning.mockRestore();
     }

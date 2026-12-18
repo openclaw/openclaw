@@ -1,4 +1,5 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { setConfiguredMcpServer, unsetConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { withMcpLifecycleLease } from "../agents/mcp-lifecycle-lease.js";
 import { migrateLegacyConfiguredMcpServer } from "../config/mcp-config-normalize.js";
@@ -22,6 +23,28 @@ function mcpServerFromActionDetails(
 
 export function digestTemplateMcpServer(server: Record<string, unknown>): string {
   return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
+}
+
+export function templateMcpHeaders<T>(headers: Record<string, T> = {}) {
+  const entries = Object.entries(headers);
+  return new Map(entries.map((entry) => [entry[0].toLowerCase(), entry]));
+}
+
+export function templateMcpServerConfig(
+  server: TemplateMcpServer,
+  existing?: Record<string, unknown>,
+) {
+  if (!("headerInputs" in server) || !server.headerInputs) {
+    return migrateLegacyConfiguredMcpServer(server);
+  }
+  const { headerInputs, ...declaration } = server;
+  const local = templateMcpHeaders(isRecord(existing?.headers) ? existing.headers : {});
+  return migrateLegacyConfiguredMcpServer({
+    ...declaration,
+    headers: Object.fromEntries(
+      headerInputs.map((name) => local.get(name.toLowerCase()) ?? [name, ""]),
+    ),
+  });
 }
 
 export function templateMcpServerCollisionMessage(name: string): string {
@@ -54,7 +77,8 @@ export async function installTemplateMcpServersStateless(
         throw new Error(listed.error);
       }
       const configured = listed.authoredConfig?.mcp?.servers?.[action.id];
-      const configDigest = digestTemplateMcpServer(server);
+      const targetConfig = templateMcpServerConfig(server, configured);
+      const configDigest = digestTemplateValue(targetConfig);
       if (configured && digestTemplateMcpServer(configured) !== configDigest) {
         throw new Error(
           `MCP server ${JSON.stringify(action.id)} already exists with different configuration.`,
@@ -77,7 +101,7 @@ export async function installTemplateMcpServersStateless(
       if (!configured) {
         const result = await setConfiguredMcpServer({
           name: action.id,
-          server: migrateLegacyConfiguredMcpServer(server),
+          server: targetConfig,
           createOnly: true,
           skipLifecycleLease: true,
           assertCurrent,

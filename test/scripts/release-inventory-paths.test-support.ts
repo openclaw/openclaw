@@ -1,7 +1,6 @@
 import { publicationSourceToolingPaths } from "../../scripts/lib/publication-source-paths.mjs";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 
-// Fixture inputs, not expected results: retain explicit entrypoints and non-imported files.
 export const INVENTORY_PRODUCER_PATHS = collectRuntimeImportClosure(process.cwd(), [
   "scripts/release-plan-producer.mts",
   "scripts/release-plan-producer.types.mts",

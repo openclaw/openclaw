@@ -7,6 +7,7 @@ import {
   runInteractiveOnboarding,
 } from "./onboard-interactive-runner.js";
 import type { OnboardOptions } from "./onboard-types.js";
+import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 export async function runInteractiveSetup(
   opts: OnboardOptions,
@@ -14,7 +15,7 @@ export async function runInteractiveSetup(
 ) {
   const prompter = createClackPrompter();
   await runInteractiveOnboarding(
-    async () => await runSetupWizard(opts, runtime, prompter),
+    async () => await runSetupWizard(opts, runtime, prompter, requestOnboardingWelcome),
     runtime,
   );
 }

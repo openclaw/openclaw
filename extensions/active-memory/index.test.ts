@@ -13,7 +13,6 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
-import { parseSqliteSessionFileMarker } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   type SessionTranscriptTargetParams,
@@ -868,20 +867,18 @@ describe("active-memory plugin", () => {
       runtimeParams.sessionKey,
       "expected runtime session key",
     );
-    const runtimeSessionFile = requireNonEmptyString(
-      runtimeParams.sessionFile,
-      "expected runtime session file",
-    );
-    expect(parseSqliteSessionFileMarker(runtimeSessionFile)).toEqual({
+    expect(runtimeParams).not.toHaveProperty("sessionFile");
+    expect(runtimeParams.sessionTarget).toEqual({
       agentId: "main",
       sessionId,
+      sessionKey,
       storePath: path.join(stateDir, "sessions.json"),
     });
     expect(persistedEntryAtRun).toMatchObject({
       pluginOwnerId: "active-memory",
       sessionId,
-      sessionFile: runtimeSessionFile,
     });
+    expect(persistedEntryAtRun).not.toHaveProperty("sessionFile");
     expect(hoisted.cleanupSessionLifecycleArtifacts).toHaveBeenCalledWith({
       agentId: "main",
       archiveRemovedEntryTranscripts: false,
@@ -2703,11 +2700,8 @@ describe("active-memory plugin", () => {
       );
       expect(mkdir).toHaveBeenCalledWith(expectedDir, { recursive: true, mode: 0o700 });
       if (unsafe) {
-        const sessionFile = requireNonEmptyString(
-          lastRuntimeParams().sessionFile,
-          "expected runtime session file",
-        );
-        expect(parseSqliteSessionFileMarker(sessionFile)).toMatchObject({ agentId: "main" });
+        expect(lastRuntimeParams()).not.toHaveProperty("sessionFile");
+        expect(lastRuntimeParams().sessionTarget).toMatchObject({ agentId: "main" });
       } else {
         expect(mkdtemp).not.toHaveBeenCalled();
         const transcriptPath = await expectSingleTranscriptArtifact(expectedDir);

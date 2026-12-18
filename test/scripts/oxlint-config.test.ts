@@ -11,7 +11,7 @@ const { createTempDir } = createScriptTestHarness();
 function runTool(
   root: string,
   args: string[],
-  options: Omit<SpawnSyncOptionsWithStringEncoding, "encoding"> = {},
+  options: Omit<SpawnSyncOptionsWithStringEncoding, "encoding">,
 ) {
   return spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", ...options });
 }
@@ -37,7 +37,7 @@ function makeFixture(name: string, config?: unknown) {
     fs.mkdirSync(path.join(root, ".git"));
     json(".oxlintrc.json", config);
   }
-  return { root, write, copy, json };
+  return { root, write, copy };
 }
 
 type LintReport = {
@@ -121,7 +121,6 @@ function writeSourceProjectFixture(root: string) {
 }
 
 function writeSessionCompatibilityFixture(root: string) {
-  // Keep the real augmentation but avoid importing the whole session graph.
   const compatibility = "src/config/sessions/session-entry.test-compat.d.ts";
   writeFixture(root, compatibility, fs.readFileSync(compatibility, "utf8"));
   for (const [file, interfaces] of Object.entries({
@@ -296,7 +295,6 @@ describe("oxlint config", () => {
     write("package.json", '{"type":"module"}');
     writeSourceProjectFixture(root);
     linkDependencies(root);
-    // The original repository graph acquires ESNext through unrelated roots.
     write("src/library-owner.ts", '/// <reference lib="esnext" />\nexport {};');
     write("ui/unrelated.ts", "export {};");
     write("extensions/unrelated.ts", "export {};");
@@ -478,9 +476,20 @@ describe("oxlint config", () => {
         expect(result.stderr).toContain("::warning file=src/limited.ts,");
         expect(fs.readFileSync(summary, "utf8")).toContain("Oxlint eslint(max-statements)");
       }
+      const timings = result.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("[oxlint:timing]"));
+      const expectTiming =
+        evidence &&
+        (process.platform !== "win32" || Boolean(process.env.OPENCLAW_BUN_PATH?.trim()));
+      expect(timings).toHaveLength(expectTiming ? 1 : 0);
+      if (expectTiming) {
+        expect(timings[0]).toMatch(/^\[oxlint:timing\] id=limits:0 native_ms=\d+ parity_ms=\d+$/u);
+      }
+      expect(result.stdout).not.toContain("[oxlint:timing]");
       if (evidence) {
         assert.ok(receipt !== undefined, "Missing lint evidence receipt");
-        expect(JSON.parse(receipt)).toMatchObject({
+        expect(JSON.parse(receipt)).toEqual({
           version: 1,
           id: "limits:0",
           config: ".oxlintrc.json",

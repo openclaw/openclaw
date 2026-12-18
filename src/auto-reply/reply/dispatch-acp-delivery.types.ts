@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -108,4 +109,5 @@ export type AcpDispatchAttemptParams = Omit<
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: InboundMessageAuditTerminalRecorder["note"];
   markIdle: (reason: string) => void;
+  chatOperatorAuthority?: AdmittedRunOperatorAuthority;
 };

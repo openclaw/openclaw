@@ -453,8 +453,18 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         };
       }
       if (request.kind === "session-store-projection") {
-        const { readSessionStoreProjection } = await import("./session-entry-read.worker.js");
-        return readSessionStoreProjection(request);
+        if (!channel) {
+          throw new Error("Session store projection requires its host channel");
+        }
+        const { readSessionStoreProjection } = await import("./session-entry-list.worker.js");
+        return readSessionStoreProjection(
+          request,
+          async (entries) => {
+            const response = await channel.request(entries);
+            response.consumed();
+          },
+          control,
+        );
       }
       if (request.kind === "session-store-summary") {
         const { readSessionStoreSummaryReadOnly } =

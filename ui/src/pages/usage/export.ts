@@ -179,6 +179,10 @@ export function createUsageExportRequest(
       ) {
         throw new Error(t("usage.export.changed"));
       }
+      if (format === "sessions-csv" && selectedQuery.selectedDays?.length) {
+        const days = new Set(selectedQuery.selectedDays);
+        data.sessions = data.sessions.map((session) => compactUsageOverviewSession(session, days));
+      }
       return { connection, data, format };
     },
     onComplete: ({ connection, data, format }) => {

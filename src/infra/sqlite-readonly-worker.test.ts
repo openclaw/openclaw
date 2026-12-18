@@ -14,6 +14,7 @@ import { sqliteReadOnlyWorkerRequestArgs } from "./sqlite-readonly-worker-protoc
 import {
   captureSqliteReadOnlyWorkerLaunch,
   createScopedSqliteReadOnlyWorker,
+  readSqliteInspectionBudgetAsync,
   resolveAggregateSqliteInspectionTimeoutMs,
   runSqliteReadOnlyWorker,
   runSqliteReadOnlyWorkerSync,
@@ -380,6 +381,23 @@ fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(process.execArgv));
     expect(spawn).not.toHaveBeenCalled();
     expect(execFile).not.toHaveBeenCalled();
   });
+});
+
+it("starts sidecar reads together and budgets the journal even without a WAL", async () => {
+  const source = createDatabase();
+  fs.writeFileSync(`${source}-journal`, "");
+  fs.truncateSync(`${source}-journal`, 8 * 1024 * 1024);
+  const stat = vi.spyOn(fs.promises, "stat");
+  try {
+    const budget = readSqliteInspectionBudgetAsync("integrity check", source, 4096n);
+    const started = stat.mock.calls.map(([file]) => file);
+    await expect(budget).resolves.toMatchObject({ timeoutMs: 311_000 });
+    expect(started).toEqual(
+      expect.arrayContaining([`${source}-wal`, `${source}-shm`, `${source}-journal`]),
+    );
+  } finally {
+    stat.mockRestore();
+  }
 });
 
 it("sums serial size-aware schema inspection budgets without giant fixtures", () => {

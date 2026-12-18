@@ -26,7 +26,7 @@ import * as toolBridgeModule from "./tool-bridge.js";
 it("cancels a resumed Code Mode cell during real SDK session.error cleanup before host closure", async () => {
   const state = await createOpenClawTestState({ label: "copilot-catalog-lifetime" });
   const peer = await createCopilotFaultPeer();
-  const pool = createCopilotClientPool({ sdkFactory: () => peer.client });
+  const pool = createCopilotClientPool({ sdkFactory: peer.sdkFactory });
   const harness = createCopilotAgentHarness({ pool });
   const entered = createDeferred<void>();
   const gate = createDeferred<void>();

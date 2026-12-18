@@ -15,6 +15,7 @@ import type {
   ServiceChildControlMessage,
 } from "./service-child-protocol.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
+import { retireAnchor } from "./service-child-relay-retirement.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -157,3 +158,22 @@ it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
     }
   },
 );
+
+it("skips retained custody or detached payloads and tears down streams on anchor retirement", () => {
+  const groupKill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  const control = { destroy: vi.fn() };
+  const stdout = { destroy: vi.fn() };
+  const stderr = { destroy: vi.fn() };
+  const child = { pid: 4242, exitCode: null, signalCode: null, stdout, stderr, kill: vi.fn() };
+  const loseIdentity = vi.fn();
+  retireAnchor(child as never, 4242, "starting", true, control, loseIdentity);
+  expect(groupKill).not.toHaveBeenCalled();
+  expect(loseIdentity).not.toHaveBeenCalled();
+  expect(control.destroy).not.toHaveBeenCalled();
+  retireAnchor(child as never, 4242, "starting", false, control, loseIdentity);
+  expect(loseIdentity).toHaveBeenCalledOnce();
+  expect(control.destroy).toHaveBeenCalledOnce();
+  expect(stdout.destroy).toHaveBeenCalledOnce();
+  expect(stderr.destroy).toHaveBeenCalledOnce();
+  expect(groupKill).toHaveBeenCalledWith(-4242, "SIGKILL");
+});
