@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
-import { tryReadSecretFileSync } from "../../infra/secret-file.js";
+import { readSecretFile, tryReadSecretFileSync } from "../../infra/secret-file.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { shortenHomePath } from "../../utils.js";
 import {
@@ -401,18 +401,14 @@ export async function prepareAuthProfileMigrationCandidates(params: {
   const contents = params.hasCredentials
     ? []
     : await Promise.all(
-        sources.map((source) => {
-          try {
-            return source.kind === "auth-profiles"
-              ? tryReadSecretFileSync(source.path, "legacy auth profile store", {
-                  maxBytes: LEGACY_AUTH_PROFILE_SOURCE_MAX_BYTES,
-                  rejectHardlinks: false,
-                })
-              : undefined;
-          } catch {
-            return undefined;
-          }
-        }),
+        sources.map(async (source) =>
+          source.kind === "auth-profiles"
+            ? await readSecretFile(source.path, "legacy auth profile store", {
+                maxBytes: LEGACY_AUTH_PROFILE_SOURCE_MAX_BYTES,
+                rejectHardlinks: false,
+              }).catch(() => undefined)
+            : undefined,
+        ),
       );
   if (params.assertCurrent() === false) {
     return;
