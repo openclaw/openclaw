@@ -619,6 +619,10 @@ export async function executeNodeHostCommand(
     approvalSource: inlineApprovalSource,
     runId: inlineApprovalId,
   });
+  if (params.admitShellDispatch) {
+    await execHostShared.waitWhileRestartHoldingExec(params.signal);
+  }
+  params.signal?.throwIfAborted();
   await assertCurrentNodeGatewayPolicyAllowsDispatch({
     request: params,
     authority: inlineDispatchAuthority,
@@ -637,9 +641,6 @@ export async function executeNodeHostCommand(
       inlineEvalHit === null,
   });
   params.signal?.throwIfAborted();
-  if (params.admitShellDispatch) {
-    await execHostShared.waitWhileRestartHoldingExec(params.signal);
-  }
   await params.admitShellDispatch?.();
   params.signal?.throwIfAborted();
   return dispatchNodeSystemRun({

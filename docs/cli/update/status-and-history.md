@@ -596,7 +596,8 @@ own measurement. A manual `update.run` restart waits at most one minute for acti
 automatic `update.auto` restart uses the standard restart deferral timeout (five minutes by
 default), then interrupts active work. While an update restart deferral or the final Gateway
 restart/stop drain is active, new non-durable shell commands from restart-resumable turns wait
-instead of spawning until the restart interrupts them (approval-registration paths remain unheld);
+instead of spawning until the restart interrupts them or the deferral ends (commands awaiting
+approval registration are not held);
 [restart recovery](/gateway/restart-recovery) resumes interrupted turns. Verification
 records include service PID/port, version/build identity, settled health,
 plugin activation errors, channel readiness, and `/readyz`.

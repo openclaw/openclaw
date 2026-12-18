@@ -328,3 +328,21 @@ it.each([
     setPreRestartDeferralCheck(() => 0);
   }
 });
+
+it.each([
+  { first: "update.run", second: "update.auto" },
+  { first: "update.auto", second: "update.run" },
+])("keeps the 60s manual cap when $first and $second coalesce", async ({ first, second }) => {
+  vi.useFakeTimers();
+  const emitRestart = vi.fn((_reason?: string) => ({ status: "emitted" as const }));
+  setPreRestartDeferralCheck(() => 1);
+  try {
+    scheduleGatewayRestart({ delayMs: 1000, reason: first, emitHooks: { emitRestart } });
+    scheduleGatewayRestart({ delayMs: 500, reason: second, emitHooks: { emitRestart } });
+    await vi.advanceTimersByTimeAsync(500 + 60_500);
+    expect(emitRestart).toHaveBeenCalledOnce();
+    expect(emitRestart.mock.calls[0]?.[0]).toBe("update.run");
+  } finally {
+    setPreRestartDeferralCheck(() => 0);
+  }
+});

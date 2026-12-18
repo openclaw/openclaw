@@ -62,7 +62,10 @@ let restartTransientGeneration = 0;
 const UPDATE_RESTART_DEFERRAL_TIMEOUT_MS = 60_000;
 
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
-  return isUpdateRestartReason(next) && !isUpdateRestartReason(current);
+  return (
+    (next === "update.run" && current !== "update.run") ||
+    (isUpdateRestartReason(next) && !isUpdateRestartReason(current))
+  );
 }
 
 function coalesceUpdateRunId(
