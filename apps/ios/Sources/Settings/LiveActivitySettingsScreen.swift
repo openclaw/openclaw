@@ -26,9 +26,9 @@ struct LiveActivitySettingsScreen: View {
                         // swiftlint:disable line_length
                         Text(
                             "The Dynamic Island and Lock Screen show what the agent is doing, when it needs you, and its reply when it's done.")
-                        // swiftlint:enable line_length
-                            .font(OpenClawType.subhead)
-                            .foregroundStyle(SettingsInk.secondary)
+                            // swiftlint:enable line_length
+                                .font(OpenClawType.subhead)
+                                .foregroundStyle(SettingsInk.secondary)
                     }
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -161,7 +161,7 @@ struct LiveActivityFeaturePreview: View {
             // swiftlint:disable line_length
             Text(
                 "Preview: the Dynamic Island and Lock Screen show the agent thinking, running a command, asking for approval, and finishing."))
-            // swiftlint:enable line_length
+        // swiftlint:enable line_length
         .task(id: self.reduceMotion ? nil : self.scenePhase) { await self.run() }
     }
 
