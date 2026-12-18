@@ -277,109 +277,116 @@ it.for([false, true])(
     }),
 );
 
-it("uses the current strict assignment when a host child turn retries a live switch", ({
-  onTestFinished,
-  signal,
-}) =>
-  runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
-    const cfg = await configureEventState(state, config(state.workspaceDir));
-    await replaceSessionEntry(scope, {
-      sessionId: "lifecycle-child",
-      updatedAt: 1,
-      spawnDepth: 1,
-      spawnedBy: "agent:main:main",
-      providerOverride: provider,
-      modelOverride: "child",
-      modelOverrideSource: "user",
-      modelOverrideFallbackOriginProvider: provider,
-      modelOverrideFallbackOriginModel: "child",
-    });
-    const entered = createDeferred();
-    const release = createDeferred();
-    const calls: string[] = [];
-    model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
-      calls.push(params.model ?? "missing");
-      expect(params.trigger).toBe("event");
-      await startEmbeddedTurn(params, "child live switch inference");
-      if (params.model === "child") {
-        entered.resolve();
-        await release.promise;
-        const selected = expectDefined(
-          await shouldSwitchToLiveModel({
+it.for(["strict", "backup"])(
+  "uses the current strict assignment when a host child turn retries a live switch (target=%s)",
+  (selectedModel, { onTestFinished, signal }) =>
+    runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
+      const childScope = { ...scope, sessionKey: `${scope.sessionKey}-${selectedModel}` };
+      const cfg = await configureEventState(state, config(state.workspaceDir));
+      await replaceSessionEntry(childScope, {
+        sessionId: "lifecycle-child",
+        updatedAt: 1,
+        spawnDepth: 1,
+        spawnedBy: "agent:main:main",
+        providerOverride: provider,
+        modelOverride: "child",
+        modelOverrideSource: "user",
+        modelOverrideFallbackOriginProvider: provider,
+        modelOverrideFallbackOriginModel: "child",
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const calls: string[] = [];
+      model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
+        calls.push(params.model ?? "missing");
+        expect(params.trigger).toBe("event");
+        await startEmbeddedTurn(params, "child live switch inference");
+        if (params.model === "child") {
+          entered.resolve();
+          await release.promise;
+          const selected = expectDefined(
+            await shouldSwitchToLiveModel({
+              cfg,
+              sessionKey: childScope.sessionKey,
+              agentId: childScope.agentId,
+              defaultProvider: provider,
+              defaultModel: "primary",
+              currentProvider: provider,
+              currentModel: "child",
+              currentAgentRuntime: "openclaw",
+            }),
+            "persisted live assignment",
+          );
+          await clearLiveModelSwitchPending({
             cfg,
-            sessionKey: scope.sessionKey,
-            agentId: scope.agentId,
+            ...childScope,
             defaultProvider: provider,
             defaultModel: "primary",
-            currentProvider: provider,
-            currentModel: "child",
-            currentAgentRuntime: "openclaw",
-          }),
-          "persisted live assignment",
-        );
-        await clearLiveModelSwitchPending({
-          cfg,
-          ...scope,
-          defaultProvider: provider,
-          defaultModel: "primary",
-          expectedSelection: selected,
-        });
-        throw new LiveSessionModelSwitchError(selected);
-      }
-      if (params.model === "strict") {
-        throw new FailoverError("Synthetic strict model unavailable", {
-          reason: "model_not_found",
-          provider,
-          model: params.model,
-        });
-      }
-      return {
-        payloads: [{ text: "completed" }],
-        meta: {
-          durationMs: 1,
-          agentMeta: { sessionId: params.sessionId, provider, model: params.model ?? "backup" },
-        },
-      };
-    });
-    const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-    const first = enqueueSessionEventForHost("active host completion", {
-      ...scope,
-      source: "exec",
-      contextKey: "exec:active",
-      expectedTarget: target,
-      abortSignal: signal,
-      deliver: false,
-    });
-    let fresh: ReturnType<typeof enqueueSessionEventForHost> | undefined;
-    try {
-      await withinTest(entered.promise, signal);
-      const patch = await patchModel(cfg, state, "strict", signal);
-      expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
-      const entry = expectDefined(await readSessionEntryInWorker(scope), "patched child");
-      expect(entry).toMatchObject({
-        modelOverride: "strict",
-        modelOverrideSource: "user",
-        liveModelSwitchPending: true,
+            expectedSelection: selected,
+          });
+          throw new LiveSessionModelSwitchError(selected);
+        }
+        if (params.model === selectedModel) {
+          throw new FailoverError("Synthetic strict model unavailable", {
+            reason: "model_not_found",
+            provider,
+            model: params.model,
+          });
+        }
+        return {
+          payloads: [{ text: "completed" }],
+          meta: {
+            durationMs: 1,
+            agentMeta: { sessionId: params.sessionId, provider, model: params.model ?? "backup" },
+          },
+        };
       });
-      expect(entry.modelOverrideFallbackOriginModel).toBeUndefined();
-      release.resolve();
-      const active = await withinTest(first.settled, signal);
-      expect.soft(calls).toEqual(["child", "strict"]);
-      expect.soft(active).toMatchObject({ status: "failed" });
-      const count = calls.length;
-      fresh = enqueueSessionEventForHost("fresh host completion", {
-        ...scope,
+      const target = await captureSessionEventTargetForHost(
+        childScope.agentId,
+        childScope.sessionKey,
+      );
+      const first = enqueueSessionEventForHost("active host completion", {
+        ...childScope,
         source: "exec",
-        contextKey: "exec:fresh",
-        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+        contextKey: "exec:active",
+        expectedTarget: target,
         abortSignal: signal,
         deliver: false,
       });
-      expect(await withinTest(fresh.settled, signal)).toMatchObject({ status: "failed" });
-      expect(calls.slice(count)).toEqual(["strict"]);
-    } finally {
-      release.resolve();
-      await Promise.allSettled([first.settled, fresh?.settled]);
-      await disposeSessionReadContexts();
-    }
-  }));
+      let fresh: ReturnType<typeof enqueueSessionEventForHost> | undefined;
+      try {
+        await withinTest(entered.promise, signal);
+        const patch = await patchModel(cfg, state, selectedModel, signal, childScope.sessionKey);
+        expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
+        const entry = expectDefined(await readSessionEntryInWorker(childScope), "patched child");
+        expect(entry).toMatchObject({
+          modelOverride: selectedModel,
+          modelOverrideSource: "user",
+          liveModelSwitchPending: true,
+        });
+        expect(entry.modelOverrideFallbackOriginModel).toBeUndefined();
+        release.resolve();
+        const active = await withinTest(first.settled, signal);
+        expect.soft(calls).toEqual(["child", selectedModel]);
+        expect.soft(active).toMatchObject({ status: "failed" });
+        const count = calls.length;
+        fresh = enqueueSessionEventForHost("fresh host completion", {
+          ...childScope,
+          source: "exec",
+          contextKey: "exec:fresh",
+          expectedTarget: await captureSessionEventTargetForHost(
+            childScope.agentId,
+            childScope.sessionKey,
+          ),
+          abortSignal: signal,
+          deliver: false,
+        });
+        expect(await withinTest(fresh.settled, signal)).toMatchObject({ status: "failed" });
+        expect(calls.slice(count)).toEqual([selectedModel]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first.settled, fresh?.settled]);
+        await disposeSessionReadContexts();
+      }
+    }),
+);
