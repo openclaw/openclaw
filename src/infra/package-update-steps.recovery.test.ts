@@ -82,12 +82,21 @@ describe("npm-lifecycle-policy-preflight", () => {
 describe("package update recovery safety", () => {
   it.each([
     { spec: "./candidate.tgz", before: "same-build", after: "same-build", noop: true },
+    {
+      spec: "./candidate.tgz",
+      before: "same-build",
+      after: "same-build",
+      noop: false,
+      force: true,
+    },
+    { spec: "./candidate.tgz", before: "", after: "", noop: false },
+    { spec: "openclaw@1.0.0", before: "same-build", after: "same-build", noop: true },
     { spec: "openclaw@file:./candidate", before: "old-build", after: "new-build", noop: false },
     { spec: "openclaw@npm:@scope/fork@^1", before: "old-build", after: "new-build", noop: false },
     { spec: "openclaw@npm:openclaw@1.0.0", before: "old-build", after: "new-build", noop: false },
   ])(
     "honors staged identity for $spec ($before -> $after)",
-    async ({ spec, before, after, noop }) => {
+    async ({ spec, before, after, noop, force }) => {
       await withTestDir({ prefix: "openclaw-artifact-identity-" }, async (base) => {
         const globalRoot = path.join(base, "prefix", "lib", "node_modules");
         const packageRoot = path.join(globalRoot, "openclaw");
@@ -124,10 +133,14 @@ describe("package update recovery safety", () => {
         });
         const result = await runGlobalPackageUpdateSteps({
           ...createNpmUpdateOptions(globalRoot, spec),
+          requirePackageReplacement: force,
           runStep,
           validateCandidate,
           beforeActivate,
         });
+        expect(result.coreDisposition).toBe(
+          noop && spec === "./candidate.tgz" ? "already-current" : undefined,
+        );
         if (noop) {
           expect(result.reason).toBe("already-current");
           expect(validateCandidate).not.toHaveBeenCalled();

@@ -67,6 +67,7 @@ import {
 } from "./update-system-package-ownership.js";
 
 type PackageUpdateStepsResult = {
+  coreDisposition?: "already-current";
   localOverrides?: LocalPackageOverridesResult;
   reason?: "already-current" | typeof UPDATE_GLOBAL_PERMISSION_REASON | PackageRefusalCode;
   steps: UpdateStepResult[];
@@ -500,6 +501,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       }
       return {
         reason: "already-current",
+        ...(sameArtifact ? { coreDisposition: "already-current" as const } : {}),
         steps,
         activePackageRoot: originalPackageRoot,
         afterVersion: candidateVersion,
