@@ -61,7 +61,13 @@ Incoming data does not confirm delivery. Only a matching reply, error, or
 acceptance clears a request's first-reply deadline. Other traffic, later sends,
 and local timeouts do not restart it. The browser still waits for a final result
 after acceptance. For long operations such as downloads or workspace restores,
-older Gateways use only the silence check.
+older Gateways use only the silence check. Ordinary chat sends still use the
+60-second limit.
+
+The browser does not automatically replay a one-time approval command sent
+during another turn. Its reply deadline is 60 seconds, or five minutes on an
+older Gateway, including when you attach audio. If the command times out, check
+the conversation before trying again.
 
 Hidden tabs do not probe. Returning to a suspended tab or regaining network
 connectivity can recover a stale connection, but does not retry one that needs a

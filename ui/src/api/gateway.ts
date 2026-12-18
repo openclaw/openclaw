@@ -513,7 +513,10 @@ export class GatewayBrowserClient {
     clearTimeout(this.#firstReplyTimer);
     const deadline = this.#awaitingReply.values().next().value;
     if (deadline !== undefined) {
-      this.#firstReplyTimer = setTimeout(() => this.checkInboundSilence(), deadline - Date.now());
+      this.#firstReplyTimer = setTimeout(() => {
+        this.#firstReplyTimer = undefined;
+        this.checkInboundSilence();
+      }, deadline - Date.now());
     }
   }
 
@@ -533,8 +536,7 @@ export class GatewayBrowserClient {
       }
       return;
     }
-    const deadline = this.#awaitingReply.values().next().value;
-    if (deadline !== undefined && now >= deadline) {
+    if (this.#firstReplyTimer === undefined && this.#awaitingReply.size > 0) {
       this.forceReconnect("gateway first reply timeout");
       return;
     }
@@ -732,22 +734,27 @@ export class GatewayBrowserClient {
     this.#client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
 
+  get #supportsReceipts() {
+    return this.#connectionHello?.features?.capabilities?.includes(LONG_OPERATION_RECEIPTS);
+  }
+
   request<T = unknown>(
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayProtocolRequestOptions & { detachedCommand?: true },
   ): Promise<T> {
     const longOperation = isLongOperationRequest(method, params);
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
+      timeoutMs:
+        options?.detachedCommand && this.#supportsReceipts
+          ? FIRST_REPLY_TIMEOUT_MS
+          : options?.timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
         const now = Date.now();
         this.#silentSendAtMs ??= now;
-        if (
-          !longOperation ||
-          this.#connectionHello?.features?.capabilities?.includes(LONG_OPERATION_RECEIPTS)
-        ) {
+        if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
           this.#awaitingReply.set(requestId, now + FIRST_REPLY_TIMEOUT_MS);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();

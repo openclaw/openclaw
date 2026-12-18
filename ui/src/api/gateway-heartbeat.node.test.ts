@@ -456,6 +456,23 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("bounds even a detached command when the Gateway supports receipts", async () => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
+    const pending = client
+      .request("chat.send", {}, { timeoutMs: 300_000, detachedCommand: true })
+      .catch(() => undefined);
+    for (let seq = 1; seq <= 5; seq++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      ws.emitMessage({ type: "event", event: "tick", seq });
+    }
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(ws.lastClose).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+    await pending;
+  });
+
   it("does not give an unanswered health probe a first-reply deadline", async () => {
     const client = createClient();
     const ws = await connect(client);

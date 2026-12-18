@@ -28,6 +28,7 @@ export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
+    detachedCommand?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -123,8 +124,9 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
+        ...(params.detachedCommand ? { detachedCommand: true } : {}),
         retainSentResultOnAbort: true,
       },
     );

@@ -35,6 +35,7 @@ export async function sendDetachedCommandMessage(
     try {
       ack = await requestChatSend(host, {
         message: message.trim(),
+        detachedCommand: true,
         attachments: opts.attachments,
         runId: generateUUID(),
         expectedLeafEntryId: resolveDisplayedLeafEntryId(host),
