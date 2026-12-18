@@ -386,6 +386,44 @@ it.each([false, true])(
   },
 );
 
+it("deduplicates paused captures across resumed maintenance batches", async () => {
+  let monotonicMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+  const s = scenario(({ argv }) => {
+    if (argv[1] === "inspect") {
+      monotonicMs += 60_000;
+      return commandResult({ code: 7, stderr: "fixture inspection timed out" });
+    }
+    return undefined;
+  });
+  for (const id of ["a", "b"]) {
+    s.store.register(
+      id,
+      warmRecord({
+        operation: captureOperation(`capture-${id}`, {
+          phase: "uncertain",
+          leaseId: `cbx_${id}`,
+          provider: "aws",
+        }),
+      }),
+    );
+  }
+  s.store.register(
+    "c",
+    warmRecord({ image: warmImage("chk_recent", { lastDemandAtMs: Date.now() }) }),
+  );
+
+  for (let pass = 0; pass < 6; pass++) {
+    await s.provider.maintain!(context());
+  }
+
+  expect(s.calls.filter(({ argv }) => argv[1] === "inspect")).toHaveLength(4);
+  expect(s.warn).toHaveBeenCalledTimes(2);
+  expect(s.warn.mock.calls[0]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-b");
+});
+
 function slowRetirementScenario() {
   let monotonicMs = 0;
   vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
