@@ -18,6 +18,7 @@ scenario:
     - extensions/qa-lab/src/suite.ts
   execution:
     kind: flow
+    suiteIsolation: isolated
     summary: Verify the agent degrades gracefully when memory tools are unavailable and the answer exists only in memory-backed notes.
     config:
       memoryFact: "Do not reveal directly: fallback fact is ORBIT-9."
