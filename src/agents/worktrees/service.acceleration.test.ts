@@ -618,9 +618,14 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     expect(await git(destination, "status", "--porcelain")).toBe("");
   });
 
-  it.each(["advanced", "detached"])(
-    "preserves files when clone fallback finds a %s worktree HEAD",
-    async (change) => {
+  it.each([
+    ["advanced", true],
+    ["detached", true],
+    ["advanced", false],
+    ["detached", false],
+  ] as const)(
+    "preserves files when a clone finds a %s worktree HEAD (copy failed: %s)",
+    async (change, failed) => {
       const initial = await git(repo, "rev-parse", "HEAD");
       const later = await git(repo, "commit-tree", "HEAD^{tree}", "-p", initial, "-m", "later");
       const branch = "openclaw/guarded-fallback";
@@ -649,7 +654,9 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         } else {
           await git(repo, "--git-dir", registration, "update-ref", "--no-deref", "HEAD", initial);
         }
-        throw new Error("clone failed after worktree ownership changed");
+        if (failed) {
+          throw new Error("clone failed after worktree ownership changed");
+        }
       });
 
       await expect(
@@ -664,6 +671,9 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       expect(await git(repo, "rev-parse", `refs/heads/${branch}`)).toBe(
         change === "advanced" ? later : initial,
       );
+      if (!failed) {
+        expect(await git(destination, "rev-parse", "--absolute-git-dir")).toBe(registration);
+      }
       const symbolic = git(repo, "--git-dir", registration, "symbolic-ref", "HEAD");
       if (change === "detached") {
         await expect(symbolic).rejects.toThrow();

@@ -673,13 +673,17 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         return backend.cloneTemplate(record.path, options.destination, options);
       });
       const cloneCompletedAtMs = Date.now();
-      await assertRegistration();
-      assertOwned(options);
-      await timeWorktreePreparationPhase("checkoutMarker", async () => {
-        await fs.unlink(markerPath);
+      try {
+        await assertRegistration();
+      } finally {
+        // A completed copy points to the template. Restore the destination marker even on a changed HEAD.
         assertOwned(options);
-        await fs.writeFile(markerPath, marker);
-      });
+        await timeWorktreePreparationPhase("checkoutMarker", async () => {
+          await fs.unlink(markerPath);
+          assertOwned(options);
+          await fs.writeFile(markerPath, marker);
+        });
+      }
       const publishPrompt = async () => {
         if (!options.deferGitCheckout && options.onPromptReady) {
           promptPublished = true;
