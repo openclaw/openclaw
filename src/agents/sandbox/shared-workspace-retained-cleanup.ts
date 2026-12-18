@@ -27,7 +27,7 @@ export async function markRetainedSharedWorkspaceReplaced(
   guard: WorkspaceStateGuard | undefined,
   assertCurrent: () => void,
   config?: OpenClawConfig,
-): Promise<void> {
+): Promise<boolean> {
   const effectiveConfig = config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
   const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
   const agentIds = listAgentIds(effectiveConfig);
@@ -50,6 +50,7 @@ export async function markRetainedSharedWorkspaceReplaced(
     }),
   );
   const readyRoots = new Map<string, boolean>();
+  let replacementReady = true;
   for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
     if (migration.replacementReadyAtMs !== undefined || !migration.runtime) {
       continue;
@@ -77,6 +78,7 @@ export async function markRetainedSharedWorkspaceReplaced(
       readyRoots.set(recordedWorkspace, sharedFilesReady);
     }
     if (!sharedFilesReady) {
+      replacementReady = false;
       continue;
     }
     assertCurrent();
@@ -89,6 +91,7 @@ export async function markRetainedSharedWorkspaceReplaced(
       guard,
     );
   }
+  return replacementReady;
 }
 
 export async function runRetainedSharedWorkspacePrune(

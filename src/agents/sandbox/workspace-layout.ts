@@ -146,26 +146,27 @@ async function settleSandboxWorkspaceReplacement(
       (candidate) => resolveSandboxHostPathViaExistingAncestor(candidate) === root,
     )
   ) {
-    await markRetainedSharedWorkspaceReplaced(
+    const ready = await markRetainedSharedWorkspaceReplaced(
       params.rootDir,
       params.guard,
       params.assertCurrent ?? (() => {}),
       params.config,
     );
+    if (ready) {
+      await captureSharedWorkspaceProgress().complete(root);
+    }
   }
 }
 
 async function prepareManagedSandboxWorkspace(params: WorkspacePreparation) {
   await createManagedSandboxWorkspaceDirectory(params);
-  if (params.sharedFiles) {
-    await migrateSharedWorkspaceFiles(params);
-  }
+  const fileMigration = params.sharedFiles ? await migrateSharedWorkspaceFiles(params) : undefined;
   return async () => {
     await settleSandboxWorkspaceReplacement(params);
-    if (params.sharedFiles) {
+    if (fileMigration) {
       await captureSharedWorkspaceProgress().complete(
         resolveSandboxHostPathViaExistingAncestor(params.rootDir),
-        await sharedWorkspaceFilesRecoveryWarning(params),
+        fileMigration.recovery,
       );
     }
   };

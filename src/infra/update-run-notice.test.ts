@@ -28,6 +28,23 @@ describe("update conversation notices", () => {
       "⚠️ OpenClaw is installed, but we couldn't confirm it's ready.",
     ],
   ];
+  it("announces unfinished workspace maintenance without disclosing recovery details", () => {
+    const text = renderUpdateRunSummary({
+      status: "succeeded",
+      reason: null,
+      steps: [
+        {
+          step: "sandbox-workspaces",
+          status: "in_progress",
+          detail: "Restore /private/customer/retained-name.txt",
+        },
+      ],
+    });
+    expect(text).toContain("Preparing shared sandbox workspaces");
+    expect(text).not.toContain("/private/customer");
+    expect(text).not.toContain("retained-name.txt");
+  });
+
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
     const record = { status, phase: "finished" as const, reason };
     const text = renderUpdateRunSummary(record);

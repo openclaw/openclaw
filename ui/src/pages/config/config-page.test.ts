@@ -80,7 +80,7 @@ function stubCameraDevices() {
 const auth = (scopes = ["operator.admin"]) => ({ role: "operator", scopes });
 const connectedGateway = (methods: string[]) => ({
   snapshot: {
-    client: {},
+    client: { request: vi.fn(async () => ({})) },
     phase: "connected",
     hello: { auth: auth(), features: { methods } },
   },

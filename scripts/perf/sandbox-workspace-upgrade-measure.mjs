@@ -19,6 +19,7 @@ const { values } = parseArgs({
     "after-sha256": { type: "string" },
     "before-layout": { type: "string", default: "archived" },
     "after-only": { type: "boolean", default: false },
+    "assert-preparation-status": { type: "boolean", default: false },
     stable: { type: "string", default: "2026.12.14" },
     pairs: { type: "string", default: "5" },
     sandboxes: { type: "string", default: "16" },
@@ -102,6 +103,7 @@ let proof;
 let gatewayUrl;
 let token;
 let activeHealthSampler;
+let preparationNoticeSeen = false;
 
 const wrapper = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -169,6 +171,7 @@ async function admit(agent) {
   return pick(list(), agent);
 }
 function launchGateway(label) {
+  preparationNoticeSeen = false;
   const began = performance.now();
   const child = spawn(
     "docker",
@@ -204,6 +207,7 @@ function launchGateway(label) {
     );
     const capture = (chunk) => {
       tail = (tail + chunk.toString().replaceAll(token, "[task-token]")).slice(-12_000);
+      preparationNoticeSeen ||= tail.includes("Preparing shared sandbox workspaces.");
       if (/\[gateway\] ready(?:\s|$)/u.test(tail)) {
         clearTimeout(timer);
         resolve(performance.now() - began);
@@ -674,6 +678,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     healthRecords = await sampler.stop();
     activeHealthSampler = undefined;
   }
+  if (arm === "after" && values["assert-preparation-status"]) {
+    assert(preparationNoticeSeen, "The Gateway did not announce workspace preparation");
+  }
   const migrationCommands = commandRecords().filter(
     (command) => command.migration && command.code === 0,
   );
@@ -847,6 +854,16 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   );
   const restartFilesMs = performance.now() - restartFilesStarted;
   assertPrivateRuntimes(privateRuntimes, "restart");
+  let workspacePreparation;
+  if (arm === "after" && values["assert-preparation-status"]) {
+    await until(async () => {
+      workspacePreparation = (await rpc("status", { includeChannelSummary: false }))
+        .sandboxWorkspacePreparation;
+      return workspacePreparation?.state === "completed";
+    }, "restored workspace preparation status");
+    assert.equal(workspacePreparation.remaining, 0);
+    assert(workspacePreparation.completed > 0);
+  }
   const allCommands = commandCounts();
   if (arm === "after" || legacyBaseline) {
     assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
@@ -864,6 +881,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     firstFilesMs,
     restartMs,
     restartFilesMs,
+    ...(workspacePreparation ? { workspacePreparation } : {}),
     coldCommands,
     preparedCommands,
     allCommands,

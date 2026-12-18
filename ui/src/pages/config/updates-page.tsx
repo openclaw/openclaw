@@ -1,4 +1,4 @@
-import { createMemo } from "@solidjs/signals";
+import { createMemo, untrack } from "@solidjs/signals";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
@@ -29,7 +29,9 @@ export function UpdatesPage(props: {
   nowMs?: number;
   full?: boolean;
 }) {
-  const workspacePreparation = createSandboxWorkspacePreparationStatus(props.context);
+  const workspacePreparation = createSandboxWorkspacePreparationStatus(
+    untrack(() => props.context),
+  );
   const gateway = createMemo(() => projectGateway(props.context.gateway));
   const overlays = createMemo(() => projectOverlays(props.context.overlays));
   const config = createMemo(() => projectApplicationConfig(props.context.config));

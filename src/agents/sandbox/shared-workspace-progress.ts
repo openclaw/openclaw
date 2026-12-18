@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "../../infra/errors.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -44,7 +45,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
       state: active.length
         ? "running"
         : remaining
-          ? warnings.length
+          ? entries.some((entry) => !entry.ready && entry.warning)
             ? "blocked"
             : "pending"
           : "completed",
@@ -71,7 +72,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
     tail = tail
       .then(() => publish(status))
       .catch((error: unknown) => {
-        log.warn(`Could not publish sandbox workspace preparation: ${String(error)}`);
+        log.warn(`Could not publish sandbox workspace preparation: ${formatErrorMessage(error)}`);
       });
     await tail;
   };
@@ -101,7 +102,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
     },
     async begin(key: string, operation: string) {
       const entry = root(key);
-      const token = Symbol();
+      const token = Symbol(operation);
       entry.active.set(token, operation);
       entry.warning = undefined;
       await emit();
@@ -113,18 +114,17 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
         }
         if (result.error !== undefined) {
           entry.ready = false;
-          entry.warning = redactSensitiveText(
-            `${key}: ${result.error instanceof Error ? result.error.message : String(result.error)}`,
-            { mode: "tools" },
-          );
+          entry.warning = redactSensitiveText(`${key}: ${formatErrorMessage(result.error)}`, {
+            mode: "tools",
+          });
         }
         await emit();
       };
     },
     async complete(key: string, recovery?: string) {
-      const entry = roots.get(key);
+      const entry = recovery ? root(key) : roots.get(key);
       if (entry) {
-        entry.recovery = recovery;
+        entry.recovery = recovery ?? entry.recovery;
         entry.ready = true;
         entry.warning = undefined;
         await emit();
@@ -136,7 +136,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
 type Progress = ReturnType<typeof createSharedWorkspaceProgress>;
 const owners = new Map<
   string,
-  { progress: Progress; reporter?: Promise<SharedWorkspaceProgressReporter | undefined> }
+  { progress: Progress; reporter?: () => Promise<SharedWorkspaceProgressReporter | undefined> }
 >();
 
 function progressOwner(context = captureOpenClawStateReadWorkerContext()) {
@@ -146,10 +146,10 @@ function progressOwner(context = captureOpenClawStateReadWorkerContext()) {
   if (!owner) {
     const value: {
       progress: Progress;
-      reporter?: Promise<SharedWorkspaceProgressReporter | undefined>;
+      reporter?: () => Promise<SharedWorkspaceProgressReporter | undefined>;
     } = {
       progress: createSharedWorkspaceProgress(async (status) => {
-        const report = await value.reporter;
+        const report = await value.reporter?.();
         if (report) {
           await report(status);
         }
@@ -176,9 +176,11 @@ export function readSharedWorkspaceProgress(): SandboxWorkspacePreparation | und
 
 export function attachSharedWorkspaceProgressReporter(
   context: OpenClawStateWorkerContext,
-  reporter: Promise<SharedWorkspaceProgressReporter | undefined>,
+  createReporter: () => Promise<SharedWorkspaceProgressReporter | undefined>,
 ) {
   const owner = progressOwner(context);
+  let pending: Promise<SharedWorkspaceProgressReporter | undefined> | undefined;
+  const reporter = () => (pending ??= createReporter());
   owner.reporter = reporter;
   return () => {
     if (owner.reporter === reporter) {

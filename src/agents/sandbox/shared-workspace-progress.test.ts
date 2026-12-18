@@ -50,6 +50,17 @@ describe("shared workspace preparation progress", () => {
     expect(publish).toHaveBeenCalledTimes(calls);
   });
 
+  it("keeps completed-root recovery notes separate from pending-root blockers", async () => {
+    const progress = createSharedWorkspaceProgress(async () => {});
+    await progress.plan(["waiting"], ["ready"], new Map([["ready", "Recover retained file"]]));
+    expect(progress.snapshot()).toMatchObject({
+      state: "pending",
+      completed: 1,
+      remaining: 1,
+      warnings: ["Recover retained file"],
+    });
+  });
+
   it("does not make reporting availability a condition of preparation", async () => {
     const publish = vi.fn().mockRejectedValue(new Error("update ledger unavailable"));
     const progress = createSharedWorkspaceProgress(publish);

@@ -62,6 +62,19 @@ export async function sharedWorkspaceFilesReady(params: {
   );
 }
 
+function fileRecoveryWarning(migration: {
+  rootDir: string;
+  workspaceDir: string;
+  skipped: string[];
+}): string | undefined {
+  if (!migration.skipped.length) {
+    return undefined;
+  }
+  return migration.skipped.includes(".")
+    ? retainedCheckoutWarning(migration.rootDir, migration.workspaceDir)
+    : `Shared workspace preparation retained ${migration.skipped.length} entries in ${migration.rootDir}: ${migration.skipped.slice(0, 10).join(", ")}${migration.skipped.length > 10 ? ", …" : ""}. Recover any files you need into ${migration.workspaceDir}; the originals remain available.`;
+}
+
 export async function sharedWorkspaceFilesRecoveryWarning(params: {
   rootDir: string;
   workspaceDir: string;
@@ -72,12 +85,7 @@ export async function sharedWorkspaceFilesRecoveryWarning(params: {
       resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
     ),
   );
-  if (!migration || migration.phase === "pending" || !migration.skipped.length) {
-    return undefined;
-  }
-  return migration.skipped.includes(".")
-    ? retainedCheckoutWarning(migration.rootDir, migration.workspaceDir)
-    : `Shared workspace preparation retained ${migration.skipped.length} entries in ${migration.rootDir}: ${migration.skipped.slice(0, 10).join(", ")}${migration.skipped.length > 10 ? ", …" : ""}. Recover any files you need into ${migration.workspaceDir}; the originals remain available.`;
+  return migration && migration.phase !== "pending" ? fileRecoveryWarning(migration) : undefined;
 }
 
 export async function prepareSharedWorkspaceFilesProtection(params: {
@@ -119,7 +127,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<{ recovery?: string } | undefined> {
   const context = captureOpenClawStateWorkerContext();
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
@@ -148,7 +156,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   if (await sharedWorkspaceFilesMigrated(key)) {
     return;
   }
-  await withFileLock(
+  return await withFileLock(
     `${context.admission.databasePath}.${key.replace(":", "-")}`,
     {
       retries: { retries: 9000, factor: 1, minTimeout: 100, maxTimeout: 100 },
@@ -180,8 +188,9 @@ export async function migrateSharedWorkspaceFiles(params: {
           },
           params.guard,
         );
-        log.warn(retainedCheckoutWarning(source.rootReal, destination.rootReal));
-        return;
+        const recovery = retainedCheckoutWarning(source.rootReal, destination.rootReal);
+        log.warn(recovery);
+        return { recovery };
       }
       const [containers, browsers, prior] = await Promise.all([
         readRegistry(),
@@ -221,7 +230,6 @@ export async function migrateSharedWorkspaceFiles(params: {
       let finish:
         | Awaited<ReturnType<ReturnType<typeof captureSharedWorkspaceProgress>["begin"]>>
         | undefined;
-      let completed = false;
       let failure: unknown;
       const start = async () => {
         if (finish) {
@@ -381,17 +389,23 @@ export async function migrateSharedWorkspaceFiles(params: {
           },
           params.guard,
         );
-        completed = true;
         if (skipped.length) {
           log.warn(
             `Shared workspace migration retained ${skipped.length} entries in ${source.rootReal}; the originals remain available`,
           );
         }
+        return {
+          recovery: fileRecoveryWarning({
+            rootDir: source.rootReal,
+            workspaceDir: destination.rootReal,
+            skipped,
+          }),
+        };
       } catch (error) {
         failure = params.signal?.aborted ? undefined : error;
         throw error;
       } finally {
-        await finish?.({ completed, error: failure });
+        await finish?.({ error: failure });
         if (linkDirectory) {
           await fs.rm(linkDirectory, { recursive: true, force: true });
         }

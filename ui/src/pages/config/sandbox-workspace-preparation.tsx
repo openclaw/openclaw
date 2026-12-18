@@ -1,6 +1,5 @@
 import { Show } from "solid-js";
 import type { SandboxWorkspacePreparation } from "../../../../src/shared/sandbox-workspace-preparation.ts";
-import { formatSandboxWorkspacePreparation } from "../../../../src/shared/sandbox-workspace-preparation.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
@@ -35,6 +34,18 @@ export function createSandboxWorkspacePreparationStatus(context: ApplicationCont
 }
 
 export function SandboxWorkspacePreparationStatus(props: { status?: SandboxWorkspacePreparation }) {
+  const describe = (status: SandboxWorkspacePreparation) =>
+    [
+      t(`updates.workspacePreparation.${status.state}`, {
+        completed: String(status.completed),
+        remaining: String(status.remaining),
+      }),
+      status.operation,
+      ...status.warnings,
+      ...(status.state === "blocked" ? [t("updates.workspacePreparation.retry")] : []),
+    ]
+      .filter(Boolean)
+      .join("\n");
   return (
     <Show when={props.status}>
       {(current) => (
@@ -42,10 +53,12 @@ export function SandboxWorkspacePreparationStatus(props: { status?: SandboxWorks
           <SettingsSection title={t("updates.workspacePreparation.title")}>
             <SettingsRow
               info
-              title={t("updates.workspacePreparation.description")}
-              description={
-                <span role="status">{formatSandboxWorkspacePreparation(current())}</span>
-              }
+              title={t(
+                current().state === "completed"
+                  ? "updates.workspacePreparation.recoveryDescription"
+                  : "updates.workspacePreparation.description",
+              )}
+              description={<span role="status">{describe(current())}</span>}
             />
           </SettingsSection>
         </Show>

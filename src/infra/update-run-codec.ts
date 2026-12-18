@@ -198,6 +198,7 @@ export function omitUpdateRunStep(steps: RunSteps, index: number): void {
 function compactStepDetail(item: RunStep): RunStep {
   if (
     item.step === UPDATE_RUN_TRUNCATED_STEP ||
+    item.step === SANDBOX_WORKSPACE_PREPARATION_STEP ||
     isUpdateOwedStepRow(item.step) ||
     item.termination === "signal" ||
     item.step === "task-delivery-recovery" ||

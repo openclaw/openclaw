@@ -82,6 +82,8 @@ timing comparison; it still requires `--after` and its digest. For latest-releas
 upgrade proof, verify the latest published release first, pass its exact version
 with `--stable <verified-version>`, and check the recorded workload's `stable`
 field against that version.
+`--assert-preparation-status` also requires the candidate to announce preparation
+and to reconstruct completed administrative status after a Gateway restart.
 `--skip-interruption` is for the measured timing pass when a separate run owns
 the interruption proof. A failed correctness assertion or a 20% timing
 regression returns a failing exit status. The JSONL file retains completed

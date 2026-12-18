@@ -15,6 +15,7 @@ import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.
 import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxSession } from "./session-selection.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
+import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
   ensureSandboxWorkspaceLayout,
@@ -500,6 +501,11 @@ it.each([false, true])(
       "./shared-workspace-retirement.js",
     );
     mocks.markReady.mockImplementation(actual.markRetainedSharedWorkspaceReplaced);
+    const finish = await captureSharedWorkspaceProgress().begin(
+      await fs.realpath(workspaceDir),
+      "Retiring sandbox retained-shared-checkout",
+    );
+    await finish();
     await ensureSandboxWorkspaceLayout(
       { config, workspaceDir, assertCurrent: owner.assertCurrent },
       await selectSandbox(config),
@@ -508,6 +514,10 @@ it.each([false, true])(
     expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toEqual(
       expect.any(Number),
     );
+    expect(captureSharedWorkspaceProgress().snapshot()).toMatchObject({
+      state: "completed",
+      remaining: 0,
+    });
     expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
     expect(await fs.readFile(path.join(workspaceDir, "README.md"), "utf8")).toBe("checkout");
   },
@@ -657,6 +667,11 @@ it.each([
     let retired = false;
     mocks.retire.mockImplementation(async (params, inventory) => {
       if (!retired && params.rootDir === rootDir) {
+        const finish = await captureSharedWorkspaceProgress().begin(
+          await fs.realpath(rootDir),
+          "Retiring sandbox old-shared",
+        );
+        await finish();
         await writeSharedWorkspaceMigration(runtime, {
           ...createSharedWorkspaceMigration({
             runtime,
@@ -691,6 +706,10 @@ it.each([
     expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
       undefined,
     );
+    expect(captureSharedWorkspaceProgress().snapshot()).toMatchObject({
+      state: "pending",
+      remaining: 1,
+    });
     expect(await fs.readFile(path.join(rootDir, "shared-report"), "utf8")).toBe("shared");
     expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
     expect(
@@ -699,6 +718,10 @@ it.each([
     expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toEqual(
       expect.any(Number),
     );
+    expect(captureSharedWorkspaceProgress().snapshot()).toMatchObject({
+      state: "completed",
+      remaining: 0,
+    });
     expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "shared-report"), "utf8")).toBe(
       "shared",
     );

@@ -71,10 +71,42 @@ it("records maintenance against the matching trial without changing its outcome"
 it.each([
   null,
   { phase: "restoring" },
+  { phase: "committed", version: "test-version", reported: true },
   { phase: "committed", version: "other" },
   { phase: "trial", version: "test-version", buildId: "other" },
 ])("does not attach an unrelated update %j", async (trial) => {
   mocks.trial.mockResolvedValue(trial);
   expect(await createSandboxWorkspaceUpdateReporter(context)).toBeUndefined();
   expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it("does not rewrite completed history on a later restart", async () => {
+  mocks.read.mockResolvedValue({
+    steps: [{ step: "sandbox-workspaces", status: "completed", startedAtMs: 10, endedAtMs: 20 }],
+  });
+  expect(await createSandboxWorkspaceUpdateReporter(context)).toBeUndefined();
+  expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it("resumes recorded unfinished maintenance after a restart", async () => {
+  mocks.trial.mockResolvedValue({
+    phase: "committed",
+    runId: "current",
+    version: "test-version",
+    buildId: "test-build",
+    reported: true,
+  });
+  mocks.read.mockResolvedValue({
+    steps: [{ step: "sandbox-workspaces", status: "in_progress", startedAtMs: 10 }],
+  });
+  const report = await createSandboxWorkspaceUpdateReporter(context);
+  const done = { state: "completed" as const, completed: 1, remaining: 0, warnings: [] };
+  await report?.(done);
+  await report?.(done);
+  expect(mocks.write).toHaveBeenCalledTimes(1);
+  expect(mocks.write).toHaveBeenCalledWith(
+    "current",
+    expect.objectContaining({ status: "completed", startedAtMs: 10 }),
+    expect.anything(),
+  );
 });

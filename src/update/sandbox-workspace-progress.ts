@@ -12,7 +12,7 @@ import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { readTrial, resolvePrefix } from "./store.js";
 
 export async function createSandboxWorkspaceUpdateReporter(context: OpenClawStateWorkerContext) {
-  const trial = await readTrial(resolvePrefix());
+  const trial = await readTrial(resolvePrefix(context.environment));
   if (
     !trial ||
     !["trial", "committed"].includes(trial.phase) ||
@@ -26,11 +26,14 @@ export async function createSandboxWorkspaceUpdateReporter(context: OpenClawStat
   if (!run) {
     return undefined;
   }
-  let startedAtMs = run.steps.find(
-    (step) => step.step === SANDBOX_WORKSPACE_PREPARATION_STEP,
-  )?.startedAtMs;
+  const previous = run.steps.find((step) => step.step === SANDBOX_WORKSPACE_PREPARATION_STEP);
+  if (previous?.status === "completed" || (trial.reported && !previous)) {
+    return undefined;
+  }
+  let startedAtMs = previous?.startedAtMs;
+  let finished = false;
   return async (status: SandboxWorkspacePreparation) => {
-    if (!startedAtMs && status.state === "completed") {
+    if (finished || (!startedAtMs && status.state === "completed")) {
       return;
     }
     startedAtMs ??= Date.now();
@@ -50,6 +53,7 @@ export async function createSandboxWorkspaceUpdateReporter(context: OpenClawStat
       },
       options,
     );
+    finished = status.state === "completed";
     wakeUpdateRunWatcher(trial.runId);
   };
 }
