@@ -99,9 +99,14 @@ export function parseMemoryReferenceLookup(lookup: string): MemoryReference | nu
   if (!lookup.startsWith(MEMORY_REFERENCE_PREFIX)) {
     return null;
   }
-  const record = asNullableRecord(
-    JSON.parse(decodeURIComponent(lookup.slice(MEMORY_REFERENCE_PREFIX.length))),
-  );
+  let record: Record<string, unknown> | null;
+  try {
+    record = asNullableRecord(
+      JSON.parse(decodeURIComponent(lookup.slice(MEMORY_REFERENCE_PREFIX.length))),
+    );
+  } catch {
+    record = null;
+  }
   if (
     !record ||
     typeof record.providerId !== "string" ||
@@ -111,7 +116,9 @@ export function parseMemoryReferenceLookup(lookup: string): MemoryReference | nu
     (record.revision !== undefined && typeof record.revision !== "string") ||
     (record.fragment !== undefined && typeof record.fragment !== "string")
   ) {
-    throw new Error("Invalid memory reference.");
+    throw new Error(
+      "This memory reference is incomplete or malformed. Run wiki_search again and use the returned lookup.",
+    );
   }
   return {
     providerId: record.providerId,

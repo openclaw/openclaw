@@ -837,6 +837,22 @@ describe("native provider records", () => {
     return provider;
   }
   it.each([
+    ["URI encoding", 1],
+    ["JSON", 3],
+  ] as const)("explains how to recover when a memory lookup has truncated %s", async (_, trim) => {
+    const { config, appConfig } = await createInput();
+    useProvider({ get: vi.fn() });
+    const reference = { providerId: "knowledge", id: "record" };
+    const lookup = `memory-ref:${encodeURIComponent(JSON.stringify(reference)).slice(0, -trim)}`;
+    const tool = createWikiGetTool(config, appConfig);
+
+    await expect(tool.execute("get", { lookup })).rejects.toThrow(
+      "This memory reference is incomplete or malformed. Run wiki_search again and use the returned lookup.",
+    );
+    expect(getActiveMemoryProviderMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["legacy manager", false],
     ["native provider", true],
   ])("keeps wiki results when the %s cannot be opened", async (_label, native) => {
