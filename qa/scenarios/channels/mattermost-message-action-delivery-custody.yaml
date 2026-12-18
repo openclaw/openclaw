@@ -6,6 +6,9 @@ scenario:
   category: channels.channel-actions-commands-and-approvals
   coverage:
     primary:
+      - community-channels.mattermost-delivery-custody
+      - community-channels.mattermost-thread-placement
+      - community-channels.mattermost-rich-delivery
       - channels.message-actions
       - channels.outbound-direct-text-media-sends
     secondary:
