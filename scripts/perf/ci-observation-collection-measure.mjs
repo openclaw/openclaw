@@ -101,7 +101,24 @@ function measure(phase) {
     String.prototype.localeCompare = originalCompare;
   }
   const collected = performance.now();
-  const serialized = JSON.stringify(compactTestObservations(observations));
+  const encoding = { listSerializations: 0, serializedElements: 0 };
+  const originalStringify = JSON.stringify;
+  if (values.counts) {
+    JSON.stringify = function (...args) {
+      const value = args[0];
+      if (Array.isArray(value) && value.every(Number.isSafeInteger)) {
+        encoding.listSerializations++;
+        encoding.serializedElements += value.length;
+      }
+      return originalStringify(...args);
+    };
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(compactTestObservations(observations));
+  } finally {
+    JSON.stringify = originalStringify;
+  }
   const finished = performance.now();
   const rows = observations.invocations[0].files;
   assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
@@ -113,11 +130,12 @@ function measure(phase) {
   return {
     phase,
     collectionMs: collected - started,
+    encodingMs: finished - collected,
     collectionAndEncodingMs: finished - started,
     edges,
     bytes: Buffer.byteLength(serialized),
     sha256: createHash("sha256").update(serialized).digest("hex"),
-    ...(values.counts ? { sorts } : {}),
+    ...(values.counts ? { sorts, encoding } : {}),
   };
 }
 

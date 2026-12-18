@@ -666,7 +666,18 @@ describe("CI observation export", () => {
     const row = original.invocations[0]!.files[0]!;
     row.dependencies = Array.from({ length: 100 }, (_, index) => `src/${index}.ts`).toReversed();
     original.invocations[0]!.files = Array.from({ length: 20 }, () => ({ ...row }));
-    const compact = compactTestObservations(original);
+    const stringify = vi.spyOn(JSON, "stringify");
+    let compact;
+    let listSerializations;
+    try {
+      compact = compactTestObservations(original);
+      listSerializations = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value.every(Number.isSafeInteger),
+      ).length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(listSerializations).toBe(20);
     expect(compact).toHaveProperty("dependencySets");
     for (const entry of compact.invocations[0]!.files) {
       expect(entry.dependencies).toBeNull();
