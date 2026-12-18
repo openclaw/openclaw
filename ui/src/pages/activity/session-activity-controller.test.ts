@@ -249,6 +249,15 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
+  const replayKeyReads = async () => {
+    const published = controller.result!.sessions[0]!;
+    const key = published.key;
+    const readKey = vi.fn(() => key);
+    Object.defineProperty(published, "key", { get: readKey });
+    await controller.load(client, filters, "query", true);
+    return readKey.mock.calls.length;
+  };
+
   it("skips recap keys on an unchanged query with no attempts or retries", async () => {
     const current = row(undefined, {
       activitySummary: { state: "current", canEnsure: true, text: "Done" },
@@ -256,13 +265,18 @@ describe("Activity recap generation", () => {
     request.mockResolvedValueOnce(listing([current]));
     await controller.load(client, filters, "query", true);
 
-    const published = controller.result!.sessions[0]!;
-    const key = published.key;
-    const readKey = vi.fn(() => key);
-    Object.defineProperty(published, "key", { get: readKey });
-    await controller.load(client, filters, "query", true);
-    expect(readKey).not.toHaveBeenCalled();
+    expect(await replayKeyReads()).toBe(0);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks tracked recap keys only for visibility", async () => {
+    const source = row();
+    request.mockResolvedValueOnce(listing([source])).mockResolvedValueOnce(updating(source));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(0, "updating");
+
+    expect(await replayKeyReads()).toBe(1);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {

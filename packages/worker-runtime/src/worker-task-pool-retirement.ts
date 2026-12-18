@@ -384,6 +384,20 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     }
   }
 
+  function retireAfterIdle(slot: Slot<Input, Output>): void {
+    const idleSince = slot.idleSince;
+    const settled = waitForWorkerNativeSections(slot.nativeSections);
+    if (!settled) {
+      void retire(slot, "idle_timeout").catch(() => undefined);
+      return;
+    }
+    void settled.then(() => {
+      if (slot.idleSince === idleSince && !slot.retiring && newestIdle() !== slot) {
+        retireAfterIdle(slot);
+      }
+    });
+  }
+
   function idle(slot: Slot<Input, Output>): void {
     const burst = isBurstSlot(slot);
     const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 60_000;
@@ -396,7 +410,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
       const previous = newestIdle();
       idleSlots.add(slot);
       if (previous && !previous.idleTimer) {
-        void retire(previous, "idle_timeout").catch(() => undefined);
+        retireAfterIdle(previous);
       }
     }
     if (!burst && !warmSlot && now() - lastIdleRetirementAt < WORKER_WARM_WINDOW_MS) {
@@ -424,7 +438,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         idle(slot);
         return;
       }
-      void retire(slot, "idle_timeout").catch(() => undefined);
+      retireAfterIdle(slot);
     });
   }
 
@@ -476,6 +490,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
           !slot.retirementFailed &&
           slot.worker &&
           isWorkerIdleForPressure(slot.idleSince, critical) &&
+          areWorkerNativeSectionsSettled(slot.nativeSections) &&
           !resourceClosures.get(slot.worker)?.pending
         ) {
           void retire(slot, "memory_pressure").catch(() => undefined);
