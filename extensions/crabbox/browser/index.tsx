@@ -9,7 +9,7 @@ import {
 import { untrack, createSignal, For, onSettled, Show } from "solid-js";
 import { leaseView, record, scalar, type Machine } from "../src/console/lease.js";
 import { planCommand } from "../src/console/plan.js";
-import { createPanelTrigger, type ToolActivity } from "./auto-panel.js";
+import { activityForSession, createPanelTrigger, type ToolActivity } from "./auto-panel.js";
 import {
   boundTarget,
   collection,
@@ -331,16 +331,12 @@ function Console(props: {
     }
   };
   const output = () => result();
-  const status = () => {
-    const value = props.activity?.current();
-    return value &&
-      value.sessionKey === target.sessionKey &&
-      value.sessionId === props.sessionId &&
-      value.lifecycleRevision === props.lifecycleRevision &&
-      value.agentId === target.agentId
-      ? value
-      : undefined;
-  };
+  const status = () =>
+    activityForSession(props.activity?.current(), {
+      ...target,
+      sessionId: props.sessionId,
+      lifecycleRevision: props.lifecycleRevision,
+    });
   return (
     <div
       ref={(el) => {
@@ -420,7 +416,7 @@ function Console(props: {
                   }}
                 />
               </Show>
-              <Show when={direct()}>
+              <Show when={direct() && mode() !== "guarded"}>
                 <Button
                   label="New lease"
                   variant={canLaunch() ? "" : "cb-primary"}

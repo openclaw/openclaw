@@ -69,7 +69,8 @@ the existing environment permissions.
 Open **Crabbox** from the session menu to keep the fleet beside the chat. The
 panel also opens once per run on a Crabbox tool call, or on the first tool call
 in an active Crabbox worker session. An explicit desktop or portal presentation
-takes precedence. Closing the panel does not cancel a running operation.
+takes precedence. The panel hides tool status if it cannot match the current
+conversation and its revision. Closing the panel does not cancel a running operation.
 
 ## Direct CLI tools
 
@@ -119,7 +120,9 @@ Use only trusted checkouts. Providers and jobs can execute code on the Gateway,
 transfer files, create billable machines, or release resources. Credentials and
 sensitive output do not belong in tool inputs or transcripts. Changes require
 [one-time plugin approval](/plugins/plugin-permission-requests). Cleanup
-previews by default. Sign-in and interactive SSH return terminal instructions.
+previews by default. In guarded mode, existing CLI leases offer only inspection
+and status. **Run command** always uses a fresh box in this mode. Sign-in and
+interactive SSH return terminal instructions.
 
 **Activity** shows up to 32 operations per session for 30 minutes after
 completion. The Gateway keeps up to 128 operations in memory across sessions,

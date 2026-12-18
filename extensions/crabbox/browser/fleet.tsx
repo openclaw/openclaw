@@ -4,7 +4,7 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { scalar, type Machine } from "../src/console/lease.js";
 import type { Inventory, Launch, Params, Target } from "./client.js";
-import { parseVector } from "./client.js";
+import { leaseActions, parseVector } from "./client.js";
 import type { Control } from "./editor.js";
 import {
   Button,
@@ -317,17 +317,7 @@ function Machines(props: FleetProps) {
                       </Show>
                     ) : (
                       <div class="cb-row">
-                        <For
-                          each={[
-                            "inspect",
-                            "status",
-                            "exec",
-                            "run",
-                            "extend",
-                            row.state === "paused" ? "resume" : "pause",
-                            "stop",
-                          ]}
-                        >
+                        <For each={leaseActions(props.ui.mode, row.state)}>
                           {(op) => (
                             <Button
                               label={op.charAt(0).toUpperCase() + op.slice(1)}
@@ -416,7 +406,9 @@ export function Fleet(props: FleetProps & { launch: boolean }) {
                 <Icon name={name} />
                 <div class="cb-name">
                   <strong>{label}</strong>
-                  <span class="cb-hint">{desc}</span>
+                  <span class="cb-hint">
+                    {action === "run" && props.ui.mode === "guarded" ? "Fresh box only" : desc}
+                  </span>
                 </div>
                 <Icon name="arrow" />
               </button>

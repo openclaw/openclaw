@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { collection, loadMachines, submitSession, invoke, parseVector } from "./client.js";
+import {
+  leaseActions,
+  collection,
+  loadMachines,
+  submitSession,
+  invoke,
+  parseVector,
+} from "./client.js";
 
 const target = { sessionKey: "agent:helper:exact", agentId: "helper" };
 const profiles = [
@@ -14,6 +21,13 @@ const environments = [
   },
 ];
 describe("Crabbox Control UI", () => {
+  it("does not offer a fresh-only launcher as a command on an existing lease", () => {
+    for (const state of ["running", "paused"]) {
+      expect(leaseActions("guarded", state)).toEqual(["inspect", "status"]);
+      expect(leaseActions("review", state)).toContain("run");
+      expect(leaseActions("review", state)).toContain(state === "paused" ? "resume" : "pause");
+    }
+  });
   it("displays only the caller's visible Crabbox workers and eligible profiles", async () => {
     const request = vi
       .fn()

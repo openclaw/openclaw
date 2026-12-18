@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { watchCrabboxCalls } from "./auto-panel.js";
+import { activityForSession, watchCrabboxCalls } from "./auto-panel.js";
 
 function setup() {
   const open = vi.fn();
@@ -164,6 +164,31 @@ it("resolves a filtered-out session once per run and drops a late result after n
   await Promise.resolve();
   await Promise.resolve();
   expect(open).toHaveBeenCalledTimes(1);
+});
+it("opens an off-roster panel but never reuses status without a matching session revision", async () => {
+  const { current, open, tool } = setup();
+  const notify = vi.fn();
+  const row = {
+    ...current,
+    sessionId: "saved",
+    lifecycleRevision: "before",
+    placement: { providerId: "crabbox", state: "active" },
+  };
+  const read = vi.fn(async () => ({ session: row }));
+  const receive = watchCrabboxCalls(() => current, open, notify, read);
+  receive(tool("exec", "worker"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(activityForSession(notify.mock.calls.at(-1)?.[0], current)).toBeUndefined();
+  row.lifecycleRevision = "after";
+  receive(tool("crabbox", "explicit"));
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(activityForSession(notify.mock.calls.at(-1)?.[0], current)).toBeUndefined();
+  const activity = { ...row, name: "exec", state: "running" as const };
+  expect(activityForSession(activity, row)).toBe(activity);
+  expect(activityForSession(activity, { ...row, lifecycleRevision: "new" })).toBeUndefined();
+  expect(activityForSession(activity, current)).toBeUndefined();
 });
 it("does not consult placement on explicit tool calls or when unneeded", () => {
   const { current, open, tool } = setup();

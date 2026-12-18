@@ -15,6 +15,19 @@ export type ToolActivity = Conversation & {
   state: "running" | "finished" | "failed";
 };
 type Activity = ToolActivity & { call: string; run: string };
+export function activityForSession(
+  value: ToolActivity | undefined,
+  current: { sessionKey: string; agentId?: string; sessionId?: string; lifecycleRevision?: string },
+) {
+  return value?.sessionId &&
+    value.lifecycleRevision &&
+    value.sessionKey === current.sessionKey &&
+    value.agentId === current.agentId &&
+    value.sessionId === current.sessionId &&
+    value.lifecycleRevision === current.lifecycleRevision
+    ? value
+    : undefined;
+}
 function active(value: unknown) {
   return record(value) && value.providerId === "crabbox" && value.state === "active";
 }
@@ -147,6 +160,13 @@ export function watchCrabboxCalls(
           return;
         }
         if (active(view.placement ?? value.session.placement)) {
+          if (
+            typeof value.session.sessionId === "string" &&
+            typeof value.session.lifecycleRevision === "string"
+          ) {
+            item.sessionId = value.session.sessionId;
+            item.lifecycleRevision = value.session.lifecycleRevision;
+          }
           show(item);
         }
       })

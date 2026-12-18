@@ -169,6 +169,20 @@ export async function collection(
   return data;
 }
 
+export function leaseActions(mode: string, state: string) {
+  return mode === "guarded"
+    ? ["inspect", "status"]
+    : [
+        "inspect",
+        "status",
+        "exec",
+        "run",
+        "extend",
+        state === "paused" ? "resume" : "pause",
+        "stop",
+      ];
+}
+
 export function parseVector(value: string): string[] {
   const str = value.trim();
   if (!str) {
