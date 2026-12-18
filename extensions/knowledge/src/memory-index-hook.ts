@@ -81,14 +81,7 @@ export async function openPrivatePartition(
   } else {
     await stores.ensure(signal);
   }
-  const principal = memoryPrincipal(
-    context,
-    ctx.agentId,
-    false,
-    "default",
-    stores.grantFor,
-    stores.personGrantFor,
-  );
+  const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   if (!principal().sessionPrivate) {
     return undefined;
   }
@@ -96,7 +89,7 @@ export async function openPrivatePartition(
   if (opened.kind !== "ready") {
     return undefined;
   }
-  if (opened.access.scope.visibility === "conversation") {
+  if (opened.access.scope.visibility !== "private") {
     return undefined;
   }
   return { ...opened, access: { ...opened.access, signal } };
@@ -119,7 +112,6 @@ export async function readMemoryIndex(
     binding,
     runtime.vaultId,
     asOf,
-    access.scope,
   ]);
   const pinned = pinnedIndexes.get(key);
   if (pinned !== undefined) {
