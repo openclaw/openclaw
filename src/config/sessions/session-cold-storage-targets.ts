@@ -34,10 +34,6 @@ export async function withSessionColdStorageInventory<T>(
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
   };
-  const assertInventoryCurrent = () => {
-    assertCurrent();
-    registryRead.assertCurrent();
-  };
   assertCurrent();
   // SAFETY: the inventory request always returns its captured selection with qualified candidates.
   let prepared = (
@@ -57,16 +53,6 @@ export async function withSessionColdStorageInventory<T>(
       );
       return !(target.agentId && absent.has(target.path));
     });
-    if (present.length === 0) {
-      assertInventoryCurrent();
-      const result = await operation(
-        { kind: "session-target-inventory", agents: [] },
-        env,
-        assertInventoryCurrent,
-      );
-      assertInventoryCurrent();
-      return { result, assertCurrent };
-    }
     if (present.length < captured.agentIds.length) {
       captured = capture(present);
       // SAFETY: the inventory request always returns its captured selection with qualified candidates.
@@ -79,13 +65,15 @@ export async function withSessionColdStorageInventory<T>(
       ).inventory!;
     }
   }
-  assertInventoryCurrent();
+  assertCurrent();
+  registryRead.assertCurrent();
   const { candidates } = prepared;
   const result = await withSessionHistoryWorkerReadCandidates(
     candidates,
     async (discovery) => {
       const assertDiscoveryCurrent = () => {
-        assertInventoryCurrent();
+        assertCurrent();
+        registryRead.assertCurrent();
         discovery.assertCurrent();
       };
       const registry = await registryRead.read(signal);
@@ -131,7 +119,8 @@ export async function withSessionColdStorageInventory<T>(
       { cause: error },
     );
   }
-  assertInventoryCurrent();
+  assertCurrent();
+  registryRead.assertCurrent();
   return { result, assertCurrent };
 }
 

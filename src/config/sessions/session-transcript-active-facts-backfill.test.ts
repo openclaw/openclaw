@@ -36,7 +36,6 @@ import {
 } from "./session-transcript-active-facts-backfill.worker.js";
 import { createSessionTranscriptFactsBackfill } from "./session-transcript-facts-backfill.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
-import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
 
@@ -233,7 +232,6 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
     });
     try {
       diagnostic.subscribe(observe);
-      using storeReads = vi.spyOn(sessionStoreLane.pool, "run");
       expect((await resume.runBatch()).complete).toBe(false);
       expect(reservations).toEqual([]);
       held = runOpenClawAgentWorkerWrite(f.scope, async () => {
@@ -263,7 +261,6 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
         signal.throwIfAborted();
         result = await withinTest(resume.runBatch(), signal);
       } while (!result.complete);
-      expect(storeReads).not.toHaveBeenCalled();
       expect(reservations).toEqual([]);
       release.resolve();
       await held;

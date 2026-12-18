@@ -334,10 +334,6 @@ export class NewSessionDraft {
 
   private invalidate(resetHostSelection: boolean, outcome: SubmissionOutcomeReason) {
     this.place.invalidateGatewayDiscovery(resetHostSelection);
-    this.submission.composerTextarea.syncSkillCommandOwner(null, {
-      agentId: this.place.agentId,
-      draftOwnerKey: "",
-    });
     this.submission.attachmentDraft.reads.abortReads();
     this.submission.invalidate(outcome);
     if (resetHostSelection && this.submission.pendingPlacement.sessionKey) {

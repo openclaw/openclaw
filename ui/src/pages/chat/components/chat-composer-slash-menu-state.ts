@@ -98,11 +98,9 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   return `${command} ${getSlashCommandDescription(cmd)}`;
 }
 
-export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) {
+export function createSlashMenu() {
   let refreshPending = false;
-  let pendingCommandSelection: string | undefined;
   let refreshGeneration = 0;
-  let currentHost: SlashMenuHost | undefined;
   const [presentation, setState] = createStore<SlashMenuState>({
     slashMenuOpen: false,
     slashMenuItems: [],
@@ -115,7 +113,6 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
   });
 
   function resetSlashMenuState(state: SlashMenuState): void {
-    pendingCommandSelection = undefined;
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -128,7 +125,6 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
   function closeSlashMenuIfNeeded(state: SlashMenuState): void {
     if (
       state.slashMenuOpen ||
-      pendingCommandSelection !== undefined ||
       state.slashMenuMode !== "command" ||
       state.slashMenuCommand !== null ||
       state.slashMenuArgItems.length > 0 ||
@@ -210,7 +206,7 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
 
     const textarea = host.getTextarea();
     const caret = textarea?.selectionStart ?? value.length;
-    const completion = findInlineSlashCompletion(value, caret, getCommands?.());
+    const completion = findInlineSlashCompletion(value, caret);
     const argMatch = value.match(/^\/(\S+)\s(.*)$/);
     const selectionIncludesArgs =
       completion && !completion.inline && (textarea?.selectionEnd ?? caret) > completion.end;
@@ -220,7 +216,7 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       }
       const cmdName = argMatch[1]!.toLowerCase();
       const argFilter = argMatch[2]!.toLowerCase();
-      const cmd = (getCommands?.() ?? SLASH_COMMANDS).find(
+      const cmd = SLASH_COMMANDS.find(
         (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
       );
       const argOptions = cmd ? host.resolveArgOptions(cmd) : [];
@@ -246,7 +242,6 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       requestSlashCommandRefresh(host);
     }
     const items = getSlashCommandCompletions(completion.query, {
-      commands: getCommands?.(),
       inlineOnly: completion.inline,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
@@ -259,10 +254,10 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       state.slashMenuMode === "command" &&
       completion.query === previousCompletion?.query &&
       completion.start === previousCompletion.start &&
-      (getCommands || completion.end === previousCompletion.end) &&
+      completion.end === previousCompletion.end &&
       completion.inline === previousCompletion.inline &&
       completion.skillOnly === previousCompletion.skillOnly
-        ? (state.slashMenuItems[state.slashMenuIndex]?.name ?? pendingCommandSelection)
+        ? state.slashMenuItems[state.slashMenuIndex]?.name
         : undefined;
     state.slashMenuCompletion = completion;
     state.slashMenuItems = [
@@ -277,10 +272,10 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       ).flat();
     }
     state.slashMenuOpen = items.length > 0;
-    const selectedIndex = state.slashMenuItems.findIndex((item) => item.name === selectedCommand);
-    pendingCommandSelection =
-      getCommands && refreshPending && selectedIndex < 0 ? selectedCommand : undefined;
-    state.slashMenuIndex = pendingCommandSelection ? -1 : Math.max(0, selectedIndex);
+    state.slashMenuIndex = Math.max(
+      0,
+      state.slashMenuItems.findIndex((item) => item.name === selectedCommand),
+    );
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
     state.slashMenuArgItems = [];
@@ -466,7 +461,6 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
   return {
     state: presentation,
     update(value: string, host: SlashMenuHost) {
-      currentHost = host;
       let open = false;
       setState((draft) => {
         updateSlashMenu(value, draft, host);
@@ -474,24 +468,10 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       });
       return open;
     },
-    refresh() {
-      const host = currentHost;
-      refreshGeneration += 1;
-      refreshPending = false;
-      if (host) {
-        setState((draft) => {
-          if (draft.slashMenuOpen || draft.slashMenuCompletion) {
-            updateSlashMenu(host.getDraft(), draft, host);
-          }
-        });
-      }
-    },
     reset: () => setState(resetSlashMenuState),
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;
-      currentHost = undefined;
-      pendingCommandSelection = undefined;
     },
     handleKeydown(event: KeyboardEvent, host: SlashMenuHost, sendShortcut?: ChatSendShortcut) {
       let handled = false;
@@ -499,20 +479,19 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
         handled =
           sendShortcut !== undefined &&
           handleInlineSlashArgKeydown(event, draft, host, sendShortcut);
-        if (handled || (!draft.slashMenuOpen && !pendingCommandSelection)) {
+        if (handled || !draft.slashMenuOpen) {
           return;
         }
         const items =
           draft.slashMenuMode === "args" ? draft.slashMenuArgItems : draft.slashMenuItems;
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
-          index: event.key === "ArrowUp" ? Math.max(0, draft.slashMenuIndex) : draft.slashMenuIndex,
-          consumeEmpty: pendingCommandSelection !== undefined,
+          index: draft.slashMenuIndex,
+          consumeEmpty: false,
           close: () => {
             resetSlashMenuState(draft);
           },
           move: (index) => {
-            pendingCommandSelection = undefined;
             draft.slashMenuIndex = index;
             return getActiveSlashMenuOptionId(draft, host.paneId);
           },
@@ -539,7 +518,6 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       setState((draft) => selectSlashArg(arg, draft, host, true)),
     hover: (index: number) =>
       setState((draft) => {
-        pendingCommandSelection = undefined;
         draft.slashMenuIndex = index;
       }),
   };

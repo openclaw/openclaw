@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/skill-library-limits.js";
+import {
+  SKILL_LIBRARY_MAX_FILE_BYTES,
+  type SkillLibrarySelection,
+} from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "../../infra/boundary-file-read.js";
 import { serializeNativeErrorResponse } from "../../infra/native-error-response.js";
 import {
@@ -12,6 +14,7 @@ import {
 import { materializeSkill } from "../loading/skill-materializer.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillEntry } from "../types.js";
+import { readSkillLibraryManifestTreeOnWorker } from "./bundle.js";
 import type {
   SkillLibraryFilesystemInput,
   SkillLibraryFilesystemOutput,
@@ -99,7 +102,6 @@ export async function executeSkillLibraryFilesystemTask(
         }),
       };
     }
-    const { readSkillLibraryManifestTreeOnWorker } = await import("./bundle.js");
     return {
       kind: "manifest",
       files: await readSkillLibraryManifestTreeOnWorker(

@@ -17,10 +17,9 @@ let setActivePluginRegistry: RuntimeModule["setActivePluginRegistry"];
 let resetPluginRuntimeStateForTest: RuntimeModule["resetPluginRuntimeStateForTest"];
 let resolvePluginWebFetchProviders: WebFetchProvidersRuntimeModule["resolvePluginWebFetchProviders"];
 
-function createWebFetchEnv(overrides?: Partial<NodeJS.ProcessEnv>) {
+function createWebFetchEnv() {
   return {
     OPENCLAW_HOME: "/tmp/openclaw-home",
-    ...overrides,
   } as NodeJS.ProcessEnv;
 }
 

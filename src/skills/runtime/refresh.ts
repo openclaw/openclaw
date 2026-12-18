@@ -129,12 +129,6 @@ function pool() {
   ));
 }
 
-export async function prewarmSkillsDiscoveryWorker(): Promise<void> {
-  if (!state.closing && !state.pool) {
-    await pool().run({ kind: "prewarm" }, { timeoutMs: 120_000 });
-  }
-}
-
 export const {
   prepareSkillResourceRoot,
   prepareSandboxMounts,

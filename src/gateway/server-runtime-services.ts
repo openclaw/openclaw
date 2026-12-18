@@ -95,7 +95,7 @@ export function startGatewayCronWithLogging(params: {
   );
 }
 
-type GatewayPostReadyMaintenanceParams = {
+export function scheduleGatewayPostReadyMaintenance(params: {
   scheduler: GatewayScheduler;
   signal: AbortSignal;
   delayMs: number;
@@ -113,31 +113,7 @@ type GatewayPostReadyMaintenanceParams = {
   logCron: { error: (message: string) => void };
   log: GatewayPostReadyLogger;
   recordPostReadyMemory: () => void;
-};
-
-export function scheduleGatewayPostReadyMaintenance(
-  params: GatewayPostReadyMaintenanceParams,
-): void {
-  if (process.platform === "linux") {
-    startAgentExecCgroupCleanup(
-      AbortSignal.any([params.signal, params.scheduler.signal]),
-      params.log,
-    );
-  }
-  void params
-    .waitForPostReadyWork()
-    .then(() => {
-      if (!params.isClosing() && !params.signal.aborted && !params.scheduler.signal.aborted) {
-        scheduleStartupMaintenance(params);
-        scheduleIdleMaintenance(params);
-      }
-    })
-    .catch((err: unknown) => {
-      params.log.warn(`gateway post-ready maintenance scheduling failed: ${String(err)}`);
-    });
-}
-
-function scheduleIdleMaintenance(params: GatewayPostReadyMaintenanceParams): void {
+}): void {
   const isRecovering = () =>
     getQueueSize(CommandLane.Background) > 0 ||
     getQueueSize(CommandLane.RestartRecovery) > 0 ||
@@ -148,9 +124,14 @@ function scheduleIdleMaintenance(params: GatewayPostReadyMaintenanceParams): voi
     retryDelayMs: Math.max(1_000, params.delayMs),
     isClosing: () => params.signal.aborted || params.isClosing(),
     isBusy: () => isRecovering() || isMemoryPressureHigh(),
+    waitForReady: params.waitForPostReadyWork,
     log: params.log,
   };
   if (process.platform === "linux") {
+    startAgentExecCgroupCleanup(
+      AbortSignal.any([params.signal, params.scheduler.signal]),
+      params.log,
+    );
     scheduleGatewayIdleTask({
       ...idle,
       id: "database:page-cache",
@@ -204,13 +185,14 @@ function scheduleIdleMaintenance(params: GatewayPostReadyMaintenanceParams): voi
       );
     },
   });
-}
-
-function scheduleStartupMaintenance(params: GatewayPostReadyMaintenanceParams): void {
   params.scheduler.schedule({
     id: "startup:maintenance",
     delayMs: params.delayMs,
-    run: () => {
+    run: async () => {
+      if (params.isClosing()) {
+        return undefined;
+      }
+      await params.waitForPostReadyWork();
       if (params.isClosing() || params.signal.aborted) {
         return undefined;
       }

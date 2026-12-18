@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { constants } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import { openOpenClawStateDatabase as openDatabase } from "../../state/openclaw-state-db.js";
@@ -24,8 +24,6 @@ import {
 } from "../discovery/chat-commands.js";
 import { buildWorkspaceSkillCommandSpecs as buildCommandSpecs } from "../discovery/command-specs.js";
 import { buildSkillSnapshot as buildSnapshot } from "../loading/workspace-skill-prompt.js";
-import { registerSkillsChangeListener } from "../runtime/refresh-state.js";
-import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import { skillLibraryRevisionDir as revisionDir } from "./paths.js";
 import { loadSkillLibrarySelection as loadSelection } from "./selection.js";
@@ -167,7 +165,6 @@ it.each([
   },
 );
 it("discovers pinned commands through the loader without leaking them into workspace state", async () => {
-  onTestFinished(() => closeSkillsWatchers());
   const { options, stateDir, lib, saved, pins } = await selectedFixture();
   const updated = await lib.revise(saved, `${content}\nUpdated`);
   const originalPin = expectDefined(pins[0], "original selected revision");
@@ -335,21 +332,6 @@ it("enforces independent read/write/transfer checks and preserves a removed sess
   await expect(
     lib.select([], { action: "attach", sessionKey: "session", skillId }, bob),
   ).rejects.toThrow("Removed skill");
-});
-
-it("refreshes command observers after Library commits without changing existing pins", async () => {
-  const { lib, options } = fixture();
-  const observed: ReturnType<typeof lib.seed>[] = [];
-  onTestFinished(registerSkillsChangeListener(() => observed.push(lib.seed())));
-  const saved = await lib.save();
-  const pins = await lib.seed();
-  expect(await Promise.all(observed.splice(0))).toEqual([pins]);
-  await lib.change(saved.entry, "disable");
-  expect(await Promise.all(observed.splice(0))).toEqual([[]]);
-  expect(loadSelection(pins, options)[0]?.skill.filePath).toContain(saved.entry.revision);
-  await lib.revise(saved.entry, content);
-  await expect(lib.change({ ...saved.entry, revision: "stale" }, "enable")).rejects.toThrow();
-  expect(observed).toEqual([]);
 });
 
 it("returns committed flags and relinquishes personal edit access on transfer", async () => {

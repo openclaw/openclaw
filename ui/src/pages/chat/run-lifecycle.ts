@@ -306,7 +306,7 @@ async function settleChatAbortResponse(
       } else {
         setChatRunError(state, message, intent.runId ?? undefined, "stop");
       }
-    } else if (result.noActiveRun && state.connected) {
+    } else if (result.refreshHistory && state.connected) {
       await state.refreshCurrentChat?.();
     }
   }

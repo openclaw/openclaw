@@ -104,17 +104,9 @@ const prewarm = vi.hoisted(() => ({
 
 // mock-isolation: Capture dispatch without installing native worker ports in the test process.
 vi.mock("../../infra/worker-task-server.js", () => ({
-  serveOwnedWorkerTasks(
-    handler: (
-      input: SessionTranscriptWorkerRequest,
-      channel: undefined,
-      control: { signal: AbortSignal },
-    ) => Promise<unknown>,
-  ) {
+  serveOwnedWorkerTasks(handler: (input: SessionTranscriptWorkerRequest) => Promise<unknown>) {
     prewarm.loadsAtRegistration = prewarm.modules.map((loaded) => loaded.mock.calls.length);
-    prewarm.read.mockImplementation((input) =>
-      handler(input, undefined, { signal: new AbortController().signal }),
-    );
+    prewarm.read.mockImplementation(handler);
   },
 }));
 // mock-isolation: Native custody has separate real-database proof; this test owns import timing.
@@ -160,30 +152,6 @@ it("dispatches private entry and runtime-target reads without the broad entry wo
     ok: true,
     value: { kind: "session-runtime-target", target: { sessionKey: scope.sessionKey } },
   });
-  for (const projection of ["full", "sharing"] as const) {
-    await expect(
-      prewarm.read({
-        kind: "session-exact-entries",
-        database,
-        sessionKeys: [scope.sessionKey],
-        env: {},
-        projection,
-        includeAuthorization: true,
-        readCustody: [
-          {
-            sourcePath: database.path,
-            candidates: [
-              {
-                path: database.path,
-                physicalPath: database.path,
-                identity: { key: `path:${database.path}`, canonicalPath: database.path },
-              },
-            ],
-          },
-        ],
-      }),
-    ).resolves.toMatchObject({ ok: true, value: { entries: [] } });
-  }
   expect(prewarm.broadEntryLoads).toBe(0);
 });
 

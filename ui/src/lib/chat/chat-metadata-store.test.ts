@@ -166,7 +166,6 @@ describe("chat metadata store", () => {
       expect(listener).toHaveBeenLastCalledWith({
         type: "invalidated",
         scope: "session",
-        commandsChanged: true,
         refreshSessionFacts: true,
       });
     }

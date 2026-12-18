@@ -250,7 +250,7 @@ fork tag. Neither app nor CI advances if either gate fails; Linux-only runtime
 regressions stop the shared repin too. Preserve the last jointly admitted tag
 and attach exact-tag evidence to the repin PR. Publication alone is not admission.
 Shared pin/stager changes select macOS, Linux companion, and Bun test lanes.
-See [the shared pin schema and regeneration](/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
+See [the shared pin schema and regeneration](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#shared-bun-pin-and-repin-gate).
 
 Linux test shards select Bun through `scripts/lib/ci-test-runtime.mts`. The
 ordinary unit-fast lane partitions its existing file inventory: Node diagnostic

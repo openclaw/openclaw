@@ -103,7 +103,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     getDraft: () => textarea.getTextarea()?.value ?? options.message,
     commitDraft: options.onInput,
     getTextarea: textarea.getTextarea,
-    getSkillCommands: textarea.getSkillCommands,
     refreshCommands: commandClient ? () => textarea.refreshSkillCommands(commandClient) : undefined,
   };
   const slashMenuHost: SlashMenuHost = {
@@ -201,9 +200,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   const handleSelect = (event: Event) => {
     const target = event.currentTarget;
     if (target instanceof HTMLTextAreaElement) {
-      const caretMoved =
-        event instanceof KeyboardEvent && (event.key === "ArrowLeft" || event.key === "ArrowRight");
-      if (event.type === "keyup" && !caretMoved) {
+      if (event.type === "keyup") {
         mentionMenu.update(target);
         updateEmojiMenu(target);
       } else {

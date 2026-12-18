@@ -27,7 +27,6 @@ export type ChatMetadataUpdate =
       type: "invalidated";
       scope: "session" | "full";
       refreshSessionFacts: boolean;
-      commandsChanged: boolean;
       retireCatalog?: boolean;
     }
   | { type: "loading" }

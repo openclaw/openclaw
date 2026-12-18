@@ -366,34 +366,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         return { kind: request.kind, result: readSessionRetirementInWorker(request) };
       }
       if (request.kind === "session-exact-entries") {
-        request.env = cloneEnvWithPlatformSemantics(request.env);
-        if (
-          request.includeAuthorization &&
-          !request.preserveSourceArtifacts &&
-          !request.expectedIdentity &&
-          !request.sourceChecks &&
-          (request.projection === "full" || request.projection === "sharing") &&
-          request.readCustody?.some(({ candidates }) =>
-            candidates.some(
-              (candidate) =>
-                candidate.physicalPath === request.database.path &&
-                candidate.identity?.key.startsWith("path:"),
-            ),
-          )
-        ) {
-          const { withOpenClawAgentDatabaseReadOnly } =
-            await import("../../state/openclaw-agent-db-readonly.js");
-          control.signal.throwIfAborted();
-          const opened = withOpenClawAgentDatabaseReadOnly(() => undefined, {
-            ...request.database,
-            env: request.env,
-          });
-          if (!opened.found && opened.reason === "database-missing") {
-            return { kind: request.kind, entries: [], lifecycleTimestamps: {} };
-          }
-        }
         const { readExactSessionEntriesWithLifecycleAsync } =
           await import("./session-entry-read.worker.js");
+        request.env = cloneEnvWithPlatformSemantics(request.env);
         return readExactSessionEntriesWithLifecycleAsync(request, control.signal);
       }
       if (request.kind === "session-row-facts") {

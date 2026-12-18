@@ -42,7 +42,6 @@ function idleStatus(): MaintenanceStatus {
 
 export function startSessionColdStorageMaintenance(params: {
   scheduler: GatewayScheduler;
-  hasStartupSessionDatabases?: boolean;
   getRuntimeConfig: () => OpenClawConfig;
   onError: (message: string) => void;
 }): MaintenanceOwner {
@@ -138,11 +137,10 @@ export function startSessionColdStorageMaintenance(params: {
     },
   };
   owners.set(params.getRuntimeConfig, owner);
-  const everyMs = 60_000;
   scheduler.schedule({
     id: "maintenance:session-cold-storage",
-    delayMs: params.hasStartupSessionDatabases === false ? everyMs : 0,
-    everyMs,
+    delayMs: 0,
+    everyMs: 60_000,
     phase: "maintenance",
     run: () => {
       if (

@@ -123,20 +123,6 @@ it("defers only scheduled idle reclamation while the host reports I/O pressure",
   );
 });
 
-it("skips the startup sweep without session databases and still runs the first periodic pass", async () => {
-  await maintenance.stop();
-  maintenance = startSessionColdStorageMaintenance({
-    scheduler,
-    getRuntimeConfig,
-    onError,
-    hasStartupSessionDatabases: false,
-  });
-  await clock.advanceBy(0);
-  expect(sweep).not.toHaveBeenCalled();
-  await clock.advanceBy(60_000);
-  expect(sweep).toHaveBeenCalledOnce();
-});
-
 it("picks up enabled and changed age settings without recreating the scheduler", async () => {
   config = {};
   await clock.advanceBy(60_000);

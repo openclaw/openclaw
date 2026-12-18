@@ -332,7 +332,7 @@ Slack-only:
   available yet, clears the draft at completion, and sends the final answer
   through normal delivery. When the parent yields to accepted subagents, the
   same draft keeps updating until they settle; see
-  [Subagent yield handoff](/concepts/subagent-yield-handoff#progress-after-yield).
+  [Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md#progress-after-yield).
 - Plan previews use native checkboxes when `channels.telegram.richMessages`
   is `true`; otherwise they use readable HTML checklists. Completed steps are
   checked, and the active step is marked "in progress".

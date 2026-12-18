@@ -1,4 +1,3 @@
-import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -58,28 +57,9 @@ it.each([false, true])(
       draft.place.selectAgentId("research");
       draft.submission.setMessage("Keep my selected agent", []);
       expect(draft.place.folder).toBe("/research");
-      const composer = draft.submission.composerTextarea;
-      composer.syncSkillCommandOwner(source.gateway.snapshot.client, {
-        agentId: "research",
-        draftOwnerKey: "draft",
-      });
-      composer.slashMenu.update("/", {
-        paneId: "new-session",
-        getDraft: () => "/",
-        commitDraft: () => {},
-        getTextarea: () => null,
-        resolveArgOptions: () => [],
-        runCommand: () => {},
-        canRun: () => true,
-      });
-      flush();
-      expect(composer.slashMenu.state.slashMenuOpen).toBe(true);
 
       source.publish({ ...source.gateway.snapshot, phase: "reconnecting", hello: null });
       draft.gateway.synchronize(source.gateway);
-      flush();
-      expect(composer.slashMenu.state.slashMenuOpen).toBe(false);
-      expect(composer.slashMenu.state.slashMenuItems).toEqual([]);
       source.publish({ ...source.gateway.snapshot, phase: "connected", hello });
       draft.gateway.synchronize(source.gateway);
       draft.synchronizeSelections();

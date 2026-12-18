@@ -80,7 +80,6 @@ export type SkillsFilesystemMutation =
   | { kind: "sync-filesystem"; operation: SkillsSyncFilesystemOperation };
 
 export type SkillsDiscoveryInput =
-  | { kind: "prewarm" }
   | {
       kind: "companion";
       nativeMode: FsSafeNativeMode;
@@ -139,7 +138,6 @@ export type SkillsDiscoveryResult = {
 };
 
 export type SkillsDiscoveryOutput =
-  | { kind: "prewarm" }
   | { kind: "companion"; buffer: Uint8Array }
   | { kind: "sandbox-projection"; preparation: SandboxFsPreparation }
   | { kind: "sandbox-path"; path: ReturnType<typeof resolveSandboxFsPathWithMounts> }

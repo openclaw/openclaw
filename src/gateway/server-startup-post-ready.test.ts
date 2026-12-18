@@ -63,10 +63,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         throw new Error("synthetic optional repair failure");
       });
     const earlyModule = await import("./server-startup-early.js");
-    const discovery = vi.spyOn(
-      await import("../skills/runtime/refresh.js"),
-      "refreshSkillsDiscovery",
-    );
     const startEarlyRuntime = earlyModule.startGatewayEarlyRuntime;
     vi.spyOn(earlyModule, "startGatewayEarlyRuntime").mockImplementation(async (...args) => ({
       ...(await startEarlyRuntime(...args)),
@@ -92,10 +88,7 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
-        gateway: {
-          ...fixture.gatewayStartupTestConfig(port, token),
-          resources: { profile: "standard" },
-        },
+        gateway: fixture.gatewayStartupTestConfig(port, token),
         plugins: { enabled: false },
         discovery: { mdns: { mode: "off" } },
       });
@@ -103,7 +96,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       const { startGatewayServerCore } = await import("./server-start.js");
       server = await startGatewayServerCore(port, fixture.gatewayStartupTestOptions(token));
       await realStartup;
-      await vi.waitFor(() => expect(discovery).toHaveBeenCalledOnce());
       beforeReadyWake = clock.advanceBy(600);
       expect(startMaintenance).not.toHaveBeenCalled();
       expect(resumed).not.toHaveBeenCalled();
@@ -126,9 +118,6 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         repairWake = clock.advanceBy(1);
         await postReadyWork;
         await beforeReadyWake;
-        await clock.advanceBy(249);
-        expect(startMaintenance).not.toHaveBeenCalled();
-        await clock.advanceBy(1);
         expect(startMaintenance).toHaveBeenCalledOnce();
         await vi.waitFor(
           () => {
