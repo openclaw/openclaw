@@ -2,8 +2,9 @@
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   fetchCatalogIconBlobUrl,
   fetchLinkFaviconBlobUrl,
@@ -79,10 +80,7 @@ function rejectedResponse(status: number, cancel: () => Promise<void>): Response
   return new Response(new ReadableStream({ cancel }), { status });
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("loads plugin and wire-provided catalog icons through same-origin proxy routes", async () => {
   vi.stubGlobal(

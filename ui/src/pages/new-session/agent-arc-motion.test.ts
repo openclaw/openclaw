@@ -1,10 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createAgentArcMotion } from "./agent-arc-motion.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 function withArc<T>(
   count: number,

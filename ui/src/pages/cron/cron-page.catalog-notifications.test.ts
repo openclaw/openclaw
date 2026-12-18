@@ -1,14 +1,12 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { click, fillInput } from "./cron-assertions.test-support.ts";
 import { waitForCronPage } from "./cron-page.test-support.tsx";
 import { catalogModel, cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("clears a failed catalog refresh during retry without holding the task draft", async () => {
   const failed = Promise.withResolvers<{ models: { id: string }[] }>();

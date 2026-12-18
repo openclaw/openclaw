@@ -1,10 +1,8 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { probePortalReachable } from "./portal-reachability.ts";
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 describe("probePortalReachable", () => {
   it("accepts any settled no-cors response", async () => {
     const fetchMock = vi.fn().mockResolvedValue({ type: "opaque" });

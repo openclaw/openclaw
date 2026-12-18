@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { processProfileAvatar, ProfileAvatarError } from "./avatar-processing.ts";
 
 function stubAvatarImage(width: number, height: number, bytes: Uint8Array<ArrayBuffer>) {
@@ -31,10 +32,7 @@ function stubAvatarImage(width: number, height: number, bytes: Uint8Array<ArrayB
 }
 
 describe("profile avatar processing", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ unstubGlobals: true });
 
   it("rejects unreasonable source files before browser image decoding", async () => {
     await expect(

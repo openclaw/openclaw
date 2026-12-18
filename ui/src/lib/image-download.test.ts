@@ -1,12 +1,9 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { downloadLightboxImage } from "../components/image-lightbox-files.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { downloadImageBlob } from "./image-download.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 
 const longSvgFilename = `${"a".repeat(130)}.svg`;
 

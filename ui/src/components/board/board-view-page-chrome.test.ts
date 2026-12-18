@@ -1,12 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import "./board-view.tsx";
 import { boardWidget, callbacks, mount, settleCells, snapshot } from "./board-view.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("page-owned board widget chrome", () => {
   it("relocates page chrome without replacing the live widget document", async () => {
