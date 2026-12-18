@@ -460,6 +460,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     softResetTail.length > 0 ||
     hasInboundHistoryBody(sessionCtx) ||
     hasCurrentReplyTargetContext;
+  const mediaOnlyText = ctx.media?.some((fact) => fact.nativeAudio) ? "" : MEDIA_ONLY_USER_TEXT;
   const hasMediaAttachment = hasInboundMedia(sessionCtx) || (opts?.images?.length ?? 0) > 0;
   if (!hasUserBody && !hasMediaAttachment) {
     if (!suppressTyping) {
@@ -559,7 +560,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       normalizeOptionalString(ctx.commandText) ??
       normalizeOptionalString(sessionCtx.commandText) ??
       (hasUserBody ? baseBodyFinal.trim() : undefined) ??
-      MEDIA_ONLY_USER_TEXT
+      mediaOnlyText
     );
   }
 
@@ -621,8 +622,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           .join("\n\n")
       : baseBodyFinal;
     const roomEventBody = isRoomEvent ? resolveRoomEventTranscriptBody() : undefined;
-    const effectiveBaseBody =
-      roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
+    const effectiveBaseBody = roomEventBody ?? (hasUserBody ? resetModelBody : mediaOnlyText);
     const transcriptBody = isBareSessionReset
       ? softResetTail || `[OpenClaw session ${startupAction}]`
       : ctx.MediaUnderstandingTranscriptText === undefined
@@ -772,8 +772,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
               );
             }
             return {
-              prompt: annotateBody(agentText || MEDIA_ONLY_USER_TEXT),
-              transcriptPrompt: prependMediaNote(transcriptText || MEDIA_ONLY_USER_TEXT),
+              prompt: annotateBody(agentText || mediaOnlyText),
+              transcriptPrompt: prependMediaNote(transcriptText || mediaOnlyText),
               text: transcriptText,
             };
           }

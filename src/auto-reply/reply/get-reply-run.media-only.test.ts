@@ -1047,6 +1047,18 @@ describe("runPreparedReply media-only handling", () => {
     expect(persistedUserMessage.content).not.toContain(MESSAGE_TOOL_ONLY_DELIVERY_HINT);
   });
 
+  it("carries an uncaptioned recording without generating any prompt text", async () => {
+    const params = baseParams();
+    for (const ctx of [params.ctx, params.sessionCtx]) {
+      ctx.ThreadHistoryBody = undefined;
+      ctx.media = [{ path: "/tmp/clip.wav", contentType: "audio/wav", nativeAudio: true }];
+    }
+    await runPreparedReply(params);
+    const { followupRun } = requireRunReplyAgentCall();
+    expect(followupRun.prompt).toBe("");
+    expect(followupRun.media).toMatchObject([{ nativeAudio: true }]);
+  });
+
   it("persists pure media turns without the model-facing placeholder", async () => {
     const params = baseParams();
     params.ctx.ThreadHistoryBody = undefined;

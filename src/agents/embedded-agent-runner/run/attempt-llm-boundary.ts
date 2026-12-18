@@ -11,6 +11,7 @@ import {
   RUNTIME_CONTEXT_BEGIN_MARKER,
   RUNTIME_CONTEXT_END_MARKER,
 } from "../../../llm/types.js";
+import { readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../../../sessions/input-provenance.js";
 import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
 import { buildLateMediaAttachedProjection } from "../../../sessions/user-turn-transcript.js";
@@ -674,7 +675,10 @@ function projectUserContent(
   policy: UserProjectionPolicy,
 ): AgentMessage {
   const { content } = message;
-  const injectMediaText = !hasNonBlankUserText(content) && hasPersistedMedia(message);
+  const injectMediaText =
+    !hasNonBlankUserText(content) &&
+    hasPersistedMedia(message) &&
+    !readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio);
   const transformText = (raw: string): string => {
     const sourceText =
       injectMediaText && !raw.trim()
