@@ -230,7 +230,7 @@ docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	63
-docs/reference/prompt-caching.md	137
+docs/reference/prompt-caching.md	55
 docs/reference/session-management-compaction/maintenance.md	41
 docs/reference/team-immutable-update-design.md	60
 docs/reference/transcript-hygiene.md	35
