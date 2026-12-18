@@ -10,10 +10,12 @@ import {
   loadSessionEntry,
   loadTranscriptEventsSync,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as processes from "../../process/exec.js";
 import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -65,7 +67,7 @@ function operatorClient(scopes = ["operator.admin"]): GatewayClient {
   };
 }
 
-async function observeSetup(workspace: string) {
+async function observeSetup(workspace: string, succeed = false) {
   const setup = path.join(workspace, ".openclaw", "worktree-setup.sh");
   await fs.mkdir(path.dirname(setup));
   await fs.writeFile(setup, "", { mode: 0o755 });
@@ -76,6 +78,16 @@ async function observeSetup(workspace: string) {
     .mockImplementation(async (argv, options) => {
       if (path.basename(argv[0] ?? "") === "worktree-setup.sh") {
         start();
+        if (succeed) {
+          return {
+            stdout: "",
+            stderr: "",
+            code: 0,
+            signal: null,
+            killed: false,
+            termination: "exit",
+          };
+        }
         throw new Error("worktree setup interrupted");
       }
       return run(argv, options);
@@ -83,27 +95,45 @@ async function observeSetup(workspace: string) {
   return { start, [Symbol.dispose]: () => spy.mockRestore() };
 }
 
-test("a withdrawn setup permission keeps the checkout and skips the process", async () => {
-  const { workspace } = await workspaceFixture("withdrawn-setup");
-  const client = operatorClient();
-  using setup = await observeSetup(workspace);
-  const complete = repositorySetup.completeRepositoryWorktreeSetup;
-  using preparation = vi
-    .spyOn(repositorySetup, "completeRepositoryWorktreeSetup")
-    .mockImplementationOnce((...args) => {
-      client.connect.scopes = ["operator.write"];
-      return complete(...args);
-    });
-  const key = "agent:main:dashboard:withdrawn-setup";
-  try {
-    await createRun({ key, worktreeName: "withdrawn" }, { client });
-    expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
-    expect(setup.start).not.toHaveBeenCalled();
-    expect(await managedWorktrees.findLiveByOwner("session", key)).toBeDefined();
-  } finally {
-    await removeOwnedSessionWorktree(key);
-  }
-});
+test.each([true, false])(
+  "reports setup only when it starts (permission withdrawn: %s)",
+  async (withdrawn) => {
+    const { workspace } = await workspaceFixture("withdrawn-setup");
+    const client = operatorClient();
+    using setup = await observeSetup(workspace, true);
+    const complete = repositorySetup.completeRepositoryWorktreeSetup;
+    const progress: number[] = [];
+    using preparation = vi
+      .spyOn(repositorySetup, "completeRepositoryWorktreeSetup")
+      .mockImplementationOnce((params, ...args) => {
+        if (withdrawn) {
+          client.connect.scopes = ["operator.write"];
+        }
+        return complete(
+          {
+            ...params,
+            onProgress(phase) {
+              if (phase === "setup") {
+                progress.push(setup.start.mock.calls.length);
+              }
+              params.onProgress?.(phase);
+            },
+          },
+          ...args,
+        );
+      });
+    const key = "agent:main:dashboard:withdrawn-setup";
+    try {
+      await createRun({ key, worktreeName: "withdrawn" }, { client });
+      expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
+      expect(setup.start).toHaveBeenCalledTimes(withdrawn ? 0 : 1);
+      expect(progress).toEqual(withdrawn ? [] : [1]);
+      expect(await managedWorktrees.findLiveByOwner("session", key)).toBeDefined();
+    } finally {
+      await removeOwnedSessionWorktree(key);
+    }
+  },
+);
 
 test.each([
   { caller: "direct admin", scopes: ["operator.admin"], setup: true },
@@ -386,10 +416,14 @@ test("sessions.create rejects an invalid worktree base before persisting the ses
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
-test.each(["local", "remote"] as const)(
+test.each(["local", "remote", "incognito"] as const)(
   "chat.send keeps an accepted %s base pinned after setup fails and its branch moves",
   async (source) => {
-    const { workspace, storePath } = await workspaceFixture("pinned-worktree-base");
+    const { workspace, storePath: durablePath } = await workspaceFixture("pinned-worktree-base");
+    const incognito = source === "incognito";
+    const storePath = incognito
+      ? resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" })
+      : durablePath;
     await git(workspace, "branch", "base");
     const acceptedCommit = (await git(workspace, "rev-parse", "base")).stdout.trim();
     using setup = await observeSetup(workspace);
@@ -408,6 +442,7 @@ test.each(["local", "remote"] as const)(
       {
         message: "start",
         worktreeName: "pinned-base",
+        incognito,
         worktreeBaseRef: "base",
         ...(source === "remote" ? { projectGitUrl: gitUrl } : {}),
       },
@@ -439,9 +474,18 @@ test.each(["local", "remote"] as const)(
       }
       expect(worktree.baseRef).toBe("base");
       expect((await git(worktree.path, "rev-parse", "HEAD")).stdout.trim()).toBe(acceptedCommit);
-      expect(readSession(storePath, sessionKey)).not.toHaveProperty("pendingWorktree");
+      const saved = readSession(storePath, sessionKey);
+      expect(saved?.worktree?.id).toBe(worktree.id);
+      if (incognito) {
+        expect(saved?.pendingWorktree).toBeUndefined();
+      } else {
+        expect(saved).not.toHaveProperty("pendingWorktree");
+      }
     } finally {
       await cleanupRun(context, storePath, sessionKey);
+      if (incognito) {
+        memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
+      }
     }
   },
 );

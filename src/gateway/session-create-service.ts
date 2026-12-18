@@ -18,6 +18,7 @@ import {
   createSessionEntryWithTranscript,
   type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
+import { readSessionEntryCreationDatabaseIdentity } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { SessionEntryCreationNotCommittedError } from "../config/sessions/session-creation-operation.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
@@ -791,6 +792,13 @@ async function createGatewaySessionInScope(
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
           ...projectPreparedSessionWorkspace(existingEntry, {
             entry: patched.entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
             projectId,
             pendingProjectGitUrl,
             pendingWorktree,

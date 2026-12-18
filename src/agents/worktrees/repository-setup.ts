@@ -91,7 +91,9 @@ async function runSetupScript(
     return;
   }
   const timeoutMs = 120_000;
-  params.onProgress?.("setup");
+  if (!params.canStartSetup) {
+    params.onProgress?.("setup");
+  }
   const runInCallerContext = AsyncLocalStorage.snapshot();
   const cancellation = new AbortController();
   const signal = params.signal
@@ -123,6 +125,9 @@ async function runSetupScript(
     });
     if (!operation) {
       return;
+    }
+    if (params.canStartSetup) {
+      params.onProgress?.("setup");
     }
     result = await operation.completion;
   } catch (error) {

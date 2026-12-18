@@ -349,6 +349,7 @@ export function projectPreparedSessionWorkspace(
     projectId?: string;
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
+    setupDatabaseIdentity?: string;
     entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
@@ -361,6 +362,7 @@ export function projectPreparedSessionWorkspace(
     pendingWorktree &&
     sessionWorktreeSetupConsent(
       preparedLifecycle?.worktreeSetupSource,
+      params.setupDatabaseIdentity,
       {
         sessionId: params.entry.sessionId,
         lifecycleRevision: params.entry.lifecycleRevision,

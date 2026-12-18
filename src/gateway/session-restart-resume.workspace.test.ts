@@ -11,7 +11,10 @@ import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import {
+  readSessionEntryReadOnlyInWorker,
+  withSessionEntryReadOnlyInWorker,
+} from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -137,30 +140,51 @@ it.for(["default", "shared"] as const)(
       if (!setup || operatorSource?.kind !== "gateway") {
         throw new Error("Expected an admitted Gateway administrator");
       }
+      const legacyIntent = { workspace: workspaceDir, name: "original", titleSource: "" };
       const workspace = projectPreparedSessionWorkspace(undefined, {
         entry,
-        pendingWorktree: { workspace: workspaceDir, name: "original", titleSource: "" },
-        preparedLifecycle: { worktreeSetupSource: await setup.sourceFor(target) },
+        pendingWorktree: legacyIntent,
+        setupDatabaseIdentity: await withSessionEntryReadOnlyInWorker(
+          target,
+          () => {},
+          async (read, owner) => {
+            if (!read.ok) {
+              throw read.error;
+            }
+            return owner.source?.databaseIdentity;
+          },
+        ),
+        preparedLifecycle: { worktreeSetupSource: setup.sourceFor(target) },
       });
       using checkout = vi
         .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
         .mockRejectedValue(new Error("checkout interrupted"));
       replaceSessionEntrySync(target, { ...entry, ...workspace });
-      for (const sourceRunId of ["opening", "another-turn", "opening"]) {
+      const resume = async (sourceRunId: string, legacy = false) => {
         const pending = await readSessionEntryReadOnlyInWorker(target);
         if (!pending?.pendingWorktree?.setupConsent) {
           throw new Error("The interrupted workspace lost its setup request");
         }
         replaceSessionEntrySync(target, {
           ...pending,
+          ...(legacy ? { pendingWorktree: legacyIntent } : {}),
           updatedAt: Date.now(),
           resumeAfterRestart: { sourceRunId, operatorSource },
         });
         const context = createContext([], () => cfg);
         context.resolveGatewayContext = () => context;
         await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
-      }
-      expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([true, false, true]);
+      };
+      await resume("opening");
+      await resume("another-turn");
+      await resume("opening");
+      await resume("opening", true);
+      expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([
+        true,
+        false,
+        true,
+        false,
+      ]);
     }),
 );
 

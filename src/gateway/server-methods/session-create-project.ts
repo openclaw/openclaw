@@ -11,7 +11,7 @@ import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   captureSessionEntryMetadataRead,
   captureSessionEntrySourceAssertion,
@@ -362,9 +362,16 @@ export async function prepareSessionWorkspaceForRun(params: {
   const prepare = () =>
     workspacePreparations.enqueue(`${storePath}\0${sessionKey}`, async () => {
       assertRunOwnership();
-      const initial = metadata
-        ? metadata.readCurrent()
-        : await readSessionEntryReadOnlyInWorker(target, assertRunOwnership);
+      const { initial, readSource } = await withSessionEntryReadOnlyInWorker(
+        target,
+        assertRunOwnership,
+        async (read, owner) => {
+          if (!read.ok) {
+            throw read.error;
+          }
+          return { initial: read.value, readSource: owner.source };
+        },
+      );
       if (
         !initial ||
         initial.sessionId !== entry.sessionId ||
@@ -445,12 +452,13 @@ export async function prepareSessionWorkspaceForRun(params: {
       };
       pending ??= { titleSource: "" };
       const setupSource =
-        params.setup && pending.setupConsent ? await params.setup.sourceFor(target) : undefined;
+        params.setup && pending.setupConsent ? params.setup.sourceFor(target) : undefined;
       assertProjectCurrent();
       const setup =
         params.setup &&
         setupSource &&
-        pending.setupConsent === sessionWorktreeSetupConsent(setupSource, saved, pending)
+        pending.setupConsent ===
+          sessionWorktreeSetupConsent(setupSource, readSource?.databaseIdentity, saved, pending)
           ? params.setup
           : undefined;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
@@ -493,7 +501,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       if (acceptedBase) {
         const next = { ...pending, ...acceptedBase };
         next.setupConsent = setup
-          ? sessionWorktreeSetupConsent(setupSource, saved, next)
+          ? sessionWorktreeSetupConsent(setupSource, readSource?.databaseIdentity, saved, next)
           : undefined;
         const updated = await patchSessionEntryCore(
           target,
@@ -525,6 +533,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         current: runSetupScript
           ? await captureSessionEntrySourceAssertion({
               scope: target,
+              readSource,
               expected: saved,
               fields: [
                 "sessionId",

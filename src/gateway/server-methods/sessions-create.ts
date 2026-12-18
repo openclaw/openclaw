@@ -51,6 +51,7 @@ import {
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   sessionWorktreeSetupRequest,
+  canInitializeSessionRepository,
   prepareSessionWorktreeCreation,
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -432,24 +433,22 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, preparedRoot.error);
     }
     sessionCwd = preparedRoot?.value.sessionCwd;
-    const requestSetup = async () =>
+    const setupCaller = async () =>
       options.req?.method === "sessions.create" &&
-      (creationParams.worktree === true || Boolean(creationParams.repository)) &&
       !requiredProfile &&
       !agentCreated &&
-      preparedCreation.via === "operator" &&
-      sessionWorktreeSetupRequest({
+      preparedCreation.via === "operator" && {
         runId: initialRunId,
         client,
         authority: (await operatorCapture.preparation)?.authority,
         getCurrentConfig,
-      });
+      };
     if (repository) {
       prepareLifecycle = async (target) => {
-        const setup = await requestSetup();
+        const caller = await setupCaller();
         return prepareSessionRepositoryWorkspace(repository, {
           branchPrefix: cfg.repositoryBranchPrefix,
-          runSetupScript: setup && setup.allows(target),
+          runSetupScript: caller && canInitializeSessionRepository(caller, target),
           assertCurrent: commitGuard,
         })(target);
       };
@@ -496,6 +495,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         sessionCreation.actor?.type === "agent" &&
         normalizeAgentId(sessionCreation.actor.id) === agentId;
       prepareLifecycle = async (lifecycleTarget) => {
+        const caller = creationParams.worktree === true && (await setupCaller());
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
@@ -512,7 +512,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           titleSource: initialTitleSource,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
-          runSetupScript: await requestSetup(),
+          runSetupScript: caller && sessionWorktreeSetupRequest(caller),
           signal,
           commitGuard,
           onTitleError: (error) =>

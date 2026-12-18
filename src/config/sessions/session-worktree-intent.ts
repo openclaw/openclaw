@@ -19,15 +19,17 @@ type SetupEntry = {
 
 export function sessionWorktreeSetupConsent(
   source: string | undefined,
+  databaseIdentity: string | undefined,
   entry: SetupEntry,
   intent: PendingSessionWorktree,
 ): string | undefined {
-  if (!source || !entry.sessionId || !entry.lifecycleRevision) {
+  if (!source || !databaseIdentity || !entry.sessionId || !entry.lifecycleRevision) {
     return undefined;
   }
   return sha256Hex(
     JSON.stringify([
       source,
+      databaseIdentity,
       entry.sessionId,
       entry.lifecycleRevision,
       entry.projectId,

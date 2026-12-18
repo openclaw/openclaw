@@ -266,9 +266,9 @@ For **New workspace** on paired devices or cloud, `sessions.create` uses `worktr
 
 In **New session > Place**, choose a Gateway folder, then **Worktree**. Only Git checkouts with commits qualify. Other folders run directly. Optionally name the worktree and enter any branch or commit. Suggestions include up to 100 local and 100 remote refs. **Projects** needs [`operator.write`](/gateway/operator-scopes). Arbitrary folders require `operator.admin`. Use Chat actions on iOS or look beside New Chat on Android.
 
-Control UI chats skip [host setup](#run-repository-setup) for selected, remembered and automatic worktrees. Project moves and suggested tasks also skip it.
+Control UI chats skip [host setup](#run-repository-setup) for selected, remembered and automatic worktrees. Project moves and suggested tasks also skip it. **Start in Terminal** can run it for administrators via `worktrees.create`.
 
-Devices and cloud profiles keep Gateway mirrors. [Repository cloud sessions](/gateway/cloud-workers/dispatching-a-session) skip the mirror.
+Paired devices and cloud profiles use Gateway mirrors. [Cloud setup](/gateway/cloud-workers/dispatching-a-session) can run separately, including for suggested tasks. `repository.url` bypasses mirroring. Setup on fresh workers then needs profile approval and admin privileges at creation and dispatch.
 
 Session and chat report failed commands and exits or timeouts.
 

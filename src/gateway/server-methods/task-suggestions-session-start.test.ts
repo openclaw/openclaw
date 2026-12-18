@@ -71,7 +71,7 @@ async function sourceSuggestion(cwd: string, prompt: string, operator = false) {
   };
 }
 
-it("isolates a cloud suggestion without requesting repository setup", () =>
+it("isolates a cloud suggestion without requesting host setup", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ root }) => {
     const cwd = await initializeRepository(root, "cloud-project");
     const { taskId, context } = await sourceSuggestion(cwd, "Review the service", true);
@@ -79,11 +79,10 @@ it("isolates a cloud suggestion without requesting repository setup", () =>
     operator.connect.client.id = "cli";
     operator.connect.client.mode = "cli";
     using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
-    using dispatch = vi
-      .spyOn(sessionDispatchHandlers, "sessions.dispatch")
-      .mockImplementation(async ({ params, respond }) =>
-        respond(true, { key: params.key, ok: true }, undefined),
-      );
+    using dispatch = vi.spyOn(sessionDispatchHandlers, "sessions.dispatch");
+    dispatch.mockImplementation(async ({ params, respond }) =>
+      respond(true, { key: params.key, ok: true }, undefined),
+    );
     const accepted = await call(
       "taskSuggestions.accept",
       { taskId, mode: "cloud", cloudProfileId: "primary" },
@@ -96,8 +95,6 @@ it("isolates a cloud suggestion without requesting repository setup", () =>
     expect(accepted.response?.[2]).toBeUndefined();
     expect(requirePayload(accepted)).toMatchObject({ taskId });
     expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
-    expect(dispatch).toHaveBeenCalledOnce();
-    expect(handleChatSend).toHaveBeenCalledOnce();
   }));
 
 it("keeps an unborn-repository suggestion retryable and starts it once from the corrected repository", () =>

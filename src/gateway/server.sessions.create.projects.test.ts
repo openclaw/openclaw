@@ -7,6 +7,7 @@ import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { createGitHubReadIdentity } from "../agents/github-read-identity.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
@@ -53,7 +54,10 @@ import {
   directSessionReq,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
+import * as repositoryIdentity from "./worker-environments/repository-github-identity.js";
+import { syncSessionRepositoryWorkspace } from "./worker-environments/repository-workspace-startup.js";
 import * as repositoryCheckpoints from "./worker-environments/session-repository-checkpoints.js";
+import type { WorkerTunnelHandle } from "./worker-environments/tunnel-contract.js";
 import { workerWorkspaceResultStaging } from "./worker-environments/workspace-result-staging.js";
 
 const projectCloneMocks = vi.hoisted(() => ({
@@ -853,6 +857,73 @@ test("sessions.create reports an unavailable registered project with truthful re
     /; update the agent workspace path or re-register the project$/u,
   );
 });
+
+test.each(["operator.admin", "operator.write"])(
+  "Control UI repository setup requires both creation and worker dispatch authority (%s)",
+  async (scope) => {
+    await withSessionTestState(
+      { layout: "state-only", prefix: "openclaw-repository-setup-" },
+      async () => {
+        await createSessionStoreDir();
+        using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+        const session = await createSession(
+          { repository: { url: "https://github.com/example/worker-fixture.git", ref: "main" } },
+          { client: { connId: "repository-operator", connect: gatewayConnect([scope]) } },
+        );
+        const repository = expectDefined(
+          await getSessionRepositoryWorkspaceStore().get(session.entry.repositoryWorkspaceId!),
+          "repository",
+        );
+        const allowed = scope === "operator.admin";
+        expect(repository.runSetupScript).toBe(allowed);
+        using identity = vi.spyOn(repositoryIdentity, "prepareRepositoryGitHubIdentity");
+        identity.mockResolvedValue(
+          createGitHubReadIdentity({
+            token: undefined,
+            selection: { source: "anonymous" },
+            assertSelected() {},
+            readToken: async () => undefined,
+          }),
+        );
+        const syncWorkspace = vi
+          .fn<WorkerTunnelHandle["syncWorkspace"]>()
+          .mockRejectedValue(new Error("inert worker"));
+        const start = (runSetupScript: boolean, setupDisabled = false) =>
+          syncSessionRepositoryWorkspace({
+            repository,
+            sessionKey: session.key,
+            sessionId: session.sessionId,
+            agentId: "main",
+            generation: 1,
+            runSetupScript,
+            setupDisabled,
+            assertCurrent() {},
+            tunnel: {
+              environmentId: "repository-environment",
+              ownerEpoch: 1,
+              runWorkspaceCommand: vi.fn(),
+              stop: vi.fn(),
+              syncWorkspace,
+              quiesceWorkspace: vi.fn(),
+              reconcileWorkspace: vi.fn(),
+            },
+          });
+        if (allowed) {
+          await expect(start(false)).rejects.toThrow("requires administrator authorization");
+          expect(syncWorkspace).not.toHaveBeenCalled();
+        }
+        for (const disabled of [false, true]) {
+          await expect(start(true, disabled)).rejects.toThrow("inert worker");
+          expect(syncWorkspace.mock.lastCall?.[0].source).toMatchObject({
+            kind: "repository",
+            runSetupScript: allowed && !disabled,
+          });
+        }
+        expect(checkout).not.toHaveBeenCalled();
+      },
+    );
+  },
+);
 
 test.each([false, true])(
   "repository children inherit independent sources (initialized: %s)",

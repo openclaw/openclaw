@@ -17,6 +17,7 @@ import {
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -128,7 +129,8 @@ it("retries only the same pending preparation under the original operator", asyn
   const { pendingWorktree } = projectPreparedSessionWorkspace(undefined, {
     entry,
     pendingWorktree: entry.pendingWorktree,
-    preparedLifecycle: { worktreeSetupSource: await setup.sourceFor(target) },
+    setupDatabaseIdentity: captureMemoryExactSessionReader(target)?.source?.databaseIdentity,
+    preparedLifecycle: { worktreeSetupSource: setup.sourceFor(target) },
   });
   assert(pendingWorktree?.setupConsent);
   await replaceSessionEntry(target, { ...entry, pendingWorktree });
@@ -155,11 +157,16 @@ it("retries only the same pending preparation under the original operator", asyn
     await replaceSessionEntry(target, { ...entry, pendingWorktree: { ...pinned, ...changes } });
     await attempt(setup, false);
   }
+  const original = { ...entry, pendingWorktree: pinned };
   for (const change of [{ lifecycleRevision: "new" }, { sessionId: "replacement" }]) {
     Object.assign(entry, { lifecycleRevision: "original", ...change });
     await replaceSessionEntry(target, { ...entry, pendingWorktree: pinned });
     await attempt(setup, false);
   }
+  memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
+  Object.assign(entry, original);
+  await replaceSessionEntry(target, original);
+  await attempt(setup, false);
 });
 
 it.each(["lifecycle", "intent"] as const)(

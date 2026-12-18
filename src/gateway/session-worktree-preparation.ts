@@ -53,7 +53,6 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -154,19 +153,20 @@ function isDirectSetupClient(client: GatewayClient) {
   );
 }
 
-export function sessionWorktreeSetupRequest(params: {
+type SessionSetupCaller = {
   runId: string | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
   getCurrentConfig: () => OpenClawConfig;
   client?: GatewayClient | null;
-}) {
+};
+
+function sessionSetupOperator(params: SessionSetupCaller) {
   const { client, authority, runId, getCurrentConfig } = params;
   if (
     !runId ||
     (client !== undefined &&
       (!client?.connId ||
         client.connect.role !== "operator" ||
-        !isDirectSetupClient(client) ||
         client.internal?.remoteIngressPrincipal ||
         client.internal?.sessionCreation?.requesterSessionKey ||
         isSyntheticGatewayCaller(client)))
@@ -190,14 +190,32 @@ export function sessionWorktreeSetupRequest(params: {
     return false;
   }
   return {
-    async sourceFor(target: { agentId: string; sessionKey: string; storePath: string }) {
-      const database = await preparePhysicalSessionStorePath(target);
-      return sha256Hex(
-        JSON.stringify([runId, source, target.agentId, target.sessionKey, database]),
-      );
-    },
+    source,
     allows: (target: WorktreeTarget) =>
       admitted() && !requiresSessionSandbox(getCurrentConfig(), target),
+  };
+}
+
+export function canInitializeSessionRepository(params: SessionSetupCaller, target: WorktreeTarget) {
+  const operator = sessionSetupOperator(params);
+  return operator && operator.allows(target);
+}
+
+export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
+  if (params.client && !isDirectSetupClient(params.client)) {
+    return false;
+  }
+  const operator = sessionSetupOperator(params);
+  if (!operator) {
+    return false;
+  }
+  return {
+    sourceFor(target: { agentId: string; sessionKey: string }) {
+      return sha256Hex(
+        JSON.stringify([params.runId, operator.source, target.agentId, target.sessionKey]),
+      );
+    },
+    allows: operator.allows,
   };
 }
 
@@ -718,10 +736,9 @@ export async function prepareSessionWorktreeCreation(params: {
         withCommit,
         ...(setup
           ? {
-              worktreeSetupSource: await setup.sourceFor({
+              worktreeSetupSource: setup.sourceFor({
                 agentId: lifecycleTarget.agentId,
                 sessionKey: lifecycleTarget.key,
-                storePath: lifecycleTarget.storePath,
               }),
             }
           : {}),
