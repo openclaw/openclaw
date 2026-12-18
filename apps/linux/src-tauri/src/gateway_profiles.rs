@@ -373,7 +373,7 @@ impl GatewayProfiles {
                         serde_json::from_slice(&bytes).map_err(|_| CORRUPT)?;
                     if registry.version != 1 {
                         return Err(
-                            "Saved Gateways require a different version of OpenClaw. Your saved connections have not been changed.".to_string(),
+                            "This version of OpenClaw can’t open your saved Gateways. Update the app and try again. Nothing was deleted.".to_string(),
                         );
                     }
                     let mut ids = HashSet::new();
