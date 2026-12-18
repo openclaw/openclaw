@@ -109,7 +109,11 @@ suite.define(() => {
         const question = "Check the rollback steps. " + "More detail. ".repeat(40).trim();
         await submitComment(comment, question);
         const create = await gateway.waitForRequest("sessions.create");
-        expect(create.params).toMatchObject({ fork: true, parentSessionKey: expect.any(String) });
+        expect(create.params).toMatchObject({
+          surface: "side-chat",
+          fork: true,
+          parentSessionKey: expect.any(String),
+        });
         const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
         await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\n${question}`);
         if (viewport.width > 1000) {
@@ -126,6 +130,25 @@ suite.define(() => {
       },
       { viewport },
     );
+  });
+
+  it("keeps the selection editor open when a fork is refused", async () => {
+    await withPage(async ({ page, composer, comment, toolbar }) => {
+      const gateway = await openSelection(page);
+      await composer.fill(draft);
+      await selectText(selectedSource(page));
+      await button(toolbar, "Ask in side chat").click();
+      await gateway.deferNext("sessions.create");
+      const question = "What are our rollback options?";
+      await submitComment(comment, question);
+      await gateway.waitForRequest("sessions.create");
+      await gateway.rejectDeferred("sessions.create", { message: "Parent is no longer available" });
+      await page.getByText("Parent is no longer available", { exact: false }).first().waitFor();
+      await expect.poll(() => comment.isEditable()).toBe(true);
+      expect(await comment.inputValue()).toBe(question);
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
   });
 
   it("reveals draft and sent comments by touch before and after reload", async () => {

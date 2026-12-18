@@ -3,8 +3,6 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
 import { t } from "../../i18n/index.ts";
-import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
@@ -565,9 +563,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     state: ChatPageHost,
     question: string,
     draft = "",
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (this.sideForkPending || !this.onPaneSessionChange || this.state !== state) {
-      return;
+      return false;
     }
     const parentSessionKey = state.sessionKey;
     const client = state.client;
@@ -585,23 +583,25 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         agentId,
         parentSessionKey,
         fork: true,
+        surface: "side-chat",
         ...(row?.hasActiveRun || state.chatRunId ? { forkFrom: "last-completed" as const } : {}),
         ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
         ...(question ? { message: question } : {}),
       });
       if (!current()) {
-        return;
+        return false;
       }
       if (!created) {
         throw new Error(state.sessionsError ?? t("newSession.createFailed"));
       }
       const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
-      this.onPaneSessionChange(this.paneId, created.key, {
+      const opened = this.onPaneSessionChange(this.paneId, created.key, {
         splitRight: { draft: rejected ? question : draft },
       });
       if (rejected) {
         showToast({ severity: "error", message: rejected.error });
       }
+      return opened !== false;
     } catch (error) {
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
@@ -609,6 +609,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           state.handleChatDraftChange(question);
         }
       }
+      return false;
     } finally {
       this.sideForkPending = false;
     }
@@ -810,24 +811,5 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection,
     );
     await this.sessionCompanionThreads.submit(sessionKey, question, ask, agentId);
-  };
-
-  protected readonly stageSessionCompanionAttachment = (
-    attachment: ChatAttachment,
-    sourceSessionKey: string,
-  ): boolean => {
-    const state = this.state;
-    if (!state || state.sessionKey !== sourceSessionKey || !attachment.selectionAnnotation) {
-      return false;
-    }
-    if (this.sideForkPending) {
-      return false;
-    }
-    void this.openSessionCompanion(
-      state,
-      "",
-      formatChatSelectionQuote(attachment.selectionAnnotation),
-    );
-    return true;
   };
 }

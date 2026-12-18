@@ -150,10 +150,7 @@ it.each([
   expect(f.patch).toHaveBeenCalledTimes(Number(returning && committed));
   if (!returning) {
     expect(f.listBranches).not.toHaveBeenCalled();
-    expect(f.request).toHaveBeenCalledWith("sessions.companion.state", {
-      sessionKey: f.state.sessionKey,
-      agentId: "work",
-    });
+    expect(f.request).not.toHaveBeenCalledWith("sessions.companion.state", expect.anything());
     expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
   }
   expect(complete).toHaveBeenCalledOnce();
@@ -186,7 +183,7 @@ it("drops secondary work when the session changes between commit and paint", asy
   expect(complete).toHaveBeenCalledOnce();
 });
 
-it("resumes deferred companion and discussion hydration when a retained pane returns", async () => {
+it("resumes deferred discussion hydration without reading observer threads when a retained pane returns", async () => {
   const f = createSecondaryHydrationPane();
   const commitTranscript = f.deferTranscript();
   f.pane.presented = false;
@@ -205,5 +202,5 @@ it("resumes deferred companion and discussion hydration when a retained pane ret
   await f.paintFrame();
 
   expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
-  expect(f.request).toHaveBeenCalledWith("sessions.companion.state", expect.anything());
+  expect(f.request).not.toHaveBeenCalledWith("sessions.companion.state", expect.anything());
 });

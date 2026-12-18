@@ -14,7 +14,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const sessionKeys = ["agent:main:perf-a", "agent:main:perf-b", "agent:main:perf-c"] as const;
-const hydrationMethods = ["sessions.companion.state"];
+const hydrationMethods = ["artifacts.list"];
 
 function sessionHydrationMethods(requests: MockGatewayRequest[], sessionKey: string): string[] {
   return requests
@@ -193,6 +193,7 @@ suite.define(() => {
         0, 0, 1,
       ]);
       expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.companion.state")).toHaveLength(0);
       const beforeEvents = (await gateway.getRequests()).length;
       const sessionListCount = await count("sessions.list");
       const hiddenSessionKey = sessionKeys[0];

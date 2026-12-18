@@ -349,7 +349,7 @@ Side chat opens a fork of the current conversation in a split pane. Open it from
 
 **Ask in side chat** places the selected passage and your comment in the new composer's draft. Review it and send when ready. The original conversation keeps its draft and does not receive the reply.
 
-The fork uses the normal session permissions and model controls. It is a separate conversation, not a private read-only observer. Closing the pane leaves the session in the sidebar. Archive it when you are done. On narrow screens, only the active pane appears.
+The fork uses the normal session permissions and model controls. The agent treats the copied history as background. It answers you in the fork rather than continuing the original task or sending conclusions back unless you ask. It is a separate conversation, not a private read-only observer. Closing the pane leaves the session in the sidebar. Archive it when you are done. On narrow screens, only the active pane appears.
 
 ### Session headline
 

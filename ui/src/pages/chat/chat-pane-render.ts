@@ -12,6 +12,7 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
@@ -685,8 +686,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,
-      onCompanionStageAttachment: (attachment, sessionKey) =>
-        isCurrentAgent() && this.stageSessionCompanionAttachment(attachment, sessionKey),
+      onSideChatSelection: (annotation) =>
+        isCurrentAgent() &&
+        state.sessionKey === annotation.sessionKey &&
+        this.openSessionCompanion(state, "", formatChatSelectionQuote(annotation)),
       replyTarget: state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,

@@ -501,7 +501,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         close: () => state.updateSidebarLayout(closeSidebarNewTab(state.sidebarLayout)),
         openPanel: (slot) => {
           openPanelSlot(slot);
-          state.updateSidebarLayout(replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot));
+          state.updateSidebarLayout(
+            slot === "companion"
+              ? closeSidebarNewTab(state.sidebarLayout)
+              : replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot),
+          );
         },
         finishCloseAll: () => {
           const next = finishSidebarCloseAll(state.sidebarLayout);

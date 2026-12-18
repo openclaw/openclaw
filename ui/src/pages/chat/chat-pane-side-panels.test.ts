@@ -14,7 +14,6 @@ import {
   createTestChatPane,
   getPaneTestRuntime,
 } from "./chat-pane.test-support.ts";
-import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -60,7 +59,7 @@ function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
   return h;
 }
 
-it("projects the Side Chat model catalog only when its panel mounts", async () => {
+it("does not reopen the legacy observer from a saved sidebar layout", async () => {
   const { pane, state } = createTestChatPane();
   const context = pane.context;
   state.hello!.features!.methods!.push("sessions.companion.state");
@@ -85,34 +84,8 @@ it("projects the Side Chat model catalog only when its panel mounts", async () =
 
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "companion"));
   await renderPanels();
-  await customElements.whenDefined("openclaw-chat-session-rail");
-  await waitForSolid(() =>
-    expect(mount.querySelector("openclaw-chat-session-rail")).not.toBeNull(),
-  );
-  const rail = expectDefined(
-    mount.querySelector<ChatSessionRailElement>("openclaw-chat-session-rail"),
-    "Side Chat panel",
-  );
-  expect(rail.presented).toBe(true);
-  await waitForSolid(() =>
-    expect(rail.modelControls?.modelCatalog?.[0]).toEqual(state.chatModelCatalog[0]),
-  );
-  state.chatModelsLoading = true;
-  await waitForSolid(() => expect(rail.modelControls?.modelCatalogState.status).toBe("loading"));
-  state.chatModelCatalog = [{ id: "loaded-model", name: "Loaded model", provider: "example" }];
-  state.chatModelCatalogInitialized = true;
-  state.chatModelsLoading = false;
-  await waitForSolid(() => {
-    expect(rail.modelControls?.modelCatalog?.[0]?.id).toBe("loaded-model");
-    expect(rail.modelControls?.modelCatalogState.status).toBe("ready");
-  });
-  rail.modelControls?.onModelSelect?.("example/loaded-model", `side-chat:${state.sessionKey}`);
-  await renderPanels();
-  await waitForSolid(() =>
-    expect(rail.modelControls?.modelOverrides).toEqual({
-      [`side-chat:${state.sessionKey}`]: "example/loaded-model",
-    }),
-  );
+  expect(mount.querySelector("openclaw-chat-session-rail")).toBeNull();
+  expect(state.chatModelCatalog[0]?.id).toBe("test-model");
 });
 
 it.each([true, false])(

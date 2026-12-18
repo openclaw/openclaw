@@ -27,7 +27,7 @@ export function showChatAnnotationEditor(options: {
   comment: string;
   expanded?: boolean;
   readSignal?: AbortSignal;
-  onSave: (comment: string) => boolean | void;
+  onSave: (comment: string) => boolean | void | Promise<boolean>;
   onDelete?: () => void;
   onCancel?: () => void;
 }) {
@@ -45,12 +45,28 @@ export function showChatAnnotationEditor(options: {
     removeChatSelectionPopup();
     options.onCancel?.();
   };
-  const save = () => {
+  const save = async () => {
+    if (saveButton.disabled) {
+      return;
+    }
     if (options.readSignal?.aborted) {
       removeChatSelectionPopup();
       return;
     }
-    if (options.onSave(input.value) !== false) {
+    const result = options.onSave(input.value);
+    if (result instanceof Promise) {
+      saveButton.disabled = true;
+      input.readOnly = true;
+      try {
+        if (!(await result) || signal.aborted) {
+          return;
+        }
+      } finally {
+        saveButton.disabled = false;
+        input.readOnly = false;
+      }
+    }
+    if (result !== false) {
       removeChatSelectionPopup();
     }
   };
