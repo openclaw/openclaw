@@ -185,6 +185,7 @@ export type CronRunOutcome = {
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;
@@ -233,13 +234,7 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -296,7 +291,13 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
-  restartRetryConsumed?: true;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
@@ -420,7 +421,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
@@ -431,6 +432,7 @@ type CronJobStateInput = Partial<
     | "sourceIdentity"
     | "runningReceiptId"
     | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

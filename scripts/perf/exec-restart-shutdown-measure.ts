@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import os from "node:os";
@@ -10,7 +9,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -199,9 +198,7 @@ process.stdout.write('durable-command-output\\n');
   let allocatedBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   await flushLogger();
   const receipts = (await readFile(logFile, "utf8"))

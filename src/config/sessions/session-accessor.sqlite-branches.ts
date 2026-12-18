@@ -5,8 +5,10 @@ import {
   readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
+import { readCommittedTranscriptPrefix } from "./session-transcript-authority.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 export type { SessionBranchSummaryReadResult } from "./session-history-read.types.js";
@@ -14,7 +16,7 @@ export type { SessionBranchSummaryReadResult } from "./session-history-read.type
 const SESSION_BRANCH_CACHE_MAX_ENTRIES = 64;
 
 type SessionBranchCacheEntry = SessionBranchSummarySnapshot & {
-  writeToken: string;
+  writeToken: string | undefined;
   scopedWriteToken?: string;
 };
 
@@ -24,6 +26,31 @@ export type SessionBranchSummaryReadRequest = {
   previous?: SessionBranchSummarySnapshot;
 };
 const sessionBranchCache = new Map<string, SessionBranchCacheEntry>();
+let stopTrackingPrefixes: (() => void) | undefined;
+
+function trackBranchPrefix(change: SessionRowChange): void {
+  if (!("sessionKey" in change) || change.scope !== "transcript" || !change.storePath) {
+    return;
+  }
+  const key = sessionBranchCacheKey(change.storePath, change.sessionKey);
+  const cached = sessionBranchCache.get(key);
+  if (!cached?.appendSafe || !cached.source || !cached.generation || cached.maxSeq === null) {
+    return;
+  }
+  const prefix = readCommittedTranscriptPrefix(
+    change,
+    { sessionId: cached.source.sessionId, generation: cached.generation, rawSeq: cached.maxSeq },
+    cached.source.databaseIdentity,
+  );
+  if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= cached.maxSeq) {
+    sessionBranchCache.set(key, {
+      ...cached,
+      generation: prefix.generation,
+      writeToken: undefined,
+      scopedWriteToken: undefined,
+    });
+  }
+}
 
 function sessionBranchCacheKey(databasePath: string, sessionKey: string): string {
   return `${databasePath}\0${sessionKey}`;
@@ -73,6 +100,7 @@ export function cacheSessionBranchSummaries(
   if (writeToken === undefined) {
     return;
   }
+  stopTrackingPrefixes ??= sessionChanges.subscribeFacts(trackBranchPrefix);
   const scopedWriteToken = snapshot.source
     ? branchWriteToken(databasePath, sessionKey, snapshot.source.sessionId)
     : undefined;
@@ -102,5 +130,9 @@ export function invalidateSessionBranchCache(
     ) {
       sessionBranchCache.delete(key);
     }
+  }
+  if (sessionBranchCache.size === 0) {
+    stopTrackingPrefixes?.();
+    stopTrackingPrefixes = undefined;
   }
 }

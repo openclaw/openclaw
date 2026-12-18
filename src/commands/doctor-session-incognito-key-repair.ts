@@ -168,7 +168,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
         {
           operationLabel: "doctor.rename-reserved-incognito-session-keys",
           repairAdmission: {
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             integrityTables: [
               "session_windows",
               "session_nodes",
@@ -184,7 +184,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
       );
       rewriteDoctorSessionEntries({
         scope: { agentId: target.agentId, env: params.env, storePath: target.storePath },
-        integrityCheck: params.integrityCheck ?? "quick",
+        integrityCheck: params.integrityCheck,
         sessionKeys: await listSessionEntryKeysReadOnly({
           agentId: target.agentId,
           env: params.env,

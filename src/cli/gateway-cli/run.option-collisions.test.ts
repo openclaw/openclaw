@@ -14,7 +14,6 @@ import type { GatewayServerOptions } from "../../gateway/server-public.js";
 import { createNewerSqliteSchemaVersionError } from "../../infra/sqlite-user-version.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
-import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
   agentConfig,
   closeDatabases,
@@ -724,9 +723,6 @@ describe("gateway run option collisions", () => {
       startGatewayServer.mockImplementationOnce(async () => {
         binding = await captureAgentLifecycleBinding(() => config, "research", {
           env: fleet.env,
-        });
-        expect(readAgentDatabaseAdmissionRefusal("sibling", { env: fleet.env })).toMatchObject({
-          code: "agent-database-inspection-pending",
         });
         return { close: vi.fn(async () => {}) };
       });

@@ -17,7 +17,10 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
+import {
+  isSessionTranscriptModelArtifact,
+  readSessionTranscriptTerminalModelFromTail,
+} from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -121,8 +124,9 @@ export function appendTranscriptEventInTransaction(
         isRecord(persistedEvent) &&
         persistedEvent.type === "custom_message" &&
         Boolean(previewMessage);
+      const isArtifact = isSessionTranscriptModelArtifact(previewMessage);
       const previousDisplay =
-        isCompaction || isNotice
+        isCompaction || isNotice || isArtifact
           ? (cursor.rowTranscript ??
             readStoredSessionRowTranscriptProjection({
               json: window?.row_transcript_json,
@@ -133,17 +137,24 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       let markerFacts:
         | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
-        | undefined = isNotice ? previousDisplay : undefined;
-      if (isNotice && !markerFacts && !cursor.initialized) {
+        | undefined = isNotice
+        ? previousDisplay
+        : isArtifact && previousDisplay
+          ? { hasMessages: true, terminalModel: previousDisplay.terminalModel }
+          : undefined;
+      if ((isNotice || isArtifact) && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
           const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
-            maxMessages: 1,
+            maxMessages: 8,
             maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
             offset: 0,
           });
           return {
-            hasMessages: tail.totalMessages > 0,
-            terminalModel: readSessionTranscriptTerminalModel(tail.events[0]?.event),
+            hasMessages: isArtifact || tail.totalMessages > 0,
+            terminalModel: readSessionTranscriptTerminalModelFromTail(
+              tail.events,
+              tail.newestContiguousEventCount,
+            ),
           };
         });
         if (prior.kind === "value") {

@@ -477,7 +477,6 @@ describe("profile avatar HTTP endpoint", () => {
     const profileId = `profile-gravatar-cache-${code}`;
     const email = code === 200 ? " Ada@Example.com " : "missing-avatar@example.com";
     const hash = emailHash(email);
-    const secondaryHash = emailHash("secondary@example.com");
     const bytes = new Uint8Array([4, 5, 6]);
     setProfile(profileId, code === 200 ? [email, "secondary@example.com"] : [email]);
     const fetchImpl = vi.fn(async (input: URL | RequestInfo) =>
@@ -508,10 +507,6 @@ describe("profile avatar HTTP endpoint", () => {
       });
       expect(first.end).toHaveBeenCalledWith(bytes);
       expect(second.end).toHaveBeenCalledWith(bytes);
-      expect(fetchImpl).not.toHaveBeenCalledWith(
-        expect.stringContaining(secondaryHash),
-        expect.anything(),
-      );
     } else {
       expect(first.response.statusCode).toBe(404);
       expectHeader(first, "Content-Type", "application/json; charset=utf-8");

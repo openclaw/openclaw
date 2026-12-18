@@ -21,6 +21,14 @@ each hook result. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 See [Plugin hooks](/plugins/hooks) for examples, common hook names, and guard
 semantics.
 
+## Published session cards
+
+Install and enable a card plugin to give published sessions a video preview. Without usable media the Gateway serves its existing image card. The plugin receives only the public title, agent ID and an opaque publication ID. OpenClaw owns share authorization and serves the poster, player and video from the same HTTPS origin.
+
+Register `public_session_published` to assign a design and start rendering its public title when a new publication commits. The event contains `{ publicationId, title }`. Assign the design idempotently by publication ID and return promptly. Register `public_session_card_media` to return already-prepared bytes for that publication or return nothing for agents your plugin does not handle. Both hooks receive `{ agentId }` as context. The media event contains `{ publicationId, title, revision? }`.
+
+Return `{ video, poster, width, height, revision }`, optionally with a human-readable `title` and X handle `site`. Supply H.264 MP4 (up to 4 MiB) and PNG (up to 2 MiB) as `Uint8Array`. Both use the declared dimensions, at most 4096 pixels per side. Set `revision` to the lowercase SHA-256 hash of the MP4. For a requested revision return exactly those bytes or nothing. The first plugin result wins in priority order. Prepare custom titles in the background and return a ready generic clip with `pending: true` while they render. Readers can then refresh the preview without waiting for encoding.
+
 ## Hook decision semantics
 
 `before_model_resolve` can return `fallbacksOverride: string[]` alongside

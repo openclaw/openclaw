@@ -292,6 +292,56 @@ it("bounds admission and detects writes behind its cursor without starving later
   }
 });
 
+it("pages unique session keys without a recursive lookup per row", () => {
+  const db = createDatabase();
+  seedSessions(db, "page-", 129);
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'page-128'",
+  );
+  const queries = new Set<string>();
+  const reads = trackSqliteStatementExecutions(db, ["page"], (sql) => {
+    if (!sql.includes('as "candidates"')) {
+      return null;
+    }
+    queries.add(sql);
+    return "page";
+  });
+  try {
+    expectStatus(maintain(db), [], true);
+    expectStatus(maintain(db), ["page-128"]);
+    expect(reads.rowCounts.page).toBe(129);
+  } finally {
+    reads.restore();
+  }
+  expect(queries.size).toBe(2);
+  for (const query of queries) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
+    // Only active events and FTS rows can have multiple rows per session.
+    expect(plan.filter((step) => step.detail === "RECURSIVE STEP").length).toBeLessThanOrEqual(2);
+  }
+});
+
+it("reads the pending list only when the caller can use it", async () => {
+  const db = createDatabase();
+  seedSessions(db, "pending-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const pages: number[] = [];
+  let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
+  const result = await drainTranscriptIndexStatus(async () => {
+    const status = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous }),
+    );
+    previous = status.traversal;
+    pages.push(status.sessionIds.length);
+    return status;
+  });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((size) => size === 0)).toBe(true);
+  expect(result.sessionIds).toEqual(
+    Array.from({ length: 300 }, (_, index) => `pending-${String(index).padStart(3, "0")}`),
+  );
+});
+
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
   const db = createDatabase();
   settle(db);

@@ -13,7 +13,7 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const integrityPolicyRevision = 3;
 
-export function currentStateDatabaseSealSchema() {
+function currentStateDatabaseSealSchema() {
   const version = OPENCLAW_STATE_SCHEMA_VERSION;
   const digest = (sql: string) =>
     createHash("sha256").update(`state${version}`).update(sql).digest("hex");

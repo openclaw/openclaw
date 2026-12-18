@@ -188,11 +188,15 @@ type Facts = (
       kind: "recorded";
       snapshot: Pick<
         AdmittedRunOperatorAuthority,
-        "profileId" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
+        "profileId" | "requesterBound" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
+  | {
+      kind: "person";
+      snapshot: { profileId: string; requesterBound?: true };
+      operation?: "activity-summary";
+    }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -206,6 +210,7 @@ type PreparedOperatorAdmission = {
   channel:
     | {
         isCurrent: (config: OpenClawConfig) => boolean;
+        identity?: UserChannelIdentity;
         operatorProfile: {
           profileId: string;
           scopes: readonly string[];
@@ -268,7 +273,7 @@ export async function prepareOperatorAdmission(
     if (link?.state === "denied" && link.refusal === "access-check-unavailable") {
       throw new GatewayOperatorAccessUnavailableError();
     }
-    const channel = link?.state === "linked" ? link : undefined;
+    const channel = link?.state === "linked" ? { ...link, identity: channelIdentity } : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
@@ -751,6 +756,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     );
     const authority = createAdmittedRunOperatorAuthority({
       profileId,
+      // A legacy gateway snapshot proves execution rights only. Linked channel
+      // recovery separately verifies the original sender before reaching here.
+      requesterBound:
+        facts.kind === "channel" || facts.kind === "person" || facts.kind === "recorded"
+          ? facts.snapshot.requesterBound
+          : (live?.requesterBound ?? gateway?.requesterBound),
       canonicalIdentity: identity ? { profileId } : null,
       openclawIdPrincipal: principal,
       device:
@@ -767,7 +778,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       source: live?.source,
       channelRecoverySource:
         facts.kind === "channel"
-          ? { reference: facts.snapshot.reference, modelPolicy: originalModels }
+          ? {
+              reference: facts.snapshot.reference,
+              modelPolicy: originalModels,
+              ...(channel?.identity && { sender: channel.identity }),
+            }
           : undefined,
       channelOwner: live?.channelOwner,
       localOwner: facts.kind === "local-owner" ? true : live?.localOwner,

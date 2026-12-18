@@ -1,5 +1,6 @@
 import type { Generated } from "kysely";
 import { expressionBuilder, sql } from "kysely";
+import { engineIndexHint } from "../infra/database-engine/index-hint.js";
 import { jsonArrayTextElement } from "../infra/database-engine/json-values.js";
 import {
   getNodeSqliteKysely,
@@ -10,6 +11,7 @@ import type { SessionUsageRows } from "../infra/session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
@@ -24,6 +26,36 @@ export function hasSessionUsageTables(db: EngineConnection): boolean {
   return (
     !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
   );
+}
+
+export const SESSION_NODE_USAGE_RESTRICTED_INDEX = "idx_agent_session_nodes_usage_restricted";
+
+const SESSION_NODE_USAGE_RESTRICTED_KIND_SQL =
+  "CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.incognito') = 'true' THEN 2 WHEN json_valid(entry_json) AND json_extract(entry_json, '$.visibility') = 'draft' THEN 1 END";
+const SESSION_NODE_USAGE_RESTRICTED_KIND = sql.raw(SESSION_NODE_USAGE_RESTRICTED_KIND_SQL); // kysely-allow-raw: schema constant
+
+export function hasSessionUsageIndex(db: EngineConnection, name: string): boolean {
+  if (isPostgresSqlConnection(db)) {
+    return false;
+  }
+  const admitted = getAdmittedSqliteSchemaFacts(db);
+  if (admitted) {
+    return admitted.indexes.has(name);
+  }
+  return readSqliteSchemaObjects(db).some((row) => row.type === "index" && row.name === name);
+}
+
+export function sessionNodeUsageRestrictedQuery(
+  db: EngineConnection,
+  sessionKeys: readonly string[],
+) {
+  return /* kysely-allow-raw: the partial index predicate and projection are schema constants. */ sql<{
+    session_key: string;
+    kind: number;
+  }>`SELECT session_key, (${SESSION_NODE_USAGE_RESTRICTED_KIND}) AS kind
+    FROM session_nodes ${engineIndexHint(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)}
+    WHERE session_key IN ${sqliteStringSet(sessionKeys)}
+      AND (${SESSION_NODE_USAGE_RESTRICTED_KIND}) IS NOT NULL`;
 }
 
 export const SESSION_NODE_USAGE_FACT_FIELDS = [
@@ -171,6 +203,12 @@ CREATE TABLE IF NOT EXISTS session_usage_models (
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS session_usage_models_by_time ON session_usage_models (
+  quarter_time, source_id, provider, model, calls, input, output, cache_read, cache_write,
+  total_tokens, total_cost, input_cost, output_cost, cache_read_cost, cache_write_cost,
+  missing_cost_entries, cache_unmeasured_input
+);
+
 CREATE TABLE IF NOT EXISTS session_usage_tools (
   source_id INTEGER NOT NULL,
   quarter_time INTEGER NOT NULL,
@@ -181,10 +219,20 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS session_usage_tools_by_time ON session_usage_tools (
+  quarter_time, source_id, tool, calls
+);
+
 -- The overview reads every session's usage facts from this index alone, never the entry.
 CREATE INDEX IF NOT EXISTS session_nodes_usage_creator ON session_nodes (
   session_key, (${SESSION_NODE_USAGE_FACTS_SQL})
 );
+
+-- The overview checks draft/incognito visibility from this partial index alone, never reading entry_json.
+CREATE INDEX IF NOT EXISTS ${SESSION_NODE_USAGE_RESTRICTED_INDEX} ON session_nodes (
+  session_key,
+  (${SESSION_NODE_USAGE_RESTRICTED_KIND_SQL})
+) WHERE (${SESSION_NODE_USAGE_RESTRICTED_KIND_SQL}) IS NOT NULL;
 
 -- The overview finds a range's session windows by transcript time from this index alone.
 CREATE INDEX IF NOT EXISTS idx_agent_session_windows_transcript_updated_at ON session_windows (
@@ -196,7 +244,10 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
   tables: SESSION_USAGE_TABLES,
   indexes: [
     "session_usage_quarters_by_time",
+    "session_usage_models_by_time",
+    "session_usage_tools_by_time",
     "session_nodes_usage_creator",
+    SESSION_NODE_USAGE_RESTRICTED_INDEX,
     "idx_agent_session_windows_transcript_updated_at",
   ],
 });
@@ -215,6 +266,9 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
   if (!indexes.has("session_nodes_usage_creator")) {
     const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
     executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
+  } else if (!indexes.has(SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
+    const restricted = sql`(SELECT count(${SESSION_NODE_USAGE_RESTRICTED_KIND}) FROM session_nodes)`;
+    executeSqliteQuerySync(db, kysely.selectFrom(restricted.as("q")).selectAll());
   }
   if (!indexes.has("idx_agent_session_windows_transcript_updated_at")) {
     executeSqliteQuerySync(
@@ -222,6 +276,23 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
       kysely
         .selectFrom("session_windows")
         .select((eb) => eb.fn.count("transcript_updated_at").as("n")),
+    );
+  }
+  const usageKysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  if (!indexes.has("session_usage_models_by_time") && tableExists(db, "session_usage_models")) {
+    executeSqliteQuerySync(
+      db,
+      usageKysely
+        .selectFrom("session_usage_models")
+        .select((eb) => eb.fn.count("quarter_time").as("n")),
+    );
+  }
+  if (!indexes.has("session_usage_tools_by_time") && tableExists(db, "session_usage_tools")) {
+    executeSqliteQuerySync(
+      db,
+      usageKysely
+        .selectFrom("session_usage_tools")
+        .select((eb) => eb.fn.count("quarter_time").as("n")),
     );
   }
 }

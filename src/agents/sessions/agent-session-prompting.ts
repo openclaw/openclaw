@@ -444,6 +444,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
+    timing?: "after-tool",
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -501,7 +502,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
               }
             });
           }
-          notify = this.queueSteer(message, expandedText);
+          notify = this.queueSteer(message, expandedText, timing);
           onAccepted?.();
         });
       } catch (error) {
@@ -572,9 +573,9 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       : promptMessage;
   }
 
-  private queueSteer(message: AgentMessage, text: string): () => void {
+  private queueSteer(message: AgentMessage, text: string, timing?: "after-tool"): () => void {
     this.trackQueuedUserMessage(message, "steering", text);
-    const notifyAgent = this.agent.admitSteeringMessage(message);
+    const notifyAgent = this.agent.admitSteeringMessage(message, timing);
     return () => {
       const errors: unknown[] = [];
       notifyListeners([() => this.emitQueueUpdate(), () => notifyAgent()], undefined, (error) =>

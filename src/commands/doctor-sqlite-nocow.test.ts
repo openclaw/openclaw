@@ -722,12 +722,13 @@ describe("Doctor NOCOW recovery identities", () => {
       }
       const result = await retire();
       expect(result.artifacts.find((item) => item.path === backupPath)).toMatchObject({
-        outcome: change === "unchanged" ? "removed" : "blocked",
+        outcome:
+          change === "unchanged" ? "removed" : change === "destination" ? "protected" : "blocked",
         reason:
           change === "unchanged"
             ? "rollback-original-retired"
             : change === "destination"
-              ? "destination-verification-failed"
+              ? "destination-replaced"
               : "artifact-metadata-changed",
       });
       expect(fs.existsSync(backupPath)).toBe(change !== "unchanged");

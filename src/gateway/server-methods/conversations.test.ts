@@ -105,12 +105,8 @@ function expectFailure(
   expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(error), ...meta);
 }
 
-function expectReply(
-  respond: RespondFn,
-  payload = result,
-  meta: Record<string, unknown> = { channel: "reef" },
-) {
-  expect(respond).toHaveBeenCalledWith(true, payload, undefined, meta);
+function expectReply(respond: RespondFn, payload = result) {
+  expect(respond).toHaveBeenCalledWith(true, payload, undefined, { channel: "reef" });
 }
 
 describe("conversations.list Gateway handler", () => {

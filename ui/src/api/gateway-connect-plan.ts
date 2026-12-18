@@ -68,7 +68,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
+type GatewayBrowserConnectOptions = {
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -281,6 +281,7 @@ export async function buildBrowserGatewayConnectPlan({
           "agent-kind",
           "approvals",
           "approval-review-evidence",
+          "template-greeting-pending",
           "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",

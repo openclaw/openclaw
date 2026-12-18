@@ -64,6 +64,7 @@ export type {
 export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
   buildOpenAICompatibleLiveModels,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
@@ -584,11 +585,18 @@ export async function resolveRecommendedStarterModel(params: {
   fetchGuard?: LiveModelCatalogFetchGuard;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
-  const [{ refreshRemoteModelCatalog }, { readRemoteModelCatalogProviderRecommendations }] =
-    await Promise.all([
-      import("../model-catalog/remote-refresh.js"),
-      import("../model-catalog/remote-overlay.js"),
-    ]);
+  const [
+    { isRemoteModelCatalogRefreshEnabled },
+    { refreshRemoteModelCatalog },
+    { readRemoteModelCatalogProviderRecommendations },
+  ] = await Promise.all([
+    import("../model-catalog/remote-config.js"),
+    import("../model-catalog/remote-refresh.js"),
+    import("../model-catalog/remote-overlay.js"),
+  ]);
+  if (!isRemoteModelCatalogRefreshEnabled(params.config)) {
+    return undefined;
+  }
   const [served] = await Promise.all([
     fetchLiveProviderModelIds({
       providerId: params.providerId,

@@ -44,6 +44,8 @@ type OpenAICompletionsCompatDefaults = {
 
 export type ResolvedOpenAICompletionsCompat = Omit<
   Required<OpenAICompletionsCompat>,
+  // Tool support comes from the model before endpoint defaults and also gates simple requests.
+  | "supportsTools"
   | "cacheControlFormat"
   | "openRouterRouting"
   | "sendSessionAffinityHeaders"
@@ -407,4 +409,13 @@ export function resolveOpenAICompletionsCompat(
       configured?.requiresNonEmptyUserOrAssistantMessage ??
       defaults.requiresNonEmptyUserOrAssistantMessage,
   };
+}
+
+export function clearOpenAICompletionsToolFields(payload: Record<string, unknown>): void {
+  delete payload.tools;
+  delete payload.tool_choice;
+  delete payload.parallel_tool_calls;
+  delete payload.tool_stream;
+  delete payload.functions;
+  delete payload.function_call;
 }

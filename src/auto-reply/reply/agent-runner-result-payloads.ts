@@ -11,6 +11,7 @@ import {
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
+  isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
@@ -32,6 +33,7 @@ import {
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
+import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
@@ -56,6 +58,7 @@ import {
   resolveSourceReplyPolicy,
   resolveTerminalReplyDelivery,
 } from "./agent-runner-core.js";
+import { shouldAppendRefusalToMediaOnlyReply } from "./agent-runner-failure-reply.js";
 import { signalTypingIfNeeded } from "./agent-runner-helpers.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import {
@@ -408,10 +411,7 @@ export async function prepareReplyAgentPayloads(state: {
   const providerPolicyRetry = runResult.meta?.executionTrace?.providerPolicyRetry;
   const successfulProviderPolicyRetry =
     followupRun.currentInboundEventKind !== "room_event" &&
-    !isSyntheticSourceReplyTurn({
-      inputProvenance: followupRun.run.inputProvenance,
-      scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
-    }) &&
+    !isSyntheticSourceReplyTurn(replyPolicy) &&
     context.execution.status === "ok" &&
     runResult.meta?.aborted !== true &&
     providerPolicyRetry?.category === "cyber"
@@ -419,14 +419,20 @@ export async function prepareReplyAgentPayloads(state: {
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
   const chatType = normalizeChatType(sessionCtx.ChatType);
-  const privateAudience =
-    chatType !== "group" &&
-    chatType !== "channel" &&
-    followupRun.providerFailureAudience !== "member";
+  const groupAudience = chatType === "group" || chatType === "channel";
+  const noticeMode = cfg.messages?.modelFallbackNotices ?? "direct";
+  const noticeAudience =
+    followupRun.currentInboundEventKind !== "room_event" &&
+    !isSyntheticSourceReplyTurn(replyPolicy) &&
+    (noticeMode === "all" ||
+      (noticeMode === "direct" &&
+        !groupAudience &&
+        followupRun.providerFailureAudience !== "member"));
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
-    (fallbackTransition.fallbackTransitioned || fallbackTransition.fallbackCleared);
+    ((fallbackTransition.fallbackActive && fallbackTransition.stateChanged) ||
+      fallbackTransition.fallbackCleared);
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,
@@ -435,8 +441,7 @@ export async function prepareReplyAgentPayloads(state: {
       })
     : null;
   if (fallbackNoticeChanged) {
-    const { fallbackTransitioned, previousState, reasonSummary, attemptSummaries } =
-      fallbackTransition;
+    const { fallbackActive, previousState, reasonSummary, attemptSummaries } = fallbackTransition;
     const models = {
       selectedProvider,
       selectedModel,
@@ -449,7 +454,7 @@ export async function prepareReplyAgentPayloads(state: {
       runId,
       sessionKey,
       stream: "lifecycle",
-      data: fallbackTransitioned
+      data: fallbackActive
         ? {
             phase: "fallback",
             ...models,
@@ -459,14 +464,22 @@ export async function prepareReplyAgentPayloads(state: {
           }
         : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    if (!providerPolicyRetrySucceeded && privateAudience) {
-      fallbackNoticeText = fallbackTransitioned
-        ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
+    if (!providerPolicyRetrySucceeded && noticeAudience) {
+      fallbackNoticeText = fallbackActive
+        ? buildFallbackNotice({
+            ...models,
+            attempts: fallbackAttempts,
+            cfg,
+            includeErrorDetails: isProviderErrorDetailsEnabled(
+              cfg,
+              groupAudience ? "group" : "direct",
+            ),
+          })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
   }
   const ultrafastFallback =
-    privateAudience && runResult.meta.ultrafastFallbackNotice
+    noticeAudience && runResult.meta.ultrafastFallbackNotice
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
@@ -573,18 +586,25 @@ export async function prepareReplyAgentPayloads(state: {
     : replyPayloads;
   const requireSourceDelivery =
     terminalNotice && followupRun.run.sourceReplyDeliveryMode === "message_tool_only";
+  const sourceTerminalCandidates = terminalCandidates.filter(
+    (payload) =>
+      isReplyPayloadTerminalContent(payload) &&
+      (!requireSourceDelivery ||
+        getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
+  );
   const hasTerminalReply =
-    completion.outcome === "delivered" ||
-    terminalCandidates.some(
-      (payload) =>
-        isReplyPayloadTerminalContent(payload) &&
-        (!requireSourceDelivery ||
-          getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
-    );
-  if (hasTerminalReply) {
+    completion.outcome === "delivered" || sourceTerminalCandidates.length > 0;
+  const appendRefusalToMedia =
+    (isRequiredReplyExpectation(terminalReplyExpectation) ||
+      !isSyntheticSourceReplyTurn(replyPolicy)) &&
+    completion.outcome !== "delivered" &&
+    completion.outcome !== "pending" &&
+    completion.outcome !== "blocked" &&
+    shouldAppendRefusalToMediaOnlyReply(terminalFailure, sourceTerminalCandidates);
+  if (hasTerminalReply && !appendRefusalToMedia) {
     replyPayloads = terminalCandidates;
   } else {
-    if (!waitingStatusPayload && !strandedFinal) {
+    if (!hasTerminalReply && !waitingStatusPayload && !strandedFinal) {
       recordMissingReply();
     }
     if (additionalPayload) {

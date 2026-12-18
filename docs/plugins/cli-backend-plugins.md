@@ -316,11 +316,15 @@ forward raw Git output or repository-controlled diagnostics.
 The host selects only workspaces admitted by this run and releases their bindings
 when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
 owner-selected destination, and execution environment. Repository settings and
-plugin-local checks cannot authorize this host action. The legacy `execute`
-transport and `CliBackendExecuteContext` remain source-compatible but are
-deprecated. Migrate to `executeV2` and `CliBackendExecuteContextV2` to use the
-required host capability. No removal release has been assigned. Paired-node execution and
-manual compaction continue through the existing host-managed process path.
+plugin-local checks cannot authorize this host action.
+
+For a plugin transport, OpenClaw uses `executeV2` when both methods are present.
+Return `executeV2` from `prepareExecution` and implement `CliBackendExecuteV2`
+with `CliBackendExecuteContextV2` to use the host worktree capability.
+An existing plugin that returns only `execute` still runs. That method,
+`CliBackendExecute` and `CliBackendExecuteContext` are deprecated. No removal
+release has been assigned. Paired-node execution and manual compaction continue
+through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating
 an initial or replacement process, await `liveSession.restart()` unless the

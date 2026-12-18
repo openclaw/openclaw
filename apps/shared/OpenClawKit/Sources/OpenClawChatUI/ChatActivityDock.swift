@@ -104,7 +104,7 @@ struct ChatActivityDock: View {
         // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
         // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.
         ChatStatusStripView(
-            strip: self.viewModel.statusStrip,
+            viewModel: self.viewModel,
             spaceBelow: !pills.isEmpty
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)

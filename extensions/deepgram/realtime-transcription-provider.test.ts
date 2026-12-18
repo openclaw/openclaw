@@ -14,6 +14,36 @@ const provider = buildDeepgramRealtimeTranscriptionProvider({
 });
 const savedKeyLookup = { provider: "deepgram", cfg: {}, profileTypes: ["api_key"] };
 
+it("uses the current endpoint for each new stream without pinning an environment default", async () => {
+  const first = await createSocketServer(() => {}, "/first");
+  const second = await createSocketServer(() => {}, "/second");
+  vi.stubEnv("DEEPGRAM_BASE_URL", first.baseUrl);
+  const retained = provider.resolveConfig?.({ cfg: {}, rawConfig: { apiKey: "fixture" } }) ?? {};
+  const explicit =
+    provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: { apiKey: "fixture", baseUrl: first.baseUrl },
+    }) ?? {};
+  expect(provider.local).toBeUndefined();
+  const connect = async (providerConfig: typeof retained) => {
+    const session = provider.createSession({ providerConfig });
+    try {
+      await session.connect();
+    } finally {
+      session.close();
+    }
+  };
+  await connect(retained);
+  vi.stubEnv("DEEPGRAM_BASE_URL", second.baseUrl);
+  await connect(retained);
+  await connect(explicit);
+  expect(first.requests.map((row) => row.url.pathname)).toEqual(["/first/listen", "/first/listen"]);
+  expect(second.requests.map((row) => row.url.pathname)).toEqual(["/second/listen"]);
+  vi.stubEnv("DEEPGRAM_BASE_URL", undefined);
+  expect(provider.local).toBe(false);
+  expect(retained.baseUrl).toBeUndefined();
+});
+
 async function createScenario(onConnection: (ws: WebSocket) => void, endpointingMs?: number) {
   const { baseUrl, requests } = await createSocketServer(onConnection, "/deepgram/v1");
   const callbacks = {
@@ -65,33 +95,37 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("normalizes nested config and connects through an explicit HTTP base URL", async () => {
-  const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
-  const deepgram = {
-    apiKey: "dg-key",
-    baseUrl,
-    model: "nova-3",
-    language: "en-US",
-    encoding: "g711_ulaw",
-    sample_rate: "8000",
-    interim_results: "true",
-    endpointing: "500",
-  };
-  const providerConfig =
-    provider.resolveConfig?.({
-      cfg: {} as OpenClawConfig,
-      rawConfig: { providers: { deepgram } },
-    }) ?? {};
-  const session = provider.createSession({ providerConfig });
-  await session.connect();
-  session.close();
-  const { url, headers } = requests[0]!;
-  expect(url.pathname).toBe("/deepgram/v1/listen");
-  expect(url.searchParams.toString()).toBe(
-    "model=nova-3&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US",
-  );
-  expect(headers.authorization).toBe("Token dg-key");
-});
+it.each([undefined, "requested-model"])(
+  "normalizes nested config and connects through an explicit HTTP base URL (request %j)",
+  async (requestedModel) => {
+    const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
+    const deepgram = {
+      apiKey: "dg-key",
+      baseUrl,
+      model: "nova-3",
+      language: "en-US",
+      encoding: "g711_ulaw",
+      sample_rate: "8000",
+      interim_results: "true",
+      endpointing: "500",
+    };
+    const providerConfig =
+      provider.resolveConfig?.({
+        cfg: {} as OpenClawConfig,
+        rawConfig: { providers: { deepgram } },
+        requestedModel,
+      }) ?? {};
+    const session = provider.createSession({ providerConfig });
+    await session.connect();
+    session.close();
+    const { url, headers } = requests[0]!;
+    expect(url.pathname).toBe("/deepgram/v1/listen");
+    expect(url.searchParams.toString()).toBe(
+      `model=${requestedModel ?? "nova-3"}&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US`,
+    );
+    expect(headers.authorization).toBe("Token dg-key");
+  },
+);
 
 it.each([
   ["a key saved for Deepgram", {}, "", "Token saved-key"],

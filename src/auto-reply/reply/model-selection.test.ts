@@ -31,22 +31,6 @@ type PersistReplySessionEntry =
 
 const { persist } = vi.hoisted(() => ({ persist: vi.fn<PersistReplySessionEntry>() }));
 
-vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../plugins/provider-manifest-defaults.generated.js")
-  >()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
-
 const catalogMocks = vi.hoisted(() => ({
   loadModelCatalogSnapshot: vi.fn(async () => ({
     entries: [],
@@ -284,6 +268,55 @@ describe("catalog and thinking selection", () => {
     },
   );
 
+  it.each([true, false])(
+    "retains the selected thinking row during partial refresh (nested=%s)",
+    async (nested) => {
+      const provider = "lab";
+      const selected = {
+        provider,
+        id: nested ? "lab/vision" : "vision",
+        name: "Selected",
+        parameterCount: 1_000_000_000,
+      };
+      const sibling = {
+        provider,
+        id: nested ? "vision" : "lab/vision",
+        name: "Other",
+        parameterCount: 70_000_000_000,
+      };
+      const model = selected.id;
+      const catalog = [selected, sibling];
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([sibling]);
+      const runtime = await prepareModelSelectionRuntime({
+        cfg: {},
+        agentId: "main",
+        provider,
+        model,
+        catalog,
+      });
+      expect(runtime).toMatchObject({ status: "ready", catalog });
+      const state = await createInitialState({}, provider, model, {
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog(catalog),
+      });
+      const previous = prepareCandidateModelProfile({
+        provider,
+        modelId: model,
+        wireModelId: model,
+        runtime: "openclaw",
+        selectedModel: selected,
+      });
+      const admission = await state.resolvePreparedThinkingDefault(
+        { provider, model, agentRuntime: "openclaw" },
+        previous,
+      );
+      expect(admission.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+        wireModelId: model,
+        modelSizeClass: "tiny",
+      });
+    },
+  );
+
   it("reloads embedded metadata when clearing a native runtime pin", async () => {
     const embedded = {
       provider: "openai",
@@ -311,6 +344,81 @@ describe("catalog and thinking selection", () => {
     expect(prepared.catalog).toEqual([embedded]);
     expect(sessionEntry.agentRuntimeOverride).toBe("codex");
   });
+
+  it.each([
+    [undefined, undefined, "max"],
+    ["auto", undefined, "off"],
+    [undefined, "low", "low"],
+  ] as const)(
+    "uses the named profile for a bare thinking query (agent %s, configured %s)",
+    async (agentProfile, thinkingDefault, want) => {
+      const provider = "zai";
+      const model = "glm-5.2";
+      const policy: PreparedThinkingPolicy = {
+        resolve: ({ modelProfileDefaultThinkingLevel }) => ({
+          levels: [{ id: "off" }, { id: "low" }, { id: "max" }],
+          defaultLevel: modelProfileDefaultThinkingLevel ?? "off",
+          requestedDefaultLevel: modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        name: "GLM",
+        reasoning: true,
+        parameterCount: 25_000_000_000,
+        [PREPARED_THINKING_POLICY]: policy,
+      };
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([row]);
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: { modelProfile: "openclaw/zai-glm-5-3", thinkingDefault },
+          entries: { main: { modelProfile: agentProfile } },
+        },
+      };
+      const state = await createInitialState(cfg, provider, model, {
+        agentId: "main",
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog([row]),
+      });
+      await expect(state.resolveDefaultThinkingLevel()).resolves.toBe(want);
+      await expect(state.resolveDefaultThinkingLevel()).resolves.toBe(want);
+      expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledTimes(thinkingDefault ? 0 : 1);
+    },
+  );
+
+  it.each(["automatic", "pinned"])(
+    "defers %s profile selection before preparation",
+    async (mode) => {
+      const row = prepareProfileOwnedThinkingRow();
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([row]);
+      const pinned = mode === "pinned";
+      const state = await createInitialState(
+        pinned ? { agents: { defaults: { modelProfile: "openclaw/base" } } } : {},
+        row.provider,
+        row.id,
+        {
+          hasModelDirective: true,
+          preparedModelCatalog: preparedCatalog([row]),
+          sessionEntry: pinned
+            ? {
+                sessionId: "pinned",
+                updatedAt: 0,
+                agentHarnessId: "fixture",
+                modelSelectionLocked: true,
+              }
+            : undefined,
+        },
+      );
+      const result = await state.resolvePreparedThinkingDefault({
+        provider: row.provider,
+        model: row.id,
+        agentRuntime: "openclaw",
+      });
+      expect(result.preparedModelProfile).toBeUndefined();
+      expect(result.preparedThinkingCatalog).toBeUndefined();
+    },
+  );
 
   it("keeps prepared thinking ownership", async () => {
     const provider = "fixture-provider";

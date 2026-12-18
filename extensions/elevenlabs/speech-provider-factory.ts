@@ -163,12 +163,15 @@ function normalizeElevenLabsLatencyTier(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0, max: 4 });
 }
 
+const ELEVENLABS_OUTPUT_FORMATS = { mp3: "mp3_44100_128", opus: "opus_48000_64" } as const;
 const ELEVENLABS_OUTPUT_FAMILIES = new Set(["opus", "mp3", "pcm", "ulaw", "alaw", "wav"]);
 
 function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest) {
   const outputFormat =
     trimToUndefined(req.providerOverrides?.outputFormat) ??
-    (req.target === "voice-note" ? "opus_48000_64" : "mp3_44100_128");
+    ELEVENLABS_OUTPUT_FORMATS[
+      req.target === "voice-note" ? "opus" : ELEVENLABS_SPEECH_DEFAULTS.outputFormat
+    ];
   const family = outputFormat.trim().toLowerCase().split("_", 1)[0];
   return {
     outputFormat,

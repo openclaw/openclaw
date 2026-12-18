@@ -82,6 +82,14 @@ Human posts carrying message attachment cards, such as `slack_attachment` link
 previews, follow normal sender and bot admission checks and stay separate from
 batched text. Actual `system_*` posts are ignored.
 
+## Corrections in group history
+
+If someone edits a text post while a question is waiting, OpenClaw can use the
+correction in the history selected for that question. The edit must reach the
+running bot before it submits the question. An edit alone never starts a reply.
+This covers individual posts already in live history, excluding combined posts,
+attachments and history fetched after a restart.
+
 ## Editing a waiting DM
 
 OpenClaw checks a waiting single-post DM again before starting a queued

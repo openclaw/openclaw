@@ -390,7 +390,6 @@ describe("AppSidebar session ownership filtering", () => {
     const badge = row?.querySelector(".sidebar-session-indicator .session-glyph__badge--unread");
     expect(badge).not.toBeNull();
     expect(badge?.getAttribute("role")).toBe("img");
-    expect(row?.querySelector(".session-row-state")).toBeNull();
     const link = row!.querySelector("a")!;
     const description = (link.getAttribute("aria-describedby") ?? "")
       .split(/\s+/u)

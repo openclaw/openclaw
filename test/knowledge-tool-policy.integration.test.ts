@@ -56,6 +56,7 @@ import {
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
@@ -74,6 +75,7 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -86,6 +88,35 @@ vi.mock("../src/agents/participation-access-request.js", async (importOriginal) 
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
+
+it("prioritizes correction alongside new saves and their supporting reads", async () => {
+  const { f } = await register();
+  vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const restore = await shareVitestModuleGraphWithBundledPlugin("knowledge");
+  onTestFinished(restore);
+  const registry = await acquireStandalonePluginToolRegistry({
+    context: {
+      agentId: "main",
+      workspaceDir: f.root,
+      config: { plugins: { allow: ["knowledge"], slots: { memory: "knowledge" } } },
+    },
+  });
+  onTestFinished(registry.release);
+  const direct = selectAlwaysLoadedPluginToolNames(registry.resolveTools());
+  expect(direct).toEqual(
+    expect.arrayContaining([
+      "knowledge_grep",
+      "knowledge_record",
+      "knowledge_lookup",
+      "knowledge_status",
+      "knowledge_remember",
+      "knowledge_correct",
+    ]),
+  );
+});
 
 async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMORY.md") {
   const f = await register();
@@ -261,6 +292,363 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
   });
   expect(await checkpoints.lookup(key)).toBeUndefined();
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
+});
+
+async function openDailyImport(excerpt: string) {
+  const { f, workspace } = await openImport("");
+  const sources = ["daily-notes"] as const;
+  const note = "memory/2026-11-09-handover.md";
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  await writeFile(path.join(workspace, note), excerpt);
+  const check = { operation: "check", files: [{ path: note }] };
+  const start = () => {
+    const work = new MemoryScribeWork(sources);
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    });
+    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+      work.observe({ completed: [], readPage: page }),
+    );
+  };
+  const submit = async (
+    batch: {
+      kind: string;
+      text: string;
+      occurred_at?: string;
+      due_at?: string;
+      subject?: string;
+      sourceRelativeDates?: {
+        occurred_at?: { quote: string; expression: string };
+        due_at?: { quote: string; expression: string };
+      };
+    }[],
+    passage = excerpt,
+  ) => {
+    const read = start();
+    const inventory = await f.tool(progress, check);
+    expect(inventory.completed).toEqual([]);
+    const page = await read.execute("read-note", { path: note });
+    const readReceipt = expectDefined(
+      page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+      "daily note receipt",
+    );
+    return f.tool(progress, {
+      operation: "complete",
+      file: inventory.files[0],
+      readReceipt,
+      result: { excerpt: passage, items: batch },
+    });
+  };
+  return { f, start, check, submit, note };
+}
+
+const datedDelivery = "The courier arrived on 2026-11-08.";
+const statedVisit = "On 2026-11-09, the courier arrived.";
+const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
+
+it("imports source-relative dates without dating an undated fact", async () => {
+  const today = "May shipped parcel #204812 and box #2048 today.";
+  const month = "Le mois dernier, le studio a ouvert.";
+  const deadline = "The report is due later this afternoon.";
+  const timed = "The release happened yesterday at noon UTC.";
+  const offset = "The release shipped today at 09:00:00-05:00.";
+  const repair = "Today we fixed the outage reported on 2026-11-08.";
+  const undated = "The team prefers short handoffs.";
+  const { f, submit, note } = await openDailyImport(
+    [today, month, deadline, timed, offset, repair, undated].join("\n"),
+  );
+  const items = [
+    {
+      kind: "event",
+      text: "May shipped parcel #204812 and box #2048.",
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote: today, expression: "today" } },
+    },
+    {
+      kind: "event",
+      text: "Le studio a ouvert.",
+      occurred_at: "2026-10",
+      sourceRelativeDates: { occurred_at: { quote: month, expression: "Le mois dernier" } },
+    },
+    {
+      kind: "commitment",
+      text: "Deliver the report.",
+      due_at: "2026-11-09",
+      sourceRelativeDates: { due_at: { quote: deadline, expression: "later this afternoon" } },
+    },
+    {
+      kind: "event",
+      text: "The release happened.",
+      occurred_at: "2026-11-08T12:00:00Z",
+      sourceRelativeDates: { occurred_at: { quote: timed, expression: "yesterday at noon UTC" } },
+    },
+    {
+      kind: "event",
+      text: "The release shipped.",
+      occurred_at: "2026-11-09T09:00:00-05:00",
+      sourceRelativeDates: {
+        occurred_at: { quote: offset, expression: "today at 09:00:00-05:00" },
+      },
+    },
+    {
+      kind: "event",
+      text: "The outage was fixed.",
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: {
+        occurred_at: { quote: "Today we fixed the outage", expression: "Today" },
+      },
+    },
+    { kind: "preference", text: undated, occurred_at: "2026-11-09" },
+  ];
+  expect(await submit(items)).toMatchObject({ completed: [], unresolvedDate: true, saved: 6 });
+  expect(await submit([{ kind: "preference", text: undated }], undated)).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  const claims = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  expect(claims).toHaveLength(7);
+  expect(
+    claims
+      .map((claim) => claim.occurredAt)
+      .filter(Boolean)
+      .toSorted((left, right) => String(left).localeCompare(String(right))),
+  ).toEqual([
+    "2026-10",
+    "2026-11-08T12:00:00Z",
+    "2026-11-09",
+    "2026-11-09",
+    "2026-11-09T09:00:00-05:00",
+  ]);
+  expect(
+    claims.filter((claim) => claim.metadata.due_at).map((claim) => claim.metadata.due_at),
+  ).toEqual(["2026-11-09"]);
+});
+
+it("resolves an unsupported filename date using an already-known claim", async () => {
+  const quote = "Yesterday, the courier arrived.";
+  const { f, submit, note } = await openDailyImport(`${quote} The office is open today.`);
+  const item = { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-08" };
+  const { ontologyFingerprint } = await f.tool("knowledge_status");
+  const evidence = await f.attach("The courier arrived on 2026-11-08.", "Earlier memory");
+  const known = await f.write("knowledge_create_claim", {
+    expectedOntologyFingerprint: ontologyFingerprint,
+    title: "Courier arrival",
+    body: item.text,
+    claim_kind: item.kind,
+    assertion_origin: "source",
+    occurred_at: item.occurred_at,
+    attribution: "Earlier memory",
+    evidence: [evidence],
+  });
+  expect(await submit([{ ...item, occurred_at: "2026-11-09" }])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([item])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  expect(await submit([item], quote)).toMatchObject({
+    completed: [note],
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect(records[0].id).toBe(known.id);
+  expect((await f.detail(known.id)).occurredAt).toBe(item.occurred_at);
+});
+
+it("rejects invalid relative evidence without poisoning an earlier save", async () => {
+  const quote = "Yesterday, the courier arrived.";
+  const office = "The office switched to paper handoffs yesterday.";
+  const excerpt = `${quote} ${office}`;
+  const { f, start, check, submit, note } = await openDailyImport(excerpt);
+  const item = {
+    kind: "event",
+    text: "The courier arrived.",
+    occurred_at: "2026-11-08",
+    sourceRelativeDates: { occurred_at: { quote, expression: "Yesterday" } },
+  };
+  const read = start();
+  const file = (await f.tool(progress, check)).files[0];
+  await read.execute("read-before-save", { path: note });
+  expect(
+    await f.tool(progress, { operation: "save", file, result: { excerpt, items: [item] } }),
+  ).toMatchObject({ completed: [], saved: 1 });
+  const before = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(before).toHaveLength(1);
+  const sibling = {
+    kind: "event",
+    text: office,
+    occurred_at: "2026-11-08",
+    sourceRelativeDates: { occurred_at: { quote: office, expression: "yesterday" } },
+  };
+  await expect(
+    submit([
+      sibling,
+      { ...item, sourceRelativeDates: { occurred_at: { quote, expression: "yesterday" } } },
+    ]),
+  ).rejects.toThrow("Invalid relative-date evidence");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual(before);
+  expect((await f.tool(progress, check)).completed).toEqual([]);
+  expect(await submit([sibling, item])).toMatchObject({
+    completed: [note],
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(2);
+  expect(records.find((record: { id: string }) => record.id === before[0].id)).toEqual(before[0]);
+  expect((await f.detail(before[0].id)).occurredAt).toBe(item.occurred_at);
+});
+
+it.each([
+  "I remembered today that the courier arrived on 2026-11-08.",
+  "2026-11-09: I remembered today that the courier arrived on 2026-11-08.",
+  "On 2026-11-09, I remembered today that the courier arrived on 2026-11-08.",
+])("keeps the explicit event date in relative evidence: %s", async (quote) => {
+  const { f, submit, note } = await openDailyImport(quote);
+  const item = { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" };
+  await expect(
+    submit([{ ...item, sourceRelativeDates: { occurred_at: { quote, expression: "today" } } }]),
+  ).rejects.toThrow("Invalid relative-date evidence");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  expect(await submit([{ ...item, occurred_at: "2026-11-08" }])).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect((await f.detail(records[0].id)).occurredAt).toBe("2026-11-08");
+});
+
+it.each([
+  [`2026-11-09: ${datedDelivery}`, datedDelivery, datedDelivery, "2026-11-08"],
+  [labelledVisit, labelledVisit, labelledVisit, "2026-11-08"],
+  [statedVisit, "The courier arrived.", statedVisit, "2026-11-09"],
+  [`${statedVisit} Other notes.`, "The courier arrived.", statedVisit, "2026-11-09"],
+])("uses the event date after rereading %s", async (excerpt, text, correction, date) => {
+  const { f, submit, note } = await openDailyImport(excerpt);
+  const event = { kind: "event", text, occurred_at: "2026-11-09" };
+  expect(await submit([event])).toMatchObject({ completed: [], unresolvedDate: true });
+  const corrected = { ...event, text: correction, occurred_at: date };
+  expect(await submit([corrected])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect((await f.detail(records[0].id)).occurredAt).toBe(date);
+});
+
+it("requires each signer's correction before completing the same passage", async () => {
+  const { f, submit, note } = await openDailyImport(
+    "Alice signed the contract on 2026-11-08. Bob signed the contract on 2026-11-07.",
+  );
+  const person = (title: string) =>
+    f.write("knowledge_save_page", { title, type: "person", body: title });
+  const alice = await person("Alice");
+  const bob = await person("Bob");
+  const signed = (subject: string, day: string) => ({
+    kind: "event",
+    subject,
+    text: "Signed the contract.",
+    occurred_at: "2026-11-" + day,
+  });
+  expect(await submit([signed("Alice", "09"), signed("Bob", "09")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([signed(alice.id, "08")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 1,
+  });
+  expect(await submit([signed("Bob", "07")])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  const claims = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  expect(claims).toHaveLength(2);
+  expect(claims).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        occurredAt: "2026-11-08",
+        metadata: expect.objectContaining({ entities: [alice.id] }),
+      }),
+      expect.objectContaining({
+        occurredAt: "2026-11-07",
+        metadata: expect.objectContaining({ entities: [bob.id] }),
+      }),
+    ]),
+  );
+});
+
+it("keeps submitted dates but leaves a filename-only date pending on re-import", async () => {
+  const items = [
+    { kind: "event", text: "The courier came on 27/04/2025.", occurred_at: "2025-04-27" },
+    { kind: "event", text: "The studio opened in Sept 2025.", occurred_at: "2025-09" },
+    { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
+    { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" },
+  ];
+  const excerpt =
+    items
+      .map((item, i) =>
+        i === 2
+          ? "2026-11-09: " + item.text
+          : i === 3
+            ? "The courier arrived on 2026-11-08."
+            : item.text,
+      )
+      .join("\n") + "\nThe courier arrived on 2026-11-07.\nThe courier arrived on 2026-11-06.";
+  const { f, start, check, submit, note } = await openDailyImport(excerpt);
+  const other = { ...items[3]!, occurred_at: "2026-11-07" };
+  start();
+  const earlier = {
+    operation: "save",
+    file: (await f.tool(progress, check)).files[0],
+    result: {
+      excerpt: "The courier arrived on 2026-11-06.",
+      items: [{ ...other, occurred_at: "2026-11-06" }],
+    },
+  };
+  expect(await f.tool(progress, earlier)).toMatchObject({ saved: 1 });
+  expect(await submit([...items, other])).toMatchObject({
+    saved: 4,
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([other])).toMatchObject({ completed: [], unresolvedDate: true });
+  expect(await submit([other], "The courier arrived on 2026-11-07.")).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await f.tool(progress, earlier)).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  const correction = { ...other, occurred_at: "2026-11-08" };
+  expect(await submit([correction], "The courier arrived on 2026-11-08.")).toMatchObject({
+    saved: 1,
+    completed: [note],
+  });
+  start();
+  expect((await f.tool(progress, check)).completed).toEqual([note]);
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(hits).toHaveLength(6);
+  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
+  expect(details.map((detail) => detail.occurredAt)).toEqual(
+    expect.arrayContaining([
+      "2025-04-27",
+      "2025-09",
+      "2026-11-09",
+      "2026-11-08",
+      "2026-11-07",
+      "2026-11-06",
+    ]),
+  );
 });
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
@@ -846,7 +1234,7 @@ it("asks the session creator only for history operations the participant's sende
     "held history",
   );
   const request = vi.mocked(requestParticipationToolAccess);
-  request.mockResolvedValue({ status: "allowed" });
+  request.mockResolvedValue({ status: "allowed", forSession: false });
   onTestFinished(() => {
     request.mockReset();
   });
@@ -1004,7 +1392,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await plan(s3)).toEqual({
     pending: [src],
     covered: [],
-    previousCursors: [{ sessionKey: src, through: 1003 }],
+    previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
 });

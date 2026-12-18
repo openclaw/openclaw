@@ -25,7 +25,7 @@ const FEISHU_TYPED_PREFIX_RE = /^(chat|group|channel|user|dm|open_id):/i;
 const FEISHU_ID_KIND = "plugin:feishu-id" as const;
 const feishuIngressIdentity = defineStableChannelIngressIdentity({
   key: "feishu-id",
-  kind: FEISHU_ID_KIND,
+  authentication: "verified",
   normalize: normalizeFeishuAllowEntry,
   sensitivity: "pii",
   aliases: [
@@ -92,6 +92,9 @@ function createFeishuIngressSubject(params: {
     .filter((value): value is string => Boolean(value));
   return {
     stableId: ids[0],
+    ...(!params.primaryId?.trim() && {
+      authentication: { "feishu-id": "asserted" as const, "feishu-alt-id": "asserted" as const },
+    }),
     aliases: {
       "feishu-alt-id": ids[1],
     },

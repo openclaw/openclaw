@@ -20,7 +20,7 @@ scenario:
     - A fresh suspension lease works after restart and each lifecycle phase emits machine-readable timing JSON.
   docsRefs:
     - docs/install/docker.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/gateway-network-docker.sh
     - scripts/e2e/lib/gateway-network/client.mts

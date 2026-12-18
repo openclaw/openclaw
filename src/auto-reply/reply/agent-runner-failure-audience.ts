@@ -19,6 +19,10 @@ import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../../shared/provider-run-failure-presentation.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -40,12 +44,11 @@ export function appendAudienceFailureDetail(
   ctx: ExternalFailureConversationContext,
   config?: OpenClawConfig,
 ): string {
-  if (!isNonDirectConversationContext(ctx)) {
-    return appendFailoverErrorDetail(text, error);
+  const shared = isNonDirectConversationContext(ctx);
+  if (!isProviderErrorDetailsEnabled(config, shared ? "group" : "direct")) {
+    return isFailoverError(error) ? stripProviderErrorDetails(text) : text;
   }
-  return config?.messages?.groupChat?.providerErrorDetails === true
-    ? appendFailoverErrorDetail(text, error, true)
-    : text;
+  return appendFailoverErrorDetail(text, error, shared);
 }
 
 function formatSharedRetryTime(

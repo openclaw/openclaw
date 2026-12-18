@@ -908,13 +908,9 @@ counts; thread CPU does not measure compositor presentation or server work.
 `pnpm ui:check-performance --module-attribution --dist <build>` ranks the top
 30 emitted JavaScript modules in each route's preload graph. Add `--json` for all
 modules and mapping coverage. It gzips source-mapped generated ranges independently,
-so those scores identify expensive modules but are not additive transfer costs;
-the existing shipped gzip sidecars remain the route budget authority.
+so those scores identify expensive modules but are not additive transfer costs.
 
-Run the absolute checker as well as `ui:check-performance:base`: a passing delta
-against the base does not prove the artifact fits its fixed ceilings. The document
-budget includes early locale preload metadata and the self-contained recovery
-shell. Locale namespace data uses one content generation per language so those
+Locale namespace data uses one content generation per language so those
 hints stay compact without delaying translated Chat behind another request.
 Changing any namespace invalidates that language's namespace set; base catalogs
 and config hints retain their own chunk identities. Generated data assets have

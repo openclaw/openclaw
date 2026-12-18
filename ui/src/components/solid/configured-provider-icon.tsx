@@ -16,6 +16,7 @@ export default function ConfiguredProviderIcon(props: Parameters<typeof Provider
     <ProviderBrandIcon
       provider={props.provider}
       presentation={{ providerName: props.presentation?.providerName }}
+      family={props.family}
       class={props.class}
     />
   );

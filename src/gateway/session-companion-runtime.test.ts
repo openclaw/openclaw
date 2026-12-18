@@ -1,12 +1,12 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import {
   readRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import * as internalSessions from "../agents/internal-session-effects.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
@@ -24,6 +24,7 @@ import * as hydration from "../config/sessions/session-transcript-hydration.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -126,7 +127,7 @@ describe("Side chat with a published Gateway runtime", () => {
           modelId: "test-model",
           codeModeOverride: runParams.codeModeOverride,
           disableToolSearch: runParams.disableToolSearch,
-          toolsAllow: runParams.toolsAllow,
+          toolsAllow: toolGrantNames(runParams.toolsAllow),
           modelToolsEnabled: true,
           executeTool: async () => ({ content: [], details: {} }),
         });
@@ -194,7 +195,7 @@ describe("Side chat with a published Gateway runtime", () => {
           return respond;
         };
         if (outcome !== "success") {
-          const received = createDeferredCore<Parameters<typeof SessionManager.open>[0]>();
+          const received = createTestCheckpoint<Parameters<typeof SessionManager.open>[0]>();
           const release = createDeferredCore();
           const cleaned = createDeferredCore();
           const prepare = hydration.prepareSessionTranscriptHydration;
@@ -225,8 +226,7 @@ describe("Side chat with a published Gateway runtime", () => {
           const controller = new AbortController();
           const pending = invoke("What is it doing?", controller.signal);
           try {
-            const target = await awaitGateBeforeSettlement(
-              received.promise,
+            const target = await received.waitBefore(
               pending,
               "Ask settled before hydration barrier",
             );

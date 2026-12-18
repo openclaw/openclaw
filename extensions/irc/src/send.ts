@@ -49,6 +49,9 @@ export async function sendIrcMessages(
     accountId: opts.accountId,
   });
 
+  if (!account.enabled) {
+    throw new Error(`IRC is disabled for account "${account.accountId}".`);
+  }
   if (!account.configured) {
     throw new Error(
       `IRC is not configured for account "${account.accountId}" (need host and nick in channels.irc).`,

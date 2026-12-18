@@ -126,6 +126,7 @@ type TestSessionOptions = Partial<
   Pick<
     CreateAgentSessionOptions,
     | "systemPrompt"
+    | "initialHistoryGuard"
     | "model"
     | "thinkingLevel"
     | "settingsManager"

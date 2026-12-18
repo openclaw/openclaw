@@ -215,7 +215,6 @@ const enCron = {
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
       every: "Every",
       at: "At",
-      cronOption: "Cron",
       runAt: "Run at",
       unit: "Unit",
       minutes: "Minutes",
@@ -425,12 +424,15 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
-    script: {
-      offerTitle: "Run this automation as a script?",
-      offerBody: "A script made the same choice on every run it could check.",
-      offerSavings: "Saves about {count} tokens per run.",
+    review: {
+      scriptTitle: "Run this automation as a script?",
+      promptTitle: "Improve this automation's instructions?",
+      savings: "Saves about {count} tokens per run.",
+      showScript: "Show script",
+      showPrompt: "Show new instructions",
       notNow: "Not now",
       switch: "Switch to script",
+      usePrompt: "Use new instructions",
     },
     events: {
       label: "Event",

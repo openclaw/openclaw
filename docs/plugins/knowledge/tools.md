@@ -156,6 +156,11 @@ replacement of a matching superseded record, after direct matches, with `via`
 naming the earlier record. See
 [Retrieval and dates](/plugins/knowledge/retrieval#superseded-wording).
 
+Active results with an ontology include `expectedVaultId` and
+`expectedOntologyFingerprint` in `writeFences`. Each claim or relationship has
+a [correctionRef](/plugins/knowledge/corrections#correct-a-claim-or-relationship)
+for the current record, even when matched through `via`.
+
 For bodies over 64 KiB, search snippets are opening excerpts rather than
 located matches. Open the record to inspect content.
 

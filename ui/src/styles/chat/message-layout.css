@@ -26,11 +26,11 @@
   opacity: 0;
   visibility: hidden;
   transition: opacity 240ms ease-out;
-}
 
-.chat-position-rail[data-overflow] {
-  opacity: 1;
-  visibility: inherit;
+  &[data-overflow] {
+    opacity: 1;
+    visibility: inherit;
+  }
 }
 
 .chat-thread[data-restoring] > .chat-position-rail {
@@ -267,17 +267,17 @@
   border: 0;
   background: transparent;
   cursor: zoom-in;
-}
 
-.chat-message-image-button:not(.chat-attachment-image-button)::before {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  border: 1px solid color-mix(in srgb, var(--text) 4%, transparent);
-  border-radius: inherit;
-  corner-shape: inherit;
-  content: "";
-  pointer-events: none;
+  &:not(.chat-attachment-image-button)::before {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    border: 1px solid color-mix(in srgb, var(--text) 4%, transparent);
+    border-radius: inherit;
+    corner-shape: inherit;
+    content: "";
+    pointer-events: none;
+  }
 }
 
 .chat-image-frame,
@@ -302,12 +302,12 @@
   display: block;
   flex: none;
   width: var(--chat-image-width);
-}
 
-.chat-image-frame--image > .chat-image-surface {
-  display: block;
-  aspect-ratio: var(--chat-image-ratio);
-  background: color-mix(in srgb, var(--bg-muted) 45%, var(--bg));
+  & > .chat-image-surface {
+    display: block;
+    aspect-ratio: var(--chat-image-ratio);
+    background: color-mix(in srgb, var(--bg-muted) 45%, var(--bg));
+  }
 }
 
 .chat-image-frame--compact {
@@ -404,11 +404,11 @@
   width: 30px;
   height: 30px;
   color: var(--media-foreground);
-}
 
-.chat-image-actions--overlay .chat-image-action:hover {
-  color: var(--media-foreground);
-  background: transparent;
+  &:hover {
+    color: var(--media-foreground);
+    background: transparent;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -478,15 +478,15 @@
   color: var(--media-foreground);
   background: color-mix(in srgb, var(--media-bg) 55%, transparent);
   pointer-events: none;
-}
 
-.chat-video-preview__play svg {
-  width: 55%;
-  height: 55%;
-}
+  & svg {
+    width: 55%;
+    height: 55%;
+  }
 
-.chat-video-preview__play svg polygon {
-  fill: currentColor;
+  & svg polygon {
+    fill: currentColor;
+  }
 }
 
 .chat-video-preview__filename {
@@ -508,10 +508,10 @@
   width: clamp(28px, 38%, 44px);
   height: clamp(28px, 38%, 44px);
   border-radius: 50%;
-}
 
-.chat-video-preview__download.chat-assistant-attachment-card__action:focus-visible {
-  outline-offset: -4px;
+  &:focus-visible {
+    outline-offset: -4px;
+  }
 }
 
 .chat-message-images--single > .chat-video-preview:not(.chat-video-preview--active) {
@@ -1031,11 +1031,11 @@
     color 120ms ease,
     background-color 120ms ease,
     border-color 120ms ease;
-}
 
-.chat-assistant-attachment-card__action:hover {
-  color: var(--text-strong);
-  background: color-mix(in srgb, var(--media-foreground) 8%, transparent);
+  &:hover {
+    color: var(--text-strong);
+    background: color-mix(in srgb, var(--media-foreground) 8%, transparent);
+  }
 }
 
 .chat-assistant-attachment-card__expand--icon svg {
@@ -1081,13 +1081,13 @@
   height: var(--chat-attachment-action-size);
   font-size: 12px;
   font-weight: 600;
-}
 
-.chat-assistant-attachment-card__actions--loading::before {
-  content: attr(data-label);
-  visibility: hidden;
-  padding: 0 12px;
-  border: 1px solid transparent;
+  &::before {
+    content: attr(data-label);
+    visibility: hidden;
+    padding: 0 12px;
+    border: 1px solid transparent;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1125,10 +1125,10 @@
   align-items: flex-start;
   gap: 10px;
   padding: 14px 16px;
-}
 
-.chat-pairing-qr-expired .chat-assistant-attachment-card__reason {
-  font-size: calc(12px * var(--control-ui-text-scale));
+  & .chat-assistant-attachment-card__reason {
+    font-size: calc(12px * var(--control-ui-text-scale));
+  }
 }
 
 .chat-pairing-qr-expired__icon {
@@ -1138,11 +1138,11 @@
   height: 1.5em;
   color: var(--muted);
   font-size: calc(13px * var(--control-ui-text-scale));
-}
 
-.chat-pairing-qr-expired__icon svg {
-  width: 16px;
-  height: 16px;
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 .chat-pairing-qr-expired__content {
@@ -1175,15 +1175,15 @@
 
 .chat-assistant-attachment-card__retry {
   color: currentColor;
-}
 
-.chat-assistant-attachment-card__retry:hover {
-  background: color-mix(in srgb, currentColor 8%, transparent);
-}
+  &:hover {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+  }
 
-.chat-assistant-attachment-card__retry svg {
-  width: 13px;
-  height: 13px;
+  & svg {
+    width: 13px;
+    height: 13px;
+  }
 }
 
 .chat-media-preparing {

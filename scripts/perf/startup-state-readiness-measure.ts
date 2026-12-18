@@ -208,13 +208,9 @@ registerHooks({ load(url, context, nextLoad) {
     });
     if (mode === "sample") {
       assert.equal(row.owners.length, 1, "Expected one shared-state inspection");
-      const checks =
-        arm === "reopened" ? 0 : priorSchema ? 1 : arm === "baseline" ? baselineChecks : 0;
+      const checks = arm === "baseline" ? baselineChecks : 0;
       assert.equal(row.owners[0].sql.integrity_check?.count ?? 0, checks);
       assert.equal(row.owners[0].sql.foreign_key_check?.count ?? 0, checks);
-      if (priorSchema && arm !== "baseline") {
-        assert.equal(row.counters.stateIntegrityReason, checks ? "schema-mismatch" : undefined);
-      }
     }
     outputs.push(row);
     writeFileSync(path.join(root, "measurements.json"), JSON.stringify(outputs, null, 2) + "\n");

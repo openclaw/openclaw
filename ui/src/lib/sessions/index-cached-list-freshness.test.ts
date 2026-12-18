@@ -309,6 +309,50 @@ it.each([false, true])(
   },
 );
 
+it("keeps the sidebar move sample with its own child filter in both read orders", async () => {
+  const { read, current, rosterRow } = await sidebar();
+  const sidebarMoves = { added: ["agent:main:archived-move"], removed: [] };
+  await read({ ...parent(200, all), sidebarMoves }, true);
+  expect(current().sidebarMoves).toBeUndefined();
+  expect(rosterRow().sidebarMoves).toEqual(sidebarMoves);
+  await read(parent(300, active));
+  expect(rosterRow().sidebarMoves).toEqual(sidebarMoves);
+  await read(parent(400, all), true);
+  expect(rosterRow().sidebarMoves).toBeUndefined();
+});
+
+it.each([true, false])(
+  "clears a hidden placement on confirmation before refresh (promotion: %s)",
+  async (promote) => {
+    const row = { ...background, sidebarParentHidden: true };
+    const dest = "agent:main:destination";
+    const { sessions } = setup(async (method) =>
+      method === "sessions.patch"
+        ? {
+            ok: true,
+            key: row.key,
+            path: "",
+            entry: {
+              sessionId: row.sessionId,
+              updatedAt: 101,
+              ...(promote ? { sidebarRoot: true } : { $sidebarParentKey: dest }),
+            },
+          }
+        : sessionsResult([row], 100),
+    );
+    await sessions.refresh({ agentId: "main", force: true });
+    const current = () => sessions.state.result!.sessions[0]!;
+    expect(current().sidebarParentHidden).toBe(true);
+    await sessions.patch(row.key, promote ? { sidebarRoot: true } : { sidebarParentKey: dest }, {
+      agentId: "main",
+      expectedSessionId: row.sessionId,
+      deferListRefresh: true,
+    });
+    expect(current()).toMatchObject(promote ? { sidebarRoot: true } : { sidebarParentKey: dest });
+    expect(current().sidebarParentHidden).toBeUndefined();
+  },
+);
+
 it.each([200, 400])(
   "keeps the Active child sample independent of a roster rename at %i",
   async (at) => {

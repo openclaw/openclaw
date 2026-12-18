@@ -89,12 +89,21 @@ export type AgentRunContextOwnership = {
   sweepProtectedClaimIds: Set<string>;
   preserveAfterRelease: boolean;
   clearRequested: boolean;
+  clearRequestedAt?: number;
   exclusiveClaimId?: string;
   clearListeners?: Map<string, (claimId: string) => void>;
 };
 
 export type AgentRunRegistryState = {
   contexts: Map<string, AgentRunContext>;
+  metrics?: {
+    subscribers: number;
+    startedAt: number;
+    installs: number;
+    replacements: number;
+    clears: number;
+    sweeps: number;
+  };
   owners: Map<string, AgentRunContextOwnership>;
   queuedRunContextLeases?: WeakMap<AgentRunContext, number>;
   lifecycleGeneration: string;

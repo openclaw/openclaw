@@ -647,7 +647,9 @@ export async function openExistingOpenClawStateDatabaseReadOnly(
       assertExistingOpenClawStateRuntimeSchema(db, pathname);
     } else {
       assertSupportedStateSchemaVersion(db, pathname);
-      assertSqliteIntegrity(db, pathname, { check: options.integrityCheck });
+      if (options.integrityCheck) {
+        assertSqliteIntegrity(db, pathname, { check: options.integrityCheck });
+      }
       if (readStateSchemaContentVersion(db) >= OPENCLAW_STATE_SCHEMA_VERSION) {
         assertOpenClawStateDatabaseForMaintenance(db, { pathname });
       }

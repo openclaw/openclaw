@@ -315,7 +315,7 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
 }
 
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
-  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-startup-budget-baseline\.json$|^\.github\/workflows\/ci\.yml$/u;
+  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:performance|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^\.github\/workflows\/ci\.yml$/u;
 
 export function hasControlUiPerformanceAffectingChange(
   changedPaths: string[],
@@ -332,7 +332,7 @@ export function hasControlUiPerformanceAffectingChange(
     (file) =>
       (!isTestOnlyPath(file) &&
         (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
-      /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(file),
+      /^scripts\/check-control-ui-(?:performance|precompressed-assets)\.mts$/u.test(file),
     options.cwd ?? process.cwd(),
     { tooling: true, resolveAliases: true, runtimeOnly: true },
   );
@@ -1439,11 +1439,21 @@ export function createChangedNodeTestShards(
   const cap = options.compactNodeJobCap;
   const withVolumes = (result: ChangedNodeTestShard[]) => {
     if (describeVolume) {
-      const describe = describeVolume;
+      let privateQaVolume: ReturnType<typeof prepareNodeTestVolumes> | undefined;
       for (const job of result) {
+        const describe =
+          job.pretestBuildMode === "private-qa" && options.volumeContext
+            ? (privateQaVolume ??= prepareNodeTestVolumes({
+                ...options.volumeContext,
+                environment: {
+                  ...options.volumeContext.environment,
+                  OPENCLAW_E2E_USE_PREBUILT_DIST: "1",
+                },
+              }))
+            : describeVolume;
         for (const group of job.groups ?? []) {
           try {
-            group.volume = describeVolume({ ...group, env: { ...job.env, ...group.env } });
+            group.volume = describe({ ...group, env: { ...job.env, ...group.env } });
           } catch {
             delete group.volume;
           }

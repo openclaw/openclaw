@@ -15,13 +15,12 @@ import { isGatewayAccessDeniedError, isMissingOperatorReadScopeError } from "../
 import type { CronRunsFailure, CronState } from "./types.ts";
 
 type CronRunsLoadStatus = "ok" | "error" | "skipped";
-export type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
+type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
 
 export function clearCronRunsPage(state: CronState) {
   cronRunsViews.delete(state);
   state.cronRunsError = null;
   state.cronRuns = [];
-  state.cronRunsScriptOffer = null;
   state.cronRunsHasMore = false;
   state.cronRunsNextOffset = null;
 }
@@ -195,7 +194,6 @@ export async function loadCronRuns(
         last && first && compare(last, first) > 0 ? combined.toSorted(compare) : combined;
     } else {
       state.cronRuns = res.entries;
-      state.cronRunsScriptOffer = res.scriptOffer ?? null;
     }
     state.cronRunsHasMore = res.hasMore;
     state.cronRunsNextOffset = res.nextOffset;

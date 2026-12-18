@@ -30,7 +30,10 @@ import {
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
-import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import type {
+  ManagedWorktreeRecord,
+  ManagedWorktreeRunEndCleanup,
+} from "../../agents/worktrees/types.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -71,8 +74,11 @@ function publicWorktreeRecord(
   return record;
 }
 
-function invalidParams(respond: Parameters<GatewayRequestHandlers[string]>[0]["respond"]): void {
-  respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid worktrees parameters", {
+function invalidParams(
+  respond: Parameters<GatewayRequestHandlers[string]>[0]["respond"],
+  message = "invalid worktrees parameters",
+): void {
+  respondError(respond, ErrorCodes.INVALID_REQUEST, message, {
     details: { mutationAccepted: false },
   });
 }
@@ -301,6 +307,17 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       invalidParams(respond);
       return;
     }
+    if (params.ownerCleanup && !params.ifLossless) {
+      invalidParams(respond, "ownerCleanup requires ifLossless: true");
+      return;
+    }
+    if (
+      params.ownerCleanup &&
+      params.ownerCleanup.terminalBefore > Date.now() - 24 * 60 * 60 * 1000
+    ) {
+      invalidParams(respond, "ownerCleanup.terminalBefore must be at least 24 hours in the past");
+      return;
+    }
     const commitGuard = captureWorktreeMutationGuard(params.expectedOwnerId, opts);
     if (commitGuard === null) {
       return;
@@ -326,10 +343,24 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     let payload: Parameters<typeof respond>[1];
     try {
       if (params.ifLossless) {
-        const removed = await managedWorktrees.removeIfLossless(id, guard);
-        readingCleanupStatus = true;
-        const cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
-          ?.runEndCleanup;
+        let cleanup: ManagedWorktreeRunEndCleanup | undefined;
+        const removed = await managedWorktrees.removeIfLossless(
+          id,
+          params.ownerCleanup
+            ? {
+                ...guard,
+                ownerCleanup: params.ownerCleanup,
+                onCleanup: (outcome) => {
+                  cleanup = outcome;
+                },
+              }
+            : guard,
+        );
+        if (!params.ownerCleanup) {
+          readingCleanupStatus = true;
+          cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+            ?.runEndCleanup;
+        }
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
         const result = await managedWorktrees.remove({

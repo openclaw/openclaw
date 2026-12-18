@@ -261,7 +261,7 @@ describe("model fallback transcript dividers", () => {
       expect(items).toEqual([expect.objectContaining({ label: "Idle compacted" })]);
     });
 
-    it("shows the prompt shrinking across a handoff on hover", () => {
+    it("shows the prompt shrinking across a handoff inline and on hover", () => {
       const prompt = (message: object, tokens: number) => ({
         ...message,
         usage: { contextUsage: { state: "available", promptTokens: tokens } },
@@ -275,7 +275,26 @@ describe("model fallback transcript dividers", () => {
       expect(items).toEqual([
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
-          handoffDetail: "Context handoff done · 182.4k → 24.1k tokens",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("handoffDetail");
+    });
+
+    it("compares the prompt sizes without implying a share when the prompt grows", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      // A bounded view after a short chat plus a long new request can be larger than before.
+      const items = transitions([
+        prompt(reply("a", 1000), 20_000),
+        switchTo("b", "a", 2000),
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 2 }), 30_000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          handoffMetric: "20k → 30k tokens",
         }),
       ]);
     });
@@ -335,6 +354,8 @@ describe("model fallback transcript dividers", () => {
         handoff("c", "d", 4),
         handoff("d", "c", 5),
       ]);
+      // Without prompt sizes on both sides there is no inline size.
+      expect(items.some((item) => "handoffMetric" in item)).toBe(false);
     });
   });
 

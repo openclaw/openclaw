@@ -44,6 +44,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
@@ -118,7 +119,7 @@ export function refreshSessionPatchQueuedSelection(params: {
   cfg: OpenClawConfig;
   entry: SessionEntry;
   patch: SessionsPatchParams;
-  sessionKey: string;
+  target: SessionTarget;
   agentId: string;
   catalog?: ModelCatalogEntry[];
 }): void {
@@ -127,13 +128,14 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, sessionKey, agentId } = params;
+  const { cfg, entry, target, agentId } = params;
+  const { sessionKey } = target;
   const model = resolveSessionModelRef(cfg, entry, agentId);
   if (!model) {
     return;
   }
   refreshQueuedFollowupSession({
-    key: sessionKey,
+    target,
     ...(modelSelectionChanged
       ? {
           nextProvider: model.provider,

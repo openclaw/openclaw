@@ -227,12 +227,14 @@ suite.define(() => {
       const chipQuery = { source: "agent-roster" };
       const request = await gateway.waitForRequest("sessions.list", { match: chipQuery });
       expect(request.params).not.toHaveProperty("includeLastMessage");
+      expect(request.params).toMatchObject({ unreadAgentsOnly: true });
       await gateway.resolveDeferred(
         "sessions.list",
         {
           ts: 3,
           defaults: { model: null, modelProvider: null, contextTokens: null },
-          sessions: [{ ...ownedSession("agent:main:main", "Unread Home", 2), unread: true }],
+          sessions: [],
+          unreadAgentIds: ["main"],
         },
         { match: chipQuery },
       );

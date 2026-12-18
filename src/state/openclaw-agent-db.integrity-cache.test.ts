@@ -244,7 +244,7 @@ it.each([
     ).toEqual(indexes.map((name) => ({ name })));
   }
   const bounded = difference === "missing" || difference === "doctor";
-  expect(checks).toBe(bounded ? 0 : 1);
+  expect(checks).toBe(difference === "full" ? 1 : 0);
   if (bounded) {
     expect(diagnostics).toMatchObject({
       integrityGateMode: "deferred",
@@ -487,17 +487,17 @@ it("retains admission through pinned WAL eviction and certifies the final checkp
         });
       });
     }
-    expect(checks + worker.mock.calls.length).toBe(1);
+    expect(checks + worker.mock.calls.length).toBe(0);
   } finally {
     reader.close();
   }
   closeOpenClawAgentDatabasesForTest();
   expect(readSqliteDatabaseCleanClose(pathname)).toBe(true);
   openOpenClawAgentDatabase(options);
-  expect(checks + worker.mock.calls.length).toBe(1);
+  expect(checks + worker.mock.calls.length).toBe(0);
 });
 
-it("checks once across writes and physical admitted reopens, including after lifecycle reset", async () => {
+it("never scans across creation, writes and physical admitted reopens, including after lifecycle reset", async () => {
   const options = {
     agentId: "integrity-cache",
     env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-cache-") },
@@ -520,7 +520,7 @@ it("checks once across writes and physical admitted reopens, including after lif
   });
   const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
   const first = openOpenClawAgentDatabase(options);
-  expect(checks).toEqual(["PRAGMA integrity_check;", "PRAGMA foreign_key_check;"]);
+  expect(checks).toEqual([]);
   first.db.exec("INSERT INTO auth_profile_state VALUES ('preserved', '{\"value\":42}', 1)");
   for (let iteration = 0; iteration < 2; iteration += 1) {
     closeOpenClawAgentDatabaseByPath(pathname);
@@ -535,12 +535,12 @@ it("checks once across writes and physical admitted reopens, including after lif
     );
     expect(row).toEqual({ state_json: '{"value":42}' });
   }
-  expect(checks).toEqual(["PRAGMA integrity_check;", "PRAGMA foreign_key_check;"]);
+  expect(checks).toEqual([]);
   expect(worker).not.toHaveBeenCalled();
 
   closeOpenClawAgentDatabasesForTest();
   openOpenClawAgentDatabase(options);
-  expect(checks).toEqual(["PRAGMA integrity_check;", "PRAGMA foreign_key_check;"]);
+  expect(checks).toEqual([]);
 });
 
 it("explicit full maintenance refuses an orphan allocated page before admission", async () => {

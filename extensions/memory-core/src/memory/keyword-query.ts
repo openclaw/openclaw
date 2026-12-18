@@ -54,31 +54,44 @@ const UNICODE61_MARK = new RegExp(
   "u",
 );
 
-function unicode61TokenizerKey(term: string): string {
-  let key = "";
-  for (const character of term) {
-    if (UNICODE61_DIACRITIC.test(character)) {
-      continue;
-    }
-    if (UNICODE61_MARK.test(character)) {
-      key += " ";
-      continue;
-    }
-    const decomposed = Array.from(character.normalize("NFD"));
-    const base = decomposed[0];
-    const foldedBase = base ? simpleCaseFold(base) : undefined;
-    if (
-      decomposed.length === 2 &&
-      UNICODE61_DIACRITIC.test(decomposed[1] ?? "") &&
-      foldedBase &&
-      /^[a-z]$/u.test(foldedBase)
-    ) {
-      key += foldedBase;
-      continue;
-    }
-    key += simpleCaseFold(character);
+const UNICODE61_WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
+
+function foldUnicode61Character(character: string): string {
+  if (character.charCodeAt(0) < 128) {
+    return character.toLowerCase();
   }
-  return key.replace(/ +/g, " ").trim();
+  if (UNICODE61_DIACRITIC.test(character)) {
+    return "";
+  }
+  if (UNICODE61_MARK.test(character)) {
+    return " ";
+  }
+  const [base, mark, ...rest] = character.normalize("NFD");
+  if (base && mark && rest.length === 0 && UNICODE61_DIACRITIC.test(mark)) {
+    const folded = simpleCaseFold(base);
+    if (/^[a-z]$/u.test(folded)) {
+      return folded;
+    }
+  }
+  return simpleCaseFold(character);
+}
+
+function foldUnicode61Text(text: string, offsets?: number[], preserveDotlessI = false): string {
+  let folded = "";
+  let end = 0;
+  for (const character of text) {
+    folded +=
+      preserveDotlessI && character === "\u0131" ? character : foldUnicode61Character(character);
+    if (offsets) {
+      end += character.length;
+      offsets[folded.length] = end;
+    }
+  }
+  return folded;
+}
+
+function unicode61TokenizerKey(term: string): string {
+  return foldUnicode61Text(term).replace(/ +/g, " ").trim();
 }
 
 function canonicalTermForms(term: string, tokenizer?: FtsCanonicalTokenizer): string[] {
@@ -97,6 +110,92 @@ function canonicalTermForms(term: string, tokenizer?: FtsCanonicalTokenizer): st
     seen.add(key);
     return true;
   });
+}
+
+export function unicode61SnippetPhrase(text: string, preserveDotlessI = false): string {
+  return (foldUnicode61Text(text, undefined, preserveDotlessI).match(UNICODE61_WORD) ?? []).join(
+    " ",
+  );
+}
+
+function unicode61SnippetQueryPhrases(tokens: string[], preserveDotlessI = false): string[][] {
+  const groups = new Map<string, Set<string>>();
+  for (const token of tokens) {
+    const key = unicode61SnippetPhrase(token.normalize("NFC"), preserveDotlessI);
+    if (!key) {
+      continue;
+    }
+    const alternatives = groups.get(key) ?? new Set<string>();
+    // Each quoted MATCH term is one ordered phrase, including identifiers split
+    // by unicode61. Canonical alternatives count once toward passage coverage.
+    for (const form of canonicalTermForms(token, "unicode61")) {
+      const phrase = unicode61SnippetPhrase(form, preserveDotlessI);
+      if (phrase) {
+        alternatives.add(` ${phrase} `);
+      }
+    }
+    groups.set(key, alternatives);
+  }
+  return Array.from(groups.values(), (forms) => [...forms]);
+}
+
+export function prepareUnicode61SnippetQuery(tokens: string[]) {
+  const phrases = unicode61SnippetQueryPhrases(tokens);
+  const windowPhrases = tokens.some((token) => token.includes("\u0131"))
+    ? unicode61SnippetQueryPhrases(tokens, true)
+    : phrases;
+  const byLastWord = new Map<string, Array<{ group: number; parts: string[] }>>();
+  for (const [group, forms] of windowPhrases.entries()) {
+    for (const form of forms) {
+      const parts = form.trim().split(" ");
+      const last = parts.at(-1)!;
+      const alternatives = byLastWord.get(last) ?? [];
+      alternatives.push({ group, parts });
+      byLastWord.set(last, alternatives);
+    }
+  }
+  return { phrases, windowPhrases, byLastWord };
+}
+
+export function findStrongerUnicode61Window(
+  line: string,
+  { windowPhrases, byLastWord }: ReturnType<typeof prepareUnicode61SnippetQuery>,
+  maxChars: number,
+  minimumCoverage: number,
+): { start: number; coverage: number } | undefined {
+  const offsets = [0];
+  const words = Array.from(foldUnicode61Text(line, offsets, true).matchAll(UNICODE61_WORD));
+  const latestStarts = Array<number>(windowPhrases.length).fill(-Infinity);
+  let bestCoverage = minimumCoverage;
+  let bestStart: number | undefined;
+  for (const [last, word] of words.entries()) {
+    const alternatives = byLastWord.get(word[0]);
+    if (!alternatives) {
+      continue;
+    }
+    let matched = false;
+    for (const { group, parts } of alternatives) {
+      const first = last - parts.length + 1;
+      if (first >= 0 && parts.every((part, i) => words[first + i]![0] === part)) {
+        latestStarts[group] = Math.max(latestStarts[group]!, offsets[words[first]!.index]!);
+        matched = true;
+      }
+    }
+    if (!matched) {
+      continue;
+    }
+    const end = offsets[word.index + word[0].length]!;
+    const starts = latestStarts.filter((start) => start >= end - maxChars);
+    if (starts.length > bestCoverage) {
+      const first = starts.reduce((a, b) => Math.min(a, b));
+      bestStart = Math.max(0, first - 80, end - maxChars);
+      bestCoverage = starts.length;
+      if (bestCoverage === windowPhrases.length) {
+        break;
+      }
+    }
+  }
+  return bestStart === undefined ? undefined : { start: bestStart, coverage: bestCoverage };
 }
 
 export function buildMatchQueryFromTerms(

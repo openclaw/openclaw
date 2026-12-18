@@ -246,8 +246,19 @@ If Readability extraction fails, `web_fetch` can fall back to
 ```
 
 `plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports SecretRef objects.
-Legacy `tools.web.fetch.firecrawl.*` config auto-migrates to
-`plugins.entries.firecrawl.config.webFetch` via `openclaw doctor --fix`.
+`openclaw doctor --fix` moves legacy `tools.web.fetch.firecrawl` options to
+`plugins.entries.firecrawl.config.webFetch`. Existing plugin values take precedence.
+
+<Warning>
+  The old `tools.web.fetch.firecrawl.enabled: false` switch disabled only the fetch
+  fallback. Doctor removes the switch. Migrating Firecrawl search settings or
+  other fetch options can enable the plugin. If `plugins.entries.firecrawl.enabled`
+  is unset, doctor can also enable Firecrawl from existing `webFetch` settings.
+
+Review `tools.web.fetch.provider` before applying the repair. Omitting the provider
+allows automatic selection. To disable Firecrawl entirely, set
+`plugins.entries.firecrawl.enabled: false`. This also disables Firecrawl search and scrape.
+</Warning>
 
 <Note>
   If you configure a Firecrawl API-key SecretRef and it is unresolved with no
@@ -264,13 +275,12 @@ Current runtime behavior:
 
 - `tools.web.fetch.provider` selects the fetch fallback provider explicitly.
 - If `provider` is omitted, OpenClaw auto-detects the first ready web-fetch
-  provider from configured credentials. Non-sandboxed `web_fetch` can use
-  installed plugins that declare `contracts.webFetchProviders` and register a
-  matching provider at runtime. The official Firecrawl plugin provides this
-  fallback today.
-- Sandboxed `web_fetch` calls allow bundled providers plus installed providers
-  whose official npm or ClawHub provenance is verified. Today that permits the
-  official Firecrawl plugin; third-party external fetch plugins stay excluded.
+  provider from configured credentials. Enabled plugins such as Firecrawl can
+  provide this fallback by declaring `contracts.webFetchProviders` and
+  registering a matching provider at runtime.
+- If sandbox tool policy allows `web_fetch`, the same providers are eligible
+  as in non-sandboxed sessions. Provider plugins run on the Gateway, outside
+  the agent's sandbox.
 - If Readability is disabled, `web_fetch` skips straight to the selected
   provider fallback. If no provider is available, the request fails.
 - Providers follow redirects on their own, outside the host policy. When

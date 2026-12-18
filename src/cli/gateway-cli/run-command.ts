@@ -139,6 +139,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
         {
           deferInspections: !resolved.updateCanary,
           requiredAgentId: toOptionString(resolved.dangerouslyAllowSessionsAsUser),
+          updateCanary: resolved.updateCanary === true,
         },
       );
     });

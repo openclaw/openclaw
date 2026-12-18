@@ -283,10 +283,15 @@ impl QuickChatState {
                             Ok(current.idempotency_key.clone())
                         })
                     })?;
-                    send(&identity.idempotency_key).await?
+                    send(&identity.idempotency_key).await
                 }
-                result => result?,
-            };
+                result => result,
+            }
+            .inspect_err(|error| {
+                if error.failed_chat_input {
+                    self.clear_send_retry(&identity);
+                }
+            })?;
             gateway.with_generation(generation, || {
                 if result.completed_run() {
                     self.update_retry(&identity, |current| {
@@ -1816,6 +1821,54 @@ mod tests {
         assert!(retry.await.unwrap().is_ok());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn confirmed_failed_retry_replaces_identity_only_on_the_next_explicit_send() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let first = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let original = request["params"].clone();
+        drop(reply);
+        assert!(first.await.unwrap().is_err());
+        fixture.reconnect().await;
+
+        for (index, error) in [
+            json!({"code": "UNAVAILABLE", "message": "Failed"}),
+            json!({"code": "UNAVAILABLE", "message": "Failed", "details": {"reason": "other"}}),
+            json!({"code": "INVALID_REQUEST", "message": "Failed", "details": {"reason": "chat-input-failed"}}),
+            json!({"code": "UNAVAILABLE", "message": "Failed", "details": {"reason": "chat-input-failed"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let retry = start_send(&state, &fixture, "same draft");
+            if index == 0 {
+                answer_catalog(&mut fixture).await;
+            }
+            let (request, reply) = fixture.request("chat.send").await;
+            assert_eq!(request["params"], original, "uncertain send lost its identity");
+            reply.send(Err(error)).unwrap();
+            tokio::select! {
+                result = retry => assert_eq!(result.unwrap().unwrap_err(), "Failed"),
+                _ = fixture.request("chat.send") => panic!("failed send was automatically resent"),
+            }
+        }
+
+        let send = start_send(&state, &fixture, "same draft");
+        let (request, reply) = fixture.request("chat.send").await;
+        let replacement = request["params"].clone();
+        let key = &replacement["idempotencyKey"];
+        assert_ne!(
+            key, &original["idempotencyKey"],
+            "confirmed terminal failure must retire the key for the next explicit send"
+        );
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        assert!(send.await.unwrap().is_ok());
     }
 
     #[tokio::test]
