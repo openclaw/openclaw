@@ -195,9 +195,18 @@ If Readability extraction fails, `web_fetch` can fall back to
 
 `plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports
 SecretRef objects. If a SecretRef is unresolved and there is no
-`FIRECRAWL_API_KEY` env fallback, Gateway startup fails. Run
-`openclaw doctor --fix` to migrate legacy `tools.web.fetch.firecrawl.*` config to
-`plugins.entries.firecrawl.config.webFetch`.
+`FIRECRAWL_API_KEY` env fallback, Gateway startup fails. `openclaw doctor --fix`
+moves legacy `tools.web.fetch.firecrawl` options to
+`plugins.entries.firecrawl.config.webFetch`; existing plugin values win.
+
+<Warning>
+  Doctor removes the old `tools.web.fetch.firecrawl.enabled: false` switch, which
+  disabled only the fetch fallback. Migrating other Firecrawl settings, or
+  existing `webFetch` settings while `plugins.entries.firecrawl.enabled` is
+  unset, can enable the plugin. Review `tools.web.fetch.provider` first. To
+  disable Firecrawl entirely (search and scrape too), set
+  `plugins.entries.firecrawl.enabled: false`.
+</Warning>
 
 Hosted Firecrawl traffic uses `https://api.firecrawl.dev`. A `baseUrl` override
 must target a private or internal endpoint, and `http://` is accepted only there.
@@ -214,10 +223,10 @@ Provider selection:
 
 - `tools.web.fetch.provider` selects the provider explicitly.
 - Without it, OpenClaw uses the first ready provider from configured
-  credentials. Non-sandboxed calls can use installed plugins that declare
-  `contracts.webFetchProviders`; the official Firecrawl plugin is one.
-- Sandboxed calls allow bundled providers and installed providers with verified
-  official npm or ClawHub provenance. Third-party fetch plugins are excluded.
+  credentials. Enabled plugins such as Firecrawl provide one by declaring
+  `contracts.webFetchProviders`.
+- If sandbox tool policy allows `web_fetch`, the same providers are eligible.
+  Provider plugins run on the Gateway, outside the agent's sandbox.
 - With Readability disabled, `web_fetch` goes straight to the provider. If no
   provider is available, the request fails.
 - Providers follow redirects outside the host policy. When

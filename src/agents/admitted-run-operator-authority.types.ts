@@ -22,6 +22,8 @@ export type TurnGrant = Readonly<{
 
 export type AdmittedRunOperatorAuthority = Readonly<{
   profileId: string;
+  /** Accepted request or a validated continuation. Execution can also come from a session owner. */
+  requesterBound?: true;
   canonicalIdentity: Readonly<{ profileId: string }> | null;
   clientId?: import("../../packages/gateway-protocol/src/client-info.js").GatewayClientId;
   openclawIdPrincipal?: import("../gateway/openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
@@ -40,6 +42,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   channelRecoverySource?: Readonly<{
     reference: import("../state/user-profiles.types.js").UserChannelAuthorizationReference;
     modelPolicy?: PreparedOperatorModelPolicy;
+    /** The linked channel sender, resolved when a saved source is restored. */
+    sender?: Readonly<UserChannelIdentity>;
   }>;
   channelOwner?: Readonly<UserChannelIdentity>;
   localOwner?: true;

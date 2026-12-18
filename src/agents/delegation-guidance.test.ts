@@ -88,6 +88,9 @@ describe("buildSubagentPromptGuidance", () => {
       }).delegationSection.join("\n");
 
     expect(render(true)).toContain("## Session routing");
+    expect(render(true)).toContain("confirmed work outside the current task");
+    expect(render(true)).toContain("proactively use `suggest_task`");
+    expect(render(true)).toContain("only when available this turn");
     expect(render(true)).toBe(render(false));
   });
 });

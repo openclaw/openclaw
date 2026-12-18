@@ -47,15 +47,21 @@ function AddProvider(props: ModelProvidersViewProps) {
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
   const disabled = () => configMutationDisabled(props) || busy();
-  const replacement = createKeyReplacement(props, () =>
-    props.addProviderOpen && !props.addStartChat ? props.addProviderId : "",
+  const replacement = createKeyReplacement(
+    props,
+    () => (props.addProviderOpen && !props.addStartChat ? props.addProviderId : ""),
+    () => props.addProviderProfileId,
   );
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
   return (
     <Show when={props.addProviderOpen}>
       <openclaw-modal-dialog
-        label={t("modelProviders.add.title")}
+        label={t(
+          props.addProviderProfileId
+            ? "modelProviders.apiKey.replaceNamed"
+            : "modelProviders.add.title",
+        )}
         onModal-cancel={(event: Event) => {
           event.preventDefault();
           if (!busy()) {

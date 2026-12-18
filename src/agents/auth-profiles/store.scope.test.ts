@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import * as sqliteRead from "./sqlite-read.js";
 import {
@@ -81,8 +82,7 @@ it.each(["fresh", "database-close", "owner-change"] as const)(
 it("keeps concurrent and nested async scopes separate, including callback rejection", async () => {
   const first = root("legacy-main");
   const second = root("legacy-main");
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const runSecond = (fail = false) =>
     second.run(async () => {
       await Promise.resolve();
@@ -92,18 +92,17 @@ it("keeps concurrent and nested async scopes separate, including callback reject
       }
     });
   const outer = first.run(async () => {
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
     expect(resolveRuntimeAuthProfileAgentDir()).toBe(first.agentDir);
     await expect(runSecond(true)).rejects.toThrow("fixture callback failed");
     expect(resolveRuntimeAuthProfileAgentDir()).toBe(first.agentDir);
   });
   try {
-    await entered.promise;
+    await gate.entered;
     await runSecond();
     expect(resolveRuntimeAuthProfileAgentDir()).toBeUndefined();
   } finally {
-    release.resolve();
+    gate.release();
     await outer;
   }
 });

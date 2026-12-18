@@ -79,7 +79,7 @@ const runtimePaths = await import("../../daemon/runtime-paths.js");
 
 const daemonExec = await import("../../daemon/exec-file.js");
 const { runDaemonInstall } = await import("./install.js");
-const { clearConfigCache, clearRuntimeConfigSnapshot, readConfigFileSnapshot } =
+const { clearRuntimeConfigSnapshot, readConfigFileSnapshot } =
   await import("../../config/config.js");
 const { readSystemdDefinitionMutationCapability } =
   await import("../../daemon/systemd-definition-mutation.js");
@@ -138,7 +138,6 @@ describe("runDaemonInstall integration", () => {
 
   async function writeConfig(config: unknown, indent?: number) {
     await fs.writeFile(configPath, JSON.stringify(config, null, indent));
-    clearConfigCache();
   }
 
   async function snapshotConfig() {
@@ -167,7 +166,6 @@ describe("runDaemonInstall integration", () => {
     process.argv = originalArgv;
     vi.restoreAllMocks();
     envSnapshot.restore();
-    clearConfigCache();
     clearRuntimeConfigSnapshot();
     closeOpenClawStateDatabaseForTest();
     await fs.rm(accountHome, { recursive: true, force: true });
@@ -455,7 +453,6 @@ describe("runDaemonInstall integration", () => {
     process.env.HOME = fixture;
     process.env.OPENCLAW_STATE_DIR = plannedState;
     process.env.OPENCLAW_CONFIG_PATH = path.join(plannedState, "openclaw.json");
-    clearConfigCache();
     const lstat = fs.lstat.bind(fs);
     vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
       const stat = await lstat(...args);
@@ -535,7 +532,6 @@ describe("runDaemonInstall integration", () => {
 
   it("preserves absent config and shared state while admitting local intent for rejected definition inspection", async () => {
     await fs.rm(configPath);
-    clearConfigCache();
     const secret = "direct-install-capability-secret-canary";
     serviceMock.readDefinitionMutationCapability.mockRejectedValueOnce(new Error(secret));
     await expect(runDaemonInstall({ json: true, force: false })).rejects.toThrow("__exit__:1");

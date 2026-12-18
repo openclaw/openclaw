@@ -1,7 +1,16 @@
 diff --git a/lib/Utils/messages-media.js b/lib/Utils/messages-media.js
-index a3d2fa6bae6af021a4a50b4270584fed08623f34..8770b8f9e65f6dc45037245e196d2647265829f9 100644
+index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654320a928b 100644
 --- a/lib/Utils/messages-media.js
 +++ b/lib/Utils/messages-media.js
+@@ -5,7 +5,7 @@ import { once } from 'events';
+ import { createReadStream, createWriteStream, promises as fs, WriteStream } from 'fs';
+ import { tmpdir } from 'os';
+ import { join } from 'path';
+-import { Readable, Transform } from 'stream';
++import { pipeline, Readable, Transform } from 'stream';
+ import { URL } from 'url';
+ import { proto } from '../../WAProto/index.js';
+ import { DEFAULT_ORIGIN, MEDIA_HKDF_KEY_MAPPING, MEDIA_PATH_MAP } from '../Defaults/index.js';
 @@ -209,7 +209,7 @@ export async function getAudioWaveform(buffer, logger) {
              audioData = await toBuffer(buffer);
          }
@@ -11,6 +20,15 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..8770b8f9e65f6dc45037245e196d2647
          const samples = 64; // Number of samples we want to have in our final data set
          const blockSize = Math.floor(rawData.length / samples); // the number of samples in each subdivision
          const filteredData = [];
+@@ -512,7 +512,7 @@ export const downloadEncryptedContent = async (downloadUrl, { cipherKey, iv }, {
+             }
+         }
+     });
+-    return fetched.pipe(output, { end: true });
++    return pipeline(fetched, output, () => { });
+ };
+ export function extensionForMediaMessage(message) {
+     const getExtension = (mimetype) => mimetype.split(';')[0]?.split('/')[1];
 @@ -527,10 +527,9 @@ export function extensionForMediaMessage(message) {
      }
      return extension;

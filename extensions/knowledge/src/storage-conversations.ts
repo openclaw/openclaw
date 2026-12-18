@@ -14,7 +14,7 @@ import {
 import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { StorageIngestion } from "./storage-ingestion.js";
-import { canonical, scopeKey, type Plan } from "./storage-types.js";
+import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
 
 const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
@@ -123,6 +123,23 @@ function checkpointCursor(lines: string[], key: string): ConversationCursor | un
   return cursor;
 }
 
+function publishedWindow(
+  row: Row | undefined,
+  agentId: string,
+  sessionKey: string,
+  through: number,
+) {
+  if (row?.state !== "published") {
+    return false;
+  }
+  const plan: Plan = JSON.parse(row.plan);
+  return (
+    plan.agentId === agentId &&
+    plan.conversationWindow?.sessionKey === sessionKey &&
+    plan.conversationWindow.through === through
+  );
+}
+
 export class StorageConversations extends StorageIngestion {
   async planConversations(input: ConversationPlanInput, access: VaultAccess) {
     if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
@@ -135,7 +152,7 @@ export class StorageConversations extends StorageIngestion {
       );
       const note = conversationCheckpoint(data, withdrawn);
       const lines = note?.body.split("\n") ?? [];
-      const previousCursors: { sessionKey: string; through: number }[] = [];
+      const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
       for (const { sessionKey, updatedAt } of input.sources) {
@@ -161,7 +178,22 @@ export class StorageConversations extends StorageIngestion {
         } else {
           pending.push(sessionKey);
           if (cursor) {
-            previousCursors.push({ sessionKey, through: cursor.through });
+            const { requestId, through } = cursor;
+            const recoverBoundary =
+              requestId &&
+              this.store.withDatabase((db) =>
+                publishedWindow(
+                  this.row(db, scopeKey(access.scope), requestId),
+                  access.agentId,
+                  sessionKey,
+                  through,
+                ),
+              );
+            previousCursors.push({
+              sessionKey,
+              through,
+              ...(recoverBoundary ? { recoverBoundary: true } : {}),
+            });
           }
         }
       }
@@ -210,17 +242,10 @@ export class StorageConversations extends StorageIngestion {
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
-    if (prior?.state === "published") {
-      const plan: Plan = JSON.parse(prior.plan);
-      if (
-        plan.agentId === access.agentId &&
-        plan.conversationWindow?.sessionKey === input.sessionKey &&
-        plan.conversationWindow.through === input.through
-      ) {
-        const original = this.mutation(access, requestId).receipt;
-        if (original?.state === "published") {
-          published = { ...original, alreadyPublished: true };
-        }
+    if (publishedWindow(prior, access.agentId, input.sessionKey, input.through)) {
+      const original = this.mutation(access, requestId).receipt;
+      if (original?.state === "published") {
+        published = { ...original, alreadyPublished: true };
       }
     }
     if (published && (recoverOnly || listedAt === undefined)) {
@@ -282,6 +307,9 @@ export class StorageConversations extends StorageIngestion {
         cursor.listedAt === listedAt)
     ) {
       return published;
+    }
+    if (!published && cursor?.through === input.through) {
+      throw new Error("No published receipt is available for this covered window.");
     }
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");

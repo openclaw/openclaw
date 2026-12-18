@@ -6,6 +6,7 @@ import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.
 import { resolveUserPath } from "../utils.js";
 import {
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
@@ -233,6 +234,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
           mode: params.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
           fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: params.config,

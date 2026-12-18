@@ -29,6 +29,7 @@ import { installAttemptPermissionPrompt } from "../embedded-agent-runner/run/att
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import { createUserTranscriptContextRegistry } from "../embedded-agent-runner/run/attempt-user-transcript-context-registry.js";
 import { buildSystemUpdateMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -666,8 +667,7 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
   const held = holdInitialRequest("Unexpected reply");
   const source = new AbortController();
   const accepted = createDeferredCore<boolean>();
-  const reading = createDeferredCore();
-  const release = createDeferredCore();
+  const readingGate = createEnteredGate();
   let sent = false;
   await withHeldPrompt(session, held, async () => {
     const options = streamMocks.streamSimple.mock.calls[0]?.[2];
@@ -683,15 +683,14 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
       onQueueAccepted: accepted.resolve,
       waitForTranscriptCommit: true,
       userTurnTranscriptRecorder: editableSteer("Withdraw this", async () => {
-        reading.resolve();
-        await release.promise;
+        await readingGate.hold();
         return undefined;
       }),
     });
     expect(await accepted.promise).toBe(true);
-    await reading.promise;
+    await readingGate.entered;
     source.abort();
-    release.resolve();
+    readingGate.release();
     await expect(delivery).rejects.toThrow("cancelled before delivery");
   });
   expect(sent).toBe(false);

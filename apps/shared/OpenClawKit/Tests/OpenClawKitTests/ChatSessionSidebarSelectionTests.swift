@@ -33,7 +33,7 @@ struct ChatSessionSidebarSelectionTests {
             from: JSONSerialization.data(withJSONObject: wire))
         let model = OpenClawChatViewModel(
             sessionKey: rows[0].key,
-            transport: SidebarSelectionTransport(),
+            transport: ContextUsageTestTransport(),
             activeAgentId: "selection",
             modelPickerStore: ChatModelPickerStore(defaults: defaults))
         defer {
@@ -93,27 +93,4 @@ struct ChatSessionSidebarSelectionTests {
     }
 }
 
-private struct SidebarSelectionTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
-    }
-}
 #endif

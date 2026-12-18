@@ -245,13 +245,20 @@ either mode.
 
 The extension excludes incognito tabs, internal pages such as `chrome://` and
 `chrome-extension://`, and tabs without a usable URL. `file://` access also needs
-Chrome's **Allow access to file URLs** setting.
+Chrome's **Allow access to file URLs** setting. Opening an extension page retires
+its relay debugger before the page loads. Extension pages cannot load inside
+relay-controlled frames, and relay navigation to the relay's own extension pages
+is rejected.
 
 An agent-created tab can start at `about:blank` before its first navigation; the
 extension allows that tab only. Existing blank tabs, manually grouped blanks, and
 other `about:` pages stay unavailable. An explicit main-frame navigation of an
 authorized tab to exact `about:blank` (for example a trace reset) is also
 allowed until the next real page.
+
+Relay tabs keep service-worker interception on to protect the extension's own
+pages; requests to enable service-worker bypass return an error. Use a managed
+browser profile when a workflow needs bypass.
 
 If a navigation interrupts a document read, the error says the document changed.
 Inspect the page before retrying; access does not need to be granted again.
@@ -385,7 +392,9 @@ refs. This is not an isolated browser per client.
 - **Tab lists:** a complete tab list returns an error when targets cannot yet be
   matched to pages. Pages Chrome refuses to debug, such as the Chrome Web Store
   or tabs reported as "Cannot attach to this target.", are skipped with a
-  one-time warning.
+  one-time warning. An updated extension returns the same refusal for tabs
+  containing a protected OpenClaw extension frame, so older Gateways keep
+  listing healthy tabs during a staggered upgrade.
 
 After the extension connection drops or Chrome closes a target, attachments are
 restored with fresh sessions and failed commands are not replayed. Take a fresh

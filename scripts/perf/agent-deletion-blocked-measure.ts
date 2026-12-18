@@ -5,6 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -86,21 +87,10 @@ try {
   };
   const allocation = async (operation: () => void) => {
     globalThis.gc!();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
     operation();
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const pending = [profile.head];
-    let allocatedBytes = 0;
-    while (pending.length) {
-      const node = pending.pop()!;
-      allocatedBytes += node.selfSize;
-      pending.push(...node.children);
-    }
-    return allocatedBytes;
+    return sumSampledHeapBytes(profile.head);
   };
   if (values["first-use-audit"]) {
     const reset = async () => {
