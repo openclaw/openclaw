@@ -84,6 +84,7 @@ import {
   registerNativeCompletionAuthorityTest,
 } from "./subagent-registry-lifecycle-completion.test-support.js";
 import {
+  createCompletionCaptureGate,
   createLifecycleControllerFixture,
   createRunEntry,
   readLifecycleRun,
@@ -403,11 +404,10 @@ function settleRequesterTurn(
 }
 
 function createCaptureFixture(entry = createRunEntry()) {
-  const captured = createDeferredCore<string>();
-  const captureSubagentCompletionReply = vi.fn(() => captured.promise);
-  const runs = new Map([[entry.runId, entry]]);
-  const controller = createLifecycleController({ entry, runs, captureSubagentCompletionReply });
-  return { entry, runs, captured, captureSubagentCompletionReply, controller };
+  const { captured, captureSubagentCompletionReply, waitForCapture } =
+    createCompletionCaptureGate();
+  const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
+  return { entry, captured, controller, waitForCapture };
 }
 
 describe("subagent registry lifecycle hardening", () => {
@@ -1260,7 +1260,7 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it("keeps provider success canonical while a killed callback waits behind capture", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
+    const { entry, controller, captured, waitForCapture } = createCaptureFixture(
       createRunEntry({
         expectsCompletionMessage: false,
         execution: {
@@ -1275,9 +1275,7 @@ describe("subagent registry lifecycle hardening", () => {
       }),
     );
     const success = completeRun(controller, entry, { terminalReply: undefined });
-    await waitForLifecycleState(() =>
-      expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-    );
+    await waitForCapture(success);
     const competing = controller.completeSubagentRun(
       makeKilledSubagentCompletion(entry, { endedAt: 4_001 }),
     );
@@ -1738,7 +1736,7 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it("discards completion capture when an authoritative yield arrives during the await", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
+    const { entry, controller, captured, waitForCapture } = createCaptureFixture(
       createRunEntry({ expectsCompletionMessage: false }),
     );
 
@@ -1746,9 +1744,7 @@ describe("subagent registry lifecycle hardening", () => {
       triggerCleanup: true,
       terminalReply: undefined,
     });
-    await waitForLifecycleState(() =>
-      expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-    );
+    await waitForCapture(completion);
     await mutateLifecycleRun(entry, (draft) => {
       expect(markSubagentRunPausedAfterYield({ entry: draft, endedAt: 4_001 })).toBe(true);
     });
@@ -1977,7 +1973,7 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it("keeps cancellation that becomes durable during completion capture", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
+    const { entry, controller, captured, waitForCapture } = createCaptureFixture(
       makeProvisionalKilledRunEntry(),
     );
 
@@ -1986,7 +1982,7 @@ describe("subagent registry lifecycle hardening", () => {
       triggerCleanup: true,
       terminalReply: undefined,
     });
-    await waitForLifecycleState(() => expect(captureSubagentCompletionReply).toHaveBeenCalled());
+    await waitForCapture(completion);
     expect(readLifecycleRun(entry)).toMatchObject({
       endedReason: SUBAGENT_ENDED_REASON_KILLED,
       execution: { endedAt: 4_000 },
