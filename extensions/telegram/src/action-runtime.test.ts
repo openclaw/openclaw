@@ -1633,6 +1633,21 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each([
+    ["pageToken", "next"],
+    ["page_token", "next"],
+    ["guildId", "123"],
+    ["guild_id", "123"],
+    ["includeArchived", true],
+    ["include_archived", true],
+  ] as const)("rejects %s on a delegated topic listing", async (key, value) => {
+    cfg.channels!.telegram!.allowFrom = ["456"];
+    await expect(invoke("thread-list", { [key]: value }, privateTopicContext())).rejects.toThrow(
+      /Omit paging and guild filters/,
+    );
+    expect(requests).toEqual([]);
+  });
+
   it("keeps a delegated listing within the exact authenticated DM topic", async () => {
     cfg.channels!.telegram!.allowFrom = ["456"];
     const current = privateTopicContext();

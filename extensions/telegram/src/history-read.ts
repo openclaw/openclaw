@@ -1,4 +1,5 @@
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import {
   jsonResult,
   readPositiveIntegerParam,
@@ -195,9 +196,9 @@ export async function readTelegramHistoryAction(
   await assertAllowed();
   if (scope.listing) {
     if (
-      params.pageToken ||
-      params.guildId ||
-      params.includeArchived ||
+      readStringOrNumberParam(params, "pageToken") ||
+      readStringOrNumberParam(params, "guildId") ||
+      readBooleanParam(params, "includeArchived") ||
       params.before ||
       params.after
     ) {
