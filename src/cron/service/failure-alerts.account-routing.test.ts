@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { updateSessionLastRoute } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -430,12 +431,23 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
   });
 });
 
-it.each(["session-only", "creator-bound"] as const)(
-  "clears carried primary accounts after a %s report move",
-  async (scenario) => {
+it.each([
+  ["session-only", "failureAlert"],
+  ["creator-bound", "failureAlert"],
+  ["keyless", "failureAlert"],
+  ["keyless", "failureDestination"],
+] as const)(
+  "clears carried primary accounts after a %s report move (%s)",
+  async (scenario, field) => {
     await withCronGatewayState(async (fixture) => {
       const creatorBound = scenario === "creator-bound";
-      const slackKey = "agent:main:slack-report";
+      const keyless = scenario === "keyless";
+      if (keyless) {
+        fixture.cfg.session = { ...fixture.cfg.session, mainKey: "report-home" };
+      }
+      const slackKey = keyless
+        ? resolveAgentMainSessionKey({ cfg: fixture.cfg, agentId: "main" })
+        : "agent:main:slack-report";
       const telegramKey = "agent:main:telegram-report";
       const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, {
         agentId: "main",
@@ -443,15 +455,21 @@ it.each(["session-only", "creator-bound"] as const)(
       fixture.state.deps.resolveStoredDeliveryContext = (origin) =>
         resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...origin, fallbackToMain: true });
       const failureAlert = {
-        after: 1,
+        ...(field === "failureAlert" ? { after: 1 } : {}),
         accountId: "slack-alerts",
         ...(creatorBound ? { channel: "slack", to: "channel:C456" } : {}),
       };
       const input = makeCronJob({
         agentId: "main",
-        sessionKey: slackKey,
-        delivery: { mode: "announce", channel: "last", accountId: "slack-reports" },
-        failureAlert,
+        sessionKey: keyless ? undefined : slackKey,
+        delivery: {
+          mode: "announce",
+          channel: "last",
+          accountId: "slack-reports",
+          ...(keyless ? { to: "C789" } : {}),
+          ...(field === "failureDestination" ? { failureDestination: failureAlert } : {}),
+        },
+        ...(field === "failureAlert" ? { failureAlert } : {}),
       });
       const add = async () =>
         fixture.cron.add(
@@ -479,29 +497,65 @@ it.each(["session-only", "creator-bound"] as const)(
         throw new Error("Report was not persisted");
       }
       expect(before.sourceConversation?.sessionKey).toBe(creatorBound ? slackKey : undefined);
+      expect(before.sessionKey).toBe(keyless ? undefined : creatorBound ? telegramKey : slackKey);
       expect(before.delivery?.accountId).toBe("slack-reports");
       expect(
-        await resolveCronStoredDeliveryContext({
-          cfg: fixture.cfg,
-          agentId: "main",
+        await resolveDeliveryTarget(fixture.cfg, "main", {
+          ...before.delivery,
           sessionKey: resolveCronDeliverySessionKey(before),
+          sessionTarget: before.sessionTarget,
+          sourceConversation: before.sourceConversation,
         }),
-      ).toMatchObject({ channel: "slack", accountId: "slack-reports" });
-      expect(before.failureAlert).toEqual(failureAlert);
+      ).toMatchObject({
+        ok: true,
+        channel: "slack",
+        accountId: "slack-reports",
+        ...(keyless ? { to: "C789" } : {}),
+      });
+      expect(
+        field === "failureAlert" ? before.failureAlert : before.delivery?.failureDestination,
+      ).toEqual(failureAlert);
 
       await fixture.cron.update(
         job.id,
-        creatorBound
+        creatorBound || keyless
           ? { delivery: { channel: "telegram", to: "42" } }
           : { sessionKey: telegramKey },
       );
-      const stored = await readJob(fixture, job.id);
-      expect(stored?.delivery).toEqual({
-        mode: "announce",
-        channel: creatorBound ? "telegram" : "last",
-        ...(creatorBound ? { to: "42" } : {}),
+      const stored = expectDefined(await readJob(fixture, job.id), "moved report");
+      expect.soft(
+        await resolveDeliveryTarget(fixture.cfg, "main", {
+          ...stored.delivery,
+          sessionKey: resolveCronDeliverySessionKey(stored),
+          sessionTarget: stored.sessionTarget,
+          sourceConversation: stored.sourceConversation,
+        }),
+      ).toMatchObject({
+        ok: true,
+        channel: "telegram",
+        to: "42",
+        accountId: scenario === "session-only" ? "tg-reports" : undefined,
       });
-      expect(stored?.failureAlert).toEqual(creatorBound ? failureAlert : { after: 1 });
+      expect.soft(
+        await resolveAlertTarget(
+          fixture.cfg,
+          cronNotificationJob(stored),
+          expectDefined(resolveFailureAlert(fixture.state, stored), "configured alert"),
+        ),
+      ).toMatchObject(
+        creatorBound
+          ? { ok: true, channel: "slack", accountId: "slack-alerts" }
+          : { ok: true, channel: "telegram", to: "42", accountId: keyless ? undefined : "tg-reports" },
+      );
+      expect(stored.delivery).toEqual({
+        mode: "announce",
+        channel: creatorBound || keyless ? "telegram" : "last",
+        ...(creatorBound || keyless ? { to: "42" } : {}),
+        ...(field === "failureDestination" ? { failureDestination: {} } : {}),
+      });
+      expect(stored.failureAlert).toEqual(
+        field === "failureAlert" ? (creatorBound ? failureAlert : { after: 1 }) : undefined,
+      );
     });
   },
 );

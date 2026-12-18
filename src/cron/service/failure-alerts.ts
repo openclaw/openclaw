@@ -309,7 +309,7 @@ type CronAccountRetargetState = {
 
 type CronAccountOrigin = {
   agentId: string;
-  sessionKey: string;
+  sessionKey?: string;
   channel?: CronMessageChannel;
   usedSharedMainFallback?: boolean;
 };
@@ -397,10 +397,7 @@ export async function prepareCronAccountRetargeting(
           continue;
         }
         const { sessionKey } = accountOriginSession(kind, candidate, agentId, route);
-        if (
-          !sessionKey ||
-          origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)
-        ) {
+        if (origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)) {
           continue;
         }
         const context = await state.deps.resolveStoredDeliveryContext({ agentId, sessionKey });

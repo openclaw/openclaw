@@ -56,9 +56,6 @@ export async function resolveCronStoredDeliveryContext(params: {
   fallbackToMain?: true;
 }): Promise<(DeliveryContext & { usedSharedMainFallback?: boolean }) | undefined> {
   const sessionKey = params.sessionKey?.trim();
-  if (!sessionKey) {
-    return undefined;
-  }
   if (params.fallbackToMain) {
     const { agentId, cfg } = params;
     if (!agentId || readAgentDatabaseAdmissionRefusal(agentId)) {
@@ -76,6 +73,9 @@ export async function resolveCronStoredDeliveryContext(params: {
     } catch {
       return undefined;
     }
+  }
+  if (!sessionKey) {
+    return undefined;
   }
   const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, {
     cfg: params.cfg,
