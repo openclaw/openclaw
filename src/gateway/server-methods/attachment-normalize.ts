@@ -17,12 +17,9 @@ export function recordingAdmissionError(
 }
 
 export function normalizeAttachmentBase64(content: string): string {
-  let base64 = content.trim();
-  const commaIndex = base64.startsWith("data:") ? base64.indexOf(",") : -1;
-  if (commaIndex >= 0 && /^data:[^;,]+;base64$/.test(base64.slice(0, commaIndex))) {
-    base64 = base64.slice(commaIndex + 1);
-  }
-  return base64;
+  const base64 = content.trim();
+  const header = /^data:[^;,]+(?:;[^,]*)?;base64,/i.exec(base64);
+  return header ? base64.slice(header[0].length) : base64;
 }
 
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {

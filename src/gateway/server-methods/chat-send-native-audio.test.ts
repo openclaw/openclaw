@@ -19,9 +19,12 @@ import { normalizeChatSendRequest } from "./chat-send-request.js";
 import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
 it.each(
-  [undefined, "data:audio/wav;base64,  "].flatMap((content) =>
-    [false, true].map((sibling) => ({ content, sibling })),
-  ),
+  [
+    undefined,
+    "data:audio/wav;base64,  ",
+    "data:audio/wav;codecs=pcm;base64,",
+    "DATA:audio/wav;rate=16000;channels=1;BASE64, ",
+  ].flatMap((content) => [false, true].map((sibling) => ({ content, sibling }))),
 )(
   "refuses an empty recording instead of sending the rest (sibling: $sibling, content: $content)",
   async ({ sibling, content }) => {
@@ -150,13 +153,21 @@ it.each([
   },
 );
 
-it.each(["native-audio", "audio", "file"])(
-  "routes a %s WAV to native input or ordinary file understanding, never both",
-  async (type) => {
+it.each([
+  { type: "native-audio" },
+  { type: "native-audio", prefix: "data:audio/wav;codecs=pcm;base64," },
+  { type: "audio" },
+  { type: "file" },
+])(
+  "routes a $type WAV ($prefix) to native input or ordinary file understanding, never both",
+  async ({ type, prefix }) => {
     await withOpenClawTestState({ label: "native-chat-audio" }, async (state) => {
       const params = attachmentParams("native-audio", "clip.wav", wav, { message: "" });
       assert(params.attachments[0]);
       Object.assign(params.attachments[0], { mimeType: "audio/wav", type });
+      if (prefix) {
+        params.attachments[0].content = prefix + params.attachments[0].content;
+      }
       const logGateway = createSubsystemLogger("test/native-audio");
       const loadGatewayModelCatalog = vi.fn(async () => [
         {
