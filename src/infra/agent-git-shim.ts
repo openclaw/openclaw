@@ -194,6 +194,19 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
+    detached_move)
+      # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
+      current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $checkout_target in
+        *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
+      esac
+      case $current in
+        "$checkout_target
+HEAD") return 1 ;;
+        *'
+HEAD') return 0 ;;
+        *) return 1 ;;
+      esac ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -559,6 +572,10 @@ $1
   return 0
 }
 prepare_content_search() {
+  # Pickaxe discovery drops result limits. A zero count needs no blobs.
+  if [ "$command" = log ] && [ -n "$log_limit" ] && [ "$log_limit" -eq 0 ] 2>/dev/null; then
+    return 0
+  fi
   prepare_blobs "$@"
   [ "$?" != 42 ] || run_history_with_miss_handler "$@"
   if [ "$prepared_blobs" = 1 ]; then
@@ -758,12 +775,7 @@ filter_local_prefetch() {
     NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
     { print }
   ') || return 1
-  # A hook can restage a local blob in the same request as a genuinely missing one.
-  loose=
-  for oid in $ids; do
-    if [ -f "$objects/\${oid%"\${oid#??}"}/\${oid#??}" ]; then loose=1; break; fi
-  done
-  [ -n "$loose" ] || return 1
+  # A hook or another linked checkout can supply a packed blob while Git is running.
   checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
   printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
     !checking && !NF { checking = 1; next }
@@ -856,13 +868,43 @@ revision_roots() {
   fi
   while [ "$#" -gt 0 ]; do
     arg=$1; shift
+    # Strip common no-argument diff flags from a clustered pickaxe option.
+    case $verb:$arg in
+      log:-[abmpPrRsuwWz]*[GS]*)
+        while :; do
+          case $arg in
+            -[abmpPrRsuwWz]*) arg=-\${arg#-?} ;;
+            *) break ;;
+          esac
+        done ;;
+    esac
     case $verb:$arg in
       log:--source) continue ;;
       log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
       log:--do-walk) log_tips=; continue ;;
       log:--all) wide_walk=1; continue ;;
-      log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
-      log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
+      log:--stdin) log_direct=1; continue ;;
+      log:-[0-9]*) log_limit=\${arg#-}; continue ;;
+      log:-n[0-9]*|log:-n[-+][0-9]*) log_limit=\${arg#-n}; continue ;;
+      log:--max-count=*) log_limit=\${arg#*=}; continue ;;
+      log:-n|log:--max-count)
+        [ "$#" -gt 0 ] || break
+        log_limit=$1; shift; continue ;;
+      log:--) [ "$#" -eq 0 ] || log_filtered=1; break ;;
+      log:--decorate-refs|log:--decorate-refs-exclude|log:--ignore-matching-lines|log:-I|log:--skip-to|log:--rotate-to)
+        [ "$#" -gt 0 ] && shift; continue ;;
+      log:--no-min-parents) log_min_parents=; continue ;;
+      log:--no-max-parents) log_max_parents=; continue ;;
+      log:--merges) log_min_parents=1; continue ;;
+      log:--min-parents=*)
+        if [ "\${arg#*=}" -le 0 ] 2>/dev/null; then log_min_parents=; else log_min_parents=1; fi
+        continue ;;
+      log:--no-merges) log_max_parents=1; continue ;;
+      log:--max-parents=*)
+        if [ "\${arg#*=}" -lt 0 ] 2>/dev/null; then log_max_parents=; else log_max_parents=1; fi
+        continue ;;
+      log:--since-as-filter|log:--since-as-filter=*|log:--until|log:--until=*|log:--before|log:--before=*) log_filtered=1 ;;
+      log:--grep|log:--grep=*|log:--author|log:--author=*|log:--committer|log:--committer=*|log:-G*|log:-S*) log_filtered=1 ;;
       checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
         [ "$#" -gt 0 ] && shift; continue ;;
       cat-file:blob|cat-file:tree|cat-file:commit|cat-file:tag) continue ;;
@@ -953,15 +995,16 @@ EOF
 $expressions
 EOF
 }
+detached_target() {
+  shift "$global_count"
+  [ "$#" = 3 ] || return 1
+  case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
+  case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
+  case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
-  checkout_target=$(
-    shift "$global_count"
-    [ "$#" = 3 ] || exit 1
-    case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) exit 1 ;; esac
-    [ "$3" = "$missing" ] || exit 1
-    printf '%s\\n' "$missing"
-  ) || return 0
+  detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
   missing=$(query_repository checkout_blobs "$@") || return 0
   [ -n "$missing" ] || return 0
   missing=$(query_repository missing_blobs "$@") || return 0
@@ -1040,8 +1083,13 @@ if ! is_probe "$@"; then
     log_repository=
     wide_walk=
     log_direct=
+    log_limit=
+    log_filtered=
+    log_min_parents=
+    log_max_parents=
     log_tips=
-    if [ "$command" = log ] || [ "$command" = bundle ]; then
+    if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         case $remote_settings in *'
@@ -1061,6 +1109,9 @@ core.packedgitlimit '*) ;;
       wide_walk=1
     else
       prepare_commits "$@" || exit 2
+    fi
+    if [ -n "$log_limit" ] && [ "$log_limit" -ge 0 ] 2>/dev/null; then
+      if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
     fi
     if [ "$log_repository" = shared ] && [ "$wide_walk" = 1 ] &&
         [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then

@@ -658,6 +658,36 @@ describe("openai-completions stop-reason tool-call guard", () => {
     expect(eventTypes.filter((type) => type === "thinking_end")).toHaveLength(1);
   });
 
+  it("replays the original Google signature after a streamed tool call", async () => {
+    const gemini = { ...createModel(8192), provider: "google", id: "google/gemini-3-flash" };
+    const extra = { google: { thought_signature: "opaque-signature" } };
+    const call = {
+      index: 0,
+      id: "call_1",
+      type: "function" as const,
+      function: { name: "lookup", arguments: "{}" },
+      extra_content: extra,
+    };
+    mockChunksRef.chunks = [deltaChunk({ tool_calls: [call] }), makeFinishChunk("tool_calls")];
+
+    const tools = [{ name: "lookup", description: "Lookup", parameters: { type: "object" } }];
+    const assistant = await request(gemini, { ...context, tools }).result();
+    const { messages } = await capturePayload(gemini, {
+      tools,
+      messages: [
+        ...context.messages,
+        assistant,
+        makeTextToolResult("call_1", "lookup", "ok", false, 3),
+      ],
+    });
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        tool_calls: [expect.objectContaining({ id: "call_1", extra_content: extra })],
+      }),
+    );
+  });
+
   it("attaches encrypted reasoning details to the matching streamed tool call", async () => {
     const detail = { type: "reasoning.encrypted", id: "call_1", data: "encrypted" };
     mockChunksRef.chunks = [

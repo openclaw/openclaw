@@ -429,6 +429,8 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
   }) => string[] | Promise<string[]>;
   repairConfig?: (params: {
+    /** Collect an operator-entered value during interactive repair only. */
+    requestText?: (message: string) => Promise<string | undefined>;
     cfg: OpenClawConfig;
     doctorFixCommand: string;
     env?: NodeJS.ProcessEnv;

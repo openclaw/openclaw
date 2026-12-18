@@ -292,6 +292,35 @@ it("bounds admission and detects writes behind its cursor without starving later
   }
 });
 
+it("pages unique session keys without a recursive lookup per row", () => {
+  const db = createDatabase();
+  seedSessions(db, "page-", 129);
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'page-128'",
+  );
+  const queries = new Set<string>();
+  const reads = trackSqliteStatementExecutions(db, ["page"], (sql) => {
+    if (!sql.includes('as "candidates"')) {
+      return null;
+    }
+    queries.add(sql);
+    return "page";
+  });
+  try {
+    expectStatus(maintain(db), [], true);
+    expectStatus(maintain(db), ["page-128"]);
+    expect(reads.rowCounts.page).toBe(129);
+  } finally {
+    reads.restore();
+  }
+  expect(queries.size).toBe(2);
+  for (const query of queries) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
+    // Only active events and FTS rows can have multiple rows per session.
+    expect(plan.filter((step) => step.detail === "RECURSIVE STEP").length).toBeLessThanOrEqual(2);
+  }
+});
+
 it("reads the pending list only when the caller can use it", async () => {
   const db = createDatabase();
   seedSessions(db, "pending-");

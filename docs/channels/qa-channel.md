@@ -74,10 +74,7 @@ Account keys:
 - `defaultTo` - fallback target when none is supplied.
 - `actions.messages` / `actions.reactions` / `actions.search` / `actions.threads` - per-action tool gating.
 
-Multi-account keys at the top level:
-
-- `accounts` - record of named per-account overrides keyed by account id.
-- `defaultAccount` - preferred account id when multiple are configured.
+Top-level `accounts` and `defaultAccount` follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 ## Runners
 

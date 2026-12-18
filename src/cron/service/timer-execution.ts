@@ -625,7 +625,12 @@ async function executeDetachedCronJob(
   });
 
   if (abortSignal?.aborted) {
-    return { ...interrupted(), hadPotentialSideEffects: res.hadPotentialSideEffects };
+    return {
+      ...interrupted(),
+      hadPotentialSideEffects: res.hadPotentialSideEffects,
+      sessionId: res.sessionId,
+      sessionKey: res.sessionKey,
+    };
   }
 
   return {
