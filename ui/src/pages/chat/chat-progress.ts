@@ -21,10 +21,7 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 export function isContextCompactionMessage(message: unknown): boolean {
   const record = asRecord(message);
-  return (
-    asRecord(record?.["__openclaw"])?.kind === "compaction" ||
-    (record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE)
-  );
+  return record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE;
 }
 
 export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
@@ -33,7 +30,7 @@ export function matchesCompactionOperation(message: unknown, status: CompactionS
     status.runId &&
     marker?.runId === status.runId &&
     (!status.itemId || marker.itemId === status.itemId) &&
-    isContextCompactionMessage(message),
+    (marker.kind === "compaction" || isContextCompactionMessage(message)),
   );
 }
 

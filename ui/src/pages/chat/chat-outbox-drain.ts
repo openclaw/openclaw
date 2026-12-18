@@ -17,7 +17,6 @@ import {
   readChatResetTargetAccess,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
-import type { DictationSubmission } from "./chat-dictation.ts";
 import { getChatHistoryLoadState, setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
@@ -43,7 +42,6 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
-  dictationAudio?: DictationSubmission;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
   expectedLeafEntryId?: string | null;
@@ -151,6 +149,7 @@ async function drainStoredChatOutbox(
     if (
       !host.connected ||
       !host.client ||
+      chatOutboxOwner(host).admissions.has(scope) ||
       chatSendHoldReason(host, scope.sessionKey, false, scope.agentId)
     ) {
       return;
@@ -177,13 +176,6 @@ async function drainStoredChatOutbox(
       return;
     }
     const freshItem = lane.freshAdmissions.has(storedItem.id);
-    const submittingInMemory =
-      freshItem && lane.pendingOptions.get(storedItem.id)?.storageMode === "memory";
-    if (
-      chatOutboxOwner(host).admissions.has(scope, submittingInMemory ? storedItem.id : undefined)
-    ) {
-      return;
-    }
     const item = freshItem
       ? (readQueuedMessageById(host, storedItem.id) ?? storedItem)
       : storedItem;
