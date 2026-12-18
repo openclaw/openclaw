@@ -183,11 +183,15 @@ export async function runImagePrompt(params: {
           providerCfg,
           preparedProviders ?? [],
         );
-        const sharedEntry = providerCfg.tools?.media?.models?.find((entry) =>
+        const matches = providerCfg.tools?.media?.models?.filter((entry) =>
           matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
         );
+        const exact = matches?.find((entry) => entry.model?.trim());
+        const providerEntry = matches?.find((entry) => !entry.model?.trim());
         const timeoutMs = resolveTimeoutMs(
-          sharedEntry?.timeoutSeconds ?? providerCfg.tools?.media?.image?.timeoutSeconds,
+          exact?.timeoutSeconds ??
+            providerEntry?.timeoutSeconds ??
+            providerCfg.tools?.media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);

@@ -784,10 +784,15 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  const visionModel = "gemma4:26b-a4b-it-q4_K_M";
+  const modelEntry = { model: visionModel, timeoutSeconds: 300 };
+  const providerEntry = { timeoutSeconds: 90 };
   it.each([
-    { name: "capability timeout", modelTimeout: undefined, expected: 180_000 },
-    { name: "matching model timeout", modelTimeout: 300, expected: 300_000 },
-  ])("uses $name for provider calls", async ({ modelTimeout, expected }) => {
+    ["capability timeout", [], 180_000],
+    ["matching model timeout", [modelEntry], 300_000],
+    ["provider timeout after a model", [{ model: visionModel }, providerEntry], 90_000],
+    ["model timeout after a provider", [providerEntry, modelEntry], 300_000],
+  ] as const)("uses %s for provider calls", async (_name, models, expected) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -796,24 +801,16 @@ describe("image tool implicit imageModel config", () => {
           capabilities: ["image"],
           describeImage,
         });
-        const model = "gemma4:26b-a4b-it-q4_K_M";
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
+          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
           tools: {
             media: {
               image: { timeoutSeconds: 180 },
-              ...(modelTimeout === undefined
-                ? {}
-                : {
-                    models: [
-                      {
-                        provider: "ollama",
-                        model,
-                        timeoutSeconds: modelTimeout,
-                        capabilities: ["image"],
-                      },
-                    ],
-                  }),
+              models: models.map((entry) => ({
+                ...entry,
+                provider: "ollama",
+                capabilities: ["image"],
+              })),
             },
           },
         };
