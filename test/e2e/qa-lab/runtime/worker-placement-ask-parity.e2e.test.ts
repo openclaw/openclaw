@@ -246,11 +246,23 @@ it.skipIf(process.platform === "win32")(
             command: "node --version",
             host: "gateway",
           });
-          expect.soft(approvals[`paired-${decision}`]).toMatchObject({
-            command: "node --version",
+          // Like any host=node prompt: the device's shell transport, previewed
+          // as the command the model asked for.
+          const paired = approvals[`paired-${decision}`] as
+            | {
+                command?: string;
+                commandPreview?: string | null;
+                systemRunPlan?: { commandPreview?: string | null };
+              }
+            | undefined;
+          expect.soft(paired).toMatchObject({
+            command: expect.stringContaining("node --version"),
             host: "node",
             nodeId: node.identity.deviceId,
           });
+          expect
+            .soft(paired?.commandPreview ?? paired?.systemRunPlan?.commandPreview)
+            .toBe("node --version");
         }
         const history = { local: await visible("local"), paired: await visible("paired") };
         expect.soft(history.paired, "paired history matches local").toEqual(history.local);
