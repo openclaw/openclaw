@@ -136,6 +136,7 @@ export async function prepareWorkerTurnPrompt(params: {
   };
   const bootstrap = await prepareEmbeddedAttemptBootstrap({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     hasReadTool: capabilityToolNames.has("read"),
     isRawModelRun,
@@ -148,7 +149,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
-    readTurnInstructionReferenceSupport: () => transcriptPolicy.supportsTurnInstructionReferences,
+    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,

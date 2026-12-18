@@ -26,6 +26,7 @@ import {
 import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
+import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -165,7 +166,7 @@ function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
   return async (input, init) => limitMcpHttpResponse(await fetchFn(input, init));
 }
 
-function throwMcpCatalogRateLimit(response: Response, init?: RequestInit): void {
+function throwMcpDiscoveryRateLimit(response: Response, init?: RequestInit): void {
   if (init?.method !== "POST" || response.status !== 429 || typeof init.body !== "string") {
     return;
   }
@@ -174,20 +175,25 @@ function throwMcpCatalogRateLimit(response: Response, init?: RequestInit): void 
     message !== null &&
     typeof message === "object" &&
     "method" in message &&
-    message.method === "tools/list" &&
+    (message.method === "tools/list" || isInitializeRequest(message)) &&
     "id" in message
   ) {
-    const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    const seconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    const retryAfterMs =
+      seconds === undefined ? undefined : monotonicDeadlineAfter(seconds * 1_000);
+    if (message.method === "initialize" && retryAfterMs !== undefined) {
+      recordMcpInitializeRetryDeadline(retryAfterMs);
+    }
     void response.body?.cancel().catch(() => undefined);
     throw new SdkHttpError(
       SdkErrorCode.ClientHttpNotImplemented,
-      "Error POSTing to endpoint: MCP tool listing rate limited",
+      message.method === "tools/list"
+        ? "Error POSTing to endpoint: MCP tool listing rate limited"
+        : "MCP initialization rate limited (HTTP 429)",
       {
         status: 429,
-        mcpMethod: "tools/list",
-        ...(retryAfterSeconds === undefined
-          ? {}
-          : { retryAfterMs: monotonicDeadlineAfter(retryAfterSeconds * 1_000) }),
+        mcpMethod: message.method,
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
       },
     );
   }
@@ -425,7 +431,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       ...options,
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
-        throwMcpCatalogRateLimit(response, init);
+        throwMcpDiscoveryRateLimit(response, init);
         if (init?.method === "POST" && response.status === 404) {
           const text = await response.text().catch(() => null);
           throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
@@ -549,6 +555,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
           const retryAfterSeconds = parseRetryAfterHeaderSeconds(
             response.headers.get("retry-after"),
           );
+          if (retryAfterSeconds !== undefined) {
+            // A connection timeout can interrupt the wait before another response arrives.
+            recordMcpInitializeRetryDeadline(monotonicDeadlineAfter(retryAfterSeconds * 1_000));
+          }
           let remainingMs = Math.ceil((retryAfterSeconds ?? 2 ** retry) * 1_000);
           void response.body?.cancel().catch(() => undefined);
           while (remainingMs > 0) {
@@ -570,7 +580,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
         this.failedStartupSessionId =
           response.headers.get("mcp-session-id") || this.failedStartupSessionId;
       }
-      throwMcpCatalogRateLimit(response, init);
+      throwMcpDiscoveryRateLimit(response, init);
       if (init?.method === "GET" && !response.ok) {
         void response.body?.cancel().catch(() => undefined);
       }
