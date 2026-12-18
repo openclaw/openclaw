@@ -249,6 +249,22 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
+  it("skips recap keys on an unchanged query with no attempts or retries", async () => {
+    const current = row(undefined, {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request.mockResolvedValueOnce(listing([current]));
+    await controller.load(client, filters, "query", true);
+
+    const published = controller.result!.sessions[0]!;
+    const key = published.key;
+    const readKey = vi.fn(() => key);
+    Object.defineProperty(published, "key", { get: readKey });
+    await controller.load(client, filters, "query", true);
+    expect(readKey).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
     const sessions = Array.from({ length: 22 }, (_, index) => row(`agent:main:notes-${index}`));
     let currentRows = sessions;
