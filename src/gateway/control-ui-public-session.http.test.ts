@@ -219,6 +219,7 @@ describe("anonymous public session HTTP boundary", () => {
         "The public viewer is ready.",
         `href="${basePath}/fonts/instrument-sans.css"`,
       );
+      expect(html).not.toContain("<video");
       expect(html).not.toMatch(/agent:demo|séssion\.123|new WebSocket|openclaw-app/);
       expect(responseHeader(response, "Cache-Control")).toBe("no-store");
       expect(responseHeader(response, "Referrer-Policy")).toBe("no-referrer");
@@ -328,6 +329,7 @@ describe("anonymous public session HTTP boundary", () => {
     try {
       const response = await send(server);
       expectText(response.getBody(), 'name="twitter:card" content="summary_large_image"');
+      expect(response.getBody()).not.toContain("<video");
       expect(handler).toHaveBeenCalledOnce();
       finish();
       now.mockReturnValue(Date.now() + 1_001);
@@ -385,7 +387,9 @@ describe("anonymous public session HTTP boundary", () => {
         'name="twitter:site" content="@example"',
         'property="og:video"',
         'name="twitter:player:stream"',
-        "/control/share/session/poster.png",
+        '<video controls playsinline muted preload="none" data-public-preview',
+        `poster="${asset("poster.png").replaceAll("&", "&amp;")}"`,
+        `src="${asset("clip.mp4").replaceAll("&", "&amp;")}"`,
         revision,
       );
       expect(handler).toHaveBeenCalledWith(
@@ -403,12 +407,17 @@ describe("anonymous public session HTTP boundary", () => {
         "Sample pull request",
         "/control/share/session/clip.mp4",
       );
-      expect(player.getBody()).not.toContain("<script");
+      const playerCsp = responseHeader(player, "Content-Security-Policy");
+      const scriptHashes = computeInlineScriptHashes(player.getBody());
+      expect(scriptHashes).toHaveLength(1);
+      expectText(playerCsp, `script-src '${scriptHashes[0]}'`, "media-src 'self'");
       expect(responseHeader(player, "Content-Security-Policy")).toContain(
         "frame-ancestors https://x.com",
       );
-      expect(responseHeader(document, "Content-Security-Policy")).toContain(
+      expectText(
+        responseHeader(document, "Content-Security-Policy"),
         "frame-ancestors 'none'",
+        "media-src 'self'",
       );
       const staticImage = await send(server, { path: cardPath("/control") });
       expect(staticImage.end).toHaveBeenCalledWith(poster);

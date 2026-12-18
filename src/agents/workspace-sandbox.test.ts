@@ -13,6 +13,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
+import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 import { resolveAttemptWorkspaceSandbox, resolveHarnessWorkspace } from "./workspace-sandbox.js";
 import { readRegistryWorktrees } from "./worktrees/registry-read.js";
 import { insertRegistryWorktree } from "./worktrees/registry.js";
@@ -24,6 +25,39 @@ const runParams = (workspaceDir: string, sessionId = "execution") => ({
   sessionId,
   sessionKey: "agent:main:" + sessionId,
   agentId: "main",
+});
+
+it("passes the bound checkout to bootstrap before registry publication", async () => {
+  await withOpenClawTestState({ label: "prompt-worktree" }, async (state) => {
+    await captureRuntimeConfigAsyncReader()();
+    const params = runParams(state.workspaceDir, "prompt");
+    const { id, branch, repoRoot } = makeWorktreeRecord(state.workspaceDir, "prompt-worktree", {
+      ownerId: params.sessionKey,
+    });
+    await upsertSessionEntryCore(
+      { agentId: params.agentId, sessionKey: params.sessionKey },
+      {
+        sessionId: params.sessionId,
+        updatedAt: 1,
+        worktree: { id, branch, repoRoot },
+        sessionRoot: state.workspaceDir,
+        spawnedCwd: state.workspaceDir,
+      },
+    );
+    const waitUntilReady = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    using owner = await runWithAgentWorkspaceReadiness(
+      {
+        sessionKey: params.sessionKey,
+        assertCurrent: vi.fn(),
+        isReady: () => false,
+        waitUntilReady,
+      },
+      () => resolveAttemptWorkspaceSandbox({ ...params, config: sandboxConfig({ mode: "off" }) }),
+    );
+    expect(owner.sessionWorktreePath).toBe(state.workspaceDir);
+    expect(waitUntilReady).not.toHaveBeenCalled();
+    expect((await readRegistryWorktrees(state.env)).some((row) => row.id === id)).toBe(false);
+  });
 });
 
 it("records managed workspace use and retains default-mode participant execution policy", async () => {
@@ -50,6 +84,7 @@ it("records managed workspace use and retains default-mode participant execution
     const updated = (await readRegistryWorktrees(state.env)).find((row) => row.id === record.id);
     expect(updated?.lastActiveAt).toBeGreaterThanOrEqual(started);
     expect(owner.effectiveCwd).toBe(state.workspaceDir);
+    expect(owner.sessionWorktreePath).toBe(record.path);
     expect(owner.sessionPermissionPolicy).toBeUndefined();
     const participationCeiling = {
       kind: "send",

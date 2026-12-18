@@ -5,6 +5,7 @@ import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
+import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import { GatewayRetainedWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
@@ -108,24 +109,37 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
-      let nextFetchAt = 0;
-      for (const recipe of recipes.values()) {
-        if (recipe.request.template.repoRoot === request.template.repoRoot) {
-          nextFetchAt = Math.max(nextFetchAt, recipe.nextFetchAt);
+      const publish = () => {
+        let nextFetchAt = 0;
+        for (const recipe of recipes.values()) {
+          if (recipe.request.template.repoRoot === request.template.repoRoot) {
+            nextFetchAt = Math.max(nextFetchAt, recipe.nextFetchAt);
+          }
         }
+        recipes.delete(key);
+        recipes.set(key, {
+          request,
+          usedAt: Date.now(),
+          nextFetchAt,
+          targetCommit: request.template.sourceCommit,
+          preparedCommit: request.initialBuild ? undefined : request.template.sourceCommit,
+        });
+        if (recipes.size > 32) {
+          recipes.delete(recipes.keys().next().value!);
+        }
+        templateUseListener?.(request.template.repoRoot);
+      };
+      const onRelease = request.initialBuild && captureGatewayRootWorkReleaseObserver();
+      if (!onRelease) {
+        publish();
+        return;
       }
-      recipes.delete(key);
-      recipes.set(key, {
-        request,
-        usedAt: Date.now(),
-        nextFetchAt,
-        targetCommit: request.template.sourceCommit,
-        preparedCommit: request.template.sourceCommit,
+      const previous = recipes.get(key);
+      onRelease((reason) => {
+        if (reason === "settled" && !retired && recipes.get(key) === previous) {
+          publish();
+        }
       });
-      if (recipes.size > 32) {
-        recipes.delete(recipes.keys().next().value!);
-      }
-      templateUseListener?.(request.template.repoRoot);
     },
     prepareSourcePaths: createPreparedWorktreePathIndex(),
     assertRegistryAdmission(settlement = false) {
