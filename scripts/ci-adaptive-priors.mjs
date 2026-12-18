@@ -316,8 +316,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
             break;
           }
           requirePrior(
-            listing.artifacts.length === 100 &&
-              artifacts.artifacts.length < artifacts.total_count,
+            listing.artifacts.length === 100 && artifacts.artifacts.length < artifacts.total_count,
             "artifact-list-incomplete",
           );
         }
