@@ -303,34 +303,27 @@ Gateway `/browser/extension` routes and remote pairings never trigger local
 daemon wake-up. Browser-node pairings that use a direct loopback relay can use
 it even when their Gateway hint points to a remote host.
 
-An existing listener keeps ownership of its port. Otherwise, the native host
-spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
-The daemon uses the same per-host relay key and stays alive while an extension
-or CDP client is connected. After both disconnect, it exits following ten
-minutes of inactivity, checked every 30 seconds. Closing Chrome alone does not
-stop it while a CDP client remains connected. A later reconnect can wake it again.
-The daemon also exits, even with connected clients, when an app or package
-update replaces or removes the installation it was started from. Attached CDP
-clients must reconnect. The extension's reconnect starts a daemon from the
-current installation, usually within a minute.
+If the port is free, the native host starts a detached
+`dist/extensions/browser/relay-daemon-entry.js` using the per-host relay key.
+It exits after ten minutes without extension or CDP connections, checking
+every 30 seconds. Closing Chrome leaves active CDP connections running.
+Replacing or removing the installation stops even a busy daemon. CDP clients
+must reconnect. The extension can restart the daemon on reconnect, usually
+within a minute.
 
-The standalone daemon supports [v3 and existing v2 clients](#relay-authentication-migration). Only an explicit
-[`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
-enables legacy authentication.
-An unset value, `false`, or a config-read failure never enables it. Prefer v3
-clients so the persistent key is not disclosed to a process occupying the port.
+The daemon supports [v3 and existing v2 clients](#relay-authentication-migration).
+Only explicit [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
+enables legacy authentication. Config errors leave it disabled. Prefer v3 to
+avoid disclosing the persistent key to another process on the port.
 
-Gateway browser control can join a standalone relay that already owns the
-configured profile and port. It authenticates the owner by its profile and port and uses
-its existing bridge. It does not start a second listener. Stopping Gateway
-releases only Gateway's connections, leaving the daemon, its direct extension
-connection, and other CDP clients running. Gateway-first automatic setup through
-`/browser/extension` remains supported.
-
-Both the daemon and the Gateway must implement the owner-access protocol.
-An older standalone daemon continues serving v2. Update and restart that
-installation to enable v3. A mismatched profile, port, key or broader
-authentication policy prevents the Gateway from joining the relay.
+Gateway browser control authenticates the owner by profile and port and
+reuses the standalone bridge without starting a second listener.
+Both sides need the owner-access protocol. A mismatched profile, port, key
+or broader authentication policy prevents joining. Stopping the Gateway
+closes only its own connections. The daemon, direct extension and other
+CDP clients stay connected. Gateway-first setup
+through `/browser/extension` also works. Update and restart older v2 daemons
+to enable v3.
 
 ### Choose tab access
 
@@ -496,68 +489,57 @@ copy when present and the bundled source directory otherwise.
 
 ## Advanced manual pairing
 
-The Settings page owns manual pairing. Generate a host-local pairing string:
+For recovery or manual setup, generate a pairing string on the host.
+Treat it as a password. Never log it.
 
 ```bash
 openclaw browser extension pair
 ```
 
-Manual pairing remains useful for unsupported topologies and recovery. Treat the complete
-pairing string as a password.
+The default local route (`/extension`) does not start Browser control.
+With native wake-up and automatic setup enabled, reconnecting can start
+the relay without a Gateway. Otherwise, start it through Browser control
+or a browser node first.
 
-Without `--gateway-url` or `--local-gateway`, this command retains the host-local `/extension` relay
-for standalone manual pairing. It does not wake Browser control. With native
-wake-up support installed and automatic setup enabled, the extension can
-start that relay on reconnect without a local Gateway. Otherwise, the relay
-must already be running, for example through Browser control or a browser node.
+Desktop helpers can request the automatic local Gateway route with
+`openclaw browser extension pair --local-gateway --json`. This requires
+local Gateway configuration and excludes `--gateway-url`.
 
-Desktop native helpers can use `openclaw browser extension pair --local-gateway --json`
-to obtain the same local Gateway wake-up route as automatic native bootstrap.
-This requires a local Gateway configuration, rejects `--gateway-url`, and keeps
-ordinary manual pairing unchanged. Its output contains the relay credential
-and must not be logged.
-
-For a laptop that has Chrome but does not run OpenClaw or a browser node, pair
-directly to a remote Gateway:
+If the Chrome computer runs neither OpenClaw nor a browser node, pair on
+the remote Gateway.
 
 ```bash
 openclaw browser extension pair \
   --gateway-url wss://gateway.example.com
 ```
 
-Paste that string in **Settings → Advanced manual pairing**. This flow cannot
-use native bootstrap: the remote Gateway owns a different relay key, and the
-local native host never fetches or copies it. Non-loopback remote URLs require
-`wss://`, and the Gateway must expose the exact `/browser/extension` WebSocket
-path without a path-rewriting proxy prefix.
+Paste the result in **Settings → Advanced manual pairing**. The local
+native host cannot fetch the remote key. Non-loopback URLs require
+`wss://`. Expose `/browser/extension` without a proxy prefix.
 
 ## Relay authentication migration
 
-Update OpenClaw, the Chrome extension and MCPorter in any order. Restart
-the updated services and reload the extension. Matching local pairings
-refresh automatically through the native host. Updated MCPorter requests
-v3 when the host supports it. No calendar deadline applies.
+Update OpenClaw first to avoid a second CLI startup. Restart its services,
+reload the updated Chrome extension, then update MCPorter.
 
-Existing v2 connections keep working, but they lack v3 listener binding.
-Updating the host alone leaves those clients on v2. Once an updated client
-has recorded v3 for a connection, it requires v3 on reconnect. A failed
-authentication does not trigger a retry with an older version.
+With the local Gateway running, the native host can refresh matching local pairings
+automatically. Standalone and manual pairings can stay on v2 without listener
+binding even when MCPorter uses v3. If rollback interrupts a v3 connection,
+restore the updated host.
 
-For a manual upgrade, run the command on the host that owns the pairing.
-Use the path in your saved relay URL to choose the command.
+To upgrade manually, match the saved URL path and run the command on the pairing host.
 
-- For a direct relay or tunnel with the path `/extension`, run `openclaw browser extension pair --auth-version 3`.
-- For the Gateway path `/browser/extension`, run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com`. Use your Gateway’s base URL, including its port if needed.
+- For a direct relay or tunnel (`/extension`), run `openclaw browser extension pair --auth-version 3`.
+- For a Gateway (`/browser/extension`), run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com` with your Gateway’s base URL and port.
 
-If you selected a browser profile by name, put `--browser-profile <name>` immediately
-after `openclaw browser` in either command. Paste the result in extension Settings
-and choose **Pair manually**. For a tunnel, first set the address before
-`/extension` to the local end of your tunnel. Keep the supplied listener
-and key unchanged. When the address matches the saved connection, Chrome
-keeps the tab access mode. A different address selects a new connection.
+Add `--browser-profile <name>` after `openclaw browser` for named profiles.
+For tunnels, replace only the address before `/extension` with the local
+endpoint. Preserve the listener and key. Paste the result in Settings and
+choose **Pair manually**. Keeping the address preserves tab access mode.
+Changing it creates a new connection.
 
-If MCPorter says the connection needs explicit retirement, let active Chrome calls
-finish, run `mcporter daemon stop`, then retry the refused call.
+If MCPorter requests explicit retirement, finish active Chrome calls, run
+`mcporter daemon stop` and retry.
 
 ## External CDP clients
 

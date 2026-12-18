@@ -22,7 +22,8 @@ vi.mock("openclaw/plugin-sdk/gateway-config-runtime", async (importOriginal) => 
   }),
 }));
 
-vi.mock("./extension-host-config.js", () => ({
+vi.mock("./extension-host-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./extension-host-config.js")>()),
   readBrowserHostConfig: async () => ({
     browser: { profiles: { work: { driver: "extension", cdpPort: 19442 } } },
   }),
