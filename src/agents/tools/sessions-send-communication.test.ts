@@ -202,6 +202,7 @@ describe("sessions_send communication boundary", () => {
     global?: boolean;
     completed?: boolean;
     trusted?: boolean;
+    legacyKey?: boolean;
   }>([
     { name: "isolated send", agentId: "main", direction: "send" },
     { name: "cross-agent send", agentId: "worker", direction: "send" },
@@ -213,10 +214,11 @@ describe("sessions_send communication boundary", () => {
     },
     { name: "resumed account run", agentId: "worker", direction: "send", legacy: true },
     { name: "resumed linked run", agentId: "main", direction: "send", trusted: true },
+    { name: "legacy isolated source", agentId: "main", direction: "send", legacyKey: true },
     { name: "global source", agentId: "worker", direction: "send", global: true },
   ])(
     "reads live linked policy for $name",
-    async ({ agentId, direction, legacy, global, completed, trusted }) => {
+    async ({ agentId, direction, legacy, global, completed, trusted, legacyKey }) => {
       state.config = {
         agents: {
           entries: { main: {}, worker: {} },
@@ -236,15 +238,22 @@ describe("sessions_send communication boundary", () => {
         parent.sessionKey = "global";
         state.rows.set(parent.sessionKey, parent);
       }
-      if (completed || trusted) {
+      if (completed || trusted || legacyKey) {
         state.jobs.set("job", {
           ...makeCronJob({ id: "job", agentId, sessionTarget: "isolated" }),
-          sourceConversation: { sessionKey: parent.sessionKey, sessionId: parent.entry!.sessionId },
+          ...(legacyKey
+            ? { sessionKey: parent.sessionKey }
+            : {
+                sourceConversation: {
+                  sessionKey: parent.sessionKey,
+                  sessionId: parent.entry!.sessionId,
+                },
+              }),
         });
       }
       const run = endpoint(
         completed ? "cron:job" : "cron:job:run:active",
-        completed
+        completed || legacyKey
           ? {}
           : legacy || trusted
             ? {
@@ -347,6 +356,43 @@ describe("sessions_send communication boundary", () => {
     await denied(input, "disabled");
     expect(state.approve).not.toHaveBeenCalled();
   });
+
+  it.each(["account run", "legacy owner", "linked source"] as const)(
+    "preserves the binding requirement for a missing %s",
+    async (kind) => {
+      state.config = { tools: { sessions: { visibility: "all" } } };
+      const sessionKey = "agent:main:removed";
+      const run = endpoint("cron:job:run:active");
+      if (kind === "account run") {
+        run.entry!.cronRunContinuation = {
+          lifecycleRevision: "run-revision",
+          phase: "running",
+          scheduledToolPolicy: {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "default",
+          },
+        };
+      } else {
+        state.jobs.set("job", {
+          ...makeCronJob({ id: "job" }),
+          ...(kind === "linked source"
+            ? { sourceConversation: { sessionKey, sessionId: "removed-session" } }
+            : { owner: { agentId: "main", sessionKey } }),
+        });
+      }
+      const input = () => operation(run, endpoint("peer"));
+      if (kind === "linked source") {
+        await denied(input(), "lineage changed");
+      } else {
+        await delivered(input());
+        state.config.session = { communication: { send: "never" } };
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        await denied(input(), "disabled");
+      }
+    },
+  );
 
   it("keeps same-session automation sends independent of missing legacy owner policy", async () => {
     const run = endpoint("cron:job:run:active", {

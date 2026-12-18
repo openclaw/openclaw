@@ -5,6 +5,7 @@ import {
 import { listSessionTranscriptInstancesInWorker } from "../../config/sessions/session-history.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
 import type { CronServiceContract } from "../../cron/service-contract.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
@@ -27,6 +28,8 @@ export async function readSessionCommunicationLineage(
   let child = root;
   while (true) {
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
+    let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
+    let linkedAgentId: string | undefined;
     let link = child.entry?.spawnedBy
       ? { sessionKey: child.entry.spawnedBy, sessionId: child.entry.parentSessionId }
       : options.includeScheduled
@@ -40,15 +43,12 @@ export async function readSessionCommunicationLineage(
     if (options.includeScheduled && !link && jobId && options.cron) {
       const job = await options.cron.readJob(jobId);
       assertCurrent();
-      const key =
-        job?.sourceConversation?.sessionKey ??
-        (job?.scheduledToolPolicy?.mode === "account"
-          ? job.scheduledToolPolicy.ownerSessionKey
-          : undefined) ??
-        job?.owner?.sessionKey ??
-        (job?.sessionTarget === "current" ? job.sessionKey : undefined);
-      if (key && key !== child.sessionKey) {
-        link = { sessionKey: key, sessionId: undefined };
+      const principal =
+        job && resolveScheduledPrincipal(job, { trigger: "cron", agentId: child.agentId });
+      if (principal && "parent" in principal && principal.parent.sessionKey !== child.sessionKey) {
+        link = { sessionKey: principal.parent.sessionKey, sessionId: undefined };
+        linkedAgentId = principal.parent.agentId;
+        requiresParent = principal.kind === "parent";
       }
     }
     const key = link?.sessionKey;
@@ -87,7 +87,8 @@ export async function readSessionCommunicationLineage(
     visited.add(key);
     const owner = resolvePersistedSessionStoreOwnerForKey(options.config, key);
     const agentId =
-      parseAgentSessionKey(key)?.agentId ?? (owner.kind === "none" ? child.agentId : owner.agentId);
+      parseAgentSessionKey(key)?.agentId ??
+      (owner.kind === "none" ? (linkedAgentId ?? child.agentId) : owner.agentId);
     const parent =
       chain.find((item) => item.agentId === agentId && item.sessionKey === key) ??
       (await read({
@@ -96,6 +97,10 @@ export async function readSessionCommunicationLineage(
         storePath: "",
         entry: undefined,
       }));
+    if (!parent.entry && !requiresParent) {
+      (base ?? child).policyParent = undefined;
+      break;
+    }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error("The child's parent session lineage changed; re-spawn the child.");
     }
