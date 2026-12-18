@@ -257,8 +257,7 @@ export async function executeSessionsSend(
       sessionKey,
     );
   }
-  const resolutionAccess = createSessionVisibilityRowChecker({
-    action: "send",
+  const visibilityContext = {
     defaultAgentId: resolveSessionToolTargetAgentId({
       cfg,
       targetSessionKey: resolvedSession.key,
@@ -270,6 +269,10 @@ export async function executeSessionsSend(
     mainSessionKey,
     visibility: sessionVisibility,
     a2aPolicy,
+  };
+  const resolutionAccess = createSessionVisibilityRowChecker({
+    ...visibilityContext,
+    action: "send",
   }).check({ key: resolvedSession.key });
   const visibleSession = await resolveVisibleSessionReference({
     action: "send",
@@ -752,7 +755,14 @@ export async function executeSessionsSend(
             callGateway: gatewayCall,
             targetSessionKey: deliveryKey,
             targetAgentId,
-            displayKey,
+            displayKey:
+              activeRun &&
+              createSessionVisibilityRowChecker({ ...visibilityContext, action: "history" }).check({
+                key: deliveryKey,
+                agentId: targetAgentId,
+              }).allowed
+                ? deliveryKey
+                : displayKey,
             replyTimeoutMs,
             requesterSessionKey,
             requesterAgentId,

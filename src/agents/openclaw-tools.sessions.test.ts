@@ -258,6 +258,7 @@ describe("sessions tools", () => {
         return;
       }
       expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+      expect(result.details).toMatchObject({ sessionKey: exact ? jobKey : runKey });
       expect(calls).toHaveLength(1);
       expect(agentParams(calls[0] ?? {})).toMatchObject({
         sessionKey: exact ? jobKey : runKey,
