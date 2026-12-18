@@ -17,6 +17,7 @@ import {
   getChatAttachmentBlob,
   getChatAttachmentStorageData,
 } from "./attachment-payload-store.ts";
+import { chatAttachmentPayloadSignature, readChatAttachmentSelection } from "./composer-draft.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -73,6 +74,7 @@ function captureDurableChatAttachment(attachment: ChatAttachment): StoredAttachm
   }
   return {
     blob,
+    draftId: attachment.draftId ?? attachment.id,
     mimeType: attachment.mimeType,
     ...(attachment.origin ? { origin: attachment.origin } : {}),
     ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
@@ -114,7 +116,7 @@ export function captureDurableGoalPreviousAttachments(
     previous.goalMode.previousDraft.chatAttachments === originals
       ? previous.storedGoalPreviousAttachments
       : undefined;
-  const indices = new Map(attachments.map(({ id }, index) => [id, index]));
+  const indices = new Map(attachments.map(({ id, draftId }, index) => [draftId ?? id, index]));
   const stored: Array<number | StoredAttachment> = [];
   for (const [index, original] of originals.entries()) {
     const previousEntry = previousStored?.[index];
@@ -123,7 +125,9 @@ export function captureDurableGoalPreviousAttachments(
         ? previous?.storedAttachments?.[previousEntry]
         : previousEntry;
     const entry =
-      indices.get(original.id) ?? previousPayload ?? captureDurableChatAttachment(original);
+      indices.get(original.draftId ?? original.id) ??
+      previousPayload ??
+      captureDurableChatAttachment(original);
     if (entry === null) {
       return null;
     }
@@ -291,51 +295,76 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      const sameRollback =
+      const newerTab = revision !== undefined && revision < baseline.latestRevision;
+      let goalMode = newerTab ? baseline.goalMode : draft?.goalMode;
+      const activeSelection = newerTab
+        ? readChatAttachmentSelection(baseline.attachmentVersion)
+        : undefined;
+      const originalSelection =
+        goalMode?.action === "edit"
+          ? readChatAttachmentSelection(goalMode.previousDraft.attachmentSignature)
+          : undefined;
+      const sameOriginals =
+        goalMode?.action === "edit" &&
         draft?.goalMode?.action === "edit" &&
-        baseline.goalMode?.action === "edit" &&
-        draft.goalPreviousAttachments !== undefined &&
-        draft.goalMode.goalId === baseline.goalMode.goalId &&
-        draft.goalMode.sessionId === baseline.goalMode.sessionId &&
-        baseline.goalMode.previousDraft.attachmentSignature !== undefined &&
-        baseline.goalMode.previousDraft.attachmentSignature ===
+        goalMode.previousDraft.attachmentSignature !== undefined &&
+        goalMode.previousDraft.attachmentSignature ===
           draft.goalMode.previousDraft.attachmentSignature;
       if (
         revision === undefined ||
-        (revision < baseline.latestRevision && !sameAttachments && !sameRollback)
+        (newerTab && !activeSelection && !originalSelection && !sameAttachments && !sameOriginals)
       ) {
         if (isCurrent()) {
           onCurrentWins(revision ?? 0);
         }
         return;
       }
-      const restoreActive = revision >= baseline.latestRevision || sameAttachments;
       let attachments: ChatAttachment[] = [];
-      let goalMode = draft?.goalMode;
       if (draft) {
         try {
-          const restored = await Promise.all(
-            draft.attachments.map(hydrateDurableComposerAttachment),
+          const originals =
+            draft.goalPreviousAttachments?.flatMap((entry) =>
+              typeof entry === "number" ? [draft.attachments[entry]!] : [entry],
+            ) ?? [];
+          const available = new Map(
+            [...draft.attachments, ...originals].map((entry) => [entry.draftId, entry]),
           );
-          if (goalMode?.action === "edit" && draft.goalPreviousAttachments) {
-            const originals = await Promise.all(
-              draft.goalPreviousAttachments.map((entry) =>
-                typeof entry === "number"
-                  ? Promise.resolve(restored[entry])
-                  : hydrateDurableComposerAttachment(entry),
+          const select = (ids: string[]) =>
+            ids.flatMap((id) => {
+              const entry = available.get(id);
+              return entry ? [entry] : [];
+            });
+          const active = activeSelection
+            ? select(activeSelection)
+            : !newerTab || sameAttachments
+              ? draft.attachments
+              : [];
+          const previous = originalSelection
+            ? select(originalSelection)
+            : !newerTab || sameOriginals
+              ? originals
+              : sameAttachments && draft.goalMode?.action !== "edit"
+                ? active
+                : [];
+          const hydrated = new Map(
+            await Promise.all(
+              [...new Set([...active, ...previous])].map(
+                async (entry) => [entry, await hydrateDurableComposerAttachment(entry)] as const,
               ),
-            );
+            ),
+          );
+          const restore = (entries: DurableComposerDraftAttachment[]) =>
+            entries.flatMap((entry) => {
+              const restored = hydrated.get(entry);
+              return restored ? [restored] : [];
+            });
+          attachments = restore(active);
+          if (goalMode?.action === "edit") {
             goalMode = {
               ...goalMode,
-              previousDraft: {
-                ...goalMode.previousDraft,
-                chatAttachments: originals.filter((attachment) => attachment !== undefined),
-              },
+              previousDraft: { ...goalMode.previousDraft, chatAttachments: restore(previous) },
             };
           }
-          attachments = restoreActive
-            ? restored.filter((attachment) => attachment !== undefined)
-            : [];
         } catch {
           if (isCurrent()) {
             this.onStorageError("restore");
@@ -349,7 +378,10 @@ export class DurableChatComposerPersistence {
       apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
-        attachmentVersion: restoreActive ? attachmentVersion : baseline.attachmentVersion,
+        attachmentVersion:
+          (!newerTab || sameAttachments) && !readChatAttachmentSelection(attachmentVersion)
+            ? attachmentVersion
+            : chatAttachmentPayloadSignature(attachments),
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),
         ...(goalMode ? { goalMode } : {}),

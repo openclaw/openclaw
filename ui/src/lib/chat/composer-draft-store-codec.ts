@@ -30,6 +30,8 @@ function isStoredAttachment(value: unknown): value is StoredAttachment {
   return (
     isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
+    (attachment.draftId === undefined ||
+      (typeof attachment.draftId === "string" && attachment.draftId.length > 0)) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")

@@ -56,10 +56,11 @@ export function captureChatComposerDraftSnapshot(
           (previous?.durable &&
           durableComposerScopeIdentity(previous.durable.scope) ===
             durableComposerScopeIdentity(durableScope) &&
-          chatAttachmentPayloadSignature(previous.attachments, previous.goalMode) ===
-            chatAttachmentPayloadSignature(attachments, input.goalMode)
-            ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
-            : writeId),
+          chatAttachmentPayloadSignature(previous.attachments) ===
+            chatAttachmentPayloadSignature(attachments)
+            ? previous.durable.attachmentVersion
+            : undefined) ??
+          chatAttachmentPayloadSignature(attachments),
         text,
         ...input,
         storedAttachments: captureDurableChatAttachments(attachments),

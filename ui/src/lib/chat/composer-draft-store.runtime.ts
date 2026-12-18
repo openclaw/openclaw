@@ -520,6 +520,17 @@ export async function readDurableComposerDraft(
           : {}),
       };
     }
+    const attachment = ({ blob, ...metadata }: StoredAttachment, slot: string) => ({
+      ...metadata,
+      draftId:
+        metadata.draftId ??
+        `legacy:${JSON.stringify([
+          current.key,
+          current.attachmentVersion ?? current.writeId,
+          slot,
+        ])}`,
+      blob: attachmentBlob(blob, metadata.mimeType),
+    });
     return {
       status: "found",
       ...(current.pendingDictationIds?.length
@@ -537,16 +548,13 @@ export async function readDurableComposerDraft(
         ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-        attachments: current.attachments.map(({ blob, ...metadata }) => ({
-          ...metadata,
-          blob: attachmentBlob(blob, metadata.mimeType),
-        })),
+        attachments: current.attachments.map((entry, index) =>
+          attachment(entry, `active:${index}`),
+        ),
         ...(current.goalPreviousAttachments
           ? {
-              goalPreviousAttachments: current.goalPreviousAttachments.map((entry) =>
-                typeof entry === "number"
-                  ? entry
-                  : { ...entry, blob: attachmentBlob(entry.blob, entry.mimeType) },
+              goalPreviousAttachments: current.goalPreviousAttachments.map((entry, index) =>
+                typeof entry === "number" ? entry : attachment(entry, `original:${index}`),
               ),
             }
           : {}),

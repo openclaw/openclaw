@@ -3,6 +3,7 @@ import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "../../pages/chat/attachment-payload-store.ts";
+import { chatAttachmentPayloadSignature } from "../../pages/chat/composer-draft.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
@@ -365,6 +366,168 @@ it.each(["existing", "entry", "start-entry"])(
         expect(replacement.state.chatGoalDraftMode.previousDraft.chatAttachments ?? []).toEqual([]);
       }
     }
+  },
+);
+
+it.each(["kept addition", "fresh originals", "entry removal", "legacy entry removal", "exit"])(
+  "recovers selected files after interrupted %s writes",
+  async (scenario) => {
+    type State = NonNullable<
+      ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+    >;
+    const open = () => {
+      const state: State = {
+        settings: { gatewayUrl: `${namespace}:selection-${scenario}` },
+        sessionKey: "agent:main:selection",
+        chatMessage: "",
+        chatAttachments: [],
+        chatQueue: [],
+        client: { recoveryScope: "selection-owner", recoveryScopeReady: true },
+        connected: true,
+        selectedChatSessionIncognito: false,
+      };
+      let owner: State | undefined = state;
+      const persistence = new composer.ChatComposerPersistence(() => owner);
+      const close = () => {
+        owner = undefined;
+        persistence.stop();
+        releaseChatAttachmentPayloads(state.chatAttachments);
+      };
+      onTestFinished(close);
+      persistence.restore();
+      persistence.start();
+      return { state, persistence, close };
+    };
+    if (scenario === "legacy entry removal") {
+      await draftApi.writeDurableComposerDraft(
+        {
+          gatewayOwner: `${namespace}:selection-${scenario}`,
+          recoveryScope: "selection-owner",
+          scopeKey: "chat:v3:agent:main:selection\u0000agent:main",
+        },
+        {
+          revision: 1,
+          text: "Ordinary draft",
+          attachmentVersion: "released-opaque-version",
+          attachments: ["original", "retained"].map((id) => ({
+            blob: new Blob([id]),
+            mimeType: "text/plain",
+            fileName: id + ".txt",
+          })),
+        },
+        { expectedRevision: 0, writeId: "released-write" },
+      );
+    }
+    const first = open();
+    await first.persistence.restoring;
+    const { state, persistence } = first;
+    const file = (id: string) => ({
+      id,
+      mimeType: "text/plain",
+      fileName: id + ".txt",
+      dataUrl: "data:text/plain;base64," + btoa(id),
+    });
+    const original = state.chatAttachments?.[0] ?? file("original");
+    const retained = state.chatAttachments?.[1] ?? file("retained");
+    const keep = file("keep");
+    const discard = file("discard");
+    const save = async () => {
+      persistence.schedule();
+      persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(persistence.durableScope!))
+        .toMatchObject({ status: "found", draft: { revision: persistence.draftRevision } });
+    };
+    const edit = () => {
+      state.chatGoalDraftMode = {
+        action: "edit",
+        goalId: "goal",
+        sessionId: "session",
+        previousDraft: {
+          chatMessage: state.chatMessage,
+          chatAttachments: state.chatAttachments?.map((entry) => ({ ...entry })),
+          attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments ?? []),
+        },
+      };
+      state.chatMessage = "Edited objective";
+    };
+    state.chatMessage = "Ordinary draft";
+    state.chatAttachments = [original, retained];
+    if (scenario !== "legacy entry removal") {
+      await save();
+    }
+    if (!scenario.endsWith("entry removal")) {
+      edit();
+      state.chatAttachments = [
+        ...(scenario === "fresh originals" ? [original] : []),
+        retained,
+        keep,
+        ...(scenario === "kept addition" ? [discard] : []),
+      ];
+      await save();
+    }
+    const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+      ?.value as IDBObjectStore["put"];
+    let interrupt = true;
+    let interrupted = 0;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (
+        interrupt &&
+        this.name === "composerDrafts" &&
+        value.scopeKey === persistence.durableScope!.scopeKey
+      ) {
+        interrupted++;
+        this.transaction.abort();
+        throw new DOMException("Interrupted draft write", "AbortError");
+      }
+      return key === undefined ? put.call(this, value) : put.call(this, value, key);
+    };
+    onTestFinished(() => {
+      IDBObjectStore.prototype.put = put;
+    });
+    if (scenario.endsWith("entry removal")) {
+      edit();
+      state.chatAttachments = [retained];
+    } else if (scenario === "kept addition") {
+      state.chatAttachments = [keep, retained];
+    } else {
+      state.chatGoalDraftMode = null;
+      state.chatMessage = "Ordinary draft";
+      state.chatAttachments = [original, retained, keep];
+      if (scenario === "fresh originals") {
+        edit();
+      }
+    }
+    const expectedActive = state.chatAttachments.map((entry) => entry.dataUrl);
+    const expectedOriginals =
+      state.chatGoalDraftMode?.action === "edit"
+        ? state.chatGoalDraftMode.previousDraft.chatAttachments?.map((entry) => entry.dataUrl)
+        : undefined;
+    const expectedText = state.chatMessage;
+    persistence.schedule();
+    persistence.persistNow();
+    await expect.poll(() => interrupted).toBeGreaterThan(0);
+    first.close();
+    interrupt = false;
+    const reloaded = open();
+    await reloaded.persistence.restoring;
+    expect
+      .soft(reloaded.state.chatAttachments?.map((entry) => entry.dataUrl))
+      .toEqual(expectedActive);
+    expect(reloaded.state.chatMessage).toBe(expectedText);
+    const mode = reloaded.state.chatGoalDraftMode;
+    expect(
+      mode?.action === "edit"
+        ? mode.previousDraft.chatAttachments?.map((entry) => entry.dataUrl)
+        : undefined,
+    ).toEqual(expectedOriginals);
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(reloaded.persistence.durableScope!))
+      .toMatchObject({ status: "found", draft: { revision: reloaded.persistence.draftRevision } });
+    reloaded.close();
+    const again = open();
+    await again.persistence.restoring;
+    expect(again.state.chatAttachments?.map((entry) => entry.dataUrl)).toEqual(expectedActive);
   },
 );
 

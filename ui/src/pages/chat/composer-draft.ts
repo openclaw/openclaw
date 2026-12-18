@@ -34,17 +34,22 @@ export function chatAttachmentDraftSignature(
   ]);
 }
 
-export function chatAttachmentPayloadSignature(
-  attachments: readonly ChatAttachment[],
-  goalMode?: ChatGoalDraftMode | null,
-): string {
-  const originals =
-    goalMode?.action === "edit" ? goalMode.previousDraft.chatAttachments : undefined;
-  const activeIds = originals?.length ? new Set(attachments.map(({ id }) => id)) : undefined;
-  return JSON.stringify([
-    attachmentMetadata(attachments),
-    attachmentMetadata(originals?.filter(({ id }) => !activeIds?.has(id))),
-  ]);
+export function chatAttachmentPayloadSignature(attachments: readonly ChatAttachment[]): string {
+  return `attachments:${JSON.stringify(attachments.map(({ id, draftId }) => draftId ?? id))}`;
+}
+
+export function readChatAttachmentSelection(signature: string | undefined): string[] | undefined {
+  if (!signature?.startsWith("attachments:")) {
+    return undefined;
+  }
+  try {
+    const ids: unknown = JSON.parse(signature.slice("attachments:".length));
+    return Array.isArray(ids) && ids.every((id) => typeof id === "string" && id.length > 0)
+      ? ids
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function attachmentMetadata(attachments: readonly ChatAttachment[] = []) {

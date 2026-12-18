@@ -46,6 +46,7 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
 
 export type ChatAttachment = {
   id: string;
+  draftId?: string;
   dataUrl?: string;
   previewUrl?: string;
   mimeType: string;

@@ -4,7 +4,7 @@ import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.t
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
-import { readDurableComposerDraft } from "../../lib/chat/composer-draft-store.runtime.ts";
+import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -385,7 +385,7 @@ it.each(["Cancel goal entry", "Save goal"])(
     const objective = goal.objective + "\n\n" + pasted;
     persistence.persistNow();
     await vi.waitFor(async () => {
-      expect(await readDurableComposerDraft(scope)).toMatchObject({
+      expect(await draftStore.readDurableComposerDraft(scope)).toMatchObject({
         status: "found",
         draft: {
           text: objective,
@@ -400,6 +400,9 @@ it.each(["Cancel goal entry", "Save goal"])(
     disposeComposer(first.view.container);
     const reloaded = await open();
     await waitForSolid(() => expect(reloaded.view.textarea().value).toBe(objective));
+    const interrupted = vi
+      .spyOn(draftStore, "writeDurableComposerDraft")
+      .mockResolvedValue({ status: "storage-failed" });
     findComposerButton(reloaded.view.container, action).click();
     await waitForSolid(() => expect(reloaded.view.textarea().value).toBe(draft));
     expect(reloaded.state.chatMentions).toEqual(mentions);
@@ -409,6 +412,18 @@ it.each(["Cancel goal entry", "Save goal"])(
     ]);
     expect(reloaded.state.chatGoalDraftMode).toBeNull();
     expect(submit).toHaveBeenCalledTimes(action === "Save goal" ? 1 : 0);
+    reloaded.owner.composerPersistence.persistNow();
+    await vi.waitFor(() => expect(interrupted).toHaveBeenCalled());
+    reloaded.owner.dispose();
+    disposeComposer(reloaded.view.container);
+    interrupted.mockRestore();
+    const ordinary = await open();
+    expect(ordinary.state.chatGoalDraftMode).toBeNull();
+    expect(ordinary.state.chatMessage).toBe(draft);
+    expect(ordinary.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      ...originals,
+      file("keep").dataUrl,
+    ]);
   },
 );
 
