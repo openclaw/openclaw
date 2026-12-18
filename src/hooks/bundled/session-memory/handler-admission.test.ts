@@ -22,17 +22,10 @@ import { createInternalHookEvent } from "../../internal-hooks.js";
 const runEmbeddedAgent = vi.hoisted(() =>
   vi.fn<typeof import("../../../agents/embedded-agent.js").runEmbeddedAgent>(),
 );
-const runIsolatedCompletion = vi.hoisted(() =>
-  vi.fn<typeof import("../../../agents/isolated-completion.js").runIsolatedCompletion>(),
-);
 
 vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../agents/embedded-agent.js")>()),
   runEmbeddedAgent,
-}));
-vi.mock("../../../agents/isolated-completion.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../agents/isolated-completion.js")>()),
-  runIsolatedCompletion,
 }));
 
 import handler, { flushSessionMemoryWritesForTest } from "./handler.js";
@@ -41,7 +34,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
   runEmbeddedAgent.mockReset();
-  runIsolatedCompletion.mockReset();
   await flushSessionMemoryWritesForTest();
 });
 
@@ -76,26 +68,24 @@ describe("session-memory gateway admission", () => {
       workspaceDir: tempDir,
     });
     let subordinateClosedInsideSlug: boolean | undefined;
-    const generateSlug = () => {
-      subordinateClosedInsideSlug = isGatewaySubordinateWorkAdmissionClosed();
-      return subordinateClosedInsideSlug ? "" : "admitted-slug";
-    };
+    const resolveGatewayContext = () => undefined;
     runEmbeddedAgent.mockImplementationOnce(async () => {
+      expect(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext).toBe(
+        resolveGatewayContext,
+      );
       const release = retainGatewayDeviceRevocation(
         getPluginRuntimeGatewayRequestScope()?.hasCurrentClientAuthority,
       );
       try {
-        return { payloads: [{ text: generateSlug() }], meta: { durationMs: 0 } };
+        subordinateClosedInsideSlug = isGatewaySubordinateWorkAdmissionClosed();
+        return {
+          payloads: subordinateClosedInsideSlug ? [] : [{ text: "admitted-slug" }],
+          meta: { durationMs: 0 },
+        };
       } finally {
         release?.();
       }
     });
-    runIsolatedCompletion.mockImplementationOnce(async () => ({
-      text: generateSlug(),
-      provider: "example",
-      model: "primary",
-      owner: { kind: "harness", id: "openclaw" },
-    }));
     const request = captureGatewayDeviceRevocation({}, { deviceId: "reset-request" }, () => true);
 
     await withEnvAsync(
@@ -111,7 +101,11 @@ describe("session-memory gateway admission", () => {
         expect(admission).not.toBeNull();
         await admission?.run(() =>
           withPluginRuntimeGatewayRequestScope(
-            { hasCurrentClientAuthority: request.isCurrent, isWebchatConnect: () => true },
+            {
+              resolveGatewayContext,
+              hasCurrentClientAuthority: request.isCurrent,
+              isWebchatConnect: () => true,
+            },
             async () => {
               await handler(event);
               request.release();

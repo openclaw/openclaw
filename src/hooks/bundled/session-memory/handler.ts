@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   resolveAgentIdByWorkspacePath,
+  resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
@@ -44,8 +46,14 @@ const PROVIDER_ERROR_PREFIX_RE =
 const PROVIDER_ERROR_DETAIL_RE =
   /\b(?:insufficient[_ -]?quota|quota (?:exceeded|exhausted)|exceeded your current quota|payment required|insufficient credits|credit balance|insufficient[_ -]?(?:balance|funds)|rate[_ -]?limit(?:ed)?|too many requests|invalid[_ -]?api[_ -]?key|incorrect api key|authentication failed|oauth token refresh failed|missing (?:token|projectid|credentials)|google cloud credentials|re-?authenticate|unauthorized|forbidden|permission_error|billing hard limit|spend(?:ing)? limit)\b/i;
 
-function isErrorSlugText(value: string): boolean {
-  const text = value.trim();
+function isErrorSlugPayload(payload: { text?: string; isError?: boolean } | undefined): boolean {
+  if (!payload) {
+    return false;
+  }
+  if (payload.isError === true) {
+    return true;
+  }
+  const text = payload.text?.trim();
   if (!text) {
     return false;
   }
@@ -183,6 +191,9 @@ async function saveSessionMemoryNow(
       if (transcript.status === "available" && transcript.content && cfg && allowLlmSlug) {
         try {
           const helperWorkspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+          const agentDir = resolveAgentDir(cfg, agentId);
+          const sessionId = `slug-generator-${randomUUID()}`;
+          const sessionKey = `agent:${agentId}:helper:incognito-${sessionId}`;
           const prompt = `Based on this conversation, generate a short 1-2 word filename slug (lowercase, hyphen-separated, no file extension).
 
 Conversation summary:
@@ -193,40 +204,64 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
             cfg.agents?.defaults?.timeoutSeconds === undefined
               ? 15_000
               : resolveAgentTimeoutMs({ cfg });
-          const [{ runIsolatedCompletion }, { resolveSimpleCompletionSelectionForAgent }] =
-            await Promise.all([
-              import("../../../agents/isolated-completion.js"),
-              import("../../../agents/simple-completion-selection.js"),
-            ]);
-          const selection = resolveSimpleCompletionSelectionForAgent({
+          const runId = `slug-gen-${Date.now()}`;
+          const [
+            { prepareSystemAgentRunAdmission },
+            { runEmbeddedAgent },
+            { SessionManager },
+            { createScheduledGatewayRunner },
+            { getPluginRuntimeGatewayRequestScope },
+          ] = await Promise.all([
+            import("../../../agents/admitted-run-context.js"),
+            import("../../../agents/embedded-agent.js"),
+            import("../../../agents/sessions/session-manager.js"),
+            import("../../../gateway/scheduled-run-gateway-context.js"),
+            import("../../../plugins/runtime/gateway-request-scope.js"),
+          ]);
+          const runScheduled = createScheduledGatewayRunner(
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+          );
+          const preparedRunAdmission = prepareSystemAgentRunAdmission(
             cfg,
+            runId,
             agentId,
-            modelRef: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
-          });
-          if (!selection) {
-            throw new Error("No model configured for session-memory filename generation");
-          }
-          const { text } = await runIsolatedCompletion({
-            config: cfg,
-            provider: selection.provider,
-            model: selection.modelId,
-            authProfileId: selection.profileId,
-            agentId,
-            agentDir: selection.agentDir,
-            workspaceDir: helperWorkspaceDir,
-            systemPrompt: "",
-            prompt,
-            timeoutMs,
-            outputTextPolicy: "strict-visible",
-          });
-          if (text && !isErrorSlugText(text)) {
-            slug =
-              normalizeLowercaseStringOrEmpty(text)
-                .replace(/[^a-z0-9-]/g, "-")
-                .replace(/-+/g, "-")
-                .replace(/^-+|-+$/g, "")
-                .slice(0, 30)
-                .replace(/^-+|-+$/g, "") || null;
+            "hooks.slug-generator",
+          );
+          try {
+            const result = await runScheduled(() =>
+              runEmbeddedAgent({
+                preparedRunAdmission,
+                sessionId,
+                sessionKey,
+                sessionManager: SessionManager.inMemory(helperWorkspaceDir),
+                agentId,
+                workspaceDir: helperWorkspaceDir,
+                agentDir,
+                config: cfg,
+                prompt,
+                model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
+                timeoutMs,
+                runId,
+                disableTools: true,
+                toolsAllow: [],
+                disableTrajectory: true,
+                cleanupBundleMcpOnRunEnd: true,
+                authProfileFailurePolicy: "local",
+              }),
+            );
+            const payload = result.payloads?.[0];
+            const text = payload?.text;
+            if (text && !isErrorSlugPayload(payload)) {
+              slug =
+                normalizeLowercaseStringOrEmpty(text)
+                  .replace(/[^a-z0-9-]/g, "-")
+                  .replace(/-+/g, "-")
+                  .replace(/^-+|-+$/g, "")
+                  .slice(0, 30)
+                  .replace(/^-+|-+$/g, "") || null;
+            }
+          } finally {
+            preparedRunAdmission.close();
           }
         } catch (err) {
           const message = err instanceof Error ? formatErrorStackWithMessage(err) : String(err);

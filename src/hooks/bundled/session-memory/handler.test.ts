@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import { runIsolatedCompletion } from "../../../agents/isolated-completion.js";
+import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
@@ -15,13 +15,11 @@ import {
 import { captureSessionMemoryTranscript } from "./capture.js";
 import handler, { flushSessionMemoryWritesForTest } from "./handler.js";
 
-vi.mock("../../../agents/isolated-completion.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../agents/isolated-completion.js")>()),
-  runIsolatedCompletion: vi.fn<typeof runIsolatedCompletion>().mockResolvedValue({
-    text: "simple-math",
-    provider: "example",
-    model: "primary",
-    owner: { kind: "harness", id: "openclaw" },
+vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../agents/embedded-agent.js")>()),
+  runEmbeddedAgent: vi.fn<typeof runEmbeddedAgent>().mockResolvedValue({
+    payloads: [{ text: "simple-math" }],
+    meta: { durationMs: 0 },
   }),
 }));
 
@@ -185,7 +183,7 @@ describe("session-memory hook", () => {
 
   it("does not call the model provider for a filename slug by default", async () => {
     const events = [message("user", "Hello there"), message("assistant", "Hi! How can I help?")];
-    const generateSlug = vi.mocked(runIsolatedCompletion);
+    const generateSlug = vi.mocked(runEmbeddedAgent);
     generateSlug.mockClear();
     await withEnvAsync(
       {
