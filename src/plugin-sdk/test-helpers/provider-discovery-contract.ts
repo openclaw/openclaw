@@ -333,10 +333,38 @@ function describeSelfHostedDiscoveryContract(
           await import("../../agents/embedded-agent-runner/model.provider-hooks.js");
         const nano = buildCatalogModel("mistralai/NemoChonk-Nano-95B-A7B-Preview");
         const flash = buildCatalogModel("mistralai/NemoChonk-Flash-422B-A24B-Preview");
+        const { createQueuedWizardPrompter } =
+          await import("../../test-utils/plugin-setup-wizard.js");
+        const { createRuntimeEnv } = await import("../../test-utils/plugin-runtime-env.js");
+        const { prompter } = createQueuedWizardPrompter({
+          textValues: [routerUrl, "fixture-key", nano.id],
+        });
+        const setup = await getProvider(id).auth[0]?.run({
+          config: {},
+          prompter,
+          runtime: createRuntimeEnv(),
+          isRemote: false,
+          openUrl: vi.fn(),
+          oauth: { createVpsAwareHandlers: vi.fn() },
+        });
+        const saved = setup?.configPatch?.models?.providers?.vllm?.models?.[0];
+        if (!saved) {
+          throw new Error("Missing vLLM setup row");
+        }
+        expect(saved).toMatchObject({
+          id: nano.id,
+          reasoning: true,
+          input: ["text", "image"],
+          compat: {
+            defaultThinkingLevel: "high",
+            thinkingLevels: ["low", "high", "max"],
+            requiresToolResultName: true,
+          },
+        });
         const configured = {
           baseUrl: routerUrl,
           api: "openai-completions" as const,
-          models: [{ ...nano, reasoning: false }],
+          models: [{ ...nano, ...saved, reasoning: false }],
         };
         const config = {
           ...providerConfig(id, configured),

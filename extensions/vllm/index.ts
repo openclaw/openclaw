@@ -18,7 +18,7 @@ const provider = defineSelfHostedOpenAICompatibleProvider({
   defaultBaseUrl: VLLM_DEFAULT_BASE_URL,
   apiKeyEnvVar: VLLM_DEFAULT_API_KEY_ENV_VAR,
   modelPlaceholder: VLLM_MODEL_PLACEHOLDER,
-  modelDefaults(modelId) {
+  modelDefaults(modelId, source) {
     if (
       modelId !== "mistralai/NemoChonk-Nano-95B-A7B-Preview" &&
       modelId !== "mistralai/NemoChonk-Flash-422B-A24B-Preview"
@@ -39,7 +39,7 @@ const provider = defineSelfHostedOpenAICompatibleProvider({
       },
       compat: {
         defaultThinkingLevel: "high",
-        thinkingRequired: true,
+        ...(source === "discovery" && { thinkingRequired: true }),
         thinkingLevels: ["low", "high", "max"],
         supportsReasoningEffort: true,
         supportsDeveloperRole: false,

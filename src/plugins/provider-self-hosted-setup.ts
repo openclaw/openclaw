@@ -80,7 +80,7 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
   const defaults =
     (params.reasoning ?? savedModel?.reasoning) === false
       ? undefined
-      : params.modelDefaults?.(params.modelId);
+      : params.modelDefaults?.(params.modelId, "setup");
   const configuredModel: ModelDefinitionConfig = {
     ...defaults,
     ...savedModel,

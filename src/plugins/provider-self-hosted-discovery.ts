@@ -597,6 +597,7 @@ export type SelfHostedModelListingStatus = "ready" | "failed";
 
 export type SelfHostedModelDefaults = (
   modelId: string,
+  source: "setup" | "discovery",
 ) => Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined;
 
 export function applySelfHostedModelDefaults(params: {
@@ -611,7 +612,7 @@ export function applySelfHostedModelDefaults(params: {
     params.providerId,
   );
   return params.models.map((model) => {
-    const defaults = params.defaults(model.id);
+    const defaults = params.defaults(model.id, "discovery");
     if (!defaults) {
       return model;
     }
