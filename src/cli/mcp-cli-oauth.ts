@@ -59,7 +59,7 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           });
           if (result.status === "redirect") {
             defaultRuntime.log(terminalText`Open this URL to authorize "${name}":`);
-            defaultRuntime.log(result.authorizationUrl);
+            defaultRuntime.writeStdout(result.authorizationUrl);
             defaultRuntime.log(
               "After the page says you're connected, the next MCP call can use this account.",
             );
@@ -195,7 +195,7 @@ async function loginMcpServer(
       }
     }
     defaultRuntime.log(`Open this URL to authorize "${name}":`);
-    defaultRuntime.log(session.authorizationUrl);
+    defaultRuntime.writeStdout(session.authorizationUrl);
     const interactive = process.stdin.isTTY;
     if (!interactive) {
       if (callbackServer) {
