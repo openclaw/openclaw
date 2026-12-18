@@ -12,6 +12,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { isToolBatchBoundarySafe } from "../../context-pressure.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
+import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -189,6 +190,9 @@ export async function runEmbeddedAttemptExecutionPhase(
     diagnosticOwner,
     trajectoryRecorder: sessionRuntime.trajectoryRecorder,
   });
+  for (const usage of preparedHistory.switchCompactionUsages ?? []) {
+    recordSessionModelUsage(sessionRuntime.sessionManager, usage);
+  }
   state.deferredLifecycleOwner = preparedStream.deferredLifecycleOwner;
   toolBoundaryRef.current = () =>
     isToolBatchBoundarySafe({

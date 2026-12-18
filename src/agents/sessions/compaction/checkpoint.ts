@@ -71,7 +71,7 @@ const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 
-function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+export function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
   return tools.has("sessions_search") && tools.has("sessions_history");
 }
 
@@ -835,12 +835,14 @@ async function ask(
   request: CheckpointRequest,
   instruction: string,
   signal: AbortSignal,
+  assertRetryable?: (error: unknown) => void,
 ): Promise<Attempt> {
   let reply: CheckpointReply;
   try {
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
+    assertRetryable?.(error);
     return { failure: formatErrorMessage(error), requestFailed: true };
   }
   signal.throwIfAborted();
@@ -1035,6 +1037,7 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  assertRetryable?: (error: unknown) => void;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
@@ -1141,7 +1144,7 @@ export async function runCheckpointCompaction(params: {
       }
       return reply;
     };
-    let attempt = await ask(request, instruction, signal);
+    let attempt = await ask(request, instruction, signal, params.assertRetryable);
     if ("failure" in attempt) {
       hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary: ${attempt.failure}`);
@@ -1155,6 +1158,7 @@ export async function runCheckpointCompaction(params: {
       request,
       `${instruction}\n\nYour previous reply was not accepted: ${first.problems.join("; ")}. Write the complete checkpoint again.`,
       signal,
+      params.assertRetryable,
     );
     if ("failure" in attempt) {
       hasRequestFailure ||= attempt.requestFailed;

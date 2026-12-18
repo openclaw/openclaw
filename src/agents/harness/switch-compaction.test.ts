@@ -3,6 +3,7 @@ import type { AssistantMessage, Model, StreamFn } from "@openclaw/llm-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { decideTurnGrant } from "../../gateway/operator-admission.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -212,6 +213,46 @@ describe("resolveSwitchCompactionCheckpoint", () => {
     expect(resolveTarget.mock.calls.map(([candidate]) => candidate.role)).toEqual(["destination"]);
   });
 
+  it.each(["superseded", "revoked"])(
+    "stops a %s source without retrying or caching a fallback",
+    async (kind) => {
+      const input = switchInput();
+      const signal = new AbortController().signal;
+      const failure =
+        kind === "superseded"
+          ? new Error("run is no longer active")
+          : createOperatorAuthorityInactiveError(
+              "closure-revoked",
+              "source-current",
+              performance.now(),
+            );
+      let active = true;
+      const assertActive = () => {
+        if (!active) {
+          throw failure;
+        }
+      };
+      const streamFn = vi.fn<StreamFn>(() => {
+        active = kind !== "superseded";
+        throw failure;
+      });
+      const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => ({
+        model: makeModel(candidate.provider, candidate.modelId, 500_000),
+        streamFn,
+        options: {},
+      }));
+      await expect(
+        resolveSwitchCompactionCheckpoint({ ...input, signal, assertActive, resolveTarget }),
+      ).rejects.toBe(failure);
+      expect(signal.aborted).toBe(false);
+      expect(streamFn).toHaveBeenCalledTimes(1);
+      expect(resolveTarget.mock.calls.map(([candidate]) => candidate.role)).toEqual(["source"]);
+      expect(
+        await resolveSwitchCompactionCheckpoint({ ...input, cacheOnly: true, resolveTarget }),
+      ).toBeUndefined();
+    },
+  );
+
   it("leaves an unretainable newest answer to bounded handoff before summarization", async () => {
     const history = makeOversizedHistory(2, 200_000);
     const resolveTarget = vi.fn();
@@ -307,6 +348,19 @@ describe("resolveSwitchCompactionCheckpoint", () => {
       resolveTarget,
     });
     expect(second).toEqual(first);
+    for (const changed of [
+      { toolNames: new Set(["sessions_history"]) },
+      { previousSummary: "Changed summary" },
+    ]) {
+      expect(
+        await resolveSwitchCompactionCheckpoint({
+          ...switchInput(history),
+          cacheOnly: true,
+          resolveTarget,
+          ...changed,
+        }),
+      ).toBeUndefined();
+    }
     expect(resolveTarget).toHaveBeenCalledTimes(1);
   });
 

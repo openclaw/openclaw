@@ -7,9 +7,13 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import {
+  isOperatorAuthorityUnavailable,
+  readOperatorAuthorityFailure,
+} from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   assertOperatorModelAllowed,
@@ -24,6 +28,7 @@ import {
   COLD_HISTORY_SHRINK_STEPS,
   collectCheckpointMessages,
   createColdCheckpointRequest,
+  hasCheckpointRecoveryTools,
   runCheckpointCompaction,
 } from "../sessions/compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "../sessions/compaction/preparation.js";
@@ -202,6 +207,7 @@ export async function resolveSwitchCompactionCheckpoint(params: {
   sourceRoute: string;
   cacheOnly: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  assertActive?: () => void;
   recordAttempt: (receipt: {
     provider: string;
     model: string;
@@ -235,7 +241,18 @@ export async function resolveSwitchCompactionCheckpoint(params: {
   if (!Number.isFinite(params.handoffMaxBytes) || params.handoffMaxBytes <= 0) {
     return undefined;
   }
-  params.signal?.throwIfAborted();
+  const signal = params.signal ?? new AbortController().signal;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    params.assertActive?.();
+  };
+  const assertRetryable = (error: unknown) => {
+    assertCurrent();
+    if (isOperatorAuthorityUnavailable(error) || readOperatorAuthorityFailure(error)) {
+      throw error;
+    }
+  };
+  assertCurrent();
   const branchPrefix = params.branch;
   const anchorEntry = branchPrefix.at(-1);
   if (!anchorEntry) {
@@ -248,6 +265,8 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     branchPrefix[0]!.id,
     anchorEntry.id,
     params.handoffMaxBytes,
+    hasCheckpointRecoveryTools(params.toolNames) ? "1" : "0",
+    params.previousSummary === undefined ? "" : sha256Hex(params.previousSummary),
   ].join("\n");
   const cached = getCachedSwitchCheckpoint(cacheKey);
   if (cached || params.cacheOnly) {
@@ -283,8 +302,6 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     systemPrompt: params.systemPrompt,
     tools: params.tools,
   });
-  const signal = params.signal ?? new AbortController().signal;
-  signal.throwIfAborted();
   let work;
   try {
     work = prepareAgentCompactionWork(
@@ -298,10 +315,7 @@ export async function resolveSwitchCompactionCheckpoint(params: {
       (entry, message) => entryByMessage.set(message, entry),
     );
   } catch (error) {
-    signal.throwIfAborted();
-    if (isOperatorAuthorityUnavailable(error)) {
-      throw error;
-    }
+    assertRetryable(error);
     log.warn("Switch checkpoint preparation failed; keeping the bounded handoff");
     return undefined;
   }
@@ -340,14 +354,14 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     minAuxiliaryContextTokens: Math.ceil(prunedHistoryBytes / 4),
   });
   for (const candidate of candidates) {
-    signal.throwIfAborted();
+    assertCurrent();
     try {
       assertOperatorModelAllowed(params.operatorAuthority, {
         provider: candidate.provider,
         model: candidate.modelId,
       });
       const target = await params.resolveTarget(candidate);
-      signal.throwIfAborted();
+      assertCurrent();
       if (!target) {
         continue;
       }
@@ -367,7 +381,10 @@ export async function resolveSwitchCompactionCheckpoint(params: {
       const cold = createColdCheckpointRequest({
         pathEntries: branchPrefix,
         model: target.model,
-        streamFn: target.streamFn,
+        streamFn: (...args) => {
+          assertCurrent();
+          return target.streamFn(...args);
+        },
         convertToLlm: params.convertToLlm,
         systemPrompt: params.systemPrompt,
         tools: params.tools,
@@ -396,6 +413,7 @@ export async function resolveSwitchCompactionCheckpoint(params: {
         additionalInstructions,
         cold,
         signal,
+        assertRetryable,
       });
       const checkpoint: SwitchCompactionCheckpoint = {
         summary: result.summary,
@@ -404,20 +422,17 @@ export async function resolveSwitchCompactionCheckpoint(params: {
         source: candidate.role,
         modelRoute: candidate.route,
       };
-      signal.throwIfAborted();
+      assertCurrent();
       setCachedSwitchCheckpoint(cacheKey, checkpoint);
       log.info(
         `switch compaction for ${destRoute} via ${candidate.role} (${candidate.route}): ${result.tokensBefore} tokens before`,
       );
       return checkpoint;
     } catch (error) {
-      signal.throwIfAborted();
-      if (isOperatorAuthorityUnavailable(error)) {
-        throw error;
-      }
+      assertRetryable(error);
     }
   }
-  signal.throwIfAborted();
+  assertCurrent();
   const fallback = buildDeterministicFallbackCheckpoint({
     preparation,
     source,
@@ -429,6 +444,7 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     tokensBefore: fallback.tokensBefore,
     source: "deterministic-fallback",
   };
+  assertCurrent();
   setCachedSwitchCheckpoint(cacheKey, checkpoint);
   return checkpoint;
 }

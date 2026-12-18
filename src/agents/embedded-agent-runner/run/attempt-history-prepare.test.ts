@@ -1251,7 +1251,7 @@ it("scales default switch handoff by target context window and honors contextHan
   expect(raisedSmallRun.sent.length).toBe(9);
 });
 
-it.each(["fallback", "warm return", "prewarm"])(
+it.each(["fallback", "warm return", "prewarm", "installed sink", "failed preparation"])(
   "uses the foreground switch prefix: %s",
   async (scenario) => {
     clearSwitchCompactionCheckpoints();
@@ -1333,7 +1333,9 @@ it.each(["fallback", "warm return", "prewarm"])(
     });
     const manager = fixture.input.prepared.sessionRuntime.sessionManager;
     const sink = vi.fn();
-    setSessionModelUsageSink(manager, sink);
+    if (scenario === "installed sink") {
+      setSessionModelUsageSink(manager, sink);
+    }
     const streamFn = vi.fn(() => {
       const stream = createAssistantMessageEventStream();
       const message = createAssistantOutput(destination);
@@ -1352,7 +1354,31 @@ it.each(["fallback", "warm return", "prewarm"])(
       capabilityToolNames: new Set(["sessions_history", "sessions_search"]),
       replayAllowedToolNames: new Set(["sessions_history", "sessions_search"]),
     });
+    if (scenario === "failed preparation") {
+      const failure = new Error("history preparation stopped");
+      const mark = fixture.input.setup.prepStages.mark.bind(fixture.input.setup.prepStages);
+      fixture.input.setup.prepStages.mark = (stage) => {
+        if (stage === "history-window") {
+          throw failure;
+        }
+        return mark(stage);
+      };
+      await expect(prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive)).rejects.toBe(
+        failure,
+      );
+      expect(
+        appendCustomEntryAsync.mock.calls.filter(
+          ([type]) => type === "openclaw.compaction-attempt",
+        ),
+      ).toHaveLength(1);
+      return;
+    }
     const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    if (scenario === "installed sink") {
+      expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ totalTokens: 10 }));
+      expect(result.switchCompactionUsages).toBeUndefined();
+      return;
+    }
     if (scenario === "warm return") {
       expect(result.handoffRecord).toBeUndefined();
       expect(streamFn).not.toHaveBeenCalled();
@@ -1378,6 +1404,9 @@ it.each(["fallback", "warm return", "prewarm"])(
       await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
       expect(fixture.agent.state.messages.slice(0, prefix.length)).toEqual(prefix);
       fixture.agent.state.messages = continued;
+      Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+        capabilityToolNames: new Set(),
+      });
       Object.assign(fixture.input.attempt, {
         sandboxSessionKey: fixture.input.attempt.sessionKey,
         sessionKey: "agent:main:prewarm",
@@ -1387,7 +1416,7 @@ it.each(["fallback", "warm return", "prewarm"])(
       await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
       expect(fixture.agent.state.messages.slice(0, prefix.length)).toEqual(prefix);
       expect(streamFn).toHaveBeenCalledTimes(1);
-      expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ totalTokens: 10 }));
+      expect(result.switchCompactionUsages).toEqual([expect.objectContaining({ totalTokens: 10 })]);
       expect(
         appendCustomEntryAsync.mock.calls.filter(
           ([type]) => type === "openclaw.compaction-attempt",

@@ -18,6 +18,7 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
 import {
   createAssistant,
@@ -25,6 +26,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
 
 const { createFixture, mocks } = await vi.hoisted(
@@ -86,6 +88,35 @@ async function createOwnedTranscript(
 }
 
 describe("runEmbeddedAttemptExecutionPhase", () => {
+  it("delivers buffered switch usage once to the subscription installed after history", async () => {
+    const { input } = await createFixture({ exerciseTerminalMerges: false });
+    const usage = createUsageFixture(8, 2, 10);
+    usage.cost.total = 0.125;
+    mocks.prepareHistory.mockResolvedValueOnce({ switchCompactionUsages: [usage] });
+    const { sessionManager } = input.prepared.sessionRuntime;
+    const subscribe = () =>
+      createSubscribedSessionHarness({
+        runId: input.attempt.runId,
+        sessionExtras: { sessionManager },
+      }).subscription;
+    let subscription: ReturnType<typeof subscribe> | undefined;
+    mocks.prepareStream.mockImplementationOnce(() => {
+      subscription = subscribe();
+      return { subscription };
+    });
+    try {
+      await runEmbeddedAttemptExecutionPhase(input);
+      expect(subscription?.getUsageTotals()).toMatchObject({
+        input: 8,
+        output: 2,
+        total: 10,
+        cost: { total: 0.125 },
+      });
+      expect(subscription?.getLastAssistantUsage()).toBeUndefined();
+    } finally {
+      subscription?.unsubscribe();
+    }
+  });
   it.each([
     ["cron", "current"],
     ["cron", "rotated"],

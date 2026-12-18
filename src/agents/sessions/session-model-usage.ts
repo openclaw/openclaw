@@ -5,8 +5,13 @@ export type SessionModelUsageSink = (usage: Usage) => void;
 
 const sinkBySessionManager = createSessionManagerRuntimeRegistry<SessionModelUsageSink>();
 
-export function recordSessionModelUsage(sessionManager: unknown, usage: Usage): void {
-  sinkBySessionManager.get(sessionManager)?.(usage);
+export function recordSessionModelUsage(sessionManager: unknown, usage: Usage): boolean {
+  const sink = sinkBySessionManager.get(sessionManager);
+  if (!sink) {
+    return false;
+  }
+  sink(usage);
+  return true;
 }
 
 export function setSessionModelUsageSink(

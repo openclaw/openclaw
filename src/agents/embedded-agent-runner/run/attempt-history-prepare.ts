@@ -1,3 +1,4 @@
+import type { Usage } from "@openclaw/llm-core";
 import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
@@ -139,6 +140,7 @@ export async function prepareEmbeddedAttemptHistory(
   let projectedHistory = false;
   // The switch view this request opens its route's run with, which its replies record.
   let handoffRecord: ContextHandoffRecord | undefined;
+  let switchCompactionUsages: Usage[] | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -455,6 +457,7 @@ export async function prepareEmbeddedAttemptHistory(
         return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
       };
       // The admitted turn travels apart from the history, but its tool work is route evidence.
+      const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
       const plan = planSwitchView({
         messages: switchMessages,
         pendingStart,
@@ -471,16 +474,11 @@ export async function prepareEmbeddedAttemptHistory(
         maxBytes: handoffMaxBytes,
         transcriptMaxBytes,
         recorded: replaySource,
-        pointer: () => {
-          // A prewarm may execute no tool, so its lookup guidance comes from the tools its
-          // source's policy builds (deferred ones included), as its source's turns rendered it.
-          const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
-          return {
-            sessionKey,
-            historyTool: lookupTools.has("sessions_history"),
-            searchTool: lookupTools.has("sessions_search"),
-          };
-        },
+        pointer: () => ({
+          sessionKey,
+          historyTool: lookupTools.has("sessions_history"),
+          searchTool: lookupTools.has("sessions_search"),
+        }),
         ...(idleReturn ? { idleReturn } : {}),
         entryId,
       });
@@ -525,6 +523,7 @@ export async function prepareEmbeddedAttemptHistory(
             config: attempt.config,
             settingsManager,
             operatorAuthority: authority,
+            assertActive,
             signal,
             resolveTarget: async (candidate) => {
               const registry = attempt.modelRegistry;
@@ -556,12 +555,14 @@ export async function prepareEmbeddedAttemptHistory(
             },
             recordAttempt: (receipt) => {
               billed.push(receipt);
-              recordSessionModelUsage(sessionManager, receipt.usage);
+              if (!recordSessionModelUsage(sessionManager, receipt.usage)) {
+                (switchCompactionUsages ??= []).push(receipt.usage);
+              }
             },
             convertToLlm: (messages) => activeSession.agent.convertToLlm(messages),
             systemPrompt: systemPromptText,
             tools: activeSession.agent.state.tools,
-            toolNames: capabilityToolNames,
+            toolNames: lookupTools,
           });
         } finally {
           for (const receipt of billed) {
@@ -666,5 +667,6 @@ export async function prepareEmbeddedAttemptHistory(
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
     ...(handoffRecord ? { handoffRecord } : {}),
+    ...(switchCompactionUsages ? { switchCompactionUsages } : {}),
   };
 }
