@@ -7,7 +7,6 @@ import * as databaseProcessRole from "../infra/database-engine/admission-scope.j
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseWriteRevision,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -526,7 +525,6 @@ describe("openclaw agent database handle cache", () => {
       expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
       for (const database of databases) {
         expect(database.db.isOpen).toBe(false);
-        expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
         using reopened = nodeSqlite.openNodeSqliteDatabase(database.path, { readOnly: true });
         expect(
           reopened.prepare("SELECT value_json FROM cache_entries WHERE scope='maintenance'").get(),

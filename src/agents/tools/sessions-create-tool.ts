@@ -1,11 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
-import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
-import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import {
   jsonResult,
@@ -19,6 +14,7 @@ import {
   callInProcessGatewayToolWithCreation,
   getInProcessGatewayToolContext,
 } from "./in-process-gateway.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   OrchestratorSessionsCreateToolSchema,
   SessionsCreateToolSchema,
@@ -26,8 +22,6 @@ import {
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
-
-const asUserRefusal = operatorRefusalText("session-owner-required", "start a session as you");
 
 function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   return jsonResult({
@@ -39,70 +33,13 @@ function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   });
 }
 
-function captureSessionCreationGrant(
-  opts: SessionsSpawnToolOptions,
-  gateway: GatewayRequestContext,
-) {
-  const agentId = opts.requesterAgentIdOverride;
-  const sessionKey = opts.agentSessionKey;
-  if (
-    !agentId ||
-    !sessionKey ||
-    !opts.requesterTurnRunId ||
-    !opts.expectedParentSessionId ||
-    opts.sandboxed ||
-    opts.requesterIsSubagent
-  ) {
-    return undefined;
-  }
-  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
-  const target = source?.input.target;
-  const grant = source?.adapter.createSessionsAsUser;
-  const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
-  if (
-    !source ||
-    !grant ||
-    !operatorSource ||
-    target?.agentId !== agentId ||
-    target.sessionKey !== sessionKey
-  ) {
-    return undefined;
-  }
-  const isOriginalInput = () => {
-    const claim = source.input.claim;
-    return Boolean(
-      claim?.inputs.length === 1 && claim.operation && !hasSteeredReplyInput(claim.operation),
-    );
-  };
-  return {
-    agentId,
-    isOriginalInput,
-    profileId: grant.profileId,
-    operatorSource,
-    commitGuard: (runId: string, signal?: AbortSignal) =>
-      composeSessionSourceAssertion([grant.assertCurrent, opts.assertActive], (check) => {
-        signal?.throwIfAborted();
-        opts.signal?.throwIfAborted();
-        check();
-        if (
-          gateway.resolveGatewayContext?.() !== gateway ||
-          !gateway.isSessionOrchestrator?.(agentId) ||
-          getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target) !== source ||
-          !isOriginalInput()
-        ) {
-          throw new ToolAuthorizationError(asUserRefusal);
-        }
-      }),
-  };
-}
-
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
   const spawn = createSessionsSpawnTool({ ...opts, independent: true });
   const agentId = opts?.requesterAgentIdOverride;
   const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
   const orchestrator = agentId && gateway?.isSessionOrchestrator?.(agentId);
   const grant =
-    orchestrator && gateway && opts ? captureSessionCreationGrant(opts, gateway) : undefined;
+    orchestrator && gateway && opts ? captureOrchestratorGrant(opts, gateway) : undefined;
   return {
     label: "New session",
     name: "sessions_create",
@@ -146,19 +83,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       const caller = getGatewayToolCallerIdentity();
       if (asUser ?? (params.user === undefined && grant?.isOriginalInput())) {
         const run = caller?.operationalRunInstance;
-        if (
-          !grant ||
-          !opts ||
-          !run ||
-          caller?.agentId !== grant.agentId ||
-          caller.sessionKey !== opts.agentSessionKey ||
-          !caller.operatorAuthority?.grant.owner ||
-          caller.operatorAuthority.source !== grant.operatorSource ||
-          caller.operatorAuthority.profileId !== grant.profileId ||
-          caller.operatorAuthority.participationCeiling ||
-          caller.personalToolUser !== undefined ||
-          params.user !== undefined
-        ) {
+        if (!grant || !opts || !run || !grant.matchesCaller(caller) || params.user !== undefined) {
           return jsonResult({ status: "forbidden", error: asUserRefusal });
         }
         const assertActive = grant.commitGuard(run.runId, signal);
@@ -167,7 +92,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
             "sessions.create",
             {
               idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
-              agentId: params.agentId ?? caller.agentId,
+              agentId: params.agentId ?? grant.agentId,
               ...(params.label ? { label: params.label } : {}),
               ...(params.group ? { category: params.group } : {}),
               ...(params.model ? { model: params.model } : {}),
@@ -177,7 +102,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
             {
               via: "operator",
               actor: { type: "human", source: "profile", id: grant.profileId },
-              requesterSessionKey: caller.sessionKey,
+              requesterSessionKey: opts.agentSessionKey,
               applyAgentPermissionDefault: true,
             },
             { requesterCommitGuard: assertActive },

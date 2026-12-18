@@ -10,15 +10,19 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { assignOptionalNumberAttrs } from "./service-attributes.js";
+import { assignOptionalNumberAttrs, isOtelIdentityDetailKey } from "./service-attributes.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import {
   assignOtelToolContentAttributes,
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
-export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime) {
+export function createToolAndSystemRecorders(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+) {
   const toolExecutionBaseAttrs = (
     evt: Extract<
       DiagnosticEventPayload,
@@ -283,7 +287,10 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       span.end(evt.ts);
     },
     "diagnostic.phase.completed"(evt, metadata) {
-      if (!runtime.tracesEnabled) {
+      if (
+        !runtime.tracesEnabled ||
+        (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
+      ) {
         return;
       }
       const spanAttrs: Record<string, string | number> = {
@@ -296,10 +303,18 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         cpu_core_ratio: evt.cpuCoreRatio,
       });
       for (const [key, value] of Object.entries(evt.details ?? {})) {
+        if (!runtime.captureContent && isOtelIdentityDetailKey(key)) {
+          continue;
+        }
         spanAttrs[`openclaw.phase.detail.${key}`] =
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      // Phases measured after acknowledgement belong to the run, never the request's dispatch.
+      // Known gap: a steer settlement with no run context of its own exports as a root span
+      // (or under a supplied upstream parent).
+      const stage = evt.details?.stage;
+      const postAck = stage === "startup" || stage === "steer" || stage === "queued";
       const span = runtime.spanWithDuration(
         "openclaw.diagnostic.phase",
         spanAttrs,
@@ -309,7 +324,14 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
           ...(metadata.trusted
             ? {
                 parentContext:
-                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+                  (postAck
+                    ? undefined
+                    : dispatchSpans.parentContext(
+                        runtime.internalOrTrustedTraceContext(evt, metadata),
+                      )) ??
+                  runtime.exportedInternalOrTrustedContext(evt, metadata) ??
+                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
+                  ROOT_CONTEXT,
               }
             : {}),
         },

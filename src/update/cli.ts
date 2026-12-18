@@ -754,6 +754,7 @@ async function updateWithoutGateway(
     prepareUpdate({
       runId,
       runningRoot: opts.runningRoot,
+      restart: opts.restart,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,

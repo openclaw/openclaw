@@ -299,6 +299,13 @@ export function collectTestObservations(
               ? outcome.diagnostic.duration
               : null,
           ...dependency,
+          ...(dependency.dependencies === null
+            ? {}
+            : {
+                dependencySource: prepared.projected
+                  ? "vitest-with-compiler-build-inputs"
+                  : "vitest-module-graph",
+              }),
           dependencyReason: end ? dependency.dependencyReason : undefined,
         };
       });

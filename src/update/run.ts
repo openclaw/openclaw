@@ -113,6 +113,7 @@ export async function prepareUpdate(params: {
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
+  restart?: boolean;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
@@ -584,6 +585,7 @@ export async function prepareUpdate(params: {
         runningRoot,
         selected: serving.selection?.capture.target,
         convertService: globalPackage,
+        preferPatchedNode: params.restart ?? true,
         env,
         warn: (message) => warnings.push(message),
       });

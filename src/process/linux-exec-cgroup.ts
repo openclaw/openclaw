@@ -174,12 +174,25 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        let idle = await isIdle(directory);
+        let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        while (idle && performance.now() < deadline && !cleanupLifetime?.signal.aborted) {
-          const current = (await read(directory, "memory.current")).trim();
-          if (cleanupLifetime?.signal.aborted || Number(current) <= 1024 ** 2) {
+        while (!cleanupLifetime?.signal.aborted) {
+          const current =
+            performance.now() < deadline
+              ? (await read(directory, "memory.current")).trim()
+              : undefined;
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+          if (
+            !idle ||
+            current === undefined ||
+            Number(current) <= 1024 ** 2 ||
+            cleanupLifetime?.signal.aborted ||
+            performance.now() >= deadline
+          ) {
             break;
           }
           try {
@@ -199,10 +212,6 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-          if (cleanupLifetime?.signal.aborted) {
-            break;
-          }
-          idle = await isIdle(directory);
         }
         if (reclaimed) {
           counts.reclaimed++;
