@@ -550,6 +550,9 @@ async function runCronIsolatedAgentTurnInTrace(
                   finalized.rateLimitResetAt = runError.rateLimitResetAt;
                 }
               }
+              if (finalized.result && automationRun?.checks) {
+                finalized.checks = automationRun.checks;
+              }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
               if (finalized.status === "ok" && params.onRunCompleted) {
                 const { operatorAuthority } = prepared.context;

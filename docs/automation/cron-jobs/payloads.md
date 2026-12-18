@@ -169,7 +169,7 @@ Writes are revision-checked; `--expected-revision <n>` pins a known revision. Du
 
 - `scratch_get` returns content and its revision. Large content comes in pages: `scratch.content` with a `nextOffset`. When `totalChars` is present, `scratch.content.length` must equal `(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If a page is unparseable, truncated, or the wrong length, retry the same offset and revision with a smaller `maxChars`; the returned `nextRead` keeps that size until `nextOffset` is null. An explicit Codex `tool_output_token_limit` is accounted for. If the revision changes, discard the pages and start again. A Code Mode call without `offset` or `maxChars` gets the whole value.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile. If the prompt says scratch was shortened, read it in full first.
-- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. Every outcome except `no_change` needs a 1–2000 character summary. It records the result without sending a notification, and a different second result is rejected.
+- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. Every outcome except `no_change` needs a 1–2000 character summary. It sends no notification. A different second result is rejected. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence. `blocked` and `needs_attention` stay visible in Automations until a later `progress` or `done`. The last meaningful result is saved with the job and included in the next prompt, even when the reply is silent; quiet checks and failures do not overwrite it. A summary outcome replaces the generic `⚠️ <tool> failed` notice for a tool failure the run recovered from; a run that only failed a call and then ended silently is still a failure. Scratch is context, not a scheduler: `tasks:` blocks and `HEARTBEAT.md` are not read.
 
@@ -238,6 +238,7 @@ Scripts call configured MCP tools as `MCP.<server>.<tool>({ ...input })`. MCP is
 The script may return an object with these optional fields:
 
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice.
+- `checks`: [Request repair or verify recovery](/automation/cron-jobs/delivery#owner-conversation-repair) independently of `notify`.
 - `result`: A dashboard outcome shaped like `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It sends nothing on its own.
 - `wake`: `"now"` processes `notify` (or a compact completion event) in the session immediately. The legacy `"next-heartbeat"` waits for an eligible scheduled automation, then starts a follow-up under the script's requester.
 - `state`: JSON state, capped at 16 KB, saved only after a successful run with confirmed required delivery. The next run receives it as frozen `trigger.state`. A script payload cannot be combined with a condition trigger on the same job.
