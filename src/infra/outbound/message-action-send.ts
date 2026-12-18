@@ -487,6 +487,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId,
       route: outboundRoute,
       sourceSessionKey: input.sourceReplySessionKey,
+      policySessionKey: input.sessionKey,
     });
   };
   throwIfAborted(abortSignal);
