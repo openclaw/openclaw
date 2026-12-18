@@ -32,7 +32,10 @@ import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
-import { classifyToolPairingFacts } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import {
+  classifyToolPairingFacts,
+  resolveLegacyToolResultId,
+} from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
   isStoppedRunToolResultText,
@@ -580,7 +583,7 @@ function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeT
           !block.async &&
           call?.role === "assistant" &&
           isNative(block.name, call)
-          ? [occurrence.result.index]
+          ? [{ index: occurrence.result.index, id: occurrence.id }]
           : [];
       }),
     };
@@ -602,16 +605,22 @@ function dropSupersededPlaceholders(
     frames.flatMap(({ frame }) => frame.occurrences.flatMap((item) => item.result?.index ?? [])),
   );
   const settled = new Set(
-    frames.flatMap(({ results }) =>
-      results.map((index) => (messages[index] as { toolCallId?: string }).toolCallId),
-    ),
+    frames.flatMap(({ results }) => results.map(({ id }) => id)),
   );
-  const kept = history.filter(
-    ({ message }, index) =>
-      selected.has(index) ||
-      !isPlaceholderResult(message) ||
-      !settled.has((message as { toolCallId?: string }).toolCallId),
-  );
+  const kept = history.filter(({ message }, index) => {
+    if (selected.has(index) || !isPlaceholderResult(message)) {
+      return true;
+    }
+    const fact = collectToolPairingMessageFact(message);
+    if (fact?.role !== "toolResult") {
+      return true;
+    }
+    const frame = fact.id
+      ? undefined
+      : frames.find(({ frame }) => frame.startIndex < index && index < frame.endIndex)?.frame;
+    const id = resolveLegacyToolResultId(fact.id, fact.name, frame?.occurrences ?? []);
+    return !id || !settled.has(id);
+  });
   return kept.length === history.length ? history : kept;
 }
 
@@ -628,7 +637,7 @@ function pairNativeToolResults(
     while (messages[adjacent]?.role === "toolResult") {
       adjacent += 1;
     }
-    for (const index of results) {
+    for (const { index } of results) {
       if (index >= adjacent) {
         moved.add(index);
         placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);

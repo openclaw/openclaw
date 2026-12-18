@@ -925,46 +925,49 @@ describe("checkpoint compaction", () => {
     expect(sent[2]).toBe(followUp);
   });
 
-  it("keeps the real result when a legacy placeholder would fit only after shortening", async () => {
-    const placeholder: AgentMessage = {
-      role: "toolResult",
-      toolCallId: "call_1",
-      toolName: "read",
-      content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
-      isError: true,
-      timestamp: 3,
-    };
-    const history = [
-      { role: "user", content: "Send the screenshot.", timestamp: 1 } as AgentMessage,
-      toolCall("read", 2),
-      placeholder,
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "Screenshot sent." }],
-        timestamp: 4,
-      }),
-      toolOutput("read", `REAL_RESULT ${"detail ".repeat(400)}`, 5),
-    ];
-    const cost = (messages: AgentMessage[]) =>
-      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
-    const roomy = await sendCold(history, { tools: ["read"] });
-    const request = cost([roomy.at(-1)!]);
-    const paired = cost(roomy.slice(0, -1));
-    // Just under the recorded cost, then too tight for the full real result.
-    for (const promptTokens of [request + cost(history) - 1, request + paired - 1]) {
-      const sent = await sendCold(history, { tools: ["read"], promptTokens });
-      const results = sent.filter((message) => message.role === "toolResult");
-      expect(results).toHaveLength(1);
-      expect(JSON.stringify(results[0])).toMatch(/REAL_RESULT|message e4/u);
-      expect(JSON.stringify(sent)).not.toContain(LEGACY_MISSING_TOOL_RESULT_TEXT);
-      expect(sent.map((message) => message.role)).toEqual([
-        "user",
-        "assistant",
-        "toolResult",
-        "assistant",
-        "user",
-      ]);
-    }
-  });
+  it.each(["call_1", "", " call_1 "])(
+    "keeps the real result after shortening legacy placeholder %j",
+    async (toolCallId) => {
+      const placeholder: AgentMessage = {
+        role: "toolResult",
+        toolCallId,
+        toolName: "read",
+        content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
+        isError: true,
+        timestamp: 3,
+      };
+      const history = [
+        { role: "user", content: "Send the screenshot.", timestamp: 1 } as AgentMessage,
+        toolCall("read", 2),
+        placeholder,
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Screenshot sent." }],
+          timestamp: 4,
+        }),
+        toolOutput("read", `REAL_RESULT ${"detail ".repeat(400)}`, 5),
+      ];
+      const cost = (messages: AgentMessage[]) =>
+        messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+      const roomy = await sendCold(history, { tools: ["read"] });
+      const request = cost([roomy.at(-1)!]);
+      const paired = cost(roomy.slice(0, -1));
+      // Just under the recorded cost, then too tight for the full real result.
+      for (const promptTokens of [request + cost(history) - 1, request + paired - 1]) {
+        const sent = await sendCold(history, { tools: ["read"], promptTokens });
+        const results = sent.filter((message) => message.role === "toolResult");
+        expect(results).toHaveLength(1);
+        expect(JSON.stringify(results[0])).toMatch(/REAL_RESULT|message e4/u);
+        expect(JSON.stringify(sent)).not.toContain(LEGACY_MISSING_TOOL_RESULT_TEXT);
+        expect(sent.map((message) => message.role)).toEqual([
+          "user",
+          "assistant",
+          "toolResult",
+          "assistant",
+          "user",
+        ]);
+      }
+    },
+  );
 
   it("shortens the older of two relocated results first", async () => {
     const calls = makeAgentAssistantMessage({
