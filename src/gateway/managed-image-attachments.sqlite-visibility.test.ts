@@ -384,7 +384,10 @@ describe("managed attachment SQLite visibility", () => {
       sessionKey,
       scheduledSweep: { intervalMs: 1, signal: new AbortController().signal },
     });
-    expect(read.mock.calls.map(([, options]) => options.mode)).toEqual(["page"]);
+    expect(read.mock.calls.map(([, options]) => [options.mode, options.cursor?.kind])).toEqual([
+      ["page", undefined],
+      ["page", "off-path"],
+    ]);
     expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
     expect(fs.existsSync(orphan.originalPath)).toBe(false);
   });
