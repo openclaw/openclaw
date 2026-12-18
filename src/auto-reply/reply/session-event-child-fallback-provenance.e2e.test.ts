@@ -25,7 +25,7 @@ import {
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as accounting from "./agent-runner-result-accounting.js";
-import { getFollowupQueueDepth } from "./queue/enqueue.js";
+import * as queue from "./queue/enqueue.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -90,6 +90,7 @@ async function patchModel(
   state: OpenClawTestState,
   selectedModel: string,
   signal: AbortSignal,
+  sessionKey = scope.sessionKey,
 ) {
   const context = Object.assign(
     createContext(
@@ -117,7 +118,7 @@ async function patchModel(
   await initializeSessionReadContext(context);
   return await dispatchGatewayRequestInProcessRaw(
     "sessions.patch",
-    { key: scope.sessionKey, model: `${provider}/${selectedModel}` },
+    { key: sessionKey, model: `${provider}/${selectedModel}` },
     { context, client: createSessionMutationTestClient(), signal },
   );
 }
@@ -126,8 +127,9 @@ it.for([false, true])(
   "uses current child provenance after accounting refreshes a waiting host continuation (explicit same-model assignment=%s)",
   (assigned, { onTestFinished, signal }) =>
     runEventFixture("child-fallback-accounting", onTestFinished, async (state) => {
+      const childScope = { ...scope, sessionKey: `${scope.sessionKey}-${assigned}` };
       const cfg = await configureEventState(state, config(state.workspaceDir));
-      await replaceSessionEntry(scope, {
+      await replaceSessionEntry(childScope, {
         sessionId: "lifecycle-child",
         updatedAt: 1,
         spawnDepth: 1,
@@ -142,6 +144,17 @@ it.for([false, true])(
       const release = createDeferred();
       const bootEntered = createDeferred();
       const bootRelease = createDeferred();
+      const firstQueued = createDeferred();
+      const secondQueued = createDeferred();
+      const enqueue = queue.enqueueFollowupRun;
+      using observedQueue = vi.spyOn(queue, "enqueueFollowupRun").mockImplementation((...args) => {
+        const accepted = enqueue(...args);
+        if (accepted && args[0] === childScope.sessionKey) {
+          if (args[1].prompt.includes("first completion")) firstQueued.resolve();
+          if (args[1].prompt.includes("second completion")) secondQueued.resolve();
+        }
+        return accepted;
+      });
       const calls: Array<{
         prompt: string;
         model: string | undefined;
@@ -183,9 +196,12 @@ it.for([false, true])(
           },
         };
       });
-      const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+      const target = await captureSessionEventTargetForHost(
+        childScope.agentId,
+        childScope.sessionKey,
+      );
       const boot = enqueueSessionEventForHost("bootstrap completion", {
-        ...scope,
+        ...childScope,
         source: "exec",
         contextKey: "exec:bootstrap",
         expectedTarget: target,
@@ -197,7 +213,7 @@ it.for([false, true])(
       try {
         await withinTest(bootEntered.promise, signal);
         first = enqueueSessionEventForHost("first completion", {
-          ...scope,
+          ...childScope,
           source: "exec",
           contextKey: "exec:first",
           expectedTarget: target,
@@ -205,12 +221,12 @@ it.for([false, true])(
           deliver: false,
         });
         await expect(first.accepted).resolves.toEqual({ ok: true });
-        await vi.waitFor(() => expect(getFollowupQueueDepth(scope.sessionKey)).toBeGreaterThan(0));
+        await withinTest(firstQueued.promise, signal);
         bootRelease.resolve();
         await expect(boot.settled).resolves.toMatchObject({ status: "completed" });
         await withinTest(entered.promise, signal);
         second = enqueueSessionEventForHost("second completion", {
-          ...scope,
+          ...childScope,
           source: "exec",
           contextKey: "exec:second",
           expectedTarget: target,
@@ -218,12 +234,12 @@ it.for([false, true])(
           deliver: false,
         });
         await expect(second.accepted).resolves.toEqual({ ok: true });
-        await vi.waitFor(() => expect(getFollowupQueueDepth(scope.sessionKey)).toBeGreaterThan(0));
+        await withinTest(secondQueued.promise, signal);
         if (assigned) {
-          const patch = await patchModel(cfg, state, "child", signal);
+          const patch = await patchModel(cfg, state, "child", signal, childScope.sessionKey);
           expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
           expect(
-            (await readSessionEntryInWorker(scope))?.modelOverrideFallbackOriginModel,
+            (await readSessionEntryInWorker(childScope))?.modelOverrideFallbackOriginModel,
           ).toBeUndefined();
         }
         release.resolve();
@@ -245,7 +261,7 @@ it.for([false, true])(
             .map((call) => call.model),
         ).toEqual(assigned ? ["backup"] : ["backup", "last"]);
         expect(outcome).toMatchObject({ status: assigned ? "failed" : "completed" });
-        const saved = expectDefined(await readSessionEntryInWorker(scope), "accounted child");
+        const saved = expectDefined(await readSessionEntryInWorker(childScope), "accounted child");
         expect(saved).toMatchObject({ modelOverride: "child", modelOverrideSource: "user" });
         expect(saved.modelOverrideFallbackOriginModel).toBe(assigned ? undefined : "child");
       } finally {
