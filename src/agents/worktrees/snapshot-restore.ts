@@ -137,6 +137,9 @@ export async function restoreManagedWorktreeSnapshot(
       );
     }
     preparedRecord = requireManagedWorktreeRestoreRecord(input.id, retirement.record);
+    if (retirement.protection === "checkout-reappeared" && preparedRecord.removedAt === undefined) {
+      return preparedRecord;
+    }
     if (preparedRecord.removedAt === undefined) {
       throw new WorktreeRestoreError(
         "conflict",

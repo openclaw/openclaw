@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { git } from "./git-fixture.test-support.js";
+import * as worktreeGit from "./git.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
@@ -23,6 +24,7 @@ describe("missing session worktree registry recovery", () => {
     { operation: "cleanup", separateRepository: false },
     { operation: "session", separateRepository: false },
     { operation: "restore", separateRepository: false },
+    { operation: "reconnect", separateRepository: false },
   ])(
     "retains a registered checkout during a storage outage ($operation, separate repository: $separateRepository)",
     async ({ operation, separateRepository }) => {
@@ -58,6 +60,7 @@ describe("missing session worktree registry recovery", () => {
         });
       const offline = path.join(root, "offline");
       await fs.rename(volume, offline);
+      let reconnected = false;
       try {
         switch (operation) {
           case "list":
@@ -80,10 +83,32 @@ describe("missing session worktree registry recovery", () => {
               /storage.*temporarily unavailable/i,
             );
             break;
+          case "reconnect": {
+            const exists = worktreeGit.worktreePathExists;
+            const spy = vi
+              .spyOn(worktreeGit, "worktreePathExists")
+              .mockImplementation(async (target) => {
+                const present = await exists(target);
+                if (target === created.path && !present && !reconnected) {
+                  await fs.rename(offline, volume);
+                  reconnected = true;
+                }
+                return present;
+              });
+            try {
+              expect((await resolve())?.worktree).toEqual(created);
+              expect(reconnected).toBe(true);
+            } finally {
+              spy.mockRestore();
+            }
+            break;
+          }
         }
         expect(getRegistryWorktree(env, created.id)).toEqual(created);
       } finally {
-        await fs.rename(offline, volume);
+        if (!reconnected) {
+          await fs.rename(offline, volume);
+        }
       }
       expect(await service.list()).toContainEqual(created);
       expect((await resolve())?.worktree).toEqual(created);
