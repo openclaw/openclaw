@@ -19,7 +19,6 @@ import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelFallbackAvailability } from "./model-fallback.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import type { ModelManifestNormalizationContext, ModelRef } from "./model-ref-shared.js";
-import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import {
   buildModelAliasIndex,
   type ModelAliasIndex,
@@ -89,6 +88,19 @@ export function modelFallbackOverrideFromAvailability(
     default:
       return [];
   }
+}
+
+export function resolveConfiguredModelFallbacks(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+}): string[] {
+  if (params.agentId) {
+    const override = resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
+    if (override !== undefined) {
+      return override;
+    }
+  }
+  return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
 }
 
 export function resolveModelFallbackAvailability(params: {
