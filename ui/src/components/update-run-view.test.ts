@@ -452,7 +452,9 @@ it("shows plugin failure and the recorded recovery without failing the core upda
     steps: [makeStep("plugin updates", "failed", "Plugin download failed.")],
   });
   expect(text('[aria-label="Update report"]')).toContain("OpenClaw updated to 2026.9.2.");
-  expect(text('[aria-label="Update report"]')).toContain("Failed step: plugin updates.");
+  expect(text('[aria-label="Update report"]')).toContain(
+    "Some update work didn't finish. Plugin download failed.",
+  );
   expect(text('[aria-label="Update report"]')).toContain(`Next: ${nextAction}`);
   expect(output()).toBe("Plugin download failed.");
   expect(element.querySelector('[data-step="plugin updates"]')?.getAttribute("data-status")).toBe(

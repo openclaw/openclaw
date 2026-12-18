@@ -296,10 +296,17 @@ process.exit(result.status ?? 1);
       expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
       expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
+      expect(detail).toMatch(
+        /^\s*ERROR {2}Error: Build failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30\n…\n/u,
+      );
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
       expect(detail?.length).toBeLessThanOrEqual(1024);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "\nUpdate failed while preparing the update. Build failed with 1 error: [PARSE_ERROR] Unexpected token in src/broken.ts:1:30 [PARSE_ERROR] fixture build failed\nNext: The new version could not be built. No new version was activated.",
+        ),
+      );
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
       expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(

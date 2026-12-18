@@ -58,7 +58,7 @@ describe("update conversation notices", () => {
         origin: { nextAction: action },
       };
       const text = renderUpdateRunSummary(record);
-      expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
+      expect(text).toBe(`${expectedHeadline}\nPlugin maintenance didn't finish.\nNext: ${action}`);
       const core =
         status === "succeeded"
           ? "OpenClaw updated to 2026.9.2"
@@ -213,7 +213,7 @@ describe("update conversation notices", () => {
       ],
     });
     expect(text).toBe(
-      "⚠️ OpenClaw updated.\nFailed step: plugins.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+      "⚠️ OpenClaw updated.\nPlugin maintenance didn't finish.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
@@ -260,19 +260,58 @@ describe("update conversation notices", () => {
     ).toBeNull();
   });
 
-  it("keeps the recorded failure cause in the shared terminal summary", () => {
+  it("states the recorded failure cause once, without stack frames or internal labels", () => {
+    const cause = "ENOENT: no such file or directory, open '/opt/openclaw/dist/manifest.json'";
     const run = {
       status: "failed" as const,
       phase: "finished" as const,
-      reason: "build-failed",
-      steps: [{ step: "build", status: "failed" as const, detail: "Disk is full\nFree space" }],
+      reason: "release-check-failed",
+      steps: [
+        { step: "staging", status: "failed" as const },
+        {
+          step: "outcome",
+          status: "failed" as const,
+          detail: `file:///opt/openclaw/dist/check-release.js:4\n  ^\n\nError: ${cause}\n    at Object.readFileSync (node:fs:441:20)\nCaused by: quota exceeded\n    at x (/opt/x.js:1:1)\n\nNode.js v24.22.1`,
+          stdoutTail: `npm error Error: ${cause}\nnpm error     at main (/opt/x.js:1:1)`,
+          stderrTail: `openclaw: WARNING: old Node\n[openclaw] The CLI command failed.\n[openclaw] Reason: ${cause}\n[openclaw] For help, run \`openclaw doctor\`.`,
+          failureFacts: [
+            {
+              check: "config",
+              code: "invalid",
+              affectedKey: "gateway.port",
+              message: "Expected a number.",
+            },
+          ],
+        },
+      ],
     };
     const text = renderUpdateRunSummary(run);
-    expect(text).toContain("(build-failed). Disk is full Free space");
-    expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
-      "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
+    expect(text.split("\n")[1]).toBe(
+      `Update failed while preparing the update. ${cause} Caused by: quota exceeded gateway.port: Expected a number.`,
+    );
+    expect(
+      isUpdateRunTerminalNoticeText(
+        `${text.split("\n")[0]}\nUpdate failed while preparing the update (build-failed). Disk is full Failed step: build.\n${text.split("\n")[2]}`,
+      ),
+    ).toBe(true);
+    expect(renderUpdateRunSummary({ ...run, steps: [run.steps[0]!] }).split("\n")[1]).toBe(
+      "Update failed while preparing the update (release-check-failed).",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("keeps a recorded trial outcome once alongside its rollback reason", () => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "new build failed to start; v2.0.0 is still running",
+      steps: [{ step: "restarting", status: "failed" }],
+      verification: {
+        rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
+      },
+    });
+    expect(text.split("\n")[1]).toBe(
+      "Update failed while restarting the Gateway. new build failed to start; v2.0.0 is still running",
+    );
   });
 
   it.each([
@@ -296,7 +335,6 @@ describe("update conversation notices", () => {
         },
       ],
     });
-    expect(text).toContain(`(${reason}).`);
     expect(text).toContain(detail);
     expect(text).toContain(`Next: ${action}`);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
@@ -328,7 +366,7 @@ describe("update conversation notices", () => {
     expect(text.split("\n")[0]).toBe(
       status === "succeeded"
         ? "✅ OpenClaw repair completed for 2.0.0."
-        : "⚠️ OpenClaw repair failed: repair-failed.",
+        : "⚠️ OpenClaw couldn't finish the repair.",
     );
     expect(text).not.toContain("OpenClaw updated");
     if (status === "succeeded") {
@@ -375,7 +413,6 @@ describe("update conversation notices", () => {
       verification: { rollbackOutcome: { status: "not-attempted", reason: compensation } },
     });
     for (const fact of [
-      "gateway verification",
       message,
       "EACCES",
       compensation,
