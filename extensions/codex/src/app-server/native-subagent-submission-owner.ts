@@ -1194,19 +1194,13 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       const distance = history.indexOf(turn) - history.indexOf(prior);
       const end = readNativeTurnEnd(prior);
-      if (
-        distance < 1 ||
-        !end ||
-        currentChild?.cancellationRequested ||
-        (!queuedOnly &&
-          end === "interrupted" &&
-          (distance !== 1 || currentChild?.nativeTurnState !== "interrupted"))
-      ) {
+      if (distance < 1 || !end || currentChild?.cancellationRequested) {
         return false;
       }
-      if (end !== "interrupted" && !known.assignment.terminal) {
-        queuedOnly = true;
-      }
+      queuedOnly ||=
+        end === "interrupted"
+          ? distance !== 1 || currentChild?.nativeTurnState !== "interrupted"
+          : !known.assignment.terminal;
     }
     if (queuedOnly) {
       const completion = hasTerminalPayload && readTurnCompletion(turn, receipt.childThreadId);

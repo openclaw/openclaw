@@ -2045,6 +2045,67 @@ it.each(["saved", "refused", "failed"] as const)(
     expect(custody.live()).toEqual([]);
   },
 );
+it.each(["stale", "unloaded", "continuation"] as const)(
+  "retains a single successor result while interruption recovery is %s",
+  async (mode) => {
+    const {
+      a,
+      b,
+      c,
+      client,
+      history,
+      custody,
+      expectBothDelivered,
+      expectDelivered,
+      submissionStore,
+      runtime,
+    } = await startQueuedWorker();
+    const continuation = mode === "continuation";
+    const resumed = continuation
+      ? (threadRead({ turnId: "turn-x", result: "result B", resultPhase: "final_answer" }).thread
+          .turns ?? [])
+      : [];
+    const once = {
+      ...history,
+      thread: { ...history.thread, turns: [...a, ...b, ...resumed, ...c] },
+    };
+    const older = {
+      ...history,
+      thread: {
+        ...history.thread,
+        turns: [
+          ...a,
+          ...(threadRead({ turnId: "turn-b", status: "inProgress" }).thread.turns ?? []),
+        ],
+      },
+    };
+    const read = vi
+      .fn(async (): Promise<typeof history> => {
+        if (mode === "unloaded") {
+          throw new Error("Worker unloaded");
+        }
+        return older;
+      })
+      .mockResolvedValueOnce(once);
+    client.setThreadReadFactory("child-thread", read);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    expect(await submissionStore.read()).toHaveLength(2);
+    const later = continuation
+      ? resumed
+      : (threadRead({ turnId: "turn-c", status: "inProgress" }).thread.turns ?? []);
+    history.thread.turns = [...a, ...b, ...later];
+    client.setThreadRead("child-thread", history);
+    await vi.advanceTimersByTimeAsync(20000);
+    if (continuation) {
+      await expectBothDelivered();
+    } else {
+      await expectDelivered();
+    }
+    expect(custody.live()).toEqual([]);
+  },
+);
 it.each(["unavailable", "duplicate"] as const)(
   "retains the only queued answer after an older predecessor read (%s)",
   async (later) => {
