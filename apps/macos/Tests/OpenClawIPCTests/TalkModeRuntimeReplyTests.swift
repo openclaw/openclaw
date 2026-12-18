@@ -430,7 +430,9 @@ private actor TalkReplySink {
 }
 
 private func makeTalkReplyFixture(
-    _ scenario: TalkReplyWire.Scenario) async -> (TalkModeRuntime, GatewayConnection, TalkReplyWire, TalkReplySink)
+    _ scenario: TalkReplyWire.Scenario,
+    controller: @escaping AppVoiceRuntime.Controller = { nil }) async
+    -> (TalkModeRuntime, GatewayConnection, TalkReplyWire, TalkReplySink)
 {
     let wire = TalkReplyWire(scenario)
     let sink = TalkReplySink()
@@ -500,7 +502,7 @@ private func makeTalkReplyFixture(
     }
     let runtime = TalkModeRuntime(
         state: { nil },
-        controller: { preview?.voiceRuntime.talkController },
+        controller: { controller() ?? preview?.voiceRuntime.talkController },
         dependencies: dependencies,
         gateway: gateway)
     await runtime._test_enableForReply()
@@ -509,9 +511,10 @@ private func makeTalkReplyFixture(
 
 private func withTalkReplyFixture(
     _ scenario: TalkReplyWire.Scenario,
+    controller: @escaping AppVoiceRuntime.Controller = { nil },
     _ body: (TalkModeRuntime, TalkReplyWire, TalkReplySink) async throws -> Void) async throws
 {
-    let (runtime, gateway, wire, sink) = await makeTalkReplyFixture(scenario)
+    let (runtime, gateway, wire, sink) = await makeTalkReplyFixture(scenario, controller: controller)
     do {
         try await body(runtime, wire, sink)
         await gateway.shutdown()
@@ -543,6 +546,16 @@ extension TalkModeRuntime {
 
     fileprivate func _test_setPhase(_ phase: TalkModePhase) {
         self.phase = phase
+    }
+}
+
+private func expectSendFailure(on controller: TalkModeController) async throws {
+    try await withTalkReplyFixture(.terminalSendFailure, controller: { controller }) { runtime, _, _ in
+        await runtime.sendAndSpeak("synthetic")
+        let failure = await controller.failureMessage
+        let expected = String(
+            localized: "Talk could not send your message — check the Gateway connection and try again")
+        #expect(failure == expected)
     }
 }
 
@@ -605,6 +618,12 @@ struct TalkModeRuntimeReplyTests {
                 #expect(await sink.snapshot() == ["Matching reply"])
                 #expect(await sink.usedSystemVoice == truncated)
             }
+        }
+    }
+
+    @Test @MainActor func `rejected chat send is reported to the controller`() async throws {
+        try await withVoiceOwnerFixture(activate: false) { _, state, _ in
+            try await expectSendFailure(on: state.voiceRuntime.talkController)
         }
     }
 

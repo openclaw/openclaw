@@ -8,13 +8,13 @@ import {
   createDeferred,
   withTestTimeout,
 } from "../../test/helpers/promise.js";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { maybeRepairLegacyRuntimeFiles } from "../commands/doctor-usage-cost-cache.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";

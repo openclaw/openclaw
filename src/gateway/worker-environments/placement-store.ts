@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
@@ -210,6 +211,16 @@ export function createWorkerSessionPlacementStore(
     prepareSessionPlacement(sessionIdInput: string) {
       const sessionId = required(sessionIdInput, "session id");
       return prepareSessionPlacementRead(path, sessionId, () => store.getAsync(sessionId));
+    },
+
+    usesMaintenanceDatabase(expected: DatabasePathIdentity) {
+      context.admission.assertCurrent();
+      const actual = context.admission.identity;
+      return (
+        actual.key.startsWith("file:") &&
+        actual.key === expected.key &&
+        actual.birthtime === expected.birthtime
+      );
     },
 
     async prepareMaintenancePlacements() {

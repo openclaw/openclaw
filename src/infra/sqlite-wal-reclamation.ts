@@ -80,13 +80,14 @@ export function reclaimSqliteWalFreePages(
       const mode = options.checkpointMode ?? "TRUNCATE";
       let completed = runCheckpoint(mode);
       result.checkpointCalls++;
+      result.checkpointIncomplete += Number(!completed);
       if (!completed && mode === "TRUNCATE") {
         options.beforeMutation?.();
         completed = runCheckpoint("PASSIVE");
         result.checkpointCalls++;
+        result.checkpointIncomplete += Number(!completed);
       }
       result.checkpointCompleted = completed;
-      result.checkpointIncomplete += Number(!completed);
       return completed;
     } finally {
       const elapsed = performance.now() - startedAt;

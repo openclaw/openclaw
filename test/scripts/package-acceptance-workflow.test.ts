@@ -6471,7 +6471,7 @@ gh() {
     cp "$RUNNER_TEMP/preflight-manifest.json" "$destination/"
     cp -R "$RUNNER_TEMP/dependency-evidence" "$destination/"
   elif [[ "$1 $2" == "release view" ]]; then
-    printf '%s\\n' 'Initial release notes'
+    printf '%s\\n' '{"isDraft":true,"body":"Initial release notes"}'
   elif [[ "$1 $2" == "release edit" ]]; then
     record notes
   else return 99; fi
@@ -6488,6 +6488,7 @@ node() {
 }
 zip() { cat > "$3"; }
 attach_or_verify_release_asset() { record "asset:$(cat "$1")"; }
+canonical_release_body_matches() { grep -qx "Initial release notes" "$1"; }
 render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncluded":true}' > "$3"; }
 `,
       },
@@ -11275,6 +11276,9 @@ describe("package artifact reuse", () => {
   it("shards broad native live tests instead of one serial live-all job", () => {
     const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
     const nativeLiveJob = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    expect(workflowStep(nativeLiveJob, "Run ${{ matrix.label }}").env).toMatchObject({
+      OPENCLAW_LIVE_SUITE_ID: "${{ matrix.suite_id }}",
+    });
     const selection = workflowStep(nativeLiveJob, "Select native live suite");
 
     expect(workflow).not.toContain("suite_id: live-all");
@@ -14931,6 +14935,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(telegramDispatch.run).toContain('[[ "$child_head_sha" != "$PARENT_WORKFLOW_SHA" ]]');
     expect(telegramDispatch.run).not.toContain("commits/main");
     expect(telegramDispatch.run).not.toContain("dispatch_attempt");
+    expect(telegramDispatch.run).toContain("for _ in $(seq 1 1080); do");
+    expect(telegramDispatch.run).toContain("if ((read_failures <= 3)); then");
+    expect(telegramDispatch.run).toContain('if [[ "$conclusion" != "success" ]]; then');
+    expect(
+      telegramDispatch.run?.slice(telegramDispatch.run.indexOf("read_failures=0")),
+    ).not.toContain("gh workflow run");
     expect(telegramCaller["continue-on-error"]).toBeUndefined();
     expect(telegramCaller.outputs?.identity_verified).toBe(
       "${{ steps.dispatch.outputs.identity_verified }}",
@@ -16324,10 +16334,10 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         run_live_matrix: ["authorize_actor", "validate_selected_ref"],
       },
       [PERFORMANCE_WORKFLOW]: {
-        kova: ["resolve_target"],
+        qa_lab: ["resolve_target"],
         source_performance: ["resolve_target"],
-        publish: ["resolve_target", "kova", "source_performance"],
-        artifact_only_guard: ["resolve_target", "kova", "publish"],
+        publish: ["resolve_target", "qa_lab", "source_performance"],
+        artifact_only_guard: ["resolve_target", "qa_lab", "publish"],
       },
       [FULL_RELEASE_VALIDATION_WORKFLOW]: {
         evidence_reuse: ["resolve_target"],

@@ -184,6 +184,7 @@ export async function noteSessionTranscriptHealth(options?: {
   shouldRepair?: boolean;
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   integrityCheck?: "quick" | "full";
+  retainedRecoveryIntegrityCheck?: "quick";
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
   postSessionPluginMigrationPlanBound?: boolean;
   onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
@@ -357,6 +358,7 @@ export async function noteSessionTranscriptHealth(options?: {
         mode: params.shouldRepair ? "import" : "dry-run",
         ...(params.invocationPurpose ? { invocationPurpose: params.invocationPurpose } : {}),
         integrityCheck: params.integrityCheck,
+        retainedRecoveryIntegrityCheck: params.retainedRecoveryIntegrityCheck,
       },
       maintenanceAuthority,
     );
