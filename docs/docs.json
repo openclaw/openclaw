@@ -1645,6 +1645,10 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/reference/database-engines",
+      "destination": "/gateway/postgresql"
     }
   ],
   "navigation": {
@@ -3534,7 +3538,6 @@
                   },
                   "reference/transcript-hygiene",
                   "reference/memory-config",
-                  "reference/database-engines",
                   "reference/database-schemas",
                   {
                     "group": "Database schemas",

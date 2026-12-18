@@ -93,7 +93,7 @@ const SECTION_DOCS_URLS = {
   voicewake: "https://docs.openclaw.ai/nodes/voicewake",
   presence: "https://docs.openclaw.ai/concepts/presence",
   cloudWorkers: "https://docs.openclaw.ai/gateway/cloud-workers",
-  database: "https://docs.openclaw.ai/reference/database-engines",
+  database: "https://docs.openclaw.ai/gateway/postgresql",
   storage: "https://docs.openclaw.ai/concepts/storage-locations",
   desktop: "https://docs.openclaw.ai/gateway/configuration",
   repositoryBranchPrefix: "https://docs.openclaw.ai/gateway/config-runtime#repositorybranchprefix",

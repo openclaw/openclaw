@@ -431,7 +431,7 @@ See [migration integrity checks](/install/updating/implementation-background#mig
 Legacy in-place updates keep exact SQLite captures and capture PostgreSQL stores
 as SQLite export images. With `database.postgres.recoveryCaptures: "server"`,
 non-state PostgreSQL stores keep their rows in a `restore_<uuid>` schema; see
-[server recovery captures](/reference/database-engines#server-recovery-captures).
+[server recovery captures](/gateway/postgresql#server-recovery-captures).
 Updates never change a store's engine.
 
 After a successful update, eligible superseded recovery copies are retired
