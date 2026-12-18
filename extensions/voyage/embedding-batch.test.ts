@@ -132,6 +132,9 @@ it("preserves real default requests, grouping, and configured query parameters",
     remote: { baseUrl, apiKey: "voyage-loopback-key" },
   });
   assert(provider, "expected configured Voyage embedding provider");
+  expect(voyageMemoryEmbeddingProviderAdapter.resolveIndexModel?.("voyage/voyage-3")).toBe(
+    provider.model,
+  );
   expect(provider.maxInputTokens).toBe(32000);
   await expect(provider.embedBatch([{ text: "first" }, "second"])).resolves.toEqual(vectors);
   expect(received).toEqual([

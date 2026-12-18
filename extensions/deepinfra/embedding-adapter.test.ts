@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import deepinfraPlugin from "./index.js";
-
 const fetchMock = vi.fn<typeof fetch>();
 const defaultBaseUrl = "https://api.deepinfra.com/v1/openai";
 const defaultModel = "BAAI/bge-m3";
@@ -27,7 +26,8 @@ type Remote = NonNullable<EmbeddingProviderCreateOptions["remote"]>;
 async function createProvider(remote: Remote = {}, model = defaultModel) {
   const captured = createCapturedPluginRegistration();
   deepinfraPlugin.register(captured.api);
-  const result = await requireRegisteredProvider(captured.embeddingProviders, "deepinfra").create({
+  const adapter = requireRegisteredProvider(captured.embeddingProviders, "deepinfra");
+  const result = await adapter.create({
     config: {},
     model,
     remote: { apiKey: "fixture-key", ...remote },
@@ -35,9 +35,8 @@ async function createProvider(remote: Remote = {}, model = defaultModel) {
   if (!result.provider) {
     throw new Error("DeepInfra embedding provider missing");
   }
-  return { ...result, provider: result.provider };
+  return { ...result, provider: result.provider, adapter };
 }
-
 describe("DeepInfra generic embedding adapter", () => {
   beforeEach(() => {
     fetchMock.mockReset().mockResolvedValue(embeddingResponse([firstVector]));
@@ -72,8 +71,9 @@ describe("DeepInfra generic embedding adapter", () => {
   ] as const)(
     "preserves routing and runtime identity for %s (%s)",
     async (baseUrl, model, headers, cacheKeyData) => {
-      const result = await createProvider({ baseUrl, headers }, model);
+      const { adapter, ...result } = await createProvider({ baseUrl, headers }, model);
       expect(result.runtime).toEqual({ id: "deepinfra", cacheKeyData });
+      expect(adapter.resolveIndexModel?.(`deepinfra/${model}`)).toBe(model);
       await expect(result.provider.embed({ text: "doc" })).resolves.toEqual(firstVector);
       expectEmbeddingRequest(cacheKeyData.model, ["doc"]);
       expect(Object.fromEntries(new Headers(fetchMock.mock.calls[0]?.[1]?.headers))).toMatchObject({
