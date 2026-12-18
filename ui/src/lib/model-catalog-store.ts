@@ -204,7 +204,6 @@ export async function loadModelCatalog(
     } else {
       complete();
     }
-
   };
   void request()
     .then(
