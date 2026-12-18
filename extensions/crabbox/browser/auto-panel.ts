@@ -4,14 +4,13 @@ import { record } from "../src/console/lease.js";
 
 const names = new Set(["crabbox", ...consoleTools.map((t) => t.name)]);
 type Target = { agentId: string; sessionKey: string };
-type View = Target & {
+type Conversation = Target & { sessionId?: string; lifecycleRevision?: string };
+type View = Conversation & {
   presented: boolean;
   visible: boolean;
-  sessionId?: string;
   placement: unknown;
 };
-export type ToolActivity = Target & {
-  sessionId?: string;
+export type ToolActivity = Conversation & {
   name: string;
   state: "running" | "finished" | "failed";
 };
@@ -39,8 +38,8 @@ export function watchCrabboxCalls(
     }
   }
   function show(item: Activity) {
-    const { sessionKey, sessionId, agentId, name, state, run } = item;
-    notify?.({ sessionKey, sessionId, agentId, name, state });
+    const { sessionKey, sessionId, lifecycleRevision, agentId, name, state, run } = item;
+    notify?.({ sessionKey, sessionId, lifecycleRevision, agentId, name, state });
     if (!handled.has(run)) {
       remember(run);
       open({ sessionKey, agentId });
@@ -65,18 +64,22 @@ export function watchCrabboxCalls(
     ) {
       return;
     }
-    const { sessionKey, agentId, presented, visible, placement, sessionId } = current();
+    const { sessionKey, agentId, presented, visible, placement, sessionId, lifecycleRevision } =
+      current();
     if (
       !presented ||
       !visible ||
       !sessionKey ||
       event.sessionKey !== sessionKey ||
       (event.agentId !== undefined && event.agentId !== agentId) ||
-      (sessionId && event.sessionId !== undefined && event.sessionId !== sessionId)
+      (sessionId && event.sessionId !== undefined && event.sessionId !== sessionId) ||
+      (lifecycleRevision &&
+        event.lifecycleRevision !== undefined &&
+        event.lifecycleRevision !== lifecycleRevision)
     ) {
       return;
     }
-    const run = JSON.stringify([sessionKey, sessionId, runId]);
+    const run = JSON.stringify([sessionKey, sessionId, lifecycleRevision, runId]);
     if (data.phase !== "start") {
       if (latest?.run === run && latest.call === call) {
         latest.state = data.isError === true ? "failed" : "finished";
@@ -109,6 +112,7 @@ export function watchCrabboxCalls(
       run,
       call,
       sessionId,
+      lifecycleRevision,
       name: name.slice(0, 80),
       state: "running",
     };
@@ -135,6 +139,8 @@ export function watchCrabboxCalls(
           view.agentId !== agentId ||
           !view.presented ||
           !view.visible ||
+          view.lifecycleRevision !== lifecycleRevision ||
+          (lifecycleRevision && value.session.lifecycleRevision !== lifecycleRevision) ||
           (sessionId && sessionId !== value.session.sessionId) ||
           (view.sessionId && view.sessionId !== value.session.sessionId)
         ) {
@@ -179,6 +185,7 @@ export function createPanelTrigger(notify: (activity: ToolActivity) => void): Co
             agentId,
             sessionKey: props.sessionKey,
             sessionId: row?.sessionId,
+            lifecycleRevision: row?.lifecycleRevision,
             placement: row && "placement" in row ? row.placement : undefined,
             presented: true,
             visible:

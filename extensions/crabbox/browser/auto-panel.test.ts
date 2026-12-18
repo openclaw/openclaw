@@ -39,6 +39,33 @@ describe("automatic Crabbox panel", () => {
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "second" }));
     expect(open).toHaveBeenCalledTimes(2);
   });
+  it("drops results and lookups from before an in-place reset", async () => {
+    const { current, open, tool } = setup();
+    const notify = vi.fn();
+    const view = { ...current, sessionId: "same", lifecycleRevision: "before" };
+    const lookup = vi.fn(async () => ({
+      session: { ...view, placement: { providerId: "crabbox", state: "active" } },
+    }));
+    const receive = watchCrabboxCalls(() => view, open, notify, lookup);
+    const first = tool("crabbox");
+    receive(first);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ lifecycleRevision: "before" }),
+    );
+    view.lifecycleRevision = "next";
+    receive({ ...first, data: { ...first.data, phase: "result" } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    receive(tool("exec", "another"));
+    view.lifecycleRevision = "after";
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(open).toHaveBeenCalledTimes(1);
+    receive(first);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ lifecycleRevision: "after" }),
+    );
+    expect(open).toHaveBeenCalledTimes(2);
+  });
   it("opens once per active run and respects manual dismissal during later tool calls", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };

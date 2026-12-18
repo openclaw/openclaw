@@ -58,6 +58,7 @@ function Console(props: {
   presented: () => boolean;
   activity?: { current: () => ToolActivity | undefined };
   sessionId?: string;
+  lifecycleRevision?: string;
 }) {
   const { host, target, variant, signal, tab: firstTab } = untrack(() => props);
   const page = variant === "page",
@@ -335,6 +336,7 @@ function Console(props: {
     return value &&
       value.sessionKey === target.sessionKey &&
       value.sessionId === props.sessionId &&
+      value.lifecycleRevision === props.lifecycleRevision &&
       value.agentId === target.agentId
       ? value
       : undefined;
@@ -559,10 +561,12 @@ function mount<T extends object>(
       const target = boundTarget(host, bound(context.props));
       const requested = tab?.(context.props);
       const initial = requested === "commands" ? "commands" : "fleet";
-      const sessionId = host.sessions.rows.find((row) => row.key === target.sessionKey)?.sessionId;
+      const { sessionId, lifecycleRevision } =
+        host.sessions.rows.find((row) => row.key === target.sessionKey) ?? {};
       const identity = JSON.stringify([
         target,
         sessionId,
+        lifecycleRevision,
         initial,
         host.connection.connected,
         host.connection.canRead,
@@ -582,6 +586,7 @@ function mount<T extends object>(
               signal={signal}
               target={target}
               sessionId={sessionId}
+              lifecycleRevision={lifecycleRevision}
               variant={variant}
               tab={initial}
               presented={() => context.presented}
