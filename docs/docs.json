@@ -871,6 +871,10 @@
       "destination": "/tools/skills"
     },
     {
+      "source": "/tools/creating-skills",
+      "destination": "/tools/skills#create-a-skill"
+    },
+    {
       "source": "/skill-workshop",
       "destination": "/tools/skill-workshop"
     },
@@ -2127,7 +2131,6 @@
                   "tools/skill-workshop",
                   "tools/skill-workshop/personal-library",
                   "tools/self-learning",
-                  "tools/creating-skills",
                   "tools/skills-config",
                   "tools/slash-commands"
                 ]

@@ -4753,7 +4753,7 @@ surfaces:
         docs:
           - docs/clawhub/publishing.md
           - docs/clawhub/skill-format.md
-          - docs/tools/creating-skills.md
+          - docs/tools/skills.md
           - docs/plugins/community.md
         search_anchors:
           - clawhub publishing release validation

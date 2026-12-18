@@ -5,7 +5,7 @@
 docs/auth-credential-semantics.md	31
 docs/automation/cron-jobs/delivery.md	44
 docs/automation/cron-jobs/managing-jobs.md	34
-docs/automation/cron-jobs/payloads.md	49
+docs/automation/cron-jobs/payloads.md	50
 docs/automation/cron-jobs/schedules.md	37
 docs/channels/buzz.md	45
 docs/channels/clickclack.md	40
@@ -27,7 +27,7 @@ docs/ci/local-proof.md	72
 docs/ci/pipeline.md	148
 docs/ci/routing-costs.md	63
 docs/ci/runners.md	133
-docs/ci/scheduled-workflows.md	99
+docs/ci/scheduled-workflows.md	97
 docs/ci/scope-and-routing/node-test-lanes.md	81
 docs/ci/scope-and-routing/selection.md	82
 docs/cli/acp.md	31
@@ -154,7 +154,6 @@ docs/platforms/linux.md	72
 docs/platforms/mac/bundled-gateway.md	37
 docs/platforms/mac/dev-setup.md	36
 docs/platforms/mac/remote.md	44
-docs/platforms/mac/webchat.md	73
 docs/platforms/macos.md	40
 docs/platforms/windows.md	47
 docs/plugins/agentsapi.md	32
@@ -254,7 +253,7 @@ docs/tools/image-generation.md	43
 docs/tools/progress-card.md	36
 docs/tools/show-widget.md	58
 docs/tools/skill-workshop.md	35
-docs/tools/skills.md	74
+docs/tools/skills.md	50
 docs/tools/slash-commands.md	67
 docs/tools/subagents/operations.md	39
 docs/tools/subagents/tool-reference.md	47
@@ -268,7 +267,6 @@ docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
-docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
 docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	59
