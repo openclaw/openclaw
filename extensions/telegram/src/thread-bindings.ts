@@ -15,6 +15,7 @@ import {
   resolveThreadBindingTargetKind,
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
@@ -40,6 +41,7 @@ import {
   getThreadBindingsState,
   listBindingsForAccount,
   selectActiveTelegramBinding,
+  withForumBindingVisibility,
 } from "./thread-bindings-state.js";
 import {
   normalizeMetadataForStore,
@@ -53,6 +55,7 @@ import {
   parseTelegramTopicConversation,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
+import { telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
@@ -111,25 +114,39 @@ async function initializeThreadBindingManager(
     DEFAULT_THREAD_BINDING_MAX_AGE_MS,
   );
 
-  function bindingTopicScope(conversationId: string) {
+  const apiRoot = mergeTelegramAccountConfig(params.cfg, accountId).apiRoot;
+  function bindingTopic(conversationId: string) {
     const address = telegramTargetForAccount(conversationId, accountId);
     const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
-    return topic?.thread.scope === "forum" && !isNumericTelegramChatId(topic.chatId)
-      ? "unresolved-forum"
-      : topic?.thread.scope;
+    if (topic?.thread.scope !== "forum" || topic.thread.id === undefined) {
+      return { scope: topic?.thread.scope };
+    }
+    if (!isNumericTelegramChatId(topic.chatId)) {
+      return { scope: "unresolved-forum" };
+    }
+    return {
+      scope: topic.thread.scope,
+      forum: {
+        key: telegramTopicDeletionKey(accountId, topic.chatId, topic.thread.id, undefined, apiRoot),
+      },
+    };
   }
 
-  for (const entry of await loadBindingsFromStore(runtime, accountId)) {
-    // A reassigned username must not restore a binding in a different forum.
-    if (bindingTopicScope(entry.conversationId) === "unresolved-forum") {
-      continue;
+  const restored = (await loadBindingsFromStore(runtime, accountId)).filter((entry) => {
+    const topic = bindingTopic(entry.conversationId);
+    if (topic.forum) {
+      entry.forum = topic.forum;
     }
-    const key = resolveBindingKey(entry);
-    getThreadBindingsState().bindingsByAccountConversation.set(key, {
-      ...entry,
-      accountId,
-    });
-  }
+    // A reassigned username must not restore a binding in a different forum.
+    return topic.scope !== "unresolved-forum";
+  });
+  await withForumBindingVisibility(restored, () => {
+    for (const entry of restored) {
+      if (!entry.forum?.deleted) {
+        getThreadBindingsState().bindingsByAccountConversation.set(resolveBindingKey(entry), entry);
+      }
+    }
+  });
 
   await reconcileTelegramAcpBindingsOnStartup({
     runtime,
@@ -280,6 +297,9 @@ async function initializeThreadBindingManager(
       }
       const key = resolveBindingKey(binding);
       if (next) {
+        if (binding.forum) {
+          next.forum = binding.forum;
+        }
         getThreadBindingsState().bindingsByAccountConversation.set(key, next);
       } else {
         getThreadBindingsState().bindingsByAccountConversation.delete(key);
@@ -330,14 +350,14 @@ async function initializeThreadBindingManager(
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
       };
-      const scope =
+      const topic =
         prepared.placement !== "child" && prepared.conversation.channel === "telegram"
-          ? bindingTopicScope(prepared.conversation.conversationId)
+          ? bindingTopic(prepared.conversation.conversationId)
           : undefined;
-      if (scope === "unresolved-forum") {
+      if (topic?.scope === "unresolved-forum") {
         throw new Error("Use the numeric Telegram forum ID to bind a topic.");
       }
-      const privateTopic = scope === "dm";
+      const privateTopic = topic?.scope === "dm";
       const botUserId = privateTopic ? currentBotUserId() : undefined;
       return mutate(async () => {
         const assertCurrent = () => {
@@ -448,27 +468,39 @@ async function initializeThreadBindingManager(
         if (botUserId) {
           record.botUserId = botUserId;
         }
-        if (!nativeTopicCreated) {
-          assertCurrent();
+        const forum = nativeTopicCreated ? bindingTopic(conversationId).forum : topic?.forum;
+        if (forum) {
+          record.forum = forum;
         }
-        mutation.prepare(record);
-        const committed =
-          manager.shouldPersistMutations() &&
-          (await persistBindingMutation({
-            runtime,
-            accountId,
-            persist: true,
-            binding: record,
-            reason: "bind",
-            throwOnError: true,
-            assertCurrent: () => {
-              mutation.assertCurrent();
-              if (!nativeTopicCreated) {
-                assertCurrent();
-              }
-            },
-          }));
-        mutation.publish(record, committed);
+        const assertVisible = () => {
+          if (record.forum?.deleted) {
+            throw new Error("This Telegram topic was deleted. Choose another forum topic.");
+          }
+        };
+        await withForumBindingVisibility([record], async () => {
+          const assertBindingCurrent = () => {
+            mutation.assertCurrent();
+            assertVisible();
+            if (!nativeTopicCreated) {
+              assertCurrent();
+            }
+          };
+          assertBindingCurrent();
+          mutation.prepare(record);
+          const committed =
+            manager.shouldPersistMutations() &&
+            (await persistBindingMutation({
+              runtime,
+              accountId,
+              persist: true,
+              binding: record,
+              reason: "bind",
+              throwOnError: true,
+              assertCurrent: assertBindingCurrent,
+            }));
+          mutation.publish(record, committed);
+        });
+        assertVisible();
         logVerbose(
           `telegram: bound conversation ${conversationId} -> ${targetSessionKey} (${summarizeLifecycleForLog(
             record,

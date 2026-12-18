@@ -79,7 +79,13 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", fileBotIds)
         : undefined;
       if (!isDmTopic || botId) {
-        deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
+        deletionKey = telegramTopicDeletionKey(
+          accountId,
+          chatId,
+          threadSpec.id,
+          botId,
+          accountConfig.apiRoot,
+        );
         topicKeys.add(deletionKey);
       }
     }
