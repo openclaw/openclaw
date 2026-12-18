@@ -45,6 +45,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./gateway-request-scope.js";
+import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
@@ -485,6 +486,65 @@ describe("operator model policy on plugin completions", () => {
       expect(mocks.acquire).not.toHaveBeenCalled();
       expect(mocks.complete).not.toHaveBeenCalled();
     });
+  });
+
+  it("keeps recovered native search within the admitting plugin", async () => {
+    const authorizeNativeWebSearch = vi.fn(async () => {});
+    const borrowed: PluginSessionWorkAuthority = {
+      target: { agentId: "main", sessionKey: "agent:main:accepted-native", sessionId: "accepted" },
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      assertToolAllowed: () => {},
+      pluginId: "test-plugin",
+      context: createContext(),
+      nativeWebSearchBinding: {
+        backendId: "test-native-runtime",
+        provider: "test-provider",
+        model: "allowed",
+        authProfileId: "synthetic-owner-profile",
+        tools: ["WebSearch"],
+      },
+      authorizeNativeWebSearch,
+    };
+    const llm = createRuntimeLlmFacade(() => cfg);
+    const authority = operator();
+    const invoke = (pluginId: string, params: LlmIsolatedAgentRuntimeCompleteParams) =>
+      withWork(() =>
+        runWithPluginSessionWorkAuthority(borrowed, () =>
+          asOperator(
+            authority,
+            () =>
+              withPluginRuntimeGatewayRequestScope(
+                { ...getPluginRuntimeGatewayRequestScope(), context: borrowed.context, pluginId },
+                () => llm.complete(params),
+              ),
+            "request",
+          ),
+        ),
+      );
+    await expect(invoke("test-plugin", nativeSearchRequest())).resolves.toMatchObject({
+      text: "Allowed answer.",
+    });
+    expect(mocks.isolated).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nativeWebSearch: borrowed.nativeWebSearchBinding,
+        authProfileId: "synthetic-owner-profile",
+      }),
+    );
+    authorizeNativeWebSearch.mockClear();
+    mocks.isolated.mockClear();
+    await expectDenied(invoke("other-plugin", nativeSearchRequest()));
+    expect(authorizeNativeWebSearch).not.toHaveBeenCalled();
+    expect(mocks.isolated).not.toHaveBeenCalled();
+    await expect(
+      invoke("other-plugin", {
+        ...nativeSearchRequest(),
+        execution: { mode: "isolated-agent-runtime" },
+      }),
+    ).resolves.toMatchObject({ text: "Allowed answer." });
+    expect(mocks.isolated).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nativeWebSearch: undefined }),
+    );
   });
 
   it("retains standalone native search authority through isolated cleanup", async () => {

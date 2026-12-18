@@ -108,14 +108,14 @@ afterAll(() => processOwnerDirs.cleanup());
 
 afterEach(() => drainGlobalSingletonLifecycleState());
 
-it.for(["native", "recovered-denial", "foreground-resume"] as const)(
+it.for(["native", "recovered-native", "recovered-denial", "foreground-resume"] as const)(
   "enforces the native research boundary: %s",
   { timeout: 60_000 },
   async (scenario, { signal }) => {
     const profile = scenario === "native" ? "native" : "selected";
     const contextWindow = scenario === "native" ? "1m" : "200k";
     const nativeModel = `claude-sonnet-4-6${contextWindow === "1m" ? "[1m]" : ""}`;
-    const recovering = scenario === "recovered-denial" || scenario === "foreground-resume";
+    const recovering = scenario !== "native";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const prefix = state.path("claude-cli");
       const pathKey =
@@ -657,25 +657,28 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               admitted = await prepared.admit("embedded");
               bindGatewayContextResolver(admitted, context.resolveGatewayContext);
               research = await prepareCurrentResearch();
-              if (scenario === "recovered-denial") {
+              if (scenario !== "foreground-resume") {
                 await clock.advanceBy(6000);
-                const retained = await research({ action: "result", jobId: acceptedId });
-                expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual(
-                  [],
-                );
-                expect(fetches).toBe(0);
-                expect(retained).toMatchObject({
-                  state: "partial",
-                  result: {
-                    sources: [],
-                    gaps: expect.arrayContaining([
-                      "Search unavailable: River restoration completion date",
-                    ]),
-                  },
-                });
-                return;
+                result = await research({ action: "result", jobId: acceptedId });
+                if (scenario === "recovered-denial") {
+                  expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual(
+                    [],
+                  );
+                  expect(fetches).toBe(0);
+                  expect(result).toMatchObject({
+                    state: "partial",
+                    result: {
+                      sources: [],
+                      gaps: expect.arrayContaining([
+                        "Search unavailable: River restoration completion date",
+                      ]),
+                    },
+                  });
+                  return;
+                }
+              } else {
+                result = await research({ action: "resume", jobId: acceptedId });
               }
-              result = await research({ action: "resume", jobId: acceptedId });
               expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual([
                 { model: nativeModel, tools: "WebSearch", profile: "selected" },
               ]);

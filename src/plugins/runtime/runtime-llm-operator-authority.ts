@@ -62,7 +62,7 @@ export function bindLlmOperatorAuthority(
           bindModelExecution: () => undefined,
         });
       }
-      const { borrowed, caller, action, nativeSearch } =
+      const { borrowed, caller, action, nativeSearch, pluginId } =
         capturedSource ?? captureRuntimeLlmInvocationSource(hostCaller?.id);
       const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
       const native = params.execution?.nativeWebSearch ? nativeSearch : undefined;
@@ -81,6 +81,9 @@ export function bindLlmOperatorAuthority(
           );
         }
         borrowed?.assertCurrent();
+        if (params.execution?.nativeWebSearch && borrowed && borrowed.pluginId !== pluginId) {
+          throw new Error("Native web search requires the plugin that admitted this work.");
+        }
         if (
           borrowed &&
           caller &&

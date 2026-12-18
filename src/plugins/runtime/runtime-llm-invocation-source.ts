@@ -17,6 +17,7 @@ import {
 } from "./session-action-model-scope.js";
 
 export type RuntimeLlmInvocationSource = {
+  pluginId?: string;
   nativeSearch?: GatewayNativeWebSearchSelection;
   borrowed: PluginSessionWorkAuthority | undefined;
   caller: GatewayToolCallerModelSource | undefined;
@@ -36,14 +37,12 @@ export function resolveRuntimeLlmActionTarget(
 export function captureRuntimeLlmInvocationSource(pluginId?: string): RuntimeLlmInvocationSource {
   const borrowed = readPluginSessionWorkAuthority();
   const caller = getGatewayToolCallerModelSource();
+  const nativePluginId = pluginId ?? getPluginRuntimeGatewayRequestScope()?.pluginId;
   return {
+    pluginId: nativePluginId,
     borrowed,
     caller,
-    nativeSearch: borrowed
-      ? undefined
-      : readGatewayNativeWebSearchSelection(
-          pluginId ?? getPluginRuntimeGatewayRequestScope()?.pluginId,
-        ),
+    nativeSearch: borrowed ? undefined : readGatewayNativeWebSearchSelection(nativePluginId),
     action: !borrowed && !caller ? captureSessionActionModelScope(pluginId) : undefined,
   };
 }
