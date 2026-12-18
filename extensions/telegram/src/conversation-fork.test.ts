@@ -49,6 +49,9 @@ describe("Telegram conversation fork", () => {
     if (!prepared.ok) {
       throw new Error(prepared.reason);
     }
+    expect(prepared.formatRecap!("Forum copy").channelData).toEqual({
+      telegram: { linkPreview: false, expectedApiEndpointId: "telegram" },
+    });
     const created = await prepared.create("agent:main:fork:child");
     expect(mocks.create).toHaveBeenCalledWith(
       "-1012345678901",
@@ -109,7 +112,11 @@ describe("Telegram conversation fork", () => {
       expect.objectContaining({ expectedBotUserId: 123456 }),
     );
     expect(prepared.formatRecap?.("Private copy").channelData).toEqual({
-      telegram: { linkPreview: false, expectedBotUserId: 123456 },
+      telegram: {
+        linkPreview: false,
+        expectedApiEndpointId: "telegram",
+        expectedBotUserId: 123456,
+      },
     });
     expect(mocks.bind).toHaveBeenCalledWith(
       expect.objectContaining({

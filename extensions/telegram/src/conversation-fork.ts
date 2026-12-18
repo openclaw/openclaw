@@ -8,6 +8,7 @@ import {
   mergeTelegramAccountConfig,
   telegramTopicCreationBlock,
 } from "./accounts.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTarget } from "./targets.js";
@@ -78,7 +79,12 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       reason: "Check the active Telegram bot and start /fork again in its topic.",
     };
   }
-  const owner = expectedBotUserId === undefined ? {} : { expectedBotUserId };
+  // Recovery can use a new config after restart, including a different Bot
+  // API serving the same numeric bot, chat and topic IDs.
+  const owner = {
+    expectedApiEndpointId: telegramApiEndpointId(accountConfig.apiRoot),
+    ...(expectedBotUserId === undefined ? {} : { expectedBotUserId }),
+  };
   let topicCreated = false;
   const assertCurrent = () => {
     params.assertCurrent();

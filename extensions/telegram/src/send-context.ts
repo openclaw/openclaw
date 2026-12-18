@@ -16,7 +16,7 @@ import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler, runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { type ResolvedTelegramAccount, resolveTelegramAccount } from "./accounts.js";
 import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from "./api-logging.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { normalizeTelegramApiRoot, telegramApiEndpointId } from "./api-root.js";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
@@ -269,6 +269,7 @@ export type TelegramApiContext = {
 
 type TelegramApiContextOptions = {
   expectedBotUserId?: number;
+  expectedApiEndpointId?: string;
   token?: string;
   accountId?: string;
   api?: TelegramApiOverride;
@@ -294,6 +295,15 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
   });
   const token = resolveToken(opts.token, account);
   const botUserId = resolveTelegramBotUserIdFromToken(token);
+  if (
+    opts.expectedApiEndpointId !== undefined &&
+    opts.expectedApiEndpointId !== telegramApiEndpointId(account.config.apiRoot)
+  ) {
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram Bot API endpoint changed. Start again in the original topic.",
+      { cause: new Error("Topic endpoint mismatch"), retryable: false },
+    );
+  }
   if (opts.expectedBotUserId !== undefined && opts.expectedBotUserId !== botUserId) {
     throw new PlatformMessageNotDispatchedError(
       "The Telegram bot changed. Start again in a topic owned by the active bot.",
