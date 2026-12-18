@@ -82,7 +82,7 @@ docs/concepts/queue-steering.md	45
 docs/concepts/queue.md	52
 docs/concepts/retry.md	34
 docs/concepts/session-controller.md	37
-docs/concepts/session-tool.md	116
+docs/concepts/session-tool.md	117
 docs/concepts/session.md	49
 docs/concepts/streaming.md	45
 docs/concepts/subagent-yield-handoff.md	44
