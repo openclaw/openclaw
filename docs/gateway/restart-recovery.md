@@ -27,6 +27,11 @@ that exact original child run. It checks the requester's current access before
 resuming. Runs without a recoverable source record a visible refusal and require
 a new message.
 
+A command turn (`openclaw agent --deliver`) whose final reply was already handed
+to delivery before shutdown is not resumed. Startup records it as
+`reply-completed` and settles the session as finished, with no interruption note
+on the next turn; the delivery queue still owns any reply that was not yet sent.
+
 If the Gateway stops while an agent is processing a subagent result, the agent
 can continue from the result already saved in its chat history.
 
