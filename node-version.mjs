@@ -11,10 +11,31 @@ const NODE_RELEASE_FLOORS = [
   { major: 26, minor: 1, patch: 0 },
 ];
 // These security patches are strongly recommended, not runtime admission floors.
-const NODE_CERTIFICATE_RELEASE_FLOORS = [
-  { major: 24, minor: 22, patch: 1 },
-  { major: 26, minor: 12, patch: 1 },
+const NODE_SECURITY_RELEASE_FLOORS = [
+  { major: 24, minor: 24, patch: 0 },
+  { major: 26, minor: 15, patch: 1 },
 ];
+const NODE_SECURITY_ADVISORIES = [
+  {
+    fixedIn: [{ major: 26, minor: 15, patch: 1 }],
+    risk: "JSON.parse can corrupt memory on malformed input (CVE-2026-143945), which can let a remote attacker crash the process or run code",
+  },
+  {
+    fixedIn: [
+      { major: 24, minor: 24, patch: 0 },
+      { major: 26, minor: 15, patch: 0 },
+    ],
+    risk: "it lacks the December 9, 2026 Node.js security fixes",
+  },
+  {
+    fixedIn: [
+      { major: 24, minor: 22, patch: 1 },
+      { major: 26, minor: 12, patch: 1 },
+    ],
+    risk: "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident",
+  },
+];
+const NODE_27_ALPHA_JSON_PARSE_FIX = [0, 4, 0];
 const HIGHEST_RELEASE_FLOOR = NODE_RELEASE_FLOORS[NODE_RELEASE_FLOORS.length - 1];
 
 // Share numeric requirements and diagnostics with the runtime guard's release floors.
@@ -42,38 +63,48 @@ export function formatUnsupportedNodeDiagnosticWarning(version) {
   return `Running on an unsupported Node (${version}); diagnostics may show truncated text`;
 }
 
+function isAffectedNode27Alpha(value) {
+  const match = /^v?27\.0\.0-alpha\.(\d+)\.(\d+)\.(\d+)(?:\+|$)/u.exec(value.trim());
+  if (!match) {
+    return false;
+  }
+  for (const [index, fixed] of NODE_27_ALPHA_JSON_PARSE_FIX.entries()) {
+    const part = Number(match[index + 1]);
+    if (part !== fixed) {
+      return part < fixed;
+    }
+  }
+  return false;
+}
+
 export function formatNodeSecurityWarning(value) {
   const version = parseNodeReleaseVersion(value);
   if (!version) {
     return null;
   }
-  const minimum = NODE_CERTIFICATE_RELEASE_FLOORS.find((floor) => floor.major === version.major);
-  const certificateRisk = minimum
-    ? !isNodeVersionAtLeast(version, minimum)
-    : version.major < HIGHEST_RELEASE_FLOOR.major;
-  const affectedAlpha = /^v?27\.0\.0-alpha\.0\.(?:[0-2]\.\d+|3\.0)(?:\+|$)/u.test(value.trim());
-  const jsonRisk =
-    affectedAlpha ||
-    (version.major === 26 && !isNodeVersionAtLeast(version, { major: 26, minor: 15, patch: 1 }));
-  if (!certificateRisk && !jsonRisk) {
-    return null;
-  }
-  const warnings = [`Node.js ${value} is below the recommended security patch level.`];
-  if (certificateRisk) {
-    warnings.push(
-      "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident.",
+  const [node24, node26] = NODE_SECURITY_RELEASE_FLOORS.map(
+    ({ major, minor, patch }) => `${major}.${minor}.${patch}`,
+  );
+  if (isAffectedNode27Alpha(value)) {
+    return (
+      `Node.js ${value} is below the recommended security patch level: ${NODE_SECURITY_ADVISORIES[0].risk}. ` +
+      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+. Restart all affected Node.js processes after upgrading.`
     );
   }
-  if (jsonRisk) {
-    warnings.push("This version has a critical JSON.parse vulnerability (CVE-2026-143945).");
+  const minimum = NODE_SECURITY_RELEASE_FLOORS.find((floor) => floor.major === version.major);
+  if (
+    minimum ? isNodeVersionAtLeast(version, minimum) : version.major > HIGHEST_RELEASE_FLOOR.major
+  ) {
+    return null;
   }
-  warnings.push(
-    affectedAlpha
-      ? "Upgrade to Node 27.0.0-alpha.0.4.0 or a newer patched release."
-      : "Upgrade to Node 24.22.1+ on the 24.x line or Node 26.15.1+.",
-    "Restart all affected Node.js processes after upgrading.",
+  const risks = NODE_SECURITY_ADVISORIES.filter(({ fixedIn }) =>
+    fixedIn.some((fixed) => fixed.major === version.major && !isNodeVersionAtLeast(version, fixed)),
+  ).map(({ risk }) => risk);
+  return (
+    `Node.js ${value} is below the recommended security patch level` +
+    (risks.length > 0 ? `: ${risks.join("; ")}. ` : ". ") +
+    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+. Restart all affected Node.js processes after upgrading.`
   );
-  return warnings.join(" ");
 }
 
 // Bundled and package-root entry points share one warning in the admitted process.

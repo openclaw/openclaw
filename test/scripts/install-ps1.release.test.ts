@@ -558,7 +558,7 @@ $cases = @(
   @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
   @('24.21.0', '', $false),
   @('26.12.0', '', $false),
-  @('26.12.1', '', $false),
+  @('24.24.0', '', $false),
   @('26.15.0', '', $false),
   @('26.15.1', '', $false),
   @('27.0.0-alpha.0.3.0', '', $false),
@@ -592,14 +592,15 @@ foreach ($case in $cases) {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
-  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '26.12.0', '26.12.1', '26.15.0', '27.0.0-alpha.0.3.0')) { 1 } else { 0 }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '24.22.1', '26.12.0', '26.15.0', '27.0.0-alpha.0.3.0')) { 1 } else { 0 }
   if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
   if ($expectedWarnings) {
     $warning = $warningOutput.ToString()
-    if ($warning.Contains('eMudhra') -ne ($case[0] -in @('24.21.0', '26.12.0'))) { throw 'Incorrect certificate warning' }
-    if ($warning.Contains('CVE-2026-143945') -ne ($case[0] -notlike '24.*')) { throw 'Incorrect JSON warning' }
-    $target = if ($case[0] -like '27.*') { '27.0.0-alpha.0.4.0' } else { '26.15.1+' }
-    if (-not $warning.Contains($target)) { throw 'Missing upgrade guidance' }
+    if ($case[0] -like '24.*') {
+      if ($warning -notlike '*December 9, 2026*' -or $warning -like '*CVE-2026-143945*') { throw 'Incorrect Node 24 risk' }
+    } elseif ($warning -notlike '*JSON.parse memory corruption (CVE-2026-143945)*') { throw 'Missing JSON.parse risk' }
+    $upgrade = if ($case[0] -like '27.*') { 'Node 27.0.0-alpha.0.4.0+' } else { 'Node 24.24.0+ on the 24.x line or Node 26.15.1+' }
+    if ($warning -notlike "*$upgrade*Restart all affected Node.js processes after upgrading.*") { throw 'Missing upgrade guidance' }
   }
 }
 [Console]::SetError($originalError)
@@ -638,7 +639,7 @@ function Invoke-FixtureNode {
   return '{"available":true,"version":"3.51.3","text":true,"blob":true,"json":true}'
 }
 function Invoke-NpmCommand { throw 'npm ran before git build' }
-function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.15.1'; return $true }
+function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.12.1'; return $true }
 function Ensure-Pnpm { throw 'git build reached' }
 $InstallMethod = 'git'; $GitDir = $root
 foreach ($case in @(

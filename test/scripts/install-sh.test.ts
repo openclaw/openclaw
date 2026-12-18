@@ -2378,7 +2378,7 @@ EOF
     ["24.21.0", ">=24.16.0 <25 || >=26.1.0", false],
     ["24.21.0", "", false],
     ["26.12.0", "", false],
-    ["26.12.1", "", false],
+    ["24.24.0", "", false],
     ["26.15.0", "", false],
     ["26.15.1", "", false],
     ["27.0.0-alpha.0.3.0", "", false],
@@ -2414,17 +2414,24 @@ EOF
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
       expect(warnings).toHaveLength(
         !upgrade &&
-          ["24.21.0", "26.12.0", "26.12.1", "26.15.0", "27.0.0-alpha.0.3.0"].includes(version)
+          ["24.21.0", "24.22.1", "26.12.0", "26.15.0", "27.0.0-alpha.0.3.0"].includes(version)
           ? 1
           : 0,
       );
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
-        expect(result.stderr.includes("eMudhra")).toBe(["24.21.0", "26.12.0"].includes(version));
-        expect(result.stderr.includes("CVE-2026-143945")).toBe(!version.startsWith("24."));
+        if (version.startsWith("24.")) {
+          expect(result.stderr).toContain("December 9, 2026");
+          expect(result.stderr).not.toContain("CVE-2026-143945");
+        } else {
+          expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        }
         expect(result.stderr).toContain(
-          version.startsWith("27.") ? "27.0.0-alpha.0.4.0" : "26.15.1+",
+          version.startsWith("27.")
+            ? "Node 27.0.0-alpha.0.4.0+"
+            : "Node 24.24.0+ on the 24.x line or Node 26.15.1+",
         );
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
       }
     },
   );
@@ -2443,7 +2450,7 @@ EOF
       node_binary_has_safe_sqlite() { return 0; }
       node() { printf 'v%s\\n' "$fixture_version"; }
       npm() { return 1; }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
       check_git() { return 0; }; validate_git_checkout() { :; }
       clone_git_checkout_transactionally() { mkdir -p "$2/.git"; }
       git() { return 0; }

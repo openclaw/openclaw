@@ -385,7 +385,7 @@ export function resolveRunnerMatrix(params: {
     suites
       .filter((suite) => suiteFilter.matches(runner.os_id, suite))
       .flatMap((suite) => {
-        const node24Version = "24.22.1";
+        const node24Version = "24.24.0";
         const nodeVersions =
           suite === "packaged-fresh" || suite === "packaged-upgrade"
             ? [node24Version, "26.15.1"]

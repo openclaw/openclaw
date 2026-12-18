@@ -533,7 +533,8 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
         expect(JSON.parse(result.stdout)).toEqual({ started: true });
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
         expect(result.stderr).toContain(version === "26.15.0" ? "CVE-2026-143945" : "eMudhra");
-        expect(result.stderr).toContain("24.22.1+");
+        expect(result.stderr).toContain("24.24.0+");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
         expect(result.stderr).toContain("26.15.1+");
         expect(result.stderr).not.toContain("Update NodeJS:");
         await expectAbsent(fixture.installLog);

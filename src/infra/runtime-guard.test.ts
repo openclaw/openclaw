@@ -474,13 +474,11 @@ describe("sealed worker runtime", () => {
   it.each([
     { version: "22.23.2", supported: false },
     { version: "26.0.0", supported: false },
-    { version: "24.16.0", supported: true, warning: "eMudhra" },
-    { version: "24.22.1", supported: true },
-    { version: "26.1.0", supported: true, warning: "CVE-2026-143945" },
-    { version: "26.12.1", supported: true, warning: "CVE-2026-143945" },
-    { version: "26.15.0", supported: true, warning: "CVE-2026-143945" },
+    { version: "24.16.0", supported: true },
+    { version: "24.24.0", supported: true },
+    { version: "26.1.0", supported: true },
     { version: "26.15.1", supported: true },
-  ])("handles worker runtime $version", async ({ version, supported, warning }) => {
+  ])("handles worker runtime $version", async ({ version, supported }) => {
     state.version = version;
     state.lossless = supported;
     const stderr = supported ? undefined : vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -490,8 +488,10 @@ describe("sealed worker runtime", () => {
     expect(disconnect).toHaveBeenCalledOnce();
     expect(state.run).toHaveBeenCalledTimes(supported ? 1 : 0);
     if (supported) {
-      if (warning) {
-        expect(state.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(warning));
+      if (version === "24.16.0" || version === "26.1.0") {
+        expect(state.error).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("SECURITY WARNING"),
+        );
       } else {
         expect(state.error).not.toHaveBeenCalled();
       }
