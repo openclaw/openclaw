@@ -413,20 +413,28 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-export async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
+export async function waitForGatewayWorkAdmissionChange(
+  signal?: AbortSignal,
+  settled?: AbortSignal,
+): Promise<void> {
+  const wake = createDeferredCore();
+  const notify = () => wake.resolve();
+  const waiters = GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters;
   if (
+    settled?.aborted ||
     !isGatewayWorkAdmissionClosed() ||
     GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
   ) {
-    return;
+    notify();
+  } else {
+    waiters.add(notify);
+    settled?.addEventListener("abort", notify, { once: true });
   }
-  const wake = createDeferredCore();
-  GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
   try {
     await racePromiseWithAbortSignal(wake.promise, signal);
   } finally {
-    GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.delete(wake.resolve);
+    waiters.delete(notify);
+    settled?.removeEventListener("abort", notify);
   }
 }
 

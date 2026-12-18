@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -194,10 +195,9 @@ it.each(["suspension", "restart fence"] as const)(
       const cancelled = new AbortController();
       const rejected = wait(cancelled.signal);
       cancelled.abort(new Error("Request cancelled"));
-      await expect(rejected).rejects.toMatchObject({
-        name: "AbortError",
-        cause: cancelled.signal.reason,
-      });
+      const cancellation = { name: "AbortError", cause: cancelled.signal.reason };
+      await expect(rejected).rejects.toMatchObject(cancellation);
+      await expect(wait(cancelled.signal)).rejects.toMatchObject(cancellation);
       const ready = vi.fn();
       const pending = wait().then(ready);
       await Promise.resolve();
@@ -215,6 +215,62 @@ it.each(["suspension", "restart fence"] as const)(
       expect(received).toHaveBeenCalledOnce();
     }),
 );
+
+it("wakes current and future waiters on settlement while admission stays closed", () =>
+  withRetainedSource(async ({ custody, scope }) => {
+    const resume = custody.pauseExecution?.();
+    assert.ok(resume);
+    const gate = beginGatewayRestartSignalAdmission();
+    assert.ok(gate);
+    try {
+      const wait = resume();
+      assert.ok(typeof wait === "function");
+      const woke = vi.fn();
+      const pending = wait().then(woke);
+      custody.settleExecution();
+      const later = wait().then(woke);
+      await setImmediate();
+      expect(woke).toHaveBeenCalledTimes(2);
+      await Promise.all([pending, later]);
+      expect(resume()).toBe(false);
+      expect(runWithAgentHarnessCompletionCustody(custody, scope, () => true)).toBe(true);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      gate.rollback();
+    }
+  }));
+
+it("does not attach an old waiter to a new pause", () =>
+  withRetainedSource(async ({ custody }) => {
+    const first = custody.pauseExecution?.();
+    assert.ok(first);
+    const closed = beginGatewayRestartSignalAdmission();
+    assert.ok(closed);
+    const wait = first();
+    assert.ok(typeof wait === "function");
+    expect(closed.rollback()).toBe(true);
+    expect(first()).toBe(true);
+    const second = custody.pauseExecution?.();
+    assert.ok(second);
+    const gate = beginGatewayRestartSignalAdmission();
+    assert.ok(gate);
+    try {
+      const next = second();
+      assert.ok(typeof next === "function");
+      const woke = vi.fn();
+      const old = wait().then(() => woke("first"));
+      const current = next().then(() => woke("second"));
+      await setImmediate();
+      expect(woke).toHaveBeenCalledExactlyOnceWith("first");
+      expect(first()).toBe(false);
+      custody.settleExecution();
+      await Promise.all([old, current]);
+      expect(woke).toHaveBeenLastCalledWith("second");
+      expect(second()).toBe(false);
+    } finally {
+      gate.rollback();
+    }
+  }));
 
 it("keeps the original Gateway generation when reset overlaps requester capture", () =>
   withRetainedSource(({ custody }) => {
