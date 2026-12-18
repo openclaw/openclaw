@@ -50,25 +50,6 @@ const admittedWorkerTranscript = new AsyncLocalStorage<{
   assertCurrent: () => void;
 }>();
 
-export function captureWorkerTurnInputSource(
-  identity: Pick<BoundAgentRunSessionTarget, "agentId" | "sessionKey" | "sessionId">,
-): SessionSourceAssertion {
-  const admitted = admittedWorkerTranscript.getStore();
-  if (
-    !admitted ||
-    admitted.target.agentId !== identity.agentId ||
-    admitted.target.sessionKey !== identity.sessionKey ||
-    admitted.target.sessionId !== identity.sessionId
-  ) {
-    throw new Error("Worker input requires current placement admission");
-  }
-  admitted.assertCurrent();
-  return composeSessionSourceAssertion([
-    admitted.assertCurrent,
-    captureWorkerTurnTranscriptSource(admitted.target),
-  ]);
-}
-
 async function prepareWorkerTranscript(
   target: BoundAgentRunSessionTarget,
   assertPreparing: () => void,
