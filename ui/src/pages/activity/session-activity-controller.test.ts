@@ -304,6 +304,25 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(5);
   });
 
+  it("looks up each returned recap once and preserves omitted rows", async () => {
+    const first = row();
+    const omitted = row("agent:main:omitted");
+    const response = updating(first);
+    await startBackfill([first, omitted]);
+
+    const published = controller.result!.sessions[0]!;
+    const untouched = controller.result!.sessions[1]!;
+    const { agentId } = published;
+    const readAgent = vi.fn(() => agentId);
+    Object.defineProperty(published, "agentId", { get: readAgent });
+    held.resolve(response);
+    await waitForSummary(0, "updating");
+
+    expect(readAgent.mock.calls.length).toBe(2);
+    expect(controller.result!.sessions[1]).toBe(untouched);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
     const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
     const target = row("shared");
