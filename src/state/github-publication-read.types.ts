@@ -82,19 +82,15 @@ type GitHubContinuationReceipt = Pick<
   | "session_id"
   | "repository"
   | "branch"
-  | "base_branch"
   | "pull_request_url"
-  | "head_commit"
   | "identity_source"
   | "identity_profile_id"
   | "identity_account_id"
   | "identity_login"
-  | "created_at_ms"
 >;
 
 export type GitHubContinuationCandidate = {
   lifecycleRevision: string | null;
-  requesterProfileId: string;
 } & (
   | {
       kind: "worktree";

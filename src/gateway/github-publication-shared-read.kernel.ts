@@ -24,7 +24,6 @@ import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
   assertReadableSharedGitHubPublication,
   checkSharedWorktreeReceipt,
-  matchesGitHubPublicationIdentityRow,
 } from "./github-publication-receipt.js";
 import { githubPublicationDatabase } from "./github-publication-store.worker.js";
 import { checkRepositoryGitHubPublication as checked } from "./github-repository-publication.kernel.js";
@@ -173,19 +172,12 @@ export function readGitHubContinuationCandidatesInDatabase(
         )
       : rows;
     const result: GitHubContinuationCandidatesResult = { candidates: [] };
-    const publisher = {
-      ...input.publisher,
-      account: { ...input.publisher.account, avatarUrl: null },
-    };
     for (const { receipt: row, lifecycleRevision, requesterJson } of scanned) {
       if ("workspace_id" in row) {
         checked(row);
         assertReadableSharedGitHubPublication(row);
       } else {
         checkSharedWorktreeReceipt(row);
-      }
-      if (!matchesGitHubPublicationIdentityRow(row, publisher)) {
-        continue;
       }
       const actor = decodeGitHubPublicationRequester(requesterJson)?.actor;
       if (actor?.kind !== "operator" || !input.verifiedProfileIds.includes(actor.profileId)) {
@@ -198,14 +190,11 @@ export function readGitHubContinuationCandidatesInDatabase(
         session_id: row.session_id,
         repository: row.repository,
         branch: row.branch,
-        base_branch: row.base_branch,
         pull_request_url: row.pull_request_url,
-        head_commit: row.head_commit,
         identity_source: row.identity_source,
         identity_profile_id: row.identity_profile_id,
         identity_account_id: row.identity_account_id,
         identity_login: row.identity_login,
-        created_at_ms: row.created_at_ms,
       };
       const candidate: GitHubContinuationCandidate =
         "workspace_id" in row
@@ -217,7 +206,6 @@ export function readGitHubContinuationCandidatesInDatabase(
                 push_repository: row.push_repository,
               },
               lifecycleRevision,
-              requesterProfileId: actor.profileId,
             }
           : {
               kind: "worktree",
@@ -227,7 +215,6 @@ export function readGitHubContinuationCandidatesInDatabase(
                 repository_fingerprint: row.repository_fingerprint,
               },
               lifecycleRevision,
-              requesterProfileId: actor.profileId,
             };
       result.candidates.push(candidate);
     }

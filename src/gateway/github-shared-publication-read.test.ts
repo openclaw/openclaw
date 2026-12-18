@@ -307,7 +307,6 @@ describe("shared continuation candidate discovery", () => {
           {
             kind,
             lifecycleRevision: source.lifecycleRevision,
-            requesterProfileId: "verified-alias",
             receipt: {
               request_id: "historical",
               agent_id: source.agentId,
@@ -315,14 +314,11 @@ describe("shared continuation candidate discovery", () => {
               session_id: source.sessionId,
               repository: input.repository,
               branch: BRANCH,
-              base_branch: kind === "worktree" ? null : "main",
-              head_commit: NEW_HEAD,
               pull_request_url: url,
               identity_source: "system-configured",
               identity_profile_id: "fixture-profile",
               identity_account_id: 42,
               identity_login: "fixture-bot",
-              created_at_ms: 1_000,
               ...(kind === "worktree"
                 ? { worktree_id: "worktree-1", repository_fingerprint: "fingerprint-1" }
                 : { workspace_id: "retired-workspace", push_repository: input.repository }),
@@ -363,7 +359,6 @@ describe("shared continuation candidate discovery", () => {
         insertCandidate(kind, requestId, json);
         expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
       }
-      expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
     },
   );
 
@@ -474,15 +469,6 @@ describe("shared continuation candidate discovery", () => {
     expect(await readGitHubContinuationCandidatesAsync({ ...input, after: first.next })).toEqual({
       candidates: [],
     });
-  });
-
-  it("returns a same-human publication even when another human published earlier", async () => {
-    insertCandidate("worktree", "earlier-other-human", foreignRequester, 1);
-    insertCandidate("worktree", "later-same-human", requester, 2);
-    const result = await readGitHubContinuationCandidatesAsync(input);
-    expect(result.candidates.map(({ receipt }) => receipt.request_id)).toEqual([
-      "later-same-human",
-    ]);
   });
 
   it("excludes personal and unpublished repository receipts", async () => {

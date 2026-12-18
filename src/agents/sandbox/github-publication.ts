@@ -25,10 +25,6 @@ export function canRefreshGitHubPublicationBase(
   );
 }
 
-export function canContinueGitHubPullRequest(sandbox: SandboxContext | null | undefined): boolean {
-  return !sandbox || canRefreshGitHubPublicationBase(sandbox);
-}
-
 export function canUploadGitHubPublicationEvidence(
   sandbox: SandboxContext | null | undefined,
 ): sandbox is SandboxContext & {

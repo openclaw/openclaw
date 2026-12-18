@@ -4,7 +4,6 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
-  canContinueGitHubPullRequest,
   canPrepareGitHubPullRequest,
   canRefreshGitHubPublicationBase,
 } from "../agents/sandbox/github-publication.js";
@@ -246,7 +245,7 @@ export async function performSessionGitHubContinuation(
   const { params, context, signal } = options;
   const caller = getGatewayToolCallerIdentity();
   const sandbox = caller?.workspaceBaseRefreshSandbox;
-  if (!caller || !canContinueGitHubPullRequest(sandbox)) {
+  if (!caller || (sandbox && !canRefreshGitHubPublicationBase(sandbox))) {
     throw new Error(
       "continue_pr requires this conversation's host workspace or writable managed sandbox.",
     );

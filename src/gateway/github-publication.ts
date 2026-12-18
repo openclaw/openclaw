@@ -399,10 +399,7 @@ export function createGitHubPublicationCoordinator(params: {
               participantDisplayName: publicationParticipantDisplayName(policy),
               assertWorkflowChangesAllowed: () =>
                 assertGitHubPublicationWorkflowChangesAllowed(policy),
-              assertCurrent: () => {
-                assertRequester();
-                assertPullRequestCurrent?.();
-              },
+              assertCurrent: assertPullRequestCurrent ?? assertRequester,
               assertPullRequestReuse: (url) =>
                 assertParticipantPullRequestReuse(policy, url, assertRequester),
               recordHead: (facts) =>

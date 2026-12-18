@@ -30,7 +30,6 @@ import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-contr
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
 import {
-  canContinueGitHubPullRequest,
   canPrepareGitHubPullRequest,
   canRefreshGitHubPublicationBase,
   canUploadGitHubPublicationEvidence,
@@ -203,10 +202,10 @@ export function createGitHubPublishTool(
   const workspacePreparationAvailable = !options.sandbox;
   const prepareSupported = options.preview || canPrepareGitHubPullRequest(options.sandbox);
   const prepareAvailable = !options.observationOnly && prepareSupported;
-  const continueAvailable =
-    publicationAvailable && (options.preview || canContinueGitHubPullRequest(options.sandbox));
   const adopting = prepareAvailable && options.sandbox?.workspaceSource !== "managed-worktree";
   const refreshBaseAvailable = options.preview || canRefreshGitHubPublicationBase(options.sandbox);
+  const continueAvailable =
+    publicationAvailable && (workspacePreparationAvailable || refreshBaseAvailable);
   const evidenceAvailable = options.preview || canUploadGitHubPublicationEvidence(options.sandbox);
   const workspaceActions = publicationWorkspaceActions.filter(
     (action) =>

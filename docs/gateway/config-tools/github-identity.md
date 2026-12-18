@@ -164,18 +164,35 @@ Publication may wait until the requesting turn finishes and its workspace is acc
 
 A publication that creates a PR uses the request's `title` and `body`. The first commit the branch adds to its base supplies each omitted field. For example, **Publish** in the Control UI supplies neither field. The PR body omits the commit's trailers. A branch with no commit of its own, such as a repository checkpoint publication, is titled `Publish <branch>`. The publication commit keeps the requested title, or `Publish <branch>`, as its subject.
 
-Use `github_publish` with `action: "inspect_pr"` and `pullRequestUrl` to read a PR.
-A currently verified linked GitHub account must be its author, an author/coauthor/committer
-on the selected shared publisher’s current PR head, or have write access to its source
-branch. Full-write maintainers can inspect other PRs without a personal GitHub link.
-Guests still need current linked-account access to private repositories. These inspection
-permissions do not replace the prior-publication ownership checks for `continue_pr`.
+Use `github_publish` with `action: "inspect_pr"` and `pullRequestUrl` to inspect
+an existing PR authored by a currently verified GitHub account linked to the
+requesting person. A linked account can also continue a PR authored by the currently
+selected shared publisher when GitHub identifies that account as an author,
+coauthor or committer on a commit in the PR. Any other PR is available when a
+linked account has write access to its source branch. These rules apply to
+inspection and rebase across conversations. The separate `continue_pr` action
+below also requires your earlier native publication.
+Contribution is checked against numeric GitHub account IDs on the current PR head,
+not names, PR-body credit or unpublished local commit trailers.
+The URL must name a PR on the configured GitHub host. Copied
+Files, Commits and Checks links, query strings and comment or review anchors
+resolve to the same canonical PR. The Gateway checks numeric account identity, current session access and the selected
+shared publisher. A private repository also requires current repository access
+for the linked account; shared credentials alone do not grant a guest that access.
+A currently authorized maintainer with full operator write permission can inspect
+another person's PR through the shared publisher without linking a personal GitHub
+account. The current selected caller capability and session access are checked
+throughout the action; a previous maintainer turn grants no authority to later turns.
 
-Inspection uses numeric account IDs, not names, body credit or unpublished trailers.
-It returns the canonical URL, author, state, repository IDs, branches and observed commits.
-Copied Files, Commits and Checks links resolve to the same PR. Closed or merged PRs retain
-their state; a deleted head returns null. Inspection writes nothing and creates no receipt
-or workspace association. Later actions check their own current authority and head state.
+Inspection returns the canonical PR URL, author, state, base and head repository
+IDs, branches and observed commits. Closed and merged PRs retain their state;
+a deleted head repository returns a null head. Later operations must check their
+own write eligibility, current authority and head state before making changes.
+
+This action makes no GitHub or workspace writes, creates no publication receipt,
+and does not bind or prepare the PR in the conversation. Its result is data,
+not authority for another action. The separate `inspect` action below follows
+the same ownership rule as `edit`.
 
 Do not use inspection as a publisher credential preflight. `publish` checks the selected
 account. To read this conversation’s publication metadata, use `edit` without a new title
@@ -206,7 +223,8 @@ writable project checkout when an earlier session of yours published it. OpenCla
 a retained successful publication by the same verified person from a session they started
 or were delegated. Assigned ownership and the shared bot account alone do not qualify.
 A prior eligible update can qualify; this is not an exclusive first-creator rule. Imported
-continuation updates do not become independent ownership evidence.
+continuation updates do not become independent ownership evidence. The current conversation
+can have a different creator if you currently have write access to it.
 
 The PR must be open, match the repository and selected publisher, and its current head
 must already be included in this checkout. Current access and head-branch write eligibility

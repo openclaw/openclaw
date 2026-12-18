@@ -995,7 +995,7 @@ describe("existing PR preparation through the registered agent action", () => {
     },
   );
 
-  it("allows the creator's later legitimate shared-session publication despite an earlier other-human marker", async () => {
+  it("continues the creator's later publication from another person's writable conversation", async () => {
     const f = await continuationFixture();
     const shared = await f.createSession("maintainer");
     expect(await f.publish(shared, "alice-in-bobs-session", "guest", true)).toMatchObject({
@@ -1006,9 +1006,12 @@ describe("existing PR preparation through the registered agent action", () => {
       status: "published",
     });
     expect(f.pr.body).toBe(aliceBody);
-    const destination = await f.createSession("maintainer");
+    const destination = await f.createSession("guest");
     const mutations = [...f.mutations];
-    expect(await destination.invoke()).toMatchObject({ status: "bound", url: f.pr.html_url });
+    expect(await destination.invoke({}, "maintainer")).toMatchObject({
+      status: "bound",
+      url: f.pr.html_url,
+    });
     expect(destination.read().worktree?.githubPullRequest?.origin).toBe("external-pr");
     expect(f.mutations).toEqual(mutations);
     expect(await shared.invoke()).toMatchObject({ status: "bound" });

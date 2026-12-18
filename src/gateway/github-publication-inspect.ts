@@ -179,15 +179,13 @@ export async function withOwnGitHubContinuation<T>(
   const isCreator = prepareSessionCreatorProfile(actor.profileId, aliases);
   using destination = await prepareGitHubPublicationSession(params.session.sessionKey, {
     agentId: params.session.agentId,
-    fields: ["sessionId", "lifecycleRevision", "createdActor"],
+    fields: ["sessionId", "lifecycleRevision"],
     assertCurrent: assertRequester,
   });
   const assertDestination = () => {
     const entry = destination.readCurrent().entry;
-    if (entry?.sessionId !== params.session.sessionId || !isCreator(entry.createdActor)) {
-      throw new Error(
-        "Continue your PR from a conversation you started. Assigning a new owner does not transfer this.",
-      );
+    if (entry?.sessionId !== params.session.sessionId) {
+      throw new Error("The conversation changed; retry in its current workspace.");
     }
   };
   assertDestination();
@@ -214,7 +212,6 @@ export async function withOwnGitHubContinuation<T>(
       const receipt = candidate.receipt;
       if (
         !receipt.pull_request_url ||
-        !aliases.has(candidate.requesterProfileId) ||
         (params.sourceSessionOnly &&
           (receipt.session_key !== params.session.sessionKey ||
             receipt.session_id !== params.session.sessionId))

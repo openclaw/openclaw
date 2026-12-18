@@ -44,10 +44,6 @@ export const GitHubPullRequestInspectSchema = closedObject({
   action: Type.Literal("inspect_pr"),
   pullRequestUrl: Type.String({ minLength: 1, maxLength: 2048 }),
 });
-export const GitHubPullRequestContinueSchema = closedObject({
-  action: Type.Literal("continue_pr"),
-  pullRequestUrl: GitHubPullRequestInspectSchema.properties.pullRequestUrl,
-});
 export const GITHUB_PULL_REQUEST_LOGIN_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$";
 export const GitHubPullRequestPrepareSchema = closedObject({
   action: Type.Literal("prepare_pr"),
@@ -144,7 +140,8 @@ export const GitHubPublicationEvidenceUploadSchema = closedObject({
 });
 export const SessionGitHubActionParamsSchema = Type.Union([
   closedObject({
-    ...GitHubPullRequestContinueSchema.properties,
+    action: Type.Literal("continue_pr"),
+    pullRequestUrl: GitHubPullRequestInspectSchema.properties.pullRequestUrl,
     sessionKey: NonEmptyString,
     agentId: Type.Optional(NonEmptyString),
   }),

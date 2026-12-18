@@ -420,68 +420,66 @@ describe("shared publication to a prepared original PR", () => {
     f.expectWrites(1);
   });
 
-  it.each([1, 100])(
-    "updates its creator's native fork publication after %s other open PRs and records the selected base",
-    async (otherCount) => {
-      const f = await unboundPublisherFork();
-      const repository = await mocks.resolveRepository(f.local.cwd);
-      mocks.resolveRepository.mockResolvedValue({
-        ...repository,
-        originUrl: "https://github.com/roboclaw-bot/openclaw.git",
-      });
-      f.openPullRequests.length = 0;
-      const original = await f.publish("native-fork");
-      f.expectPublished(original);
-      expect(f.readReceipt(original.requestId)).toMatchObject({
-        status: "published",
-        pull_request_url: f.pr.html_url,
-      });
-      expect(f.readRequester(original.requestId)).toMatchObject({
-        actor: { kind: "operator", profileId: f.guestProfile },
-      });
-      f.pr.base = {
-        ...f.pr.base,
-        ref: "release",
-        sha: await f.local.git(
-          "commit-tree",
-          "main^{tree}",
-          "-p",
-          f.pr.base.sha,
-          "-m",
-          "Release base",
-        ),
-      };
-      f.openPullRequests.unshift(
-        ...Array.from({ length: otherCount }, (_, index) => ({
-          ...f.pr,
-          number: 1000 + index,
-          html_url: `https://github.com/openclaw/openclaw/pull/${1000 + index}`,
-          base: { ...f.pr.base, ref: index === 0 ? "main" : `other-base-${index}` },
-        })),
-      );
-      await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Named fork follow-up\n");
-      const previousHead = f.pr.head.sha;
+  it("updates its creator's native fork publication after 100 other open PRs and records the selected base", async () => {
+    const otherCount = 100;
+    const f = await unboundPublisherFork();
+    const repository = await mocks.resolveRepository(f.local.cwd);
+    mocks.resolveRepository.mockResolvedValue({
+      ...repository,
+      originUrl: "https://github.com/roboclaw-bot/openclaw.git",
+    });
+    f.openPullRequests.length = 0;
+    const original = await f.publish("native-fork");
+    f.expectPublished(original);
+    expect(f.readReceipt(original.requestId)).toMatchObject({
+      status: "published",
+      pull_request_url: f.pr.html_url,
+    });
+    expect(f.readRequester(original.requestId)).toMatchObject({
+      actor: { kind: "operator", profileId: f.guestProfile },
+    });
+    f.pr.base = {
+      ...f.pr.base,
+      ref: "release",
+      sha: await f.local.git(
+        "commit-tree",
+        "main^{tree}",
+        "-p",
+        f.pr.base.sha,
+        "-m",
+        "Release base",
+      ),
+    };
+    f.openPullRequests.unshift(
+      ...Array.from({ length: otherCount }, (_, index) => ({
+        ...f.pr,
+        number: 1000 + index,
+        html_url: `https://github.com/openclaw/openclaw/pull/${1000 + index}`,
+        base: { ...f.pr.base, ref: index === 0 ? "main" : `other-base-${index}` },
+      })),
+    );
+    await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Named fork follow-up\n");
+    const previousHead = f.pr.head.sha;
 
-      const updated = await f.publish("native-fork-update", f.pr.html_url);
+    const updated = await f.publish("native-fork-update", f.pr.html_url);
 
-      f.expectPublished(updated);
-      expect(f.readReceipt(updated.requestId)).toMatchObject({
-        status: "published",
-        base_branch: "release",
-        branch: f.entry.worktree!.branch,
-        pull_request_url: f.pr.html_url,
-        head_commit: f.pr.head.sha,
-      });
-      expect(f.baseReads).toContain("repos/openclaw/openclaw/git/ref/heads/release");
-      expect(f.pushes).toHaveLength(2);
-      expect(f.mutations).toHaveLength(1);
-      expect(f.openPullRequests).toHaveLength(otherCount + 1);
-      expect(await f.local.git("merge-base", previousHead, f.pr.head.sha)).toBe(previousHead);
-      expect(await f.local.git("show", f.pr.head.sha + ":continued.txt")).toBe(
-        "Named fork follow-up",
-      );
-    },
-  );
+    f.expectPublished(updated);
+    expect(f.readReceipt(updated.requestId)).toMatchObject({
+      status: "published",
+      base_branch: "release",
+      branch: f.entry.worktree!.branch,
+      pull_request_url: f.pr.html_url,
+      head_commit: f.pr.head.sha,
+    });
+    expect(f.baseReads).toContain("repos/openclaw/openclaw/git/ref/heads/release");
+    expect(f.pushes).toHaveLength(2);
+    expect(f.mutations).toHaveLength(1);
+    expect(f.openPullRequests).toHaveLength(otherCount + 1);
+    expect(await f.local.git("merge-base", previousHead, f.pr.head.sha)).toBe(previousHead);
+    expect(await f.local.git("show", f.pr.head.sha + ":continued.txt")).toBe(
+      "Named fork follow-up",
+    );
+  });
 
   it.each([
     "missing",

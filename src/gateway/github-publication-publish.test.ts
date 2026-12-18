@@ -17,10 +17,6 @@ const github = vi.hoisted(() => ({
     html_url: string;
     head: string;
     base: string;
-    headRepository?: string;
-    headOwnerId?: number;
-    headBranch?: string;
-    baseRepository?: string;
   }>,
   posts: 0,
   loseCreateResponse: false,
@@ -73,25 +69,7 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
         const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        return reply(
-          github.pulls
-            .filter((pull) => pull.head === head)
-            .map((pull) => ({
-              html_url: pull.html_url,
-              state: "open",
-              head: {
-                ref: pull.headBranch ?? pull.head.slice(pull.head.indexOf(":") + 1),
-                repo: {
-                  full_name: pull.headRepository ?? "openclaw/openclaw",
-                  owner: { id: pull.headOwnerId ?? 42, login: pull.head.split(":")[0] },
-                },
-              },
-              base: {
-                ref: pull.base,
-                repo: { full_name: pull.baseRepository ?? "openclaw/openclaw" },
-              },
-            })),
-        );
+        return reply(github.pulls.filter((pull) => pull.head === head));
       }
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;
@@ -173,7 +151,6 @@ async function withPublication(
         html_url: "https://github.com/openclaw/openclaw/pull/7",
         head: `publisher:${BRANCH}`,
         base: "main",
-        headRepository: "publisher/openclaw",
       });
     }
     const target: GitHubPublicationTarget = {
