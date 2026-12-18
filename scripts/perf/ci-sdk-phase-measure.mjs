@@ -234,13 +234,28 @@ export async function measureSdkPhase(args, options = {}) {
       options.deadline === undefined
         ? jobDeadline
         : Math.min(options.deadline, jobDeadline ?? Infinity);
-    const remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
+    let remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
     }
-    clockTicks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+    clockTicks = Number(
+      execFileSync("getconf", ["CLK_TCK"], {
+        encoding: "utf8",
+        timeout: Math.min(5_000, remaining),
+      }).trim(),
+    );
     if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
       throw new Error("Invalid host clock ticks");
+    }
+    hostBefore = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
+    cgroupsBefore = readProcessCgroupV2Snapshot(
+      {},
+      { includeMemoryDetails: true, requireFullHierarchy: true },
+    );
+    if (!cgroupsBefore?.length) throw new Error("Missing SDK cgroup baseline");
+    remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
+    if (remaining <= 0) {
+      throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
     }
     status = await runManagedCommand({
       bin: "/usr/bin/time",
@@ -267,20 +282,11 @@ export async function measureSdkPhase(args, options = {}) {
               {},
               { includeMemoryDetails: true, requireFullHierarchy: true },
             );
+            if (!cgroupsAfter?.length) throw new Error("Missing SDK cgroup completion");
           } catch (error) {
             monitorError = error;
           }
         });
-        try {
-          hostBefore = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
-          cgroupsBefore = readProcessCgroupV2Snapshot(
-            {},
-            { includeMemoryDetails: true, requireFullHierarchy: true },
-          );
-        } catch (error) {
-          monitorError = error;
-          abort.abort(error);
-        }
         const sampleMemory = () => {
           try {
             sampledFamilyRssBytes = Math.max(sampledFamilyRssBytes, readProcessFamilyRss(pid));
@@ -384,7 +390,11 @@ export async function measureSdkPhase(args, options = {}) {
     ...operations,
   };
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
-  console.log(`CI_SDK_PHASE ${JSON.stringify(metrics)}`);
+  await new Promise((resolve, reject) => {
+    process.stdout.write(`CI_SDK_PHASE ${JSON.stringify(metrics)}\n`, (error) =>
+      error ? reject(error) : resolve(),
+    );
+  });
   if (!captureComplete) {
     console.error("SDK phase resource capture is incomplete");
   }

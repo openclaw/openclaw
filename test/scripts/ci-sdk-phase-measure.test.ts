@@ -70,7 +70,10 @@ export async function runManagedCommand(options) {
       writeFileSync(
         path.join(root, "scripts/lib/process-memory.mts"),
         `
-export function readProcessCgroupV2Snapshot() { return null; }
+export function readProcessCgroupV2Snapshot() {
+  if (process.env.SDK_FIXTURE_OUTCOME === 'missing-cgroup') return null;
+  return [{ directory: '/fixture', counters: { 'memory.stat': process.env.SDK_FIXTURE_OUTCOME === 'large-receipt' ? 'x'.repeat(100_000) : '' } }];
+}
 export function readProcessMemoryCapacity() { return { unresolved: true }; }
 `,
       );
@@ -100,6 +103,8 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["expired-consumer", "extensions", 124, null],
         ["killed", "restore", 137, 137],
         ["diagnostic", "core", 125, 1],
+        ["missing-cgroup", "core", 125, null],
+        ["large-receipt", "core", 137, 137],
       ] as const) {
         const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
         if (outcome === "expired-consumer") {
@@ -115,8 +120,13 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
             "-e",
             `
 Object.defineProperty(process, 'platform', { value: 'linux' });
+const fs = (await import('node:fs')).default;
+const originalRead = fs.readFileSync;
+fs.readFileSync = (file, ...args) => file === '/proc/stat' ? 'cpu 1 2 3 4 5 6 7 8\\n' : originalRead.call(fs, file, ...args);
 const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
-process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome === "expired-consumer" ? "6" : "1"}', ${JSON.stringify(sample)}]);
+const status = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome === "expired-consumer" ? "6" : "1"}', ${JSON.stringify(sample)}]);
+if (process.env.SDK_FIXTURE_OUTCOME === 'large-receipt') process.exit(status);
+process.exitCode = status;
 `,
           ],
           {
@@ -152,6 +162,16 @@ process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome =
         expect(report.wallSeconds).toBeNull();
         expect(report.startedAt).toBeNull();
         expect(report.nativeStatus).toBe(nativeStatus);
+        if (outcome === "large-receipt") {
+          const line = result.stdout
+            .split("\n")
+            .find((value) => value.startsWith("CI_SDK_PHASE "))!;
+          expect(
+            JSON.parse(line.slice("CI_SDK_PHASE ".length)).cgroups.before[0].counters[
+              "memory.stat"
+            ],
+          ).toHaveLength(100_000);
+        }
         if (outcome === "timeout") {
           expect(report.failure).toBe("fixture watchdog");
         }
