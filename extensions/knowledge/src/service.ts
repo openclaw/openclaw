@@ -49,7 +49,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { NOTHING_SAVED } from "./remember-contract.js";
+import { NOTHING_SAVED, REMEMBER_ATTRIBUTION_MAX_CHARS } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -536,7 +536,14 @@ export function createKnowledgeService(
                       canonical(["memory-import", sourceKey, sha256, checked]),
                     );
                     const saved = await runtime.client.call("remember", access, {
-                      value: { ...checked, attribution: path, requestId },
+                      value: {
+                        ...checked,
+                        attribution:
+                          path.length > REMEMBER_ATTRIBUTION_MAX_CHARS
+                            ? `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`
+                            : path,
+                        requestId,
+                      },
                     });
                     if (
                       saved.items.length !== checked.items.length ||

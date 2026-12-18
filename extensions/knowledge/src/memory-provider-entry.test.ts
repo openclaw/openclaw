@@ -378,9 +378,16 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
     sandbox: false,
     remote: true,
   },
+  {
+    sourcePath: ["custom-memory", ...Array<string>(5).fill("n".repeat(200)), "client.md"].join("/"),
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: false,
+  },
 ]) {
-  it.runIf(!sandbox || process.platform === "linux")(
-    `imports ${sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
+  it.runIf((!sandbox && sourcePath.length <= 1000) || process.platform === "linux")(
+    `imports ${sourcePath.length > 1000 ? "a long configured path" : sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
     async () => {
       const f = await memoryFixture(tempDirs);
       const workspace = tempDirs.make("knowledge-daily-notes-");
