@@ -2,29 +2,23 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import * as processExec from "../process/exec.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
-beforeEach(() => {
-  vi.stubEnv("OPENCLAW_NIX_MODE", undefined);
-});
-
 afterEach(() => {
-  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 it.each([
-  { install: "impure shell", env: { IN_NIX_SHELL: "impure" }, managed: false },
-  { install: "pure shell", env: { IN_NIX_SHELL: "pure" }, managed: false },
-  { install: "explicit Nix mode", env: { OPENCLAW_NIX_MODE: "1" }, managed: true },
-  { install: "nix/store/abc-openclaw", env: {}, managed: true },
-])("checks Nix ownership: $install", async ({ install, env, managed }) => {
+  { install: "npm-global/openclaw", nixMode: undefined, managed: false },
+  { install: "npm-global/openclaw", nixMode: "1", managed: true },
+  { install: "nix/store/abc-openclaw", nixMode: undefined, managed: true },
+])("checks Nix ownership in a Nix shell: $install $nixMode", async ({ install, ...nix }) => {
   await withOpenClawTestState({ label: "update-preflight-nix" }, async ({ root }) => {
     const runningRoot = path.join(root, install);
     await fs.mkdir(runningRoot, { recursive: true });
@@ -32,10 +26,10 @@ it.each([
       runningRoot,
       prefix: root,
       target: { kind: "package", spec: "openclaw@1", version: "1" },
-      env,
+      env: { ...process.env, IN_NIX_SHELL: "impure", OPENCLAW_NIX_MODE: nix.nixMode },
       statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
     });
-    expect(result).toMatchObject(managed ? { ok: false, reason: "nix-install" } : { ok: true });
+    expect(result).toMatchObject(nix.managed ? { ok: false, reason: "nix-install" } : { ok: true });
   });
 });
 

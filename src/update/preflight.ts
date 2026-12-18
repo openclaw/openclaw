@@ -9,7 +9,6 @@ import {
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
-import { resolveIsNixMode } from "../config/paths.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -111,7 +110,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (resolveIsNixMode(env) || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
