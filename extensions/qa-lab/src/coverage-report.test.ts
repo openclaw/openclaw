@@ -240,9 +240,12 @@ describe("qa coverage report", () => {
     expect(owners("agent-runtime.cross-agent-dispatch")).not.toContain(
       "a2a-disabled-cross-agent-send",
     );
-    expect(owners("community-channels.mattermost-delivery-custody")).toContain(
-      "mattermost-message-action-delivery-custody",
-    );
+    const custody = scenarios.find((s) => s.id === "mattermost-message-action-delivery-custody");
+    expect(custody?.coverage?.primary).toEqual([
+      "community-channels.mattermost-delivery-custody",
+      "channels.message-actions",
+    ]);
+    expect(custody?.coverage?.secondary ?? []).toEqual([]);
     expect(owners("session-memory.wake-session-isolation")).toContain("heartbeat-session-routing");
     expect(owners("agent-runtime.node-local-inference")).toContain("ollama-paired-node-inference");
   });

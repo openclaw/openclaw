@@ -9617,7 +9617,7 @@ surfaces:
             description: Preserve account, conversation and reply destination for the channel under test. One adapter does not qualify the cohort.
           - name: Mattermost delivery custody
             coverageIds: [community-channels.mattermost-delivery-custody]
-            description: Only the current sender retries a queued post, ambiguous delivery survives a reopen, and an accepted post is not replayed.
+            description: Sender retirement during a POST redirect leaves an ambiguous delivery across a queue reopen and recovery refuses blind replay.
           - name: Mattermost thread placement
             coverageIds: [community-channels.mattermost-thread-placement]
             description: Reply and thread targets map to the expected Mattermost root post.
