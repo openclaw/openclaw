@@ -1231,9 +1231,15 @@ describe("Telegram registered action authority and input contracts", () => {
       const current = await read("123456:rotated");
       expect(current).toMatchObject({ observedAt: expect.any(Number) });
       expect(current?.name).toBeUndefined();
-      expect(await cache.lookup("456:77")).toMatchObject({
+      expect(await cache.lookup("456:77")).toEqual({
+        name: "Earlier",
+        updatedAt: 17,
+        retiredOn: [scope.topicEndpoint],
+      });
+      expect(await cache.lookup(`${scope.topicEndpoint}.123456/456:77`)).toMatchObject({
         name: "Earlier",
         observedByBotId: 123456,
+        observedAt: current?.observedAt,
       });
       expect(current?.botUserId).toBeUndefined();
       expect.soft(await read("654321:new")).toBeUndefined();
@@ -1789,6 +1795,7 @@ describe("Telegram registered action authority and input contracts", () => {
       return directory.resolve({ target });
     };
     const before = await resolve(original);
+    expect(before?.name).toBeUndefined();
     expect(before?.observedAt).toBeUndefined();
     await getTopicMetadata("456", 77, scope, "observe");
     resetTelegramTopicNameCacheForTest();
@@ -1797,8 +1804,12 @@ describe("Telegram registered action authority and input contracts", () => {
       observedAt: expect.any(Number),
     });
     expect.soft(await resolve(original)).toEqual(before);
-    expect.soft((await read(original))?.observedAt).toBeUndefined();
-    expect.soft((await read(original, 654321))?.name).toBe("Earlier");
+    // Import can expose the observed address, never an unverified private title.
+    const observed = await read(other);
+    expect(observed?.observedAt).toBeGreaterThan(0);
+    expect(observed?.name).toBeUndefined();
+    expect(await read(original)).toBeUndefined();
+    expect(await read(original, 654321)).toBeUndefined();
     expect.soft(await read(other, 654321)).toBeUndefined();
     const saved = await observeTelegramTopicForDeletion("456", 77, scope);
     const key = telegramTopicDeletionKey(accountId, "456", 77, 123456, other);
@@ -1810,7 +1821,12 @@ describe("Telegram registered action authority and input contracts", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       await forgetTelegramTopic("456", 77, saved, scope.topicEndpoint, scope.botUserId);
       resetTelegramTopicNameCacheForTest();
-      expect.soft((await read(original))?.name).toBe("Earlier");
+      expect(await cache.lookup("456:77")).toEqual({
+        name: "Earlier",
+        updatedAt: 17,
+        retiredOn: [scope.topicEndpoint],
+      });
+      expect(await read(original)).toBeUndefined();
       expect.soft(await resolve(original)).toEqual(before);
       expect.soft(await read(other, 654321)).toBeUndefined();
     }
@@ -1832,11 +1848,16 @@ describe("Telegram registered action authority and input contracts", () => {
     } finally {
       db.exec("DROP TRIGGER fail_private_scope");
     }
-    expect(await readTelegramSessionTopic("456", 77, scope, "dm")).toEqual(original);
+    const read = () => readTelegramSessionTopic("456", 77, scope, "dm");
+    expect(await cache.lookup("456:77")).toEqual(original);
+    expect(await read()).toBeUndefined();
     resetTelegramTopicNameCacheForTest();
-    expect(await readTelegramSessionTopic("456", 77, scope, "dm")).toEqual(original);
+    expect(await cache.lookup("456:77")).toEqual(original);
+    expect(await read()).toBeUndefined();
     await getTopicMetadata("456", 77, scope, "observe");
-    expect((await readTelegramSessionTopic("456", 77, scope, "dm"))?.observedAt).toBeGreaterThan(0);
+    const observed = await read();
+    expect(observed?.observedAt).toBeGreaterThan(0);
+    expect(observed?.name).toBeUndefined();
   });
 
   it("keeps legacy labels on the original endpoint during cleanup and replay", async () => {
