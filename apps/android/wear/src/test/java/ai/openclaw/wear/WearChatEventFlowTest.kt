@@ -2378,48 +2378,114 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun abortingAnAmbiguousPendingSendRetiresItsRetryKey() =
-    withFlow { flow ->
-      flow.sendFails = true
-      flow.send()
-      val firstRun = flow.runId
-      flow.vm.abort()
-      flow.idle()
-      assertNull(flow.state.pendingReply)
-      assertNull("The exact abort ACK proves the original send was delivered", flow.vm.drafts.value[flow.state.draftTarget])
-      flow.sendFails = false
-      flow.send()
-      assertTrue("Abort must retire the ambiguous request, not replay it", flow.runId != firstRun)
-    }
-
-  @Test
-  fun exactAbortKeepsOnlyAnInterveningNonemptyEdit() {
-    for (edit in listOf("Next message", "")) {
+  fun abortingAnAmbiguousPendingSendRetiresItsRetryKey() {
+    for (terminalBeforeAck in listOf(null, "event", "history")) {
       withFlow { flow ->
-        val owner = checkNotNull(flow.state.draftTarget)
-        flow.sendFails = true
+        flow.sendFails = terminalBeforeAck == null
+        if (terminalBeforeAck != null) flow.sendGate = CompletableDeferred()
         flow.send()
+        val firstRun = flow.runId
         flow.abortGate = CompletableDeferred()
         flow.vm.abort()
         flow.idle()
-        flow.vm.editDraft(owner, edit)
-        assertEquals(
-          flow.runId,
-          flow.vm.drafts.value[owner]
-            ?.attempt
-            ?.idempotencyKey,
-        )
+        if (terminalBeforeAck != null) {
+          if (terminalBeforeAck == "event") {
+            flow.emit("error")
+          } else {
+            flow.historyTerminal = "failedRunId" to firstRun
+            flow.vm.refresh()
+            flow.idle()
+          }
+          flow.sendGate?.complete(Unit)
+          flow.idle()
+          flow.emit("aborted")
+        }
+        flow.abortGate?.complete(Unit)
+        flow.idle()
+        assertNull(flow.state.pendingReply)
+        assertNull("The exact abort ACK proves the original send was delivered", flow.vm.drafts.value[flow.state.draftTarget])
+        assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+        assertEquals("Stop must not resend the message", listOf(firstRun), flow.sentRunIds)
+        flow.sendFails = false
+        flow.send()
+        assertTrue("Abort must retire the ambiguous request, not replay it", flow.runId != firstRun)
+      }
+    }
+  }
+
+  @Test
+  fun exactAbortKeepsOnlyAnInterveningNonemptyEdit() {
+    for (terminalBeforeAck in listOf(false, true)) {
+      for (edit in listOf("Next message", "", "Hello")) {
+        withFlow { flow ->
+          val owner = checkNotNull(flow.state.draftTarget)
+          flow.sendFails = !terminalBeforeAck
+          if (terminalBeforeAck) flow.sendGate = CompletableDeferred()
+          flow.send()
+          flow.abortGate = CompletableDeferred()
+          flow.vm.abort()
+          flow.idle()
+          if (terminalBeforeAck) flow.emit("error")
+          flow.vm.editDraft(owner, "Intervening edit")
+          flow.vm.editDraft(owner, edit)
+          assertEquals(
+            flow.runId,
+            flow.vm.drafts.value[owner]
+              ?.attempt
+              ?.idempotencyKey,
+          )
+          if (terminalBeforeAck) {
+            flow.sendGate?.complete(Unit)
+            flow.idle()
+            flow.emit("aborted")
+          }
+          flow.abortGate?.complete(Unit)
+          flow.idle()
+          assertEquals(
+            edit.takeIf { it.isNotEmpty() },
+            flow.vm.drafts.value[owner]
+              ?.text,
+          )
+          assertNull(
+            flow.vm.drafts.value[owner]
+              ?.attempt,
+          )
+        }
+      }
+    }
+  }
+
+  @Test
+  fun unsuccessfulExactAbortKeepsAnObservedFailureAvailableToSend() {
+    for (failed in listOf(false, true)) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendGate = CompletableDeferred()
+        flow.send()
+        val firstRun = flow.runId
+        flow.abortGate = CompletableDeferred()
+        flow.abortAccepted = false
+        flow.abortFails = failed
+        flow.vm.abort()
+        flow.idle()
+        flow.emit("error")
+        flow.sendGate?.complete(Unit)
+        flow.idle()
         flow.abortGate?.complete(Unit)
         flow.idle()
         assertEquals(
-          edit.takeIf { it.isNotEmpty() },
-          flow.vm.drafts.value[owner]
+          "Hello",
+          flow.vm.drafts.value[target]
             ?.text,
         )
         assertNull(
-          flow.vm.drafts.value[owner]
+          flow.vm.drafts.value[target]
             ?.attempt,
         )
+        assertEquals(WearReplyOutcome.Error, flow.state.replyCompletion?.outcome)
+        assertEquals("A failed Stop must not resend the message", listOf(firstRun), flow.sentRunIds)
+        flow.send()
+        assertTrue("A known failure needs a fresh send, not an uncertain retry", flow.runId != firstRun)
       }
     }
   }

@@ -833,6 +833,13 @@ internal class WearViewModel(
     if (target == null || runId == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
+    if (
+      terminal?.outcome != WearReplyOutcome.Canceled &&
+      state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true &&
+      (terminal != null || state.value.replyCompletion?.runId == runId)
+    ) {
+      return
+    }
     val editor = state.value.copyEditor
     val keepCopy = editor?.target == target && editor.original === draft.attempt
     val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
@@ -1102,11 +1109,11 @@ internal class WearViewModel(
           recordFailureForSession(err, session, routeGeneration)
         }
       } finally {
-        mutableState.update { state ->
-          if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
-            state.copy(replyAbort = acceptedAbort).reconcileReplyAbort()
-          } else {
-            state
+        val state = mutableState.value
+        if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
+          mutableState.value = state.copy(replyAbort = acceptedAbort).reconcileReplyAbort()
+          state.replyCompletion?.takeIf { it.runId == replyRunId }?.let { terminal ->
+            settleDraft(current.draftTarget, replyRunId, accepted = true, terminal = terminal)
           }
         }
       }
