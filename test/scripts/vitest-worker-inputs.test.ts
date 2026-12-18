@@ -286,7 +286,24 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
     const root = lifetime.createTempDir("vitest-runtime-inputs-");
-    const env = createNestedGitEnv();
+    fs.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
+    const selectorDirectory = lifetime.createTempDir(
+      "vitest-parent-inputs-",
+      path.join(process.cwd(), ".artifacts"),
+    );
+    const selector = path.relative(
+      process.cwd(),
+      writeFixture(
+        selectorDirectory,
+        "include.json",
+        JSON.stringify(["test/scripts/vitest-worker-inputs.test.ts"]),
+      ),
+    );
+    const env = {
+      ...createNestedGitEnv(),
+      OPENCLAW_VITEST_INCLUDE_FILE: selector,
+      OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: selector,
+    };
     prepareCompilerFixture(root, [
       "scripts/lib/vitest-resource-reporter.mts",
       "scripts/lib/vitest-worker-bootstrap.mts",
@@ -296,6 +313,7 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
       fs.copyFileSync(path.join(process.cwd(), name), path.join(root, name));
     }
     const runtimeInput = "src/runtime-input.json";
+    const valuesFile = path.join(root, "worker-values.jsonl");
     writeFixture(root, runtimeInput, JSON.stringify({ value: 1, kind: "fixture" }));
     writeFixture(
       root,
@@ -308,14 +326,19 @@ if (!isMainThread) parentPort.postMessage(JSON.parse(fs.readFileSync(workerData,
     writeFixture(
       root,
       "src/worker.test.ts",
-      `import {once} from 'node:events';
+      `import fs from 'node:fs';
+import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 import {expect,it,inject} from 'vitest';
 import {marker} from '#compiled-worker';
 it('checks the value read inside the compiled worker',async()=>{
   expect(marker).toBe('compiled');
   const worker = new Worker(inject('workerPath'), {workerData:inject('runtimeInput'),execArgv:[]});
-  try {expect((await once(worker,'message'))[0]).toBe(1);}
+  try {
+    const [value] = await once(worker,'message');
+    fs.appendFileSync(${JSON.stringify(valuesFile)},JSON.stringify(value)+'\\n');
+    expect(value).toBe(1);
+  }
   finally {await worker.terminate();}
 });`,
     );
@@ -364,7 +387,8 @@ try {
   try {manifest = JSON.parse(fs.readFileSync(path.join(owner.descriptor.directory,'manifest.json'),'utf8'));}
   catch (cause) {throw new Error(result.stdout + result.stderr, {cause});}
   console.log(JSON.stringify({code:result.code,inputs:Object.keys(manifest.inputs),
-    outputs:manifest.outputs,stdout:result.stdout,stderr:result.stderr}));
+    outputs:manifest.outputs,stdout:result.stdout,stderr:result.stderr,
+    values:fs.readFileSync(${JSON.stringify(valuesFile)},'utf8').trim().split('\\n').map(value=>JSON.parse(value))}));
 } finally {await owner.dispose();}`,
     );
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
@@ -398,6 +422,8 @@ try {
             OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
             OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
             OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
+            OPENCLAW_VITEST_INCLUDE_FILE: "",
+            OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
             NODE_OPTIONS: "",
             NODE_PATH: "",
             NAPI_RS_NATIVE_LIBRARY_PATH: "",
@@ -420,6 +446,7 @@ try {
         outputs: Record<string, string>;
         stdout: string;
         stderr: string;
+        values: number[];
       } = JSON.parse(result.stdout.trim());
       const capture = JSON.parse(
         fs.readFileSync(path.join(observationDirectory, "observations.json"), "utf8"),
@@ -432,6 +459,7 @@ try {
     };
     const before = await execute();
     expect(before.code, before.stdout + before.stderr).toBe(0);
+    expect(before.values).toEqual([1]);
     const rows: (typeof owner & {
       complete: boolean;
       outcome: string;
@@ -470,6 +498,7 @@ try {
     expect(after.compilerLog).toContain("reused local compiler outputs");
     expect(before.outputs).toHaveProperty("fixture.js", expect.any(String));
     expect(after.outputs["fixture.js"]).toBe(before.outputs["fixture.js"]);
+    expect(after.values, "worker must return the changed value").toEqual([1, 2]);
     expect(after.code, after.stdout + after.stderr).toBe(1);
     expect(after.observations.invocations[0]!.files).toEqual(
       expect.arrayContaining([
