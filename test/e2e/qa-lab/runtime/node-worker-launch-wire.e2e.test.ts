@@ -419,7 +419,10 @@ describe("node worker launch wire", () => {
           expect(JSON.parse(provider.execOutput.split("\n", 1)[0] ?? "")).toMatchObject({
             status: "error",
             code: "SYSTEM_RUN_DENIED",
-            error: expect.stringContaining("exec needs command review"),
+            // Reviewed like host=node on the device; this run has no approval route.
+            error: expect.stringContaining(
+              "Headless runs cannot wait for interactive exec approval",
+            ),
           });
 
           const permissionHistory = await operator.request<{ messages?: unknown[] }>(

@@ -296,7 +296,7 @@ export async function startMidturnProvider(
         execOutput = deniedExecOutput;
         const visibleDenial =
           execOutput.includes("SYSTEM_RUN_DENIED") &&
-          execOutput.includes("exec needs command review");
+          execOutput.includes("Headless runs cannot wait for interactive exec approval");
         const outsideRejected = /escape|outside|containment|workspace/iu.test(outsideWriteOutput);
         writeCompletedAssistant(
           response,
