@@ -6,6 +6,8 @@ import {
   isControlUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { SessionsRewindResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
+import type { SessionEditorMediaRef } from "../../config/sessions/session-accessor.types.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
 import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
 import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
@@ -16,10 +18,10 @@ const APPLE_EDITOR_MEDIA_MAX_BYTES = 5_000_000;
 const ANDROID_EDITOR_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const APPLE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
 
-type EditorAttachment = { mimeType: string; data: string; fileName?: string };
+type EditorAttachment = NonNullable<SessionsRewindResult["editorAttachments"]>[number];
 
 export async function resolveEditorMediaAttachments(
-  refs: Array<{ path: string; contentType: string; fileName?: string }> | undefined,
+  refs: readonly SessionEditorMediaRef[] | undefined,
   inline: readonly EditorAttachment[],
   recipient: {
     client: ConnectParams["client"] | undefined;
@@ -85,6 +87,7 @@ export async function resolveEditorMediaAttachments(
     }
     const metadata = {
       mimeType: ref.contentType,
+      ...(ref.nativeAudio ? { type: "native-audio" as const } : {}),
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
     files.push({

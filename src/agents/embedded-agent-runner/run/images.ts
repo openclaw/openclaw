@@ -581,6 +581,8 @@ const VIDEO_OMISSION = {
   limit: "(video omitted: native video byte limit exceeded)",
 } as const;
 
+const UNSUPPORTED_AUDIO = "(audio omitted: model does not support audio input)";
+
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
@@ -591,7 +593,7 @@ async function materializeAudioFact(
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
-    return { type: "text", text: "(audio omitted: model does not support audio input)" };
+    return { type: "text", text: UNSUPPORTED_AUDIO };
   }
   if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
     if (current) {
@@ -618,7 +620,9 @@ async function materializeAudioFact(
     (mimeType !== "audio/wav" && mimeType !== "audio/mpeg")
   ) {
     if (current) {
-      throw new Error("Unable to load the recording. Attach a WAV or MP3 file and try again.");
+      throw new Error(
+        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+      );
     }
     return { type: "text", text: "(audio omitted: recording unavailable)" };
   }
@@ -713,11 +717,17 @@ async function materializePromptMediaMessages(
         : await load(resolvedMedia, existingImages);
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
+      const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
       const generatedMarkers = new Set<string>(Object.values(VIDEO_OMISSION));
+      if (nativeAudio) {
+        generatedMarkers.add(UNSUPPORTED_AUDIO);
+      }
       const projected: ModelInputContent[] = content.filter(
         (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
       );
-      const nativeAudio = options.provider && resolvedMedia.some((fact) => fact.nativeAudio);
+      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+        projected.push({ type: "text", text: UNSUPPORTED_AUDIO });
+      }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
@@ -734,7 +744,7 @@ async function materializePromptMediaMessages(
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
-        } else if (nativeAudio && fact.nativeAudio) {
+        } else if (options.provider && fact.nativeAudio) {
           projected.push(
             await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
           );
