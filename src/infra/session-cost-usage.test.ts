@@ -14,6 +14,7 @@ import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import { listUsageCountedTranscriptStats } from "./session-cost-usage-collection.test-support.js";
+import { compareUsageArchiveNames } from "./session-cost-usage-reporting.js";
 import {
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
@@ -668,15 +669,18 @@ it("initializes persisted latency minima on the first appended assistant sample"
 });
 
 it("resolves the newest archive in the candidate session directory", async () => {
+  const mtime = new Date("2026-02-12T12:00:00.000Z");
   for (const [suffix, text, tokens] of [
     ["reset.2026-02-12T11-00-00.000Z", "older reset archive", 10],
     ["deleted.2026-02-12T12-00-00.000Z", "newer deleted archive", 20],
   ] as const) {
-    await writeEntries(path.join(root, `sess-mixed.jsonl.${suffix}`), [
+    const archiveFile = path.join(root, `sess-mixed.jsonl.${suffix}`);
+    await writeEntries(archiveFile, [
       assistant("2026-02-12T12:00:00.000Z", billed(tokens, 0, tokens, tokens / 1000), {
         content: text,
       }),
     ]);
+    await fs.utimes(archiveFile, mtime, mtime);
   }
   const lookup = {
     config: defaultConfig,
@@ -688,6 +692,25 @@ it("resolves the newest archive in the candidate session directory", async () =>
   expect(summary?.totalTokens).toBe(20);
   expect(summary?.sessionFile).toContain(".jsonl.deleted.");
   expect((await loadSessionLogs(lookup))?.[0]?.content).toContain("newer deleted archive");
+});
+
+it("selects the newest archive at equal mtimes in either discovery order", () => {
+  const older = {
+    sourcePath: "sess-mixed.jsonl.reset.2026-02-12T11-00-00.000Z",
+    mtimeMs: 1,
+  };
+  const newer = {
+    sourcePath: "sess-mixed.jsonl.deleted.2026-02-12T12-00-00.000Z",
+    mtimeMs: 1,
+  };
+  for (const files of [
+    [newer, older],
+    [older, newer],
+  ]) {
+    expect(files.toSorted((a, b) => compareUsageArchiveNames(a.sourcePath, b.sourcePath))[0]).toBe(
+      newer,
+    );
+  }
 });
 
 it("strips inbound and untrusted metadata blocks from session usage logs", async () => {

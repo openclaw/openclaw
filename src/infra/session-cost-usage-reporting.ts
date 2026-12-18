@@ -94,6 +94,12 @@ async function withSessionUsageDiagnosticSource<
   return result;
 }
 
+const archiveTimestamp = (name: string) =>
+  parseSessionArchiveTimestamp(name, "deleted") ?? parseSessionArchiveTimestamp(name, "reset") ?? 0;
+export function compareUsageArchiveNames(left: string, right: string): number {
+  return archiveTimestamp(right) - archiveTimestamp(left) || right.localeCompare(left);
+}
+
 export async function discoverAllSessions(params: {
   agentId: string;
   startMs?: number;
@@ -124,7 +130,14 @@ export async function discoverAllSessions(params: {
     const shouldReplace =
       !existing ||
       (isPrimaryTranscript && !existingIsPrimary) ||
-      (isPrimaryTranscript === existingIsPrimary && file.mtimeMs >= existing.mtime);
+      (isPrimaryTranscript === existingIsPrimary &&
+        (file.mtimeMs > existing.mtime ||
+          (file.mtimeMs === existing.mtime &&
+            (isPrimaryTranscript ||
+              compareUsageArchiveNames(
+                path.basename(sessionFile),
+                path.basename(existing.sessionFile),
+              ) <= 0))));
 
     if (shouldReplace) {
       discovered.set(sessionId, {
@@ -488,14 +501,10 @@ export async function resolveUsageSessionSource(input: {
       return { sessionFile: path.join(sessionsDir, primary.name) };
     }
 
-    const archiveTimestamp = (name: string) =>
-      parseSessionArchiveTimestamp(name, "deleted") ??
-      parseSessionArchiveTimestamp(name, "reset") ??
-      0;
     const latestArchive = entries
       .filter((entry) => isSessionArchiveArtifactName(entry.name))
       .map((entry) => entry.name)
-      .toSorted((a, b) => archiveTimestamp(b) - archiveTimestamp(a) || b.localeCompare(a))[0];
+      .toSorted(compareUsageArchiveNames)[0];
 
     const sessionFile = latestArchive ? path.join(sessionsDir, latestArchive) : candidate;
     return sessionFile ? { sessionFile } : undefined;
