@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export type InterruptibleToolCall = { toolCallId: string; toolName: string };
 
 export type ToolInterruptionStatus = {
@@ -19,8 +21,19 @@ export class ToolInterruptedByUser extends Error {
   }
 }
 
+type ToolCallEntry = InterruptibleToolCall & {
+  controller?: AbortController;
+  held?: { interrupted: boolean };
+};
+
+const currentHold = new AsyncLocalStorage<() => () => void>();
+
+export function holdUserInterruption(): () => void {
+  return currentHold.getStore()?.() ?? (() => {});
+}
+
 export class ToolInterruptions {
-  private readonly calls = new Set<InterruptibleToolCall & { controller?: AbortController }>();
+  private readonly calls = new Set<ToolCallEntry>();
   private readonly listeners = new Set<() => void>();
 
   subscribe(listener: () => void): () => void {
@@ -36,13 +49,31 @@ export class ToolInterruptions {
 
   register(call: { id: string; name: string }, supported: boolean, runSignal?: AbortSignal) {
     const controller = supported ? new AbortController() : undefined;
-    const entry: InterruptibleToolCall & { controller?: AbortController } = {
+    const entry: ToolCallEntry = {
       toolCallId: call.id,
       toolName: call.name,
     };
     this.calls.add(entry);
     this.publish();
+    const hold = () => {
+      if (!entry.controller) {
+        return () => {};
+      }
+      const held = { interrupted: false };
+      entry.controller = undefined;
+      entry.held = held;
+      this.publish();
+      return () => {
+        entry.controller = controller;
+        entry.held = undefined;
+        this.publish();
+        if (held.interrupted) {
+          controller?.abort(new ToolInterruptedByUser());
+        }
+      };
+    };
     return {
+      run: <T>(execute: () => T): T => currentHold.run(hold, execute),
       ready: (safe: boolean) => {
         if (safe) {
           entry.controller = controller;
@@ -75,8 +106,11 @@ export class ToolInterruptions {
 
   interrupt(): ToolInterruptionResult {
     const { interruptible } = this.status();
-    for (const { controller } of this.calls) {
+    for (const { controller, held } of this.calls) {
       controller?.abort(new ToolInterruptedByUser());
+      if (held) {
+        held.interrupted = true;
+      }
     }
     return { status: interruptible.length ? "interrupted" : "idle", tools: interruptible };
   }

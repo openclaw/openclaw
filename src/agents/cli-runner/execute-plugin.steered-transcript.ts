@@ -20,6 +20,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
+import { captureLoopbackToolWaits } from "./loopback-tool-interruption.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -27,7 +28,10 @@ export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
   signal: AbortSignal;
   context: {
-    params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
+    params: Pick<
+      PreparedCliRunContext["params"],
+      "runId" | "cwd" | "workspaceDir" | "config" | "agentId"
+    >;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
@@ -99,6 +103,8 @@ export function createSteeredCliMessageInjection(params: {
       }
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
+      const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
+      let endRunningWaits: (() => void) | undefined;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -107,11 +113,10 @@ export function createSteeredCliMessageInjection(params: {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
               readPromptContext();
+              endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               submit();
               submitted = true;
-              params.onInputSubmitted?.(
-                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
-              );
+              params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {
             if (submitted) {
@@ -128,6 +133,7 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
+          ...(fromUser ? { onInputWritten: () => endRunningWaits?.() } : {}),
         },
       );
       accepted = true;

@@ -46,13 +46,18 @@ not reinject the message or interrupt later work.
 
 Interrupting a local `exec` or a `process` poll only stops the wait: the command
 keeps running as a background process, its exit still wakes the session, and the
-tool result tells the model how to poll or stop it. Node execution and exec without
-the `process` tool keep their normal boundary.
+tool result tells the model how to poll or stop it. An `exec` still waiting for
+approval or automatic review keeps that decision: the wait ends once the command
+starts. Node execution and exec without the `process` tool keep their normal
+boundary.
 Code Mode aggregate tools and native or remote backends do not support tool-only
 interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
 The correction reaches the next model decision, and `wait` collects the original
 cell's result.
+With the Claude CLI backend, **Send now** is not available and Claude's own tools
+keep running, but a message from a person that joins the running turn ends the
+OpenClaw tool waits described above.
 Other unsupported calls keep waiting for their normal runtime boundary.
 
 Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
@@ -98,7 +103,7 @@ The native Codex app-server harness exposes `turn/steer` instead of OpenClaw run
 
 A plugin-owned CLI runtime accepts steering when it offers an input sink through `registerMessageInjection` (see [CLI backend plugins](/plugins/cli-backend-plugins)). The local Claude backend accepts text and image input through its persistent stream-JSON process; images reach the model as native image blocks in the running turn. This applies to `messages.queue.mode: "steer"`, channel queue overrides, per-session `/queue steer`, and explicit `/steer` (`/tell`) regardless of the stored queue mode. Session settings take precedence over channel settings, which take precedence over the global mode; the default is `steer` except for Slack DMs, which default to `followup`.
 
-OpenClaw waits for Claude's input lifecycle acknowledgement before recording acceptance and the user transcript. Native scheduling determines whether steered input joins the current answer or starts another native answer inside the same attached OpenClaw run; steering does not promise a single answer or interrupt a running tool. Before initial prompt submission, after finalization, on runtimes without input lifecycle support, or when native refuses unconsumed input, normal queue fallback remains available. Already-consumed input is not replayed. Input with incompatible permissions waits for a followup turn. Images also wait when the runtime does not support image steering or a `before_agent_run` hook needs to inspect the new input. Node/process alternatives do not gain steering from this plugin capability.
+OpenClaw waits for Claude's input lifecycle acknowledgement before recording acceptance and the user transcript. Native scheduling determines whether steered input joins the current answer or starts another native answer inside the same attached OpenClaw run; steering does not promise a single answer. A message from a person that joins the running turn ends running OpenClaw waits as described under [Runtime boundary](#runtime-boundary); Claude's own running tools are not interrupted. Before initial prompt submission, after finalization, on runtimes without input lifecycle support, or when native refuses unconsumed input, normal queue fallback remains available. Already-consumed input is not replayed. Input with incompatible permissions waits for a followup turn. Images also wait when the runtime does not support image steering or a `before_agent_run` hook needs to inspect the new input. Node/process alternatives do not gain steering from this plugin capability.
 
 Codex review and manual compaction turns reject same-turn steering. When a runtime cannot accept steering in `steer` mode, OpenClaw waits for the active run to finish before starting the prompt.
 

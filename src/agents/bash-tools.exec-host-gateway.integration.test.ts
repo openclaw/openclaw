@@ -2,6 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  toolResultMessages,
+  user,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
@@ -9,9 +15,16 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
+import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
+import {
+  captureLoopbackToolWaits,
+  runLoopbackTool,
+} from "./cli-runner/loopback-tool-interruption.js";
+import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
@@ -118,6 +131,65 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: subdir }));
     expect(approved.details).toMatchObject({ status: "completed", exitCode: 0 });
   });
+
+  it.each([
+    { runtime: "built-in", approval: "human", outcome: "allowed" },
+    { runtime: "built-in", approval: "auto", outcome: "allowed" },
+    { runtime: "built-in", approval: "auto", outcome: "denied" },
+    { runtime: "built-in", approval: "auto", outcome: "permissions changed" },
+    { runtime: "Claude CLI", approval: "human", outcome: "allowed" },
+    { runtime: "Claude CLI", approval: "auto", outcome: "permissions changed" },
+  ] as const)(
+    "a new message during $approval approval leaves the decision alone ($runtime, $outcome)",
+    async ({ runtime, approval, outcome }) => {
+      const permissions = new AbortController();
+      const tool = wrapToolWithAbortSignal(
+        makeTool(approval === "auto" ? "auto" : "ask"),
+        permissions.signal,
+      );
+      const { agent, events } = captureAgent(
+        toToolDefinitions([tool]).map((definition) => wrapToolDefinition(definition)),
+        {},
+        [
+          [{ ...makeCall("exec", "steered"), arguments: { command: "ls" } }],
+          [{ type: "text", text: "done" }],
+        ],
+      );
+      const steer = () => {
+        if (runtime === "built-in") {
+          agent.steer(user("steer"));
+        } else {
+          captureLoopbackToolWaits("steered-run")();
+        }
+        if (outcome === "permissions changed") {
+          permissions.abort(new Error("permissions changed"));
+        }
+      };
+      autoReviewer.mockImplementation(async () => {
+        steer();
+        return {
+          decision: outcome === "denied" ? "deny" : "allow-once",
+          risk: "low",
+          rationale: "reviewed",
+        };
+      });
+      vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+        if (method === "exec.approval.waitDecision") {
+          steer();
+          return { decision: "allow-once" };
+        }
+        return { status: "accepted", id: "steered-approval" };
+      });
+
+      const result =
+        runtime === "built-in"
+          ? await agent.prompt("start").then(() => toolResultMessages(events))
+          : await runLoopbackTool(tool, "steered-run", "steered", { command: "ls" }).catch(String);
+      const ran = outcome === "allowed";
+      expect(JSON.stringify(result).includes("Interrupted by a new message.")).toBe(ran);
+      expect(spawn).toHaveBeenCalledTimes(ran ? 1 : 0);
+    },
+  );
 
   it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
     using audit = collectToolAuditEvents();
