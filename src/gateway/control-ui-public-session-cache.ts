@@ -17,6 +17,7 @@ type Entry = {
   sessionKey: string;
   kind: PublicSessionRepresentationKind;
   bytes: number;
+  expiresAt?: number;
   representation?: PublicSessionRepresentation;
 };
 
@@ -55,6 +56,10 @@ export function createPublicSessionRepresentationCache() {
       if (!entry) {
         return undefined;
       }
+      if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
+        remove(key, entry);
+        return undefined;
+      }
       if (entry.representation) {
         entries.delete(key);
         entries.set(key, entry);
@@ -82,7 +87,10 @@ export function createPublicSessionRepresentationCache() {
       const isCurrent = () => entries.get(key) === entry;
       return {
         isCurrent,
-        complete(body: string | Buffer): PublicSessionRepresentation | undefined {
+        complete(
+          body: string | Buffer,
+          maxAgeMs?: number,
+        ): PublicSessionRepresentation | undefined {
           if (!isCurrent()) {
             return undefined;
           }
@@ -104,6 +112,7 @@ export function createPublicSessionRepresentationCache() {
             }
             remove(oldestKey, oldest);
           }
+          entry.expiresAt = maxAgeMs === undefined ? undefined : Date.now() + maxAgeMs;
           entry.bytes = size;
           entry.representation = representation;
           bytes += size;

@@ -31,8 +31,14 @@ import {
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
 } from "../../config/sessions/session-source-authority.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { withHookTimeout } from "../../plugins/hook-timeout.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { listResidentUserProfileDisplayFacts } from "../../state/user-profile-list.js";
+import {
+  publicSessionCardPublicationId,
+  publicSessionEntryTitle,
+} from "../control-ui-public-session-card-input.js";
 import {
   encodePublicSessionShareLocator,
   loadPublicSessionShareTokenCodec,
@@ -546,12 +552,30 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           throw new Error("session changed before sharing mutation");
         }
         if (changed) {
-          access.current();
+          const { target: committed } = access.current();
           emitSessionsChanged(context, {
             reason: "sharing",
             sessionKey: current.canonicalKey,
             agentId: current.agentId,
           });
+          if (publicShareGrant) {
+            const hooks = getGlobalHookRunner();
+            if (hooks?.hasHooks("public_session_published")) {
+              await withHookTimeout(
+                hooks.runPublicSessionPublished(
+                  {
+                    publicationId: publicSessionCardPublicationId(
+                      current.agentId,
+                      publicShareGrant.id,
+                    ),
+                    title: publicSessionEntryTitle(committed.entry),
+                  },
+                  { agentId: current.agentId },
+                ),
+                100,
+              ).catch(() => {});
+            }
+          }
         }
       });
       const { target: published } = access.current();

@@ -37,6 +37,7 @@ export type ControlUiPublicSessionRequestGate = {
     requestKey: string;
     config: OpenClawConfig;
     work: () => Promise<string | Buffer | null>;
+    cacheMaxAgeMs?: () => number | undefined;
     consume: (value: PublicSessionRepresentation | null) => T | false | Promise<T | false>;
   }): Promise<PublicSessionAdmissionResult<T>>;
 };
@@ -223,7 +224,7 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
                   build.cancel();
                   return null;
                 }
-                const representation = build.complete(body);
+                const representation = build.complete(body, params.cacheMaxAgeMs?.());
                 if (representation) {
                   return representation.isCurrent() ? representation : undefined;
                 }
