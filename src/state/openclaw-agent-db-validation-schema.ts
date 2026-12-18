@@ -12,11 +12,11 @@ import {
 } from "../infra/sqlite-schema-facts.js";
 import { adoptCanonicalSessionValidationSchema } from "./openclaw-agent-canonical-validation-schema.js";
 import {
+  type AgentValidationSchemaFacts,
   agentDatabaseValidationKey,
   type OpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-facts.js";
 
-/** Consume only a live physical owner's schema proof at connection admission. */
 export function adoptAgentValidationSchema(
   database: { db: EngineConnection },
   validation: OpenClawAgentDatabaseValidation | undefined,
@@ -24,8 +24,6 @@ export function adoptAgentValidationSchema(
   required: boolean,
 ): boolean {
   const schema = validation?.schema;
-  // The cache owner already matched physical identity; read admission supplies the same
-  // schema markers as native adoption, even when a sibling retained its own catalog.
   const admitted =
     reuseIntegrity && schema && !database.db.isTransaction
       ? getAdmittedSqliteSchemaFacts(database.db)
@@ -69,8 +67,8 @@ export function adoptAgentValidationSchema(
 }
 
 export function matchesValidationSchema(
-  left: NonNullable<OpenClawAgentDatabaseValidation["schema"]>,
-  right: NonNullable<OpenClawAgentDatabaseValidation["schema"]>,
+  left: AgentValidationSchemaFacts,
+  right: AgentValidationSchemaFacts,
 ): boolean {
   if (left.postgres || right.postgres) {
     return Boolean(
@@ -87,7 +85,6 @@ export function matchesValidationSchema(
   );
 }
 
-/** The open/migration owner calls this only after complete canonical schema validation. */
 export function publishAgentValidationSchema(
   database: { db: EngineConnection },
   validation: OpenClawAgentDatabaseValidation | undefined,
@@ -96,18 +93,17 @@ export function publishAgentValidationSchema(
   const postgres = isPostgresSqlConnection(database.db)
     ? getPostgresPhysicalFacts(database.db)
     : undefined;
-  if (validation && (facts || postgres) && !database.db.isTransaction) {
-    // Repeated publication preserves borrowers; real DDL revokes their shared cell.
+  const next = postgres ? { postgres } : facts ? { facts } : undefined;
+  if (validation && next && !database.db.isTransaction) {
+    if (validation.schema && !matchesValidationSchema(validation.schema, next)) {
+      Atomics.store(new Int32Array(validation.schema.valid), 0, 0);
+    }
     let valid = validation.schema?.valid;
     if (!valid || Atomics.load(new Int32Array(valid), 0) !== 1) {
       valid = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
       Atomics.store(new Int32Array(valid), 0, 1);
     }
-    if (postgres) {
-      validation.schema = { postgres, valid };
-    } else if (facts) {
-      validation.schema = { facts, valid };
-    }
+    validation.schema = { ...next, valid };
     publishSqliteDatabaseAdmission(database.db, agentDatabaseValidationKey, validation);
   }
 }

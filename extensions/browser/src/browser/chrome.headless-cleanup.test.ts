@@ -130,7 +130,6 @@ function setupOwnedBrowser(
   const profile = resolveProfile(resolved, "openclaw")!;
   const userDataDir = resolveOpenClawUserDataDir(profile.name);
   fs.mkdirSync(userDataDir, { recursive: true });
-  // Full Chrome uses a singleton lock; the real headless shell does not create one.
   if (configuredHeadless) {
     fs.symlinkSync(`${os.hostname()}-4321`, path.join(userDataDir, "SingletonLock"));
   }
@@ -309,6 +308,20 @@ it.each(["unavailable", "ambiguous"])(
       status: "unverified",
     });
     expect(kill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["", " backup", " --user-data-dir=/other"])(
+  "stops Linux Chrome with a rewritten process title only for the exact profile (suffix %j)",
+  async (suffix) => {
+    const owned = setupOwnedBrowser("cache", true, true, "linux");
+    const proc = path.join(fixture.root, "proc", "4321");
+    fs.symlinkSync(owned.chrome, path.join(proc, "exe"));
+    fs.writeFileSync(
+      path.join(proc, "cmdline"),
+      `${owned.chrome} --remote-debugging-port=${owned.profile.cdpPort} --user-data-dir=${owned.userDataDir}${suffix} --no-first-run\0`,
+    );
+    await expectStop(owned, suffix ? "unverified" : "stopped", suffix ? 0 : 1);
   },
 );
 

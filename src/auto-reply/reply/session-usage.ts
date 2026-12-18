@@ -8,14 +8,10 @@ import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessi
 type SessionUsageUpdateParams = {
   estimatedCostUsd?: number;
   usage?: NormalizedUsage;
-  /**
-   * Usage from the last individual API call (not accumulated). Supplies context
-   * only when no chronology-qualified currentContextSnapshot was observed.
-   */
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   modelUsed?: string;
   providerUsed?: string;
-  /** Session selection can differ from the response model used for billing. */
   runtimeModelSelection?: ModelRef;
   agentHarnessId?: string;
   contextTokensUsed?: number;
@@ -23,14 +19,12 @@ type SessionUsageUpdateParams = {
   contextBudgetStatus?: SessionEntry["contextBudgetStatus"];
   promptTokens?: number;
   systemPromptReport?: SessionSystemPromptReport;
-  /** Presence overrides usage inference; undefined tokens explicitly mean current context is unknown. */
   currentContextSnapshot?: { tokens: number | undefined };
   preserveFreshTotalTokensOnStaleUsage?: boolean;
   preserveRuntimeModel?: boolean;
   preserveUserFacingSessionModelState?: boolean;
 };
 
-/** Prepare usage facts without choosing a persistence envelope. */
 export function prepareSessionUsageUpdate(params: SessionUsageUpdateParams) {
   const modelSelection = params.runtimeModelSelection ?? {
     provider: params.providerUsed,
@@ -47,7 +41,6 @@ export function prepareSessionUsageUpdate(params: SessionUsageUpdateParams) {
   const hasFreshContextSnapshot = hasUsableLastCallUsage || hasPromptTokens;
   const hasCurrentContextSnapshot = params.currentContextSnapshot !== undefined;
 
-  // A monetary-only update must not invalidate the existing context observation.
   const hasContextUpdate =
     params.usage?.usageReport?.state === "unavailable" ||
     hasUsage ||
@@ -66,6 +59,7 @@ export function prepareSessionUsageUpdate(params: SessionUsageUpdateParams) {
         ? undefined
         : asNonNegativeFiniteNumber(params.estimatedCostUsd),
     lastCallUsage: params.lastCallUsage,
+    promptCacheExpiresAt: params.promptCacheExpiresAt,
     modelSelection,
     agentHarnessId: normalizeOptionalString(params.agentHarnessId),
     contextTokensUsed: params.contextTokensUsed,

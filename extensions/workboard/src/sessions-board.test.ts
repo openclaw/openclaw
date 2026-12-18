@@ -20,7 +20,6 @@ import {
 import { WorkboardBoardStore } from "./store-boards.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 
-// The service consumes the redaction contract, not the host diagnostics scheduler.
 vi.mock("openclaw/plugin-sdk/logging-core", () => ({
   redactToolPayloadText: (text: string) => text,
 }));
@@ -154,6 +153,31 @@ function authority(isActive: () => boolean) {
     },
   };
 }
+
+it("keeps a caller-filtered roster out of the shared projection", async () => {
+  const own = facts("own", { key: "agent:helper:own", agentId: "helper" });
+  const hidden = facts("payroll", {
+    lastMessagePreview: "private fixture",
+    pullRequestsRateLimited: true,
+  });
+  const board = await createFixture([own, hidden]);
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === own.key,
+  };
+  expect((await board.read()).sessions.map(({ key }) => key)).toEqual([own.key, hidden.key]);
+  const narrowed = await board.read(undefined, caller);
+  expect(narrowed.sessions.map(({ key }) => key)).toEqual([own.key]);
+  expect(narrowed.warning).toBeUndefined();
+  expect((await board.read()).sessions.map(({ key }) => key)).toEqual([own.key, hidden.key]);
+  await expect(board.move(hidden.key, "focus", caller)).rejects.toThrow(
+    "not available in this board's scope",
+  );
+  expect(await board.pins()).toEqual([]);
+  expect((await board.move(own.key, "focus", caller)).sessions).toMatchObject([
+    { key: own.key, source: "operator" },
+  ]);
+});
 async function expectClassification(
   spec: Partial<WorkboardSessionsBoardSpec>,
   rows: [string, Partial<WorkboardSessionFacts>, string][],
@@ -202,6 +226,191 @@ it("always excludes dock conversations and filters automation unless the scope o
   expect(board.selectFacts.mock.lastCall?.[0]).not.toHaveProperty("excludeSubagents");
 });
 
+it("selects the saved theme and refreshes group boards when sidebar membership changes", async () => {
+  const key = facts("work").key;
+  const board = await createFixture([], {
+    spec: {
+      scope: { includeSessionKeys: [key], group: "Mobile", projectId: "app", titleContains: "iOS" },
+    },
+  });
+  await board.read({ involvingMe: true });
+  expect(board.selectFacts.mock.calls[0]?.[0]).toMatchObject({
+    sessionKeys: [key],
+    group: "Mobile",
+    projectId: "app",
+    titleContains: "iOS",
+    involvingMe: true,
+  });
+  const changes = vi.fn();
+  board.store.onChange = changes;
+  board.emit(key, "category");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(changes).toHaveBeenCalledOnce();
+});
+
+it("redacts unreadable references and removes only visible picks or confirmed deletions", async () => {
+  const [visible, restricted, hidden] = [facts("visible"), facts("restricted"), facts("hidden")];
+  const scope = {
+    includeSessionKeys: [visible.key, restricted.key],
+    hiddenSessionKeys: [hidden.key],
+  };
+  const board = await createFixture([visible, restricted, hidden], { spec: { scope } });
+  board.selectOnce({ sessions: [visible] });
+  expect((await board.read()).board.sessions.scope).toEqual(scope);
+  board.state.sessions = [visible];
+  expect((await board.read()).board.sessions.scope).toEqual({ includeSessionKeys: [visible.key] });
+  const edited = await board.update({ scope: { group: "Mobile", includeSessionKeys: [] } });
+  expect(edited.sessions.scope).toEqual({ group: "Mobile", includeSessionKeys: [] });
+  expect((await board.stored()).sessions.scope).toEqual({
+    group: "Mobile",
+    includeSessionKeys: [restricted.key],
+    hiddenSessionKeys: [hidden.key],
+  });
+
+  board.readFacts.mockResolvedValueOnce({
+    sessions: [],
+    confirmedAbsentSessionKeys: [restricted.key, hidden.key],
+  });
+  await board.update({ scope: {} });
+  expect((await board.stored()).sessions.scope).toEqual({});
+});
+
+it("checks submitted board agent references while preserving omitted saved values", async () => {
+  const [visible, hidden] = [facts("visible"), facts("hidden")];
+  const board = await createFixture([visible, hidden], {
+    spec: { agentSessionKey: hidden.key },
+  });
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => row.key === visible.key,
+  };
+  expect((await board.read(undefined, caller)).board.sessions).not.toHaveProperty(
+    "agentSessionKey",
+  );
+  const edited = await board.update({ scope: { maxAgeHours: 1 } }, caller);
+  expect(edited.sessions).not.toHaveProperty("agentSessionKey");
+  expect((await board.stored()).sessions.agentSessionKey).toBe(hidden.key);
+  await expect(board.update({ agentSessionKey: hidden.key }, caller)).rejects.toThrow(
+    "Session is not available in this board's scope.",
+  );
+  expect((await board.stored()).sessions.agentSessionKey).toBe(hidden.key);
+  expect(
+    (await board.update({ agentSessionKey: visible.key }, caller)).sessions.agentSessionKey,
+  ).toBe(visible.key);
+  expect((await board.stored()).sessions.agentSessionKey).toBe(visible.key);
+  const draftDock = "agent:main:dashboard:draft-dock";
+  expect((await board.update({ agentSessionKey: draftDock })).sessions.agentSessionKey).toBe(
+    draftDock,
+  );
+  expect((await board.read()).board.sessions.agentSessionKey).toBe(draftDock);
+});
+
+it("edits the picked list and clears a legacy exclusion the facts reader cannot route", async () => {
+  const [kept, dropped] = [facts("kept"), facts("dropped")];
+  const legacy = `agent:main:${"x".repeat(600)}`;
+  const board = await createFixture([kept, dropped], {
+    spec: { scope: { includeSessionKeys: [kept.key, dropped.key], hiddenSessionKeys: [legacy] } },
+  });
+
+  await board.update({ scopeChanges: { includeSessionKeys: [kept.key] } });
+  expect(board.readFacts.mock.calls.map(([input]) => input.sessionKeys)).toEqual([[dropped.key]]);
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [kept.key],
+    hiddenSessionKeys: [legacy],
+  });
+
+  board.readFacts.mockResolvedValueOnce({ sessions: [], confirmedAbsentSessionKeys: [legacy] });
+  await board.update({ scope: { includeSessionKeys: [kept.key] } });
+  expect(board.readFacts).toHaveBeenCalledWith({ sessionKeys: [legacy], confirmAbsence: true });
+  expect((await board.stored()).sessions.scope).toEqual({ includeSessionKeys: [kept.key] });
+});
+
+it("preserves references through a failed or inconclusive exact read", async () => {
+  const visible = facts("unavailable");
+  const key = visible.key;
+  const scope = { includeSessionKeys: [key], hiddenSessionKeys: [key] };
+  const board = await createFixture([visible], { spec: { scope } });
+  const before = await board.stored();
+  board.readFacts.mockRejectedValueOnce(new Error("Session read unavailable"));
+  await expect(board.update({ scope: {} })).rejects.toThrow(/refresh|retry/i);
+  expect(await board.stored()).toEqual(before);
+  board.readFacts.mockResolvedValueOnce({ sessions: [] });
+  await board.update({ scope: { group: "Mobile" } });
+  expect((await board.stored()).sessions.scope).toEqual({ ...scope, group: "Mobile" });
+});
+
+it("logs saved-reference removal reader failures without mutating the board", async () => {
+  const own = facts("reference-removal-reader");
+  const scope = { includeSessionKeys: [own.key], hiddenSessionKeys: [own.key] };
+  const board = await createFixture([own], { spec: { scope } });
+  const before = await board.stored();
+  const failure = new Error("private-removal-reader-marker");
+  await expect
+    .soft(
+      board.update(
+        { scope: {} },
+        {
+          ...authority(() => true),
+          canRead: async () => {
+            throw failure;
+          },
+        },
+      ),
+    )
+    .rejects.toThrow("Could not verify the saved session references. Refresh and retry.");
+  expect.soft(await board.stored()).toEqual(before);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+  await board.update({ scope: {} }, { ...authority(() => true), canRead: async () => true });
+  expect((await board.stored()).sessions.scope).toEqual({});
+});
+
+it("rejects explicitly submitted unreadable agent picks and exclusions without mutating the board", async () => {
+  const [visible, unreadable, legacy] = [facts("visible"), facts("unreadable"), facts("legacy")];
+  const board = await createFixture([visible], {
+    spec: { scope: { includeSessionKeys: [legacy.key] } },
+  });
+  const before = await board.stored();
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === visible.key,
+  };
+  for (const patch of [
+    { scope: { includeSessionKeys: [legacy.key] } },
+    { scopeChanges: { includeSessionKeys: [legacy.key] } },
+    { scope: { includeSessionKeys: [legacy.key, visible.key, unreadable.key] } },
+    { scope: { hiddenSessionKeys: [unreadable.key] } },
+    { scopeChanges: { includeSessionKeys: [unreadable.key] } },
+    { scopeChanges: { hideSessionKey: unreadable.key } },
+  ]) {
+    await expect(board.update(patch, caller)).rejects.toThrow(/not available/i);
+    expect(await board.stored()).toEqual(before);
+  }
+  await board.update({ scope: { includeSessionKeys: [visible.key] } }, caller);
+  await board.update({ scopeChanges: { hideSessionKey: visible.key } }, caller);
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [visible.key, legacy.key],
+    hiddenSessionKeys: [visible.key],
+  });
+});
+
+it("keeps a concurrent Hide when dropping the same key from the picked list", async () => {
+  const visible = facts("visible");
+  const board = await createFixture([visible], {
+    spec: { scope: { includeSessionKeys: [visible.key] } },
+  });
+  board.readFacts.mockImplementationOnce(async () => {
+    await board.store.updateSessionsBoard(BOARD_ID, {
+      scopeChanges: { hideSessionKey: visible.key },
+    });
+    return { sessions: [visible] };
+  });
+  await board.update({ scope: { includeSessionKeys: [] } });
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [],
+    hiddenSessionKeys: [visible.key],
+  });
+});
+
 it("excludes each agent's configured Home session from reads and moves", async () => {
   const home = { ...facts("home"), isMain: true };
   const otherHome = {
@@ -224,6 +433,30 @@ it("excludes each agent's configured Home session from reads and moves", async (
   await board.move(home.key, "focus");
   await board.update({ scope: { includeHome: false } });
   expect((await board.read()).sessions.map(({ key }) => key)).toEqual([work.key]);
+});
+
+it("keeps subagent sessions unless the scope opts out", async () => {
+  const board = await createFixture();
+  await board.update({ scope: { includeSubagents: false } });
+  await board.read();
+  expect(board.selectFacts.mock.lastCall?.[0]).toHaveProperty("excludeSubagents", true);
+  await board.update({ scope: { includeSubagents: true } });
+  await board.read();
+  expect(board.selectFacts.mock.lastCall?.[0]).not.toHaveProperty("excludeSubagents");
+});
+
+it("keeps hidden sessions off reads and moves until the scope shows them again", async () => {
+  const board = await createFixture(["one", "two"]);
+  const [one, two] = [facts("one"), facts("two")];
+  await board.move(one.key, "focus");
+  await board.update({ scope: { hiddenSessionKeys: [one.key] } });
+  expect((await board.read()).sessions.map(({ key }) => key)).toEqual([two.key]);
+  await expect(board.move(one.key, "other")).rejects.toThrow("not available in this board's scope");
+  await board.update({ scope: {} });
+  expect((await board.read()).sessions.map(({ key, columnId }) => [key, columnId])).toEqual([
+    [one.key, "focus"],
+    [two.key, "other"],
+  ]);
 });
 
 it("rejects a move when caller authority ends during the facts read", async () => {
@@ -629,6 +862,199 @@ it("keeps pins across fact changes and returns to rules when their column is del
   expect((await board.pins()).every((pin) => pin.source === "operator")).toBe(true);
 });
 
+it("keeps acquisition failures out of caller-filtered reads and moves", async () => {
+  const own = facts("own");
+  const board = await createFixture([own]);
+  const caller = { ...authority(() => true), canRead: () => true };
+  const failure = new Error("private-row-enrichment-marker");
+  const safe = "Session facts are unavailable. Refresh and retry.";
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.read(undefined, caller)).rejects.toThrow(safe);
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.move(own.key, "focus", caller)).rejects.toThrow(safe);
+  expect.soft(await board.pins()).toEqual([]);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.read()).rejects.toBe(failure);
+  let active = true;
+  board.selectFacts.mockImplementationOnce(async () => {
+    active = false;
+    throw failure;
+  });
+  await expect
+    .soft(board.read(undefined, { ...authority(() => active), canRead: () => true }))
+    .rejects.toThrow("Caller authority expired");
+  expect.soft((await board.read(undefined, caller)).sessions).toMatchObject([own]);
+});
+
+it("sanitizes async row-reader failures for reads and moves", async () => {
+  const own = facts("own");
+  const board = await createFixture([own]);
+  const failure = new Error("private-row-reader-marker");
+  const safe = "Session facts are unavailable. Refresh and retry.";
+  const denied = {
+    ...authority(() => true),
+    canRead: async () => {
+      throw failure;
+    },
+  };
+  await expect.soft(board.read(undefined, denied)).rejects.toThrow(safe);
+  await expect.soft(board.move(own.key, "focus", denied)).rejects.toThrow(safe);
+  expect.soft(await board.pins()).toEqual([]);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+  let active = true;
+  await expect
+    .soft(
+      board.read(undefined, {
+        ...authority(() => active),
+        canRead: async () => {
+          active = false;
+          throw failure;
+        },
+      }),
+    )
+    .rejects.toThrow("Caller authority expired");
+  const allowed = { ...authority(() => true), canRead: async () => true };
+  expect.soft((await board.read(undefined, allowed)).sessions).toMatchObject([own]);
+  expect
+    .soft((await board.move(own.key, "focus", allowed)).placement)
+    .toMatchObject({ key: own.key });
+  expect.soft((await board.read()).sessions).toMatchObject([own]);
+});
+
+it("sanitizes exact facts failures while verifying a caller-filtered move", async () => {
+  const own = facts("own");
+  const board = await createFixture([own]);
+  const failure = new Error("private-exact-move-marker");
+  const caller = { ...authority(() => true), canRead: async () => true };
+  board.readFacts.mockRejectedValueOnce(failure);
+  await expect
+    .soft(board.move(own.key, "focus", caller))
+    .rejects.toThrow("Session facts are unavailable. Refresh and retry.");
+  expect.soft(await board.pins()).toEqual([]);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+  board.readFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.move(own.key, "focus")).rejects.toBe(failure);
+  let active = true;
+  board.readFacts.mockImplementationOnce(async () => {
+    active = false;
+    throw failure;
+  });
+  await expect
+    .soft(board.move(own.key, "focus", { ...authority(() => active), canRead: async () => true }))
+    .rejects.toThrow("Caller authority expired");
+  expect.soft(await board.pins()).toEqual([]);
+  expect
+    .soft((await board.move(own.key, "focus", caller)).placement)
+    .toMatchObject({ key: own.key });
+});
+
+it("refuses an exact move row archived outside the caller's visibility", async () => {
+  const own = facts("exact-archive");
+  const board = await createFixture([own], { spec: { scope: { includeArchived: true } } });
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => !row.archived,
+  };
+  board.readFacts.mockResolvedValueOnce({ sessions: [{ ...own, archived: true }] });
+  await expect
+    .soft(board.move(own.key, "focus", caller))
+    .rejects.toThrow("not available in this board's scope");
+  expect.soft(await board.pins()).toEqual([]);
+});
+
+it("preserves allowed and unrestricted exact move rows", async () => {
+  const own = facts("exact-archive-allowed");
+  const board = await createFixture([own], { spec: { scope: { includeArchived: true } } });
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => !row.archived,
+  };
+  expect((await board.move(own.key, "focus", caller)).sessions).toMatchObject([
+    { key: own.key, source: "operator" },
+  ]);
+  board.readFacts.mockResolvedValueOnce({ sessions: [{ ...own, archived: true }] });
+  expect((await board.move(own.key, "other")).sessions).toMatchObject([
+    { key: own.key, source: "operator" },
+  ]);
+});
+
+it("sanitizes an exact move row-reader rejection before pinning", async () => {
+  const own = facts("exact-reader-error");
+  const board = await createFixture([own], { spec: { scope: { includeArchived: true } } });
+  const failure = new Error("private-exact-reader-marker");
+  board.readFacts.mockResolvedValueOnce({ sessions: [{ ...own, archived: true }] });
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => {
+      if (row.archived) {
+        throw failure;
+      }
+      return true;
+    },
+  };
+  await expect
+    .soft(board.move(own.key, "focus", caller))
+    .rejects.toThrow("Session facts are unavailable. Refresh and retry.");
+  expect.soft(await board.pins()).toEqual([]);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+});
+
+it("keeps mixed-batch diagnostics out of caller-filtered results", async () => {
+  const own = facts("own", { key: "agent:helper:own", agentId: "helper" });
+  const hidden = facts("private-diagnostic");
+  const diagnostic = `Error: failed enrichment for ${hidden.key}`;
+  const visibleDiagnostic = "Error: visible enrichment failure";
+  const board = await createFixture([own, hidden]);
+  await board.read();
+  board.publish("mixed-unavailable", [
+    { ...own, unavailable: visibleDiagnostic },
+    { ...hidden, unavailable: diagnostic },
+  ]);
+  const restricted = await board.read(undefined, {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === own.key,
+  });
+  expect.soft(restricted.sessions).toMatchObject([own]);
+  expect
+    .soft(restricted.warning)
+    .toBe("Session facts are unavailable for 1 sessions. Showing the last known placement.");
+  expect.soft(JSON.stringify(restricted)).not.toContain(hidden.key);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(visibleDiagnostic));
+  expect.soft((await board.read()).warning).toContain(diagnostic);
+});
+
+it("logs denied-only failures once until the selected batch recovers", async () => {
+  const own = facts("own");
+  const hidden = facts("private-diagnostic");
+  const board = await createFixture([own, hidden]);
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => row.key === own.key,
+  };
+  board.publish("denied-unavailable", [own, { ...hidden, unavailable: "denied-owner-diagnostic" }]);
+  const restricted = await board.read(undefined, caller);
+  expect.soft(restricted.sessions).toMatchObject([own]);
+  expect.soft(restricted.warning).toBeUndefined();
+  expect.soft(JSON.stringify(restricted)).not.toContain("denied-owner-diagnostic");
+  await board.read(undefined, caller);
+  expect
+    .soft(board.logger.warn)
+    .toHaveBeenCalledExactlyOnceWith(expect.stringContaining("denied-owner-diagnostic"));
+  board.publish("recovered", [own, hidden]);
+  await board.read(undefined, caller);
+  board.publish("denied-unavailable-again", [
+    own,
+    { ...hidden, unavailable: "second-owner-diagnostic" },
+  ]);
+  await board.read(undefined, caller);
+  expect.soft(board.logger.warn).toHaveBeenCalledTimes(2);
+  expect
+    .soft(board.logger.warn)
+    .toHaveBeenLastCalledWith(expect.stringContaining("second-owner-diagnostic"));
+});
+
 it("shows failure reasons, keeps stale facts, and falls back for unread sessions", async () => {
   const marker = "old-policy-text";
   const known = facts("known", {
@@ -658,6 +1084,19 @@ it("shows failure reasons, keeps stale facts, and falls back for unread sessions
   expect(read.sessions[0]).toMatchObject(known);
   await board.read();
   expect(board.logger.warn).toHaveBeenCalledOnce();
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === known.key,
+  };
+  const visibleFailure = await board.read(undefined, caller);
+  expect(visibleFailure.sessions).toMatchObject([known]);
+  expect(visibleFailure.warning).toContain("Session facts are unavailable for 1 sessions");
+  const deniedFailure = await board.read(undefined, {
+    ...authority(() => true),
+    canRead: () => false,
+  });
+  expect(deniedFailure.sessions).toEqual([]);
+  expect(deniedFailure.warning).toBeUndefined();
   board.publish("recovered", [facts("known"), facts("new")], []);
   const recovered = await board.read();
   expect(recovered.warning).toBeUndefined();
@@ -755,7 +1194,6 @@ it("applies view.agentId before paging without widening board scope", async () =
   );
   expect(matching.sessions.map(({ key }) => key)).toEqual([mainRow.key]);
 
-  // Requesting an agent outside the board's saved scope cannot widen board scope.
   board.selectFacts.mockClear();
   const outside = await board.read({ agentId: "writer" });
   expect(outside.sessions).toEqual([]);

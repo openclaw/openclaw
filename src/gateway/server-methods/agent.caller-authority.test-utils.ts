@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to reuse its existing mocked runtime graph.
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentCommandExecutionIdentity } from "../../agents/agent-command-execution-identity.js";
@@ -31,7 +30,7 @@ import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js
 import { handleGatewayRequest } from "../server-methods.js";
 import { disconnectStaleSharedGatewayAuthClients } from "../server-shared-auth-generation.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
-import { agentHandlers } from "./agent.js";
+import { agentRunHandler } from "./agent-run-handler.js";
 import {
   describe1AfterEach1,
   describe1BeforeEach0,
@@ -64,7 +63,7 @@ describe("gateway agent caller authority custody", () => {
             name: "agent",
             scope: "operator.write",
             owner: { kind: "core", area: "agents" },
-            handler: expectDefined(agentHandlers.agent, "agent handler missing"),
+            handler: agentRunHandler,
           },
           {
             name: "config.get",
@@ -240,7 +239,7 @@ describe("gateway agent caller authority custody", () => {
         name: "agent",
         scope: "operator.write",
         owner: { kind: "core", area: "agents" },
-        handler: expectDefined(agentHandlers.agent, "agent handler missing"),
+        handler: agentRunHandler,
       },
     ]);
     context.getGatewayMethodRegistry = () => registry;
@@ -270,7 +269,6 @@ describe("gateway agent caller authority custody", () => {
     const guestRunId = "registered-guest-source";
     const staffRunId = "registered-staff-source";
     const finishCommands = createDeferredCore();
-    // The staff run stays executing until its authority has been checked.
     const finishStaff = createDeferredCore();
     const commands = new Map<string, AgentCommandGatewayIngressOpts>();
     getAgentTestMocks().agentCommand.mockImplementation(
@@ -395,10 +393,7 @@ describe("gateway agent caller authority custody", () => {
     });
     try {
       await expect(
-        expectDefined(
-          agentHandlers.agent,
-          "agent handler missing",
-        )({
+        agentRunHandler({
           params: { message: "hi", sessionKey: "agent:main:main", idempotencyKey: runId },
           req: { type: "req", id: runId, method: "agent" },
           context,

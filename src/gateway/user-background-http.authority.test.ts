@@ -17,7 +17,6 @@ import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-genera
 
 const profileWait = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const imageWait = vi.hoisted(() => vi.fn<(image: Uint8Array | undefined) => Promise<void>>());
-// Hold the actual prepared bytes, not a fabricated authorization or reader result.
 vi.mock("../state/user-background.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/user-background.js")>();
   return {
@@ -29,7 +28,6 @@ vi.mock("../state/user-background.js", async (importOriginal) => {
     },
   };
 });
-// Keep actual credential/profile authorization; delay only its asynchronous attribution stage.
 vi.mock("./http-auth-user-profile.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./http-auth-user-profile.js")>();
   return {
@@ -169,8 +167,6 @@ it.each([
       }
       gate.release();
       const result = await response;
-      // Explicit credentials still authorize the HTTP owner; CORS controls
-      // whether the browser may expose that response to the requesting origin.
       if (change === "origin-revoked") {
         expect(result.headers.get("access-control-allow-origin")).toBeNull();
         expect(result.headers.get("access-control-allow-credentials")).toBeNull();

@@ -1,6 +1,3 @@
-// New-session submit gate table: the single owner of every reason submission
-// can be blocked. canSubmit, the Start tooltip, and blocked-Enter notices all
-// derive from this walk, so a gate cannot block silently.
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
@@ -27,10 +24,6 @@ import { readNewSessionTerminalStartAccess } from "./terminal-start.ts";
 
 registerNewSessionSetupEnglish();
 
-// Silent gates are the only submit blocks allowed to omit a visible reason:
-// the busy Start button and an empty draft already explain themselves. Every
-// other gate must carry a reason at the type level, so a new gate cannot
-// silently eat an Enter press again.
 type SilentSubmitGate = "submitting" | "empty-draft";
 type ReasonedSubmitGate =
   | "preference-restore"
@@ -58,15 +51,12 @@ export type NewSessionSubmitBlock =
   | { gate: SilentSubmitGate; reason?: undefined }
   | { gate: ReasonedSubmitGate; reason: string };
 
-// These gates already render a persistent callout or status on the page; a blocked
-// submit attempt must not duplicate that text as a second notice.
 export const PAGE_RENDERED_GATES: ReadonlySet<string> = new Set([
   "attachment-reads",
   "outcome-unknown",
   "worktree-name",
 ]);
 
-/** Why the folder's Git state is unknown; undefined once the probe settled on a verdict. */
 export function repositoryIssueText(repository: DraftRepositoryState): string | undefined {
   switch (repository.kind) {
     case "forbidden":
@@ -117,7 +107,6 @@ export function readNewSessionSubmissionAccess(options: {
             ? "newSession.fullAccessPermissionDenied"
             : "sessionsView.createPermissionDenied",
     });
-    // Creation assigns ownership before its required first-turn handoff has a row.
     if (!createAccess.allowed || !target || (target.kind === "profile" && target.required)) {
       return createAccess;
     }
@@ -143,29 +132,21 @@ export function requiresNewSessionModelSetup(options: {
   pendingPlacement: PendingSessionPlacementRecoveryState;
 }): boolean {
   const { snapshot, gateway, place, pendingPlacement } = options;
-  // Placement metadata decides where credentials live; do not flash Gateway
-  // setup before the required worker policy is known. Submission remains gated.
   if (!gateway.placementPolicyReady) {
     return false;
   }
-  const selectedAgent = place.selectedAgent();
-  const agents = snapshot.context?.agents.state;
   return place.modelControl.requiresModelSetup({
     catalog:
       catalog.isTarget(snapshot.data) ||
       place.remotePlacement ||
       Boolean(pendingPlacement.sessionKey),
     connected: gateway.connected,
-    agentsLoaded: Boolean(agents?.agentsList),
-    selectedAgentFound: selectedAgent !== undefined,
-    agentModel: selectedAgent?.model?.primary,
+    selectedAgent: place.selectedAgent(),
   });
 }
 
-// Pasted-text cards submit as message text, so placements without file transfer accept them.
 const uploadsFile = (attachment: ChatAttachment) => !isPastedTextAttachment(attachment);
 
-// The flow consumes these gates; keep their read contract independent of its class.
 type SubmitGateDraft = {
   readonly pendingPlacement: PendingSessionPlacementRecoveryState;
   readonly message: string;
@@ -197,12 +178,17 @@ export function resolveNewSessionSubmitBlock(
   ) {
     return { gate: "mentions-unsupported", reason: t("chat.mentions.unsupported") };
   }
-  if (
-    gateway.preferenceLoading ||
-    (kind === "session" && place.modelControl.isRestoringPreference()) ||
-    !place.placementPreferenceReady
-  ) {
-    return { gate: "preference-restore", reason: t("newSession.restoringPreferences") };
+  const restoringPreferences =
+    gateway.preferenceLoading || (kind === "session" && place.modelControl.isRestoringPreference());
+  if (restoringPreferences || !place.placementPreferenceReady) {
+    return {
+      gate: "preference-restore",
+      reason: t(
+        !restoringPreferences && place.savedProjectLookupFailed
+          ? "newSession.savedProjectLookupFailed"
+          : "newSession.restoringPreferences",
+      ),
+    };
   }
   const agents = snapshot.context?.agents.state;
   const rosterBlock = (): NewSessionSubmitBlock => ({
@@ -214,7 +200,6 @@ export function resolveNewSessionSubmitBlock(
     ),
   });
   if (kind === "session" && !gateway.placementPolicyReady) {
-    // The policy arrives with the agent roster; a loaded roster leaves only a runner to wait for.
     return agents?.agentsList
       ? { gate: "cloud", reason: t("newSession.placementNotReady") }
       : rosterBlock();
@@ -254,8 +239,6 @@ export function resolveNewSessionSubmitBlock(
   const client =
     connection?.snapshot.phase === "connected" ? (connection.snapshot.client ?? null) : null;
   if (!connection || !client) {
-    // Same string readSessionMethodAccess reports for its disconnected
-    // cause; checked here so the gates below can rely on a live client.
     return { gate: "disconnected", reason: t("sessionsView.actionRequiresConnection") };
   }
   if (
@@ -313,18 +296,19 @@ export function resolveNewSessionSubmitBlock(
       draft.pendingPlacement.gatewayUrl === connection.connection.gatewayUrl &&
       draft.pendingPlacement.recoveryScope === client.recoveryScope,
     );
-    // Recovery retries own the frozen request; the model and place gates
-    // below intentionally do not apply to a restored placement draft.
     return retryReady
       ? emptyDraftBlock(draft, kind, pendingPlacementActive)
       : { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }
   if (place.folderSubmissionBlocked()) {
+    const checkoutReason = place.currentCheckoutUnavailableReason;
     return {
       gate: "folder",
       reason:
         (place.deviceFolder && place.deviceFolderRuntimeUnsupportedReason) ||
-        place.currentCheckoutUnavailableReason ||
+        (checkoutReason === t("newSession.checkoutProjectUnavailable")
+          ? t("newSession.checkoutProjectUnavailableAction")
+          : checkoutReason) ||
         t(
           place.deviceFolder
             ? place.deviceFolderAvailable
@@ -368,7 +352,9 @@ export function resolveNewSessionSubmitBlock(
   }
   if (
     placementTarget &&
-    (!client.recoveryScope || !client.recoveryScopeReady || gateway.cloudProfilesPending)
+    (!client.recoveryScope ||
+      !client.recoveryScopeReady ||
+      (cloudProfileId !== "" && gateway.cloudProfilesPending))
   ) {
     return { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }
@@ -404,7 +390,6 @@ export function resolveNewSessionSubmitBlock(
   return emptyDraftBlock(draft, kind, pendingPlacementActive);
 }
 
-// Last so an empty draft never masks a reasoned gate in the tooltip.
 function emptyDraftBlock(
   draft: SubmitGateDraft,
   kind: "session" | "terminal",

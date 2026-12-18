@@ -1,4 +1,3 @@
-// Register the shared tool mocks before any runtime dependency is evaluated.
 import "./worker-session-tool-executor.test-support.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -147,7 +146,9 @@ describe("worker session tool topology", () => {
       ).toEqual(policy.allow);
       expect(placements.isWorkerTurnToolAuthorized(sourceClaim, "github_publish")).toBe(false);
       await runtime.close();
-      expect(() => runtime.getAdditionalInheritedToolNames()).toThrow("Worker tool surface closed");
+      expect(() => runtime.getInheritedToolNames(() => false)).toThrow(
+        "Worker tool surface closed",
+      );
     },
   );
 
@@ -466,8 +467,9 @@ describe("worker session tool topology", () => {
         }),
       );
       expect(spawnArgs).toHaveBeenCalledWith(
-        expect.objectContaining({ expectsCompletionMessage: false, visible: true, worktree: true }),
+        expect.objectContaining({ visible: true, worktree: true }),
       );
+      expect(spawnArgs.mock.calls[0]?.[0]?.expectsCompletionMessage).not.toBe(false);
       expect(placements.get(CHILD.sessionId)?.state).toBe("active");
       expect(sessionEntries.get(spawnState.childSessionKey!)).toMatchObject({
         sessionId: CHILD.sessionId,
@@ -577,6 +579,22 @@ describe("worker session tool topology", () => {
       }
     },
   );
+
+  it("creates a labeled worker child as an unclaimed spawn creation", async () => {
+    setEntry(SOURCE.sessionKey, SOURCE.sessionId);
+    const result = await execute({
+      identity,
+      toolName: "sessions_spawn",
+      request: { toolCallId: "labeled-child", task: "review the draft", label: "r1" },
+    });
+
+    expect(result.resultJson).not.toContain('"status":"error"');
+    expect(gatewayCreate).toHaveBeenCalledOnce();
+    expect(gatewayCreate.mock.calls[0]?.[0]).toMatchObject({
+      params: { label: "r1" },
+      creation: { via: "spawn", unclaimedLabel: true },
+    });
+  });
 
   it("spawns a grandchild from the child cloud turn and communicates across both levels", async () => {
     setEntry(SOURCE.sessionKey, SOURCE.sessionId);
@@ -862,7 +880,6 @@ describe.each([false, true])(
         if (closed) {
           closeSourceRun();
           drained = placements.closeWorkerTurnToolState(sourceClaim);
-          // Parent teardown retains this claim until the admitted spawn settles.
           expect(placements.validateTurnClaim(sourceClaim)).toBe(true);
         }
         finishProvisioning.resolve();

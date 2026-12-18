@@ -93,9 +93,8 @@ it("answers native side questions with Fusion and ordered context image attachme
     expect(f.createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         model: "fusion",
-        capi: { fusionTier: "high" },
-        availableTools: [],
-        tools: [],
+        github: expect.objectContaining({ capi: { fusionTier: "high" } }),
+        tools: expect.objectContaining({ definitions: [], availableTools: [] }),
       }),
     );
     expect(f.session.sendAndWait).toHaveBeenCalledWith(

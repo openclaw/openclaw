@@ -2,14 +2,9 @@
 
 ## Guardrails
 
-- Full `runEmbeddedAttempt` tests only for cross-component behavior. For a
-  derived field, extract a helper production calls directly and test that; no
-  test-only copies.
-- Preserve context-engine coverage for `sessionKey`, `sessionTarget`, token
-  budget, current token count, prompt cache, and routing fields when slimming
-  tests.
+- Reserve full `runEmbeddedAttempt` tests for interactions. Test derived fields through the production helper.
+- Preserve context-engine checks for `sessionKey`, `sessionTarget`, token budget/count, prompt cache and routing.
 
 ## Verification
 
-- Slimming runner tests: also run `run/attempt.test.ts` and the touched
-  context-engine test.
+- When slimming, run `run/attempt.test.ts` and the touched context-engine test.

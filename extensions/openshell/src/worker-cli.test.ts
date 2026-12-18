@@ -157,12 +157,41 @@ describe("OpenShell standalone worker CLI", () => {
     await invoke(config(), "create", "native-worker");
     expect(run.mock.calls[0]?.[0]).toEqual([
       ...sandboxArgv,
-      ..."create --name native-worker --from worker-image --detach --no-auto-providers --provider broker -- sleep infinity".split(
+      ..."create --name native-worker --from worker-image --detach --no-auto-providers --annotation".split(
         " ",
       ),
+      expect.stringMatching(/^openclaw\.ai\/creation-source=v1:[a-f0-9]{64}$/),
+      ..."--provider broker -- sleep infinity".split(" "),
     ]);
     await expect(invoke({}, "create", "native-worker")).rejects.toThrow("at least one existing");
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("admits worker creation policy from operator config and rejects an agent workspace source", async () => {
+    await withConfigHome(async (home, configPath) => {
+      const operatorDir = path.dirname(configPath);
+      const workspace = path.join(home, "workspace");
+      await fs.mkdir(operatorDir, { recursive: true });
+      await fs.mkdir(workspace);
+      await fs.writeFile(path.join(operatorDir, "policy.yaml"), "operator policy", { mode: 0o600 });
+      await fs.writeFile(path.join(workspace, "policy.yaml"), "agent policy", { mode: 0o600 });
+      const cfg = config();
+      cfg.agents = { entries: { main: { workspace } } };
+      const plugin = cfg.plugins!.entries!.openshell!.config!;
+      Object.assign(plugin, { policy: "policy.yaml" });
+      run.mockImplementation(async (argv: string[], options: { cwd?: string }) => {
+        expect(options.cwd).toBe(operatorDir);
+        expect(await fs.readFile(argv[argv.indexOf("--policy") + 1]!, "utf8")).toBe(
+          "operator policy",
+        );
+        return { code: 0 };
+      });
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      await invoke(cfg, "create", "native-worker");
+      Object.assign(plugin, { policy: path.join(workspace, "policy.yaml") });
+      await expect(invoke(cfg, "create", "unsafe-worker")).rejects.toThrow(/operator-owned/);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("withholds node launch on failed broker readiness, then sends pairing only through stdin", async () => {

@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   ModelChoice,
@@ -24,7 +25,6 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -41,6 +41,7 @@ import {
 } from "../../agents/openai-model-routes.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { copyPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -49,7 +50,6 @@ import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
-import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
@@ -98,7 +98,6 @@ export async function buildModelsListResult(
   return prepared.read();
 }
 
-/** Prepares catalog work once; the returned reader revalidates native readiness without I/O. */
 export async function prepareModelsListResult({
   preparationAuthority,
   ...params
@@ -135,13 +134,12 @@ export async function prepareModelsListResult({
     preparedModelRuntimeConfigsMatch(params.preloadedCatalog.config, initialConfig)
       ? params.preloadedCatalog
       : undefined;
-  // A preloaded projection carries the same owner facts used by session metadata.
   const usedPreloadedCatalog =
     preloadedCatalog !== undefined && params.catalogProjector !== undefined;
   if (source.kind === "gateway" && refresh && !params.preloadedOnly) {
     await loadDeferredCatalog(source.context, initialAgentId, {
       readOnly: false,
-      refreshFullCatalog: true,
+      refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
     await withCurrentReadAuthority(authority, () => {});
@@ -170,7 +168,6 @@ export async function prepareModelsListResult({
     throw new Error("Model catalog omitted its published snapshot");
   }
   const sourceOwner = publishedOwner ?? ownerSnapshot;
-  // Routing consumes one runtime/source pair instead of reprojecting it for every model.
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
   const workspaceDir =
@@ -181,12 +178,8 @@ export async function prepareModelsListResult({
   const metadataSnapshot = preparedProjectionOwner?.metadataSnapshot;
   const preparedAuthStore = preparedProjectionOwner?.authStore;
   const preparedPluginRegistry = preparedProjectionOwner?.pluginRegistry;
-  // A prepared owner's registry can differ from the caller's (standalone CLI, workspace
-  // generations); preparation resolves plugin facts from the owner. Reads stay pure
-  // projections of those prepared facts.
   return withPluginRuntimeRegistryScope(preparedPluginRegistry, async () => {
     const preparedOwnerIsCurrent = preparedProjectionOwner?.isCurrent;
-    // Mid-read config changes are best effort; prepared catalog and account authority still apply.
     const isCurrent = () =>
       preparedOwnerIsCurrent?.() === true && publicationScope?.isCurrent?.() !== false;
     if (!metadataSnapshot || !preparedAuthStore) {
@@ -217,8 +210,6 @@ export async function prepareModelsListResult({
       isCurrent,
       observationConfig: preparedProjectionOwner?.observationConfig,
     });
-    const { defaultModel } = preparedCatalog;
-    // Capture authority again after acquisition and before hydrating a personal projection.
     draft?.assertCurrent();
     const decisionOwner = () => ({
       cfg,
@@ -245,12 +236,13 @@ export async function prepareModelsListResult({
         get refreshFailed() {
           return snapshot.refreshFailed;
         },
+        get refreshFailures() {
+          return snapshot.refreshFailures;
+        },
       },
-      // A complete catalog and its synthetic-auth probes cross the worker boundary together.
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
         : ownerSnapshot?.catalogComplete === true,
-      // Provider-config inventory describes shared authored configuration, not personal accounts.
       requesterProfileId:
         view === "provider-config" || !useRequesterDefaults
           ? undefined
@@ -258,6 +250,7 @@ export async function prepareModelsListResult({
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
+    copyPreparedModelFullCatalogAuth(snapshot, projectorParams.snapshot);
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
@@ -289,16 +282,16 @@ export async function prepareModelsListResult({
       config: cfg,
       metadataSnapshot,
       catalog,
+      pluginRegistry: preparedPluginRegistry,
       provider: params.params.provider,
     });
     const decisionModels = availableDecisionModels.filter(matchesProvider);
     const publicProviderOutcomes = projectProviderCatalogOutcomes(providerOutcomes);
     const visibilityPolicy = createModelVisibilityPolicy({
       cfg,
-      // The policy needs typed-only rows to tell them from refs no catalog knows.
       catalog: allRows,
       defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       agentId,
       ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
       manifestPlugins: metadataSnapshot,
@@ -369,7 +362,7 @@ export async function prepareModelsListResult({
       : undefined;
     const configuredEntriesParams = {
       cfg,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       canonicalizeRef: (ref) => ({
         ...ref,
         model:
@@ -400,10 +393,8 @@ export async function prepareModelsListResult({
       decisions: ReturnType<typeof createModelCatalogDecisions>,
       modelCatalog: ModelCatalogEntry[],
     ) => {
-      const projectionSnapshot = decisions.snapshot;
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
-      const preserveUnknownAvailability = view === "provider-config" || includeDetails;
       const projectionIsCurrent =
         view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
       const fastMode = createModelSpeedPolicyResolver({
@@ -413,9 +404,7 @@ export async function prepareModelsListResult({
         metadataSnapshot,
         pluginRegistry: preparedPluginRegistry,
       });
-      const catalogResolver = createThinkingCatalogResolver(catalog);
       const declaredNames = readDeclaredProviderNames(preparedPluginRegistry);
-      // Route rows retain identity across reads; keep display/thinking work outside the hot overlay.
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
         entry: ModelCatalogEntry,
@@ -425,7 +414,9 @@ export async function prepareModelsListResult({
         const runtimeKey = runtimeChoice ?? "";
         let preparedEntry = prepared.get(entry)?.get(runtimeKey);
         if (!preparedEntry) {
-          const configuredEntry = configuredEntriesByKey.get(modelKey(entry.provider, entry.id));
+          const configuredEntry = configuredEntriesByKey.get(
+            buildModelCatalogRef(entry.provider, entry.id),
+          );
           const alias = configuredEntry?.aliases.at(-1);
           const publicEntry = configuredEntry?.aliasDisabled
             ? Object.assign({}, entry, { alias: undefined })
@@ -433,8 +424,6 @@ export async function prepareModelsListResult({
               ? Object.assign({}, entry, { alias })
               : entry;
           const capabilityProvider = capableProviders?.resolveProvider(entry.provider);
-          // Every row states its runtime, including the implicit built-in one, so
-          // clients read placement and runtime facts instead of interpreting omission.
           const selectedRuntime = runtimeChoice
             ? { id: runtimeChoice, source: "model" as const }
             : (resolveCatalogDecisionRuntime({
@@ -459,12 +448,11 @@ export async function prepareModelsListResult({
                   provider: entry.provider,
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
-                  modelCatalog: runtimeChoice ? [entry] : catalog,
-                  catalogResolver: runtimeChoice
-                    ? createThinkingCatalogResolver([entry])
-                    : catalogResolver,
+                  modelCatalog,
+                  // The selected variant carries its own route metadata and prepared policy.
+                  // Looking up the policy provider by name can select a different model's row.
+                  catalogResolver: () => entry,
                   configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
-                  thinkingPolicyProvider: publicEntry.thinkingPolicyProvider,
                 });
           const fastModeState = resolveFastModeState({
             cfg,
@@ -501,24 +489,30 @@ export async function prepareModelsListResult({
           entries.set(runtimeKey, preparedEntry);
           prepared.set(entry, entries);
         }
-        const projectedAvailability =
-          preserveUnknownAvailability || evaluation.runtimeAuth?.source === "native"
-            ? evaluation.availability
-            : (evaluation.availability ?? false);
+        const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const supportsFastMode = speedPolicy.supportsFastMode;
-        const serviceTiers = projectModelServiceTiers({
+        const nativeTiers = preparedCatalog
+          .variantsOf(entry)
+          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+        const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
-          snapshot: projectionSnapshot,
+          snapshot: decisions.snapshot,
           entry,
           evaluation,
           runtimeId,
           modelServiceTiers: speedPolicy.serviceTiers,
           isCurrent: projectionIsCurrent,
         });
+        const serviceTiers = nativeTiers
+          ? projectedTiers?.filter((tier) => nativeTiers.includes(tier))
+          : projectedTiers;
+        const supportsFastMode =
+          nativeTiers && !nativeTiers.includes("priority") && !serviceTiers?.includes("ultrafast")
+            ? false
+            : speedPolicy.supportsFastMode;
         const credential = evaluation.selectedCredential;
         const route = evaluation.selectedRoute;
         const serviceTierObservations =
@@ -548,7 +542,7 @@ export async function prepareModelsListResult({
             : projectModelCatalogAccessPrograms({
                 config: cfg,
                 agentId,
-                snapshot: projectionSnapshot,
+                snapshot: decisions.snapshot,
                 entry,
                 evaluation,
                 runtimeId,
@@ -611,7 +605,6 @@ export async function prepareModelsListResult({
     const evaluations = new Map<string, ModelAuthAvailabilityEvaluation>();
     const projectRuntimes = new Map<string, (row: ModelChoice) => void>();
     const twinRoutes = new Map<string, CliRuntimeTwinRoute>();
-    // Collapsing twins must not hide the only row the agent's manual policy or a role may select.
     const selectionPolicies =
       view === "all"
         ? []
@@ -630,13 +623,12 @@ export async function prepareModelsListResult({
     const readCatalog = await withCurrentReadAuthority(authority, () =>
       prepareLogicalVisibleModelCatalog({
         cfg,
+        projection: "runtimeEntry",
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,
-        // The all view projects exactly its input rows. Scope expensive per-row auth and
-        // runtime preparation here while retaining the complete catalog for policy and diagnostics.
         catalog: view === "all" && providerFilter ? catalog.filter(matchesProvider) : catalog,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel,
+        defaultModel: preparedCatalog.defaultModel,
         agentId,
         workspaceDir,
         view,
@@ -657,7 +649,7 @@ export async function prepareModelsListResult({
           if (twin) {
             twinRoutes.set(key, twin);
           }
-          const ref = modelKey(entry.provider, entry.id);
+          const ref = buildModelCatalogRef(entry.provider, entry.id);
           const { host, project } = prepareModelPickerRuntimeProjection({
             cfg,
             agentId,

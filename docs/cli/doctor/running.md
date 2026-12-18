@@ -77,6 +77,8 @@ Use `openclaw doctor --json` when an operator or script wants the advisory Docto
 
 For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
 
+While an interactive Doctor question is waiting for your answer, Doctor pauses phase progress messages so the question and choices stay visible. Independent checks can continue; a repair that needs your consent still waits.
+
 Interactive `doctor` first checks shared schema compatibility and can offer a
 source update. If the update does not take over, Doctor checks all database
 schemas before asking to pause the matching managed Gateway while you review repairs. Accepting takes maintenance custody, keeps individual repair
@@ -188,7 +190,10 @@ prepares the selected root's client credentials, required source schema, and pen
 local service-runtime intent migration. Runtime pins retain their exact stored values;
 conflicting migration inputs stop preparation before the native app can select an old
 Gateway runtime against newer state. It does not run health checks or control
-services. Add `--json` for a completion report.
+services. Add `--json` for a completion report. The macOS app uses the
+`--client-credentials macos-identity` form only for a separate versioned SQLite
+identity source: it verifies shared-state ownership and migrates local credentials
+without selecting a remote database or preparing Gateway service pins.
 
 If a replacement host retains PostgreSQL state but loses `client/credentials.sqlite`,
 restore the matching credential backup when available. Without a backup, run:
@@ -220,11 +225,14 @@ openclaw doctor --fix --full-integrity-check
 
 The default can miss an index/table mismatch in an untouched table. Explicit
 verification, recovery, and compaction keep their existing checks. See
-[migration integrity checks](/install/updating#migration-integrity-checks) for
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
-Update-time Doctor runs startup-required repairs before optional inspections.
-When the installed updater supports post-restart inspections, Doctor moves
+Native release updates settle at Gateway readiness without running a post-activation
+Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+
+Legacy update-time Doctor runs startup-required repairs before optional inspections.
+When the installed legacy updater supports post-restart inspections, Doctor moves
 lint-backed, inspection-only checks out of the stopped Gateway window. The
 updater runs them after restart and saves their findings in the
 `post-activation doctor inspections` result step. Planned deferrals are progress,
@@ -357,7 +365,7 @@ openclaw channels status --probe
 | `--no-workspace-suggestions`    | Disable workspace memory/search suggestions.                                                                                                                                                                                                          |
 | `--yes`                         | Accept defaults and enter repair maintenance without prompting.                                                                                                                                                                                       |
 | `--repair` / `--fix`            | Apply recommended repairs while coordinating maintenance with the matching managed Gateway (`--fix` is an alias). Refresh outdated Linux policy and reconcile eligible running-service installation drift; preserve stopped launchers and stop state. |
-| `--replace-model <json>`        | With `--fix` or `--repair`, explicitly replace a retiring Daybreak alias with a specific OpenAI model and Access program. Repeat for both aliases; see below.                                                                                         |
+| `--replace-model <json>`        | With `--fix` or `--repair`, explicitly replace a deprecated Daybreak alias with a specific OpenAI model and Access program. Repeat for both aliases; see below.                                                                                       |
 | `--force`                       | Allow aggressive repair choices. Alone, remains guided; with `--fix`, `--repair`, or `--yes`, uses the same policy-refresh and installation-drift rules.                                                                                              |
 | `--non-interactive`             | Run without prompts; safe automatic migrations still apply. Combine with `--fix`, `--repair`, or `--yes` to enter repair maintenance.                                                                                                                 |
 | `--client-credentials`          | Prepare client credentials, their required source schema, and pending local service-runtime intent migration. Requires `--repair` or `--fix` with `--non-interactive`; optionally accepts `--json`.                                                   |
@@ -412,7 +420,9 @@ improvements**; refresh them before expiration to avoid an interruption. After
 an accepted OAuth refresh, Doctor reports the remaining credential state rather
 than the pre-refresh warning. Normal Doctor combines identical credential findings
 across checked stores and names stores only when the finding affects a subset.
-Read-only JSON and lint reports retain each store's path. See [OAuth](/concepts/oauth).
+On PostgreSQL, `doctor --repair` checks agent-local credentials even when no
+`auth.order` is configured. Read-only JSON and lint reports retain each store's
+path. See [OAuth](/concepts/oauth).
 
 Browser findings distinguish missing executables, launch prerequisites, and
 unsupported Chrome versions from optional setup. Healthy browser and manual
@@ -468,9 +478,10 @@ flow. Pre-June `oauth.json` requires the documented [2026.9.5 bridge upgrade](/i
 
 ## Daybreak alias migration
 
-The Blue/Red aliases retire on October 28, 2026. Doctor does not infer their
-successors. First check the specific model IDs and Access programs approved for
-your account, then inventory the references:
+The [Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement)
+are deprecated. Doctor leaves your selections unchanged until you choose a
+specific model ID and Access program available to your account. Start with
+a read-only inventory.
 
 ```bash
 openclaw doctor --lint --only openai/daybreak-alias-retirement
@@ -484,7 +495,7 @@ openclaw doctor --fix --replace-model '{"from":"openai/gpt-daybreak-blue-latest"
 ```
 
 Repeat `--replace-model` for Red if needed. Both references must use the
-`openai/` provider; the source must be a retiring Blue/Red alias, and the
+`openai/` provider; the source must be a deprecated Blue/Red alias, and the
 target must not be either alias. Choose `standard`, `daybreak_blue`, or
 `daybreak_red` explicitly. This selects request behavior, not account entitlement.
 It neither changes account pins nor grants Daybreak access.

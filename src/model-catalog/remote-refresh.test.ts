@@ -11,9 +11,9 @@ import * as machineState from "../state/config-machine-state-write.js";
 import { readConfigMachineState as readState } from "../state/config-machine-state.js";
 import { recordOpenClawStateDatabaseOpenFailure } from "../state/openclaw-state-db-cache.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import * as stateReader from "../state/openclaw-state-db-readonly.js";
 import * as stateDb from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext as workerContext } from "../state/openclaw-state-worker-context.js";
-import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -22,11 +22,11 @@ import { resolveRemoteCatalogUrl } from "./remote-config.js";
 import { refreshRemoteModelCatalog as refreshCatalog } from "./remote-refresh.js";
 import {
   markRemoteModelCatalogCheckedAsync as markChecked,
-  readRemoteModelCatalog as readCatalog,
   readRemoteModelCatalogAsync as readAsync,
   writeRemoteModelCatalogAsync as writeCatalog,
   type RemoteModelCatalogCheck,
 } from "./remote-store.js";
+import { readRemoteModelCatalog as readCatalog } from "./remote-store.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const defaultUrl = resolveRemoteCatalogUrl({});
@@ -174,7 +174,6 @@ describe("remote model catalog refresh", () => {
     });
     mockFetch(async () => {
       competitor.exec("BEGIN IMMEDIATE");
-      // Native port delivery needs a caller event-loop turn; no timer races the write.
       port2.postMessage("release");
       return new Response(JSON.stringify(bundle));
     });
@@ -308,7 +307,7 @@ describe("remote model catalog store", () => {
           receiptFilesystemCalls += filesystem.count() - before;
         }
       });
-    using operations = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    using operations = vi.spyOn(stateReader, "executeExistingOpenClawStateRead");
     expect(await read()).toBeUndefined();
     expect(receipts).toHaveBeenCalled();
     expect(receiptFilesystemCalls).toBe(0);
@@ -377,7 +376,6 @@ describe("remote model catalog store", () => {
         row: updated,
       });
     }
-    // Malformed bytes belonging to an older client cannot block a current-generation check.
     put(previousKey, null);
     const sql = stateDb.openOpenClawStateDatabase(db).db;
     sql
@@ -408,7 +406,6 @@ describe("remote model catalog store", () => {
       put(key, latest);
       expect(readCatalog(db)).toEqual({ id: 1, ...latest });
       if (key === legacyKey) {
-        // Raw v2 precedence survives a null payload, while reads still fall back to v1.
         put(previousKey, null);
         expect(await check(15, { expected: latest })).toBe(false);
         expect(state()).toBeUndefined();

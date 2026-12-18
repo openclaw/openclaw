@@ -10,18 +10,20 @@ import {
   DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
-import { resolveSessionStorePathCore } from "../../../config/sessions.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../../routing/session-key.js";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { readDelegatedToolPolicy, type DelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
 } from "../../inherited-tool-deny.js";
+import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import {
   asSessionCapabilityLookup,
@@ -63,8 +65,6 @@ function normalizeSubagentControlScope(value: unknown): SubagentControlScope | u
 }
 
 function shouldInspectStoredSubagentEnvelope(sessionKey: string): boolean {
-  // ACP session keys can represent resumed subagents only when their persisted
-  // envelope carries subagent metadata or points back to a subagent parent.
   return isSubagentSessionKey(sessionKey) || isAcpSessionKey(sessionKey);
 }
 
@@ -114,8 +114,6 @@ export function resolveSubagentCapabilityStore(
   if (!normalizedSessionKey || opts?.store) {
     return opts?.store;
   }
-  // Dashboard key shape permits only a store lookup. Callers still require a
-  // persisted spawn envelope before granting subagent authority.
   if (
     !opts?.cfg ||
     (!shouldInspectStoredSubagentEnvelope(normalizedSessionKey) &&
@@ -214,8 +212,6 @@ function isStoredSubagentEnvelopeSession(
     (isSessionCapabilityLookup(params.store) && params.store.authoritative)
       ? params.store
       : undefined;
-  // Follow parent links across stored ACP envelopes to recover subagent identity
-  // for resumed sessions, while `visited` prevents malformed cycles.
   return isStoredSubagentEnvelopeSession(
     {
       sessionKey: spawnedBy,
@@ -256,7 +252,6 @@ export function isSubagentEnvelopeSession(
   });
 }
 
-/** Visible spawns are interactive sessions; a dashboard key alone grants nothing. */
 export function isVisibleSpawnedSession(
   sessionKey: string,
   opts?: {
@@ -277,17 +272,30 @@ export function isVisibleSpawnedSession(
   );
 }
 
-/**
- * Resolve a persisted child envelope that is strong enough to carry authority.
- * Session-key shape alone is useful for fail-closed subagent restrictions, but
- * never sufficient to bypass requester-scoped policy re-resolution.
- */
+export function visibleParentInputProvenance(
+  sourceSessionKey: string | undefined,
+  targetSessionKey: string,
+  entry: SessionCapabilityEntry | undefined,
+): Pick<InputProvenance, "sourceRelation"> {
+  return sourceSessionKey &&
+    entry?.spawnedBy === sourceSessionKey &&
+    isVisibleSpawnedSession(targetSessionKey, { entry })
+    ? { sourceRelation: "parent" }
+    : {};
+}
+
 export function resolvePersistedSubagentToolPolicyEnvelope(
   sessionKey: string | undefined | null,
   opts?: {
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    directCompletion?: {
+      sourceSessionKey: string;
+      sourceSessionId?: string;
+      oneShotSourceRevision?: string;
+      targetSessionKey: string;
+    };
   },
   visited = new Set<string>(),
 ): PersistedSubagentToolPolicyEnvelope | undefined {
@@ -307,16 +315,49 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     entry.spawnDepth >= 1;
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
-  if (
-    !entry ||
-    !spawnedBy ||
-    entry.inheritedToolPolicyVersion !== 1 ||
-    !isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry }) ||
-    (!hasSpawnDepth && role === undefined && controlScope === undefined)
-  ) {
+  if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
     return undefined;
   }
   const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
+  const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
+  if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
+    const receipt = opts?.directCompletion;
+    if (
+      classified ||
+      entry.spawnDepth !== undefined ||
+      entry.subagentRole !== undefined ||
+      entry.subagentControlScope !== undefined ||
+      !isAcpSessionKey(normalizedSessionKey) ||
+      entry.createdVia !== "spawn" ||
+      entry.inheritedToolPolicySource !== undefined ||
+      entry.delegatedToolPolicy !== undefined ||
+      ![entry.inheritedToolAllow, entry.inheritedToolDeny].every(
+        (list) =>
+          list === undefined ||
+          (Array.isArray(list) &&
+            list.length > 0 &&
+            list.every((name) => typeof name === "string" && name.trim())),
+      ) ||
+      receipt?.sourceSessionKey !== normalizedSessionKey ||
+      !receipt.sourceSessionId ||
+      !receipt.oneShotSourceRevision ||
+      typeof entry.sessionId !== "string" ||
+      typeof entry.lifecycleRevision !== "string" ||
+      !matchesSubagentChildSessionIdentity(
+        {
+          childSessionIdentity: {
+            sessionId: receipt.sourceSessionId,
+            lifecycleRevision: receipt.oneShotSourceRevision,
+          },
+        },
+        { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+      ) ||
+      receipt.targetSessionKey !== spawnedBy ||
+      completionOwnerSessionKey !== spawnedBy
+    ) {
+      return undefined;
+    }
+  }
   let delegatedToolPolicy = readDelegatedToolPolicy(entry.delegatedToolPolicy);
   if (delegatedToolPolicy) {
     const targetAgentId = delegatedToolPolicy.targetAgentId;
@@ -370,8 +411,6 @@ export function resolveStoredSubagentCapabilities(
       cfg: opts?.cfg,
       store: depthStore,
     });
-    // Explicit records may be partial. Lazy lookups retain their memo while
-    // the depth helper follows the parent chain.
     if (
       opts?.cfg &&
       !isSessionCapabilityLookup(depthStore) &&
@@ -385,9 +424,6 @@ export function resolveStoredSubagentCapabilities(
     store: depthStore,
     agentId: opts?.agentId,
   });
-  // Current policy is authoritative. Persisted role/scope describe the policy
-  // at creation time and must not leave existing sessions permanently stale
-  // after an operator changes the depth cap or upgrades to a new default.
   return resolveSubagentCapabilities({ depth, maxSpawnDepth });
 }
 

@@ -174,6 +174,9 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
   expect(frame.style.opacity).toBe("0");
   expect(root.querySelector("iframe")).toBe(frame);
   expect(root.querySelector('[role="alert"]')).toBeNull();
+  expect(root.querySelector('[role="status"]')?.textContent).toContain(
+    "Couldn’t load this widget.",
+  );
   const retry = root.querySelector<HTMLButtonElement>('[role="status"] button');
   expect(retry?.textContent).toContain("Retry");
   retry!.click();
@@ -198,7 +201,6 @@ it.each([
   "offers sandboxOrigin guidance behind More info after the ready deadline (sandboxOrigin=$sandboxOrigin)",
   async ({ sandboxOrigin, hint }) => {
     vi.useFakeTimers();
-    // The outer sandbox frame never announces readiness.
     const widget = { ...grantedFrameWidgetFixture(), sandboxOrigin };
     const { root } = mountFrame(widget, connectedContext, {}, true, false);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -208,13 +210,39 @@ it.each([
     const details = notice?.querySelector("details");
     expect(Boolean(details)).toBe(hint);
     if (details) {
-      // The short notice leads; the possible cause stays collapsed until asked for.
       expect(details.open).toBe(false);
       expect(details.querySelector("summary")?.textContent).toBe("More info");
       expect(details.querySelector("p")?.textContent).toContain("mcp.apps.sandboxOrigin");
     }
   },
 );
+
+it("names the Gateway admin in the waiting widget disclosure", () => {
+  const widget = boardWidget({ name: "weather" });
+  const noop = () => {};
+  const owner: BoardWidgetFrameOwner = {
+    ...createFrameOwner(() => widget),
+    bindFrame: noop,
+    frameConnected: () => noop,
+    postBoardHostState: noop,
+    prepareView: () => ({
+      src: "",
+      sandboxSrc: "about:blank",
+      visible: false,
+      painting: false,
+      waiting: true,
+      sandboxUnreachable: true,
+      stalled: false,
+      covered: undefined,
+      linkFailed: false,
+    }),
+  };
+  const root = document.body.appendChild(document.createElement("div"));
+  mountBoardWidgetFrame(owner, widget, root, disposers);
+  expect(root.querySelector('[role="status"] details p')?.textContent).toContain(
+    "If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can",
+  );
+});
 
 it.each(["current", "revision", "replacement", "reconnect"] as const)(
   "publishes a failed refresh only for its admitted frame lifecycle (%s)",

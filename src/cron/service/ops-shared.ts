@@ -1,4 +1,3 @@
-/** Shared cron operation invariants used across lifecycle, CRUD, and manual runs. */
 import { clearCronJobActive, type CronActiveJobMarker } from "../active-jobs.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronJob } from "../types.js";
@@ -47,11 +46,9 @@ export async function ensureLoadedForRead(state: CronServiceState) {
   if (!state.store || state.schedulerStarted) {
     return;
   }
-  // Read repair is row-owned and never advances a past-due slot (#16156).
   await recomputeUnownedCronSchedules(state);
 }
 
-/** Resolves the current configured default agent without caching reloadable state. */
 export function resolveCurrentDefaultAgentId(state: CronServiceState): string | undefined {
   return state.deps.resolveDefaultAgentId
     ? state.deps.resolveDefaultAgentId()

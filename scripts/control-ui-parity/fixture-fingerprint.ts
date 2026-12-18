@@ -10,7 +10,6 @@ export function fingerprintFixtures(
     JSON.stringify(
       scenarios.map((scenario) => ({
         ...scenario,
-        // Native plugin code is the UI under test; only its checkout location varies.
         nativePlugins: scenario.nativePlugins?.map((plugin) => ({
           ...plugin,
           rootDir: path.relative(repository, plugin.rootDir).split(path.sep).join("/"),

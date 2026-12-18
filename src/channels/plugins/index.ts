@@ -1,5 +1,3 @@
-// Runtime channel-plugin entrypoint for registry and approval helpers.
-// Keep the channel identity type export narrow; broader SDK barrels live elsewhere.
 export {
   getChannelPlugin,
   getLoadedChannelPlugin,

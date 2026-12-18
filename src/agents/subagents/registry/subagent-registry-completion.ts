@@ -12,6 +12,7 @@ import {
   SUBAGENT_ENDED_OUTCOME_TIMEOUT,
   SUBAGENT_ENDED_REASON_KILLED,
   SUBAGENT_TARGET_KIND_SUBAGENT,
+  subagentWorkerOutcomeStatus,
   type SubagentLifecycleEndedOutcome,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
@@ -67,7 +68,6 @@ export function resolveSubagentKillTargetState(
   };
 }
 
-/** Preserves execution end time, except when a paused run was killed after its yield. */
 export function resolveKilledSubagentTaskEndedAt(entry: SubagentRunRecord): number | undefined {
   if (entry.killReconciliation) {
     return entry.killReconciliation.killedAt;
@@ -100,7 +100,7 @@ export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): P
     return;
   }
   const outcome =
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
+    subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome) === "killed"
       ? "killed"
       : entry.execution.outcome
         ? resolveLifecycleOutcomeFromRunOutcome(entry.execution.outcome)
@@ -143,8 +143,6 @@ export async function emitSubagentEndedHookOnce(params: {
     return false;
   }
 
-  // In-flight guard prevents concurrent completion paths from double-emitting
-  // the hook before endedHookEmittedAt is persisted.
   params.inFlightOwners.add(owner);
   try {
     const hookRunner = getGlobalHookRunner();

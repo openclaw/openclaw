@@ -2,12 +2,16 @@ import type { WorkboardBoardSummary, WorkboardCard } from "@openclaw/workboard-c
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import {
+  createDefaultWorkboardSessionsBoardSpec,
   WORKBOARD_CHANGED_EVENT,
   WORKBOARD_STATUSES,
 } from "../../../../packages/workboard-contract/src/index.js";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { waitForControlUiProofSurface } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import type { MockGatewayControls } from "../../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  type MockGatewayControls,
+} from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import { openPicker } from "../../test-helpers/select-picker-e2e.ts";
@@ -120,6 +124,105 @@ async function clickCardAction(cardLocator: Locator, name: string) {
 }
 
 suite.define(() => {
+  it("skips Workboard reads in session-only chat and loads the board after access changes", async () => {
+    await withPage(async (page) => {
+      await page.clock.install();
+      const sessionKey = "agent:main:scope-reader";
+      const board = makeBoard("release", { name: "Release planning" });
+      const denial = {
+        __mockError: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+      };
+      const gateway = await installWorkboard(page, [], {
+        sessionKey,
+        operatorScopes: ["operator.sessions.read"],
+        historyMessages: [
+          { role: "assistant", content: [{ type: "text", text: "Shared discussion" }] },
+        ],
+        methodResponses: {
+          "workboard.boards.list": denial,
+          "workboard.cards.list": denial,
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByText("Shared discussion", { exact: true }).waitFor();
+      await gateway.waitForRequest("plugins.controlUi.report");
+      await page.clock.runFor(60_000);
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+
+      await page.goto(suite.server.baseUrl + "workboard/release");
+      await page.locator(".workboard-empty-state [role=status]").waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+      await gateway.setMethodResponse("workboard.boards.list", { boards: [board] });
+      await gateway.setMethodResponse("workboard.cards.list", cardsListResponse([], [board]));
+      await gateway.setOperatorScopes(["operator.read", "operator.sessions.read"]);
+      await gateway.closeLatest();
+      await page.clock.runFor(5_000);
+      await page.getByText("Release planning", { exact: true }).first().waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBeGreaterThan(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBeGreaterThan(0);
+    });
+  });
+
+  it.each(["success", "failure"] as const)(
+    "keeps a new card draft through dispatch %s",
+    async (outcome) => {
+      const dispatch = "workboard.cards.dispatch";
+      const create = "workboard.cards.create";
+      const title = "Write the rollout checklist";
+      const status = outcome === "success" ? "todo" : "backlog";
+      const boards = [makeBoard("release", { name: "Release planning", total: 1, active: 1 })];
+      const metadata = { automation: { boardId: "release" } };
+      const cards = [card({ id: "copy", title: "Review release notes", metadata })];
+      await withPage(async (page) => {
+        const gateway = await installWorkboard(page, cards, {
+          methodResponses: {
+            "workboard.boards.list": { boards },
+            "workboard.cards.list": cardsListResponse(cards, boards),
+            [create]: { card: card({ id: "checklist", title, metadata, status }) },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "workboard/release");
+        await cardInColumn(page, "Todo", "Review release notes").waitFor();
+        await gateway.deferNext(dispatch);
+        const start = button(page, "Start agents");
+        await start.click();
+        await gateway.waitForRequest(dispatch);
+        expect(await start.isDisabled()).toBe(true);
+        await start.click({ force: true });
+        const header = button(page, "New card");
+        const column = page
+          .getByRole("button", { name: "New card in Backlog", exact: true })
+          .first();
+        expect(await header.isEnabled()).toBe(true);
+        expect(await column.isEnabled()).toBe(true);
+        await (outcome === "success" ? header : column).click();
+        const form = page.locator(".workboard-draft");
+        const input = form.getByRole("textbox", { name: "Title" });
+        const save = button(form, "Create");
+        await input.fill(title);
+        await input.press("Enter");
+        expect(await save.isDisabled()).toBe(true);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        expect(await gateway.getRequests(dispatch)).toHaveLength(1);
+        if (outcome === "success") {
+          await gateway.resolveDeferred(dispatch, { started: [] });
+        } else {
+          await gateway.rejectDeferred(dispatch, { message: "Dispatch unavailable" });
+        }
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        expect(await input.inputValue()).toBe(title);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        await save.click();
+        await cardInColumn(page, status, title).waitFor();
+        expect(await gateway.getRequests(create)).toMatchObject([
+          { params: { boardId: "release", title, status } },
+        ]);
+      });
+    },
+  );
+
   it("defers card refresh during edits while keeping catalog metadata live", async () => {
     const runningCard = card({
       id: "card-1",
@@ -141,12 +244,11 @@ suite.define(() => {
       const form = page.locator(".workboard-draft");
       await form.getByLabel("Notes").fill("Keep unfinished notes");
       const reads = await requestCount(gateway, "workboard.cards.list");
-      const boardReads = await requestCount(gateway, "workboard.boards.list");
       const response = cardsListResponse([refreshed]);
       response.boards.push(makeBoard("live", { name: "Live metadata" }));
       await gateway.setMethodResponse("workboard.cards.list", response);
       await gateway.setMethodResponse("workboard.boards.list", { boards: response.boards });
-      await gateway.deferNext("workboard.boards.list");
+      const boardReads = await gateway.deferNext("workboard.boards.list");
       await gateway.emitGatewayEvent(WORKBOARD_CHANGED_EVENT, {
         epoch: "refresh-proof",
         revision: 1,
@@ -188,9 +290,12 @@ suite.define(() => {
       await installWorkboard(page, [runningCard], {
         operatorScopes: ["operator.read"],
       });
-      await page.goto(`${suite.server.baseUrl}workboard`);
-      await cardInColumn(page, "Running", runningCard.title).waitFor();
-      await cardInColumn(page, "Running", runningCard.title).click();
+      const boardUrl = `${suite.server.baseUrl}workboard?agent=main&p.filter=mine`;
+      await page.goto(boardUrl);
+      const tile = cardInColumn(page, "Running", runningCard.title);
+      await tile.click();
+      await page.waitForURL(`${boardUrl}&p.cardId=${runningCard.id}`);
+      await page.reload();
       await page.locator(".workboard-detail").getByText(runningCard.title).waitFor();
       const readOnlyDetail = page.locator(".workboard-detail");
       for (const name of [/^Status:/u, "Edit card", "Archive card", "Delete card"]) {
@@ -198,6 +303,11 @@ suite.define(() => {
       }
       expect(await page.locator(".workboard-detail__note").count()).toBe(0);
       expect(await page.getByRole("button", { name: /Add note/u }).count()).toBe(0);
+      await button(readOnlyDetail, "Close").click();
+      await page.waitForURL(boardUrl);
+      await page.reload();
+      await tile.waitFor();
+      expect(await readOnlyDetail.count()).toBe(0);
     });
   });
 
@@ -262,7 +372,6 @@ suite.define(() => {
         .evaluateAll((titles) => titles.map((title) => title.getBoundingClientRect().height));
       expect(titleHeights).toHaveLength(crowdedCards.length);
       for (const height of titleHeights) {
-        // Squeezed implicit grid rows previously collapsed the line-clamped title to 0px.
         expect(height).toBeGreaterThan(0);
       }
 
@@ -351,7 +460,6 @@ suite.define(() => {
         .getByRole("button", { name: "All", exact: true })
         .click();
       await closeWorkboardFilters(page);
-      // Clear the single-column view's retained scroll offset so both drag endpoints are visible.
       const board = page.locator(".workboard-board--page");
       await board.evaluate((element) => element.scrollTo({ left: 0, behavior: "instant" }));
       await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBe(0);
@@ -409,6 +517,181 @@ suite.define(() => {
       expect(touchGeometry.opacity).toBe("1");
       expect(touchGeometry.width).toBeGreaterThanOrEqual(44);
       expect(touchGeometry.height).toBeGreaterThanOrEqual(44);
+    });
+  });
+
+  it("places a dropped session immediately and distinguishes rejection from a failed refresh", async () => {
+    await withPage(async (page) => {
+      const board = makeBoard("sessions", {
+        kind: "sessions",
+        name: "Team sessions",
+        sessions: {
+          columns: [
+            {
+              id: "working",
+              label: "Working",
+              description: "Active sessions",
+              match: { run: ["active"] },
+            },
+            { id: "review", label: "Review", description: "Ready for review", fallback: true },
+          ],
+        },
+      });
+      const row = {
+        key: "agent:main:review",
+        sessionId: "review",
+        agentId: "main",
+        label: "Review navigation",
+        run: "active",
+        archived: false,
+        pullRequests: [],
+        lastActivityAt: Date.now(),
+        columnId: "working",
+        source: "state",
+        reason: "Active run",
+      };
+      const boardRead = { board, columns: board.sessions!.columns, sessions: [row], people: [] };
+      const read = "workboard.sessionsBoard.read";
+      const move = "workboard.sessionsBoard.move";
+      const gateway = await installWorkboard(page, [], {
+        methodResponses: {
+          "workboard.boards.list": { boards: [board] },
+          "workboard.cards.list": cardsListResponse([], [board]),
+          [read]: boardRead,
+        },
+      });
+      await page.goto(suite.server.baseUrl + "workboard/sessions");
+      const working = page.locator('[data-session-column="working"]');
+      const review = page.locator('[data-session-column="review"]');
+      const tile = ".workboard-session-tile";
+      await gateway.deferNext(move);
+      await working.locator(tile).dragTo(review.getByRole("heading"));
+      expect((await gateway.waitForRequest(move)).params).toEqual({
+        boardId: board.id,
+        sessionKey: row.key,
+        columnId: "review",
+      });
+      await expect.poll(() => review.locator(tile).getAttribute("aria-busy")).toBe("true");
+      await gateway.rejectDeferred(move, { message: "Placement was not saved" });
+      await working.locator(tile).waitFor();
+      await page.getByRole("alert").filter({ hasText: "Placement was not saved" }).waitFor();
+      await gateway.deferNext(read);
+      const reads = await requestCount(gateway, read);
+      const placement = {
+        key: row.key,
+        sessionId: row.sessionId,
+        columnId: "review",
+        source: "operator",
+        reason: "Moved by operator",
+      };
+      await gateway.setMethodResponse(move, {
+        ...boardRead,
+        sessions: [{ ...row, ...placement }],
+        placement,
+      });
+      await working.locator(tile).dragTo(review.getByRole("heading"));
+      await gateway.waitForRequest(read, { after: reads });
+      await gateway.rejectDeferred(read, { message: "Refresh unavailable" });
+      await page.getByRole("alert").filter({ hasText: "Refresh unavailable" }).waitFor();
+      await review.getByRole("button", { name: row.label }).click();
+      await expect.poll(() => new URL(page.url()).pathname).toContain("/chat");
+    });
+  });
+
+  it("keeps a saved session outside the move response page in its new column", async () => {
+    await withPage(async (page) => {
+      const spec = createDefaultWorkboardSessionsBoardSpec();
+      const board = makeBoard("sessions", { kind: "sessions", sessions: spec });
+      const row = {
+        key: "agent:main:older",
+        sessionId: "older",
+        agentId: "main",
+        label: "Review older changes",
+        run: "active" as const,
+        archived: false,
+        pullRequests: [],
+        lastActivityAt: Date.now() - 1000,
+        columnId: "working",
+        source: "state" as const,
+        reason: "Active run",
+      };
+      const boardRead = { board, columns: spec.columns, sessions: [row], people: [] };
+      const firstPage = Array.from({ length: 100 }, (_, index) => ({
+        ...row,
+        key: `agent:main:newer-${index}`,
+        sessionId: `newer-${index}`,
+      }));
+      const read = "workboard.sessionsBoard.read";
+      const move = "workboard.sessionsBoard.move";
+      const gateway = await installWorkboard(page, [], {
+        methodResponses: {
+          "workboard.boards.list": { boards: [board] },
+          "workboard.cards.list": cardsListResponse([], [board]),
+          [read]: boardRead,
+        },
+      });
+      await page.goto(suite.server.baseUrl + "workboard/sessions");
+      const filter = page.locator(".workboard-people-filter");
+      await openPicker(filter);
+      const reads = await requestCount(gateway, read);
+      await filter.locator('[role="option"][data-value="me"]').click();
+      await gateway.waitForRequest(read, { after: reads });
+      const tile = page.locator('[data-session-key="agent:main:older"]');
+
+      for (const columnId of ["done", "working"]) {
+        const { key, sessionId } = row;
+        await gateway.setMethodResponse(move, {
+          ...boardRead,
+          sessions: firstPage,
+          total: 101,
+          nextCursor: firstPage.at(-1)!.key,
+          placement: { key, sessionId, columnId, source: "operator", reason: "Moved by operator" },
+        });
+        const column = page.locator(`[data-session-column="${columnId}"]`);
+        await gateway.deferNext(read);
+        const beforeRead = await requestCount(gateway, read);
+        const beforeMove = await requestCount(gateway, move);
+        await tile.dragTo(column.getByRole("heading"));
+        expect((await gateway.waitForRequest(move, { after: beforeMove })).params).toEqual({
+          boardId: board.id,
+          sessionKey: key,
+          columnId,
+        });
+        expect((await gateway.waitForRequest(read, { after: beforeRead })).params).toEqual({
+          boardId: board.id,
+          view: { includePeople: true, agentId: "main", involvingMe: true },
+        });
+        await gateway.rejectDeferred(read, { message: "Refresh unavailable" });
+        await page.getByRole("alert").filter({ hasText: "Refresh unavailable" }).waitFor();
+        await expect.poll(() => tile.getAttribute("aria-busy")).toBeNull();
+        expect(await column.getByRole("button", { name: row.label }).count()).toBe(1);
+        expect(await tile.getAttribute("title")).toBeNull();
+        expect(
+          await tile.getByRole("button", { name: row.label }).getAttribute("aria-description"),
+        ).toContain("Moved by operator");
+        expect(await page.locator(".workboard-session-tile").count()).toBe(1);
+      }
+
+      await gateway.setMethodResponse(read, {
+        ...boardRead,
+        sessions: [
+          { ...row, columnId: "done", label: "Review complete", reason: "New session facts" },
+        ],
+      });
+      await gateway.emitGatewayEvent(WORKBOARD_CHANGED_EVENT, {
+        epoch: "refresh-proof",
+        revision: 1,
+        sessionsRevision: 1,
+      });
+      await page
+        .locator('[data-session-column="done"]')
+        .getByRole("button", { name: "Review complete" })
+        .waitFor();
+      expect(
+        await tile
+          .getByRole("button", { name: "Review complete" })
+          .getAttribute("aria-description"),
+      ).toContain("New session facts");
     });
   });
 

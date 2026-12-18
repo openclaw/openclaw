@@ -37,7 +37,6 @@ import type {
 } from "./session-source-authority.js";
 import { createSessionSourceConversationMatches } from "./session-source-conversation-matches.js";
 
-/** Compare the retained user data before replacing its transcript and accounting together. */
 function applyManualCompactInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -68,7 +67,6 @@ function applyManualCompactInTransaction(
       : previous,
     input.nowMs,
   );
-  // Accounting and harness bindings describe the same transcript generation.
   writeSessionEntry(database, scope.sessionKey, next, { previousEntry: previous });
   return {
     previous: new Map([[scope.sessionKey, previous]]),
@@ -105,7 +103,6 @@ export function compactManualTranscript(
   const database = context.open();
   const entries =
     input.entries ?? readSessionEntrySelectionSnapshot(database, input.scope.sessionKey, true);
-  // Decode and normalize before acquiring the write transaction; commit rechecks their byte/sequence fingerprint.
   const selected = readHotSessionTranscriptSnapshot(
     database,
     input.scope.sessionId,
@@ -130,7 +127,6 @@ export function compactManualTranscript(
       context.admit("transaction", {
         kind: "session-manual-compact-validated",
         sourceValidation: source.read(current),
-        // The admission port preserves shared cells; serialized command inputs would copy them.
         sourceMatches,
       } satisfies ManualCompactValidation);
       const candidate: ManualCompactCommitted = {
@@ -159,7 +155,6 @@ export function compactManualTranscript(
         (stage, publication) => {
           context.admit(stage, publication);
           if (stage === "commit") {
-            // The target transaction pins same-store predicates; check foreign owners at commit.
             source.assertForeign();
           }
         },

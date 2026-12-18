@@ -8,24 +8,37 @@ import {
   resolveSessionWorkContext,
   resolveSessionWorkSubtitle,
 } from "./session-display.ts";
+import { resolveSessionRenameValue } from "./session-rename.ts";
 
 describe("isSessionTitlePending", () => {
   const key = "agent:main:dashboard:naming";
 
   it("uses naming settlement, not the lifetime of the first reply", () => {
-    expect(isSessionTitlePending(key, { titlePending: true })).toBe(true);
+    expect(isSessionTitlePending(key, { titlePending: true, derivedTitle: "First message" })).toBe(
+      true,
+    );
     expect(isSessionTitlePending(key, { titlePending: false })).toBe(false);
     expect(isSessionTitlePending(key, {})).toBe(false);
     expect(isSessionTitlePending("agent:main:main", { titlePending: true })).toBe(false);
   });
 
-  it.each(["label", "displayName", "derivedTitle"] as const)("prefers a usable %s", (field) => {
+  it.each(["label", "displayName"] as const)("prefers a usable %s", (field) => {
     expect(isSessionTitlePending(key, { titlePending: true, [field]: "Release readiness" })).toBe(
       false,
     );
     expect(isSessionTitlePending(key, { titlePending: true, [field]: "  " })).toBe(true);
     expect(isSessionTitlePending(key, { titlePending: true, [field]: key })).toBe(true);
   });
+});
+
+it("renames the same dashboard title displayed after naming settles", () => {
+  const key = "agent:main:dashboard:release";
+  const row = { key, displayName: key, derivedTitle: "First message" };
+  expect(resolveSessionRenameValue({ ...row, titlePending: true })).toBe("");
+  expect(resolveSessionRenameValue(row)).toBe("First message");
+  expect(resolveSessionRenameValue({ ...row, titlePending: true, label: "My release" })).toBe(
+    "My release",
+  );
 });
 
 describe("resolveSessionDisplayName", () => {
@@ -48,8 +61,6 @@ describe("resolveSessionDisplayName", () => {
     expect(resolveSessionDisplayName("agent:research:main:thread")).toBe("main:thread");
   });
 
-  // Rows are shaped like the Gateway projection: displayName plus the
-  // accountId it derives from the canonical route, no user label.
   it.each([
     {
       name: "an unnamed shipped dm row reads as a friendly peer plus account",
@@ -79,19 +90,24 @@ describe("resolveSessionDisplayName", () => {
     );
   });
 
-  it("keeps explicit and worktree names ahead of derived titles", () => {
+  it("names unnamed worktree sessions after their first message before their checkout", () => {
+    const worktree = { branch: "openclaw/warm-krill-066e9a", repoRoot: "/repo/openclaw" };
     expect(
       resolveSessionDisplayName("agent:main:dashboard:uuid", {
         label: "Release room",
+        worktree,
         derivedTitle: "Quarterly launch plan",
       }),
     ).toBe("Release room");
     expect(
       resolveSessionDisplayName("agent:main:dashboard:uuid", {
-        worktree: { branch: "openclaw/wt-3f2a", repoRoot: "/repo/clawdbot" },
+        worktree,
         derivedTitle: "Quarterly launch plan",
       }),
-    ).toBe("clawdbot ⎇ wt-3f2a");
+    ).toBe("Quarterly launch plan");
+    expect(resolveSessionDisplayName("agent:main:dashboard:uuid", { worktree })).toBe(
+      "openclaw · warm-krill-066e9a",
+    );
   });
 
   it("names named subsessions after their slug, never the raw agent key", () => {
@@ -145,7 +161,7 @@ describe("resolveSessionWorkSubtitle", () => {
         worktree: { branch: "feature/x", repoRoot: "/repo/clawdbot" },
         execNode: "macbook",
       }),
-    ).toBe("clawdbot ⎇ feature/x · macbook");
+    ).toBe("clawdbot · feature/x · macbook");
     expect(resolveSessionWorkSubtitle({ execNode: "macbook" })).toBe("macbook");
     expect(resolveSessionWorkSubtitle({})).toBeUndefined();
   });
@@ -252,7 +268,6 @@ describe("resolveChannelSessionInfo", () => {
       channel: "slack",
       channelSession: true,
     });
-    // Shipped pre-#11881 keys spell direct chats `dm`; they are still channel sessions.
     expect(resolveChannelSessionInfo("agent:main:telegram:cards:dm:42")).toEqual({
       channel: "telegram",
       channelSession: true,
@@ -261,8 +276,6 @@ describe("resolveChannelSessionInfo", () => {
       channel: "whatsapp",
       channelSession: true,
     });
-    // Accounts qualify direct chats only, so these key shapes name no channel
-    // and must not be filed under one the canonical parser would reject.
     expect(resolveChannelSessionInfo("agent:main:telegram:work:group:room")).toEqual({
       channelSession: false,
     });
@@ -272,7 +285,6 @@ describe("resolveChannelSessionInfo", () => {
     expect(resolveChannelSessionInfo("agent:main:dm:account:group:room")).toEqual({
       channelSession: false,
     });
-    // dmScope per-peer keys have no channel segment; the row channel wins.
     expect(resolveChannelSessionInfo("agent:main:direct:+123", "whatsapp")).toEqual({
       channel: "whatsapp",
       channelSession: true,
@@ -280,8 +292,6 @@ describe("resolveChannelSessionInfo", () => {
     expect(resolveChannelSessionInfo("agent:main:main", "telegram")).toEqual({
       channelSession: false,
     });
-    // A thread suffix follows a complete base key, so `main` here is the agent
-    // main session (Telegram DM topics under dmScope=main), not a channel.
     expect(resolveChannelSessionInfo("agent:main:main:thread:12345:678", "telegram")).toEqual({
       channel: "telegram",
       channelSession: true,

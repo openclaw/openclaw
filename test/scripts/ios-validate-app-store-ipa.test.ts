@@ -1,4 +1,3 @@
-// iOS IPA validation tests cover the App Store upload gate without real signing assets.
 import { spawnSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -129,7 +128,7 @@ async function writeUnsignedFixture(
 
 function runValidator(
   fixture: Awaited<ReturnType<typeof writeUnsignedFixture>>,
-  expected: { commit?: string; timestamp?: string } = {},
+  expected: { commit?: string } = {},
 ): { ok: boolean; stdout: string; stderr: string } {
   const result = spawnSync(
     BASH_BIN,
@@ -140,7 +139,7 @@ function runValidator(
       "--expected-commit",
       expected.commit ?? BUILD_COMMIT,
       "--expected-build-timestamp",
-      expected.timestamp ?? BUILD_TIMESTAMP,
+      BUILD_TIMESTAMP,
     ],
     {
       cwd: process.cwd(),
@@ -172,7 +171,6 @@ async function expectRejected(
 
 describe("scripts/ios-validate-app-store-ipa.sh", () => {
   beforeAll(() => {
-    // These metadata failures must occur before any signing inspection.
     toolsDir = toolDirs.make("openclaw-ios-ipa-tools-");
     for (const [name, body] of Object.entries(fakeTools)) {
       writeExecutable(path.join(toolsDir, name), body);
@@ -193,7 +191,6 @@ describe("scripts/ios-validate-app-store-ipa.sh", () => {
       });
     const escaped = extract("Weird[Key]*");
     expect(escaped).toMatchObject({ status: 0, stdout: "metavalue" });
-    // An unescaped interpolation would let this key match as a regex; it must miss instead.
     const missing = extract("Weird.Key.*");
     expect(missing.status).toBe(1);
   });

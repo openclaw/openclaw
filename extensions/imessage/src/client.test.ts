@@ -29,7 +29,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
 // mock-isolation: keep transport effects in test-owned doubles.
 vi.mock("./cli-output.js", () => ({ runIMessageCliJsonCommand: runIMessageCliJsonCommandMock }));
 
-// Raw emitters retain the unhandled-error behavior that real streams can hide.
 class MockStream extends EventEmitter {
   errored: Error | null = null;
 }
@@ -97,8 +96,6 @@ function rpcWrapper(prelude: string[], handle: string[], result: string) {
 beforeAll(async () => {
   vi.resetModules();
   ({ IMessageRpcClient, IMessageRpcRequestError } = await import("./client.js"));
-  // Imported after resetModules so this is the same module instance the client
-  // mutates; a separate copy would hold a different cache map.
   privateApiStatus = await import("./private-api-status.js");
 });
 
@@ -190,7 +187,6 @@ describe("IMessageRpcClient LF framing", () => {
 
     framedChild.stdout.write(stdout.subarray(0, stdoutSplit));
     framedChild.stderr.write(stderr.subarray(0, stderrSplit));
-    // A string data event must not consume a buffered partial UTF-8 sequence.
     framedChild.stdout.emit("data", "prefix ");
     framedChild.stderr.emit("data", "prefix ");
     framedChild.stderr.write(stderr.subarray(stderrSplit));
@@ -314,7 +310,6 @@ describe("IMessageRpcClient child stream error handling", () => {
     const client = await startClient({ cliPath: "imsg" });
 
     const pending = client.request("ping", {}, { timeoutMs: 0 });
-    // Observe rejection before triggering a stream event.
     pending.catch(() => {});
 
     const streamError = new Error("stdout broke");
@@ -521,8 +516,6 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
     rpcMethods: [],
   };
 
-  // Payloads as imsg emits them: legacy waits for non-mutations, structured
-  // bridge_v2 delivery failures for sends.
   it.each([
     {
       name: "logs recovery failure while preserving the original structured error",
@@ -568,7 +561,6 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
         "imessage: automatic bridge recovery failed. The imsg private API bridge stopped responding. Run `imsg launch` to re-inject the dylib, then `openclaw channels status --probe` to refresh capability detection.",
       );
     } else {
-      // The cache key stays configured (tilde-relative), unlike the expanded spawn path.
       expect(privateApiStatus.getCachedIMessagePrivateApiStatus(cliPath)).toBeUndefined();
       expect(runIMessageCliJsonCommandMock).toHaveBeenCalledWith({
         cliPath,
@@ -581,7 +573,6 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
     }
   });
 
-  // send.ts matches this timeout wording; a wrapper deadline is not a bridge stall.
   it("leaves a client-side timeout undecorated without disturbing another pending request", async () => {
     vi.useFakeTimers();
     const client = await startClient({ cliPath: "/tmp/imsg-stall-clienttimeout" });

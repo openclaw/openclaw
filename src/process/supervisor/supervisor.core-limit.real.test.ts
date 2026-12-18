@@ -39,7 +39,6 @@ it.skipIf(process.platform !== "linux")(
       } finally { await supervisor.shutdown(); }
       console.log(JSON.stringify({ before, after: limits(), results }));
     `;
-    // Set a positive limit in an isolated host: CI's soft core limit may already be zero.
     const { stdout } = await execFileAsync(
       "prlimit",
       [

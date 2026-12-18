@@ -25,6 +25,10 @@ function collectHttp2ImportOffenders(filePath: string) {
   }
 
   const content = fs.readFileSync(filePath, "utf8");
+  // Every forbidden specifier matched below contains this literal.
+  if (!content.includes("http2")) {
+    return [];
+  }
   const offenders: Array<{ file: string; line: number; specifier: string }> = [];
   const patterns = [
     /\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*["']([^"']+)["']/gu,

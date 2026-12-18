@@ -1,16 +1,17 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { GatewayProbeServerSummary } from "../gateway/probe.js";
-import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
+import {
+  formatRestartSentinelMessage,
+  type RestartSentinelPayload,
+} from "../infra/restart-sentinel.js";
 import { projectUpdateRunHistory } from "../infra/update-run-history-projection.js";
 import { getUpdateRun, getUpdateRunAsync } from "../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { isAcknowledgedAbandonedUpdateRun } from "../infra/update-run-record.js";
 import {
-  type UpdateRunReportInput,
-  resolveUpdateRunIdentity,
-  updateRunReportInputFromSentinel,
-} from "../infra/update-run-report.js";
+  isAcknowledgedAbandonedUpdateRun,
+  type UpdateRunRecord,
+} from "../infra/update-run-record.js";
 import { readUpdateRunStatus } from "../infra/update-run-status.js";
 
 type Formatter = (value: string) => string;
@@ -22,7 +23,7 @@ type StatusReportOptions = {
   gatewayServer?: Pick<GatewayProbeServerSummary, "version" | "buildId">;
 };
 
-function renderStatusReport(run: UpdateRunReportInput, opts: StatusReportOptions = {}) {
+function renderStatusReport(run: UpdateRunRecord, opts: StatusReportOptions = {}) {
   const summary = renderUpdateRunSummary(run);
   const report = { headline: summary, lines: summary.split("\n").slice(1).filter(Boolean) };
   const reconciled = isAcknowledgedAbandonedUpdateRun(run);
@@ -37,8 +38,6 @@ function renderStatusReport(run: UpdateRunReportInput, opts: StatusReportOptions
     run.verification.recovery?.packageRollbackVerified === true ||
     run.verification.rollbackOutcome?.status === "succeeded" ||
     run.verification.rollbackOutcome?.status === "failed";
-  // Rollback can rewrite `after` and verify the previous package. Those facts
-  // cannot establish the candidate build, even when both versions are equal.
   const recordedServingVersion = normalizeOptionalString(run.verification.runningVersion);
   const recordedServingBuild = normalizeOptionalString(run.verification.runningBuildId);
   const verifiedVersion =
@@ -56,10 +55,12 @@ function renderStatusReport(run: UpdateRunReportInput, opts: StatusReportOptions
     explicitTargetVersion !== beforeVersion &&
     afterVersion === explicitTargetVersion,
   );
+  const identityUnavailable =
+    run.verification.versionMatch === false &&
+    !(recordedServingVersion && afterVersion && recordedServingVersion !== afterVersion) &&
+    !(recordedServingBuild && run.after.buildId && recordedServingBuild !== run.after.buildId);
   const afterIdentityAvailable =
-    (!rollbackAttempted || afterIsDistinctTarget) &&
-    resolveUpdateRunIdentity(run.verification, run.after).kind !== "unavailable";
-  // Recovery can verify the starting package without selecting an update target.
+    (!rollbackAttempted || afterIsDistinctTarget) && !identityUnavailable;
   const targetVersion =
     explicitTargetVersion ?? (afterIdentityAvailable ? afterVersion : undefined);
   const targetBuild =
@@ -105,7 +106,16 @@ function renderStatusReport(run: UpdateRunReportInput, opts: StatusReportOptions
 
 function readReport(payload: RestartSentinelPayload, opts: StatusReportOptions = {}) {
   const run = payload.stats?.runId ? getUpdateRun(payload.stats.runId) : undefined;
-  return renderStatusReport(run ?? updateRunReportInputFromSentinel(payload), opts);
+  if (run) {
+    return renderStatusReport(run, opts);
+  }
+  const headline = formatRestartSentinelMessage(payload);
+  return {
+    headline,
+    lines: headline.split("\n").slice(1),
+    reconciled: false,
+    historicalFailure: false,
+  };
 }
 
 export function formatUpdateRestartStatusValue(
@@ -120,7 +130,15 @@ export function formatUpdateRestartStatusValue(
 
 function formatUpdateRestartReport(
   payload: RestartSentinelPayload,
-  { headline, reconciled, historicalFailure }: ReturnType<typeof renderStatusReport>,
+  {
+    headline,
+    reconciled,
+    historicalFailure,
+  }: {
+    headline: string;
+    reconciled: boolean;
+    historicalFailure: boolean;
+  },
   opts: StatusReportOptions,
 ): string {
   const format =
@@ -134,7 +152,6 @@ function formatUpdateRestartReport(
   return format ? format(headline) : headline;
 }
 
-/** Keep recorded progress and history separate from the current installation's update check. */
 export async function buildStatusUpdateRows(
   payload: RestartSentinelPayload | null | undefined,
   opts: Parameters<typeof formatUpdateRestartStatusValue>[1] = {},
@@ -156,14 +173,19 @@ export async function buildStatusUpdateRows(
   for (const advisory of history.advisories ?? []) {
     rows.push({ Item: "Update advisory", Value: advisory.message });
   }
-  // Legacy sentinels lack run IDs; matching prose cannot establish the same occurrence.
   if (payload?.kind === "update" && (!run || payload.stats?.runId !== run.runId)) {
     const restartRun = payload.stats?.runId
       ? await getUpdateRunAsync(payload.stats.runId)
       : undefined;
     const restart = formatUpdateRestartReport(
       payload,
-      renderStatusReport(restartRun ?? updateRunReportInputFromSentinel(payload), opts),
+      restartRun
+        ? renderStatusReport(restartRun, opts)
+        : {
+            headline: formatRestartSentinelMessage(payload),
+            reconciled: false,
+            historicalFailure: false,
+          },
       opts,
     );
     if (restart) {

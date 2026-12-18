@@ -4,7 +4,6 @@ type GoogleInlineDataPart = {
   data?: string;
 };
 
-// REST-compatible endpoints may retain the protobuf snake_case field names.
 export type GoogleGenerateContentResponse = {
   candidates?: Array<{
     finishReason?: string;

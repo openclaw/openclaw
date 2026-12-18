@@ -1,4 +1,3 @@
-// A distinct entrypoint lets registry harnesses detect support in frozen source roots.
 import { buildAndPackPlugin } from "./plugin-npm-build-and-pack-core.mts";
 
 try {

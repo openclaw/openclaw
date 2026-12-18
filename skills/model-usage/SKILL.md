@@ -43,10 +43,10 @@ python {baseDir}/scripts/model_usage.py --provider claude --mode all --format js
 
 ## Current model logic
 
-- Uses the most recent daily row with `modelBreakdowns`.
+- Reads daily rows newest first until one identifies a model.
 - Picks the model with the highest cost in that row.
 - Falls back to the last entry in `modelsUsed` when breakdowns are missing.
-- Override with `--model <name>` when you need a specific model.
+- Override with `--mode current --model <name>` for a specific model; `--mode all` reports all models.
 
 ## Inputs
 

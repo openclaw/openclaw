@@ -41,11 +41,6 @@ function reservationAbandoned(
   }
 }
 
-/**
- * Only group extinction closes a binding. A reservation has no process identity: it
- * closes when its spawner is dead and no process born at reservation time remains.
- * A reservation must not fence repair forever when its spawner was killed first.
- */
 export function managedCommandUnsettled(
   lease: ManagedHandoffLease,
   processState: ManagedHandoffProcessState,
@@ -94,7 +89,6 @@ export function createManagedHandoffChildReader(
       }
       return readChildren(parent, connection).some((entry) => {
         const child = deps.handle(entry.install_root, entry);
-        // Legacy unbound reservations name the spawner, not a detached group leader.
         const unbound =
           child.version === 2 &&
           child.action.kind === "update" &&

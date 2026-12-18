@@ -19,12 +19,10 @@ const workerStarts = resolveGlobalSingleton(
   () => new AsyncLocalStorage<(script: string) => void>(),
 );
 
-/** Startup observations inherit caller scope without changing worker lifetime ownership. */
 export function runWithWorkerStartObserver<T>(observer: (script: string) => void, run: () => T): T {
   return workerStarts.run(observer, run);
 }
 
-/** Carry only the diagnostic callback across the pool's detached construction boundary. */
 export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
   const observer = workerStarts.getStore();
   return observer ? () => observer(workerScriptName(url)) : undefined;
@@ -54,7 +52,6 @@ export type WorkerRequestMetricsListener = (
   timing: Readonly<DiagnosticWorkerRequestFields["timing"]>,
 ) => void;
 
-// A request waiting this long between post and worker receipt names the worker's loop state.
 const SLOW_DELIVERY_MS = 1_000;
 
 const metricsListeners = resolveGlobalSingleton(
@@ -62,7 +59,6 @@ const metricsListeners = resolveGlobalSingleton(
   () => new Set<WorkerRequestMetricsListener>(),
 );
 
-/** Trusted exporters consume borrowed timing fields synchronously, without event snapshots. */
 export function onWorkerRequestMetrics(listener: WorkerRequestMetricsListener): () => void {
   metricsListeners.add(listener);
   return () => {
@@ -95,7 +91,6 @@ const queued = resolveGlobalSingleton(
   () => new Map<WorkerRequestKind, number>(),
 );
 
-/** One observation follows a request across admission retries and cancellation. */
 export function trackWorkerRequest(
   kind: WorkerRequestKind,
   requestClass: string,
@@ -133,9 +128,7 @@ export function trackWorkerRequest(
     for (const listener of metricsListeners) {
       try {
         listener(kind, label, phase, queueDepth, queueWaitMs, durationMs, completedTiming);
-      } catch {
-        // An exporter cannot interrupt worker dispatch or settlement.
-      }
+      } catch {}
     }
     if (!hasInternalDiagnosticEventInterest("worker.request", true)) {
       return;
@@ -209,7 +202,6 @@ export function trackWorkerRequest(
         timing.received !== undefined &&
         timing.received - timing.posted >= SLOW_DELIVERY_MS
       ) {
-        // Busy time outside execute means the worker loop, not transport, held the request.
         const loop = workerLoop.performance.eventLoopUtilization(workerLoop.atStart);
         const executeMs =
           timing.executeStarted !== undefined && timing.executeFinished !== undefined
@@ -224,7 +216,6 @@ export function trackWorkerRequest(
           workerIdleMs: Math.round(loop.idle),
           workerActiveOutsideExecuteMs: Math.round(Math.max(0, loop.active - executeMs)),
         };
-        // Small workers share this module; load logging only on this rare path.
         void import("./worker-request-delivery-report.runtime.js")
           .then(({ reportSlowWorkerDelivery }) => reportSlowWorkerDelivery(fields))
           .catch((error: unknown) => {

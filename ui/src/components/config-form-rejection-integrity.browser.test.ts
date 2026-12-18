@@ -23,9 +23,9 @@ function field(root: ParentNode, name: string) {
   return expectElement(root.querySelector<HTMLInputElement>(`input[aria-label='${name}']`), name);
 }
 
-function edit(input: HTMLInputElement | HTMLTextAreaElement, value: string, type = "input") {
+function edit(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.value = value;
-  input.dispatchEvent(new Event(type, { bubbles: true }));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 function add(root: ParentNode, label = "Add") {

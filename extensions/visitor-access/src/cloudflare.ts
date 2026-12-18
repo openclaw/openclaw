@@ -104,8 +104,6 @@ export class VisitorPolicyClient {
     change: (targets: readonly VisitorTarget[]) => VisitorTarget[] | Promise<VisitorTarget[]>,
     assertCurrent?: () => void,
   ): Promise<VisitorTarget[]> {
-    // Every mutation starts from Cloudflare, preserving dashboard edits made since
-    // the previous tool call. The service serializes its own mutations separately.
     const policy = await this.readPolicy(assertCurrent);
     const configured = this.readGithubProvider?.();
     const githubProvider = configured && { ...configured };
@@ -147,8 +145,6 @@ export class VisitorPolicyClient {
     }
 
     const payload: Record<string, unknown> = { ...policy };
-    // Retain the policy's restrictions and precedence; only these response-only
-    // fields are omitted. Never reconstruct other app policies or their ordering.
     for (const key of ["id", "account_id", "created_at", "updated_at"]) {
       delete payload[key];
     }
@@ -183,7 +179,6 @@ export class VisitorPolicyClient {
         this.signal?.throwIfAborted();
         return value;
       } catch (error) {
-        // Provider diagnostics are optional; live manager/service authority is not.
         assertCurrent?.();
         this.signal?.throwIfAborted();
         diagnostics.push(
@@ -222,8 +217,6 @@ export class VisitorPolicyClient {
           const users = z.array(accountUserSchema).max(1000).parse(response.result);
           count += users.length;
           for (const user of users) {
-            // The seat API removes membership by clearing BOTH flags. One identity
-            // shared by Access and Gateway still consumes only one account seat.
             if (user.access_seat || user.gateway_seat) {
               if (!user.seat_uid) {
                 throw new VisitorAccessError(
@@ -331,8 +324,6 @@ export class VisitorPolicyClient {
         if (!reference) {
           return undefined;
         }
-        // Fetch the selected policy after discovery so its identity and include
-        // rules are validated together immediately before the change callback.
         const detail = await this.request(
           `${this.policiesUrl}/${encodeURIComponent(reference.id)}`,
           "GET",

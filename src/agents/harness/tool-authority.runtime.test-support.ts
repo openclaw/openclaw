@@ -105,7 +105,6 @@ export function publishPreparedHandle(
   });
   handle.kind = "embedded";
   handle.cancel = (reason) => handle.abort(reason === "restart" ? reason : undefined);
-  // Host-prepared tool authority binds every steer to final dispatch, as real runtimes do.
   interceptMessages(handle, (text, options) => queueMessage(text, options));
   configure?.(handle, queueMessage);
   setActiveEmbeddedRun(sessionId, handle, sessionKey, attempt.sessionFile);

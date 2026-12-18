@@ -69,7 +69,6 @@ export function readAllTemplateWorkspaceFilesInDatabase(
       .prepare(compiled.sql)
       // SAFETY: The canonical table and shared explicit projection provide this generated row shape.
       .all() as WorkspaceFileRow[];
-  // Orphan inventory reports the stored version; per-agent inventory uses the current constant.
   return rows.map((row) =>
     rowToWorkspaceFile(
       row,

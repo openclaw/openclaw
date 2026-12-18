@@ -17,7 +17,6 @@ function minutesToMs(minutes: number): number {
   return Math.max(0, Math.floor(minutes * 60_000));
 }
 
-/** Returns true for user-facing sessions whose tabs should be tracked for cleanup. */
 function isPrimaryTrackedBrowserSessionKey(sessionKey: string): boolean {
   return (
     !isSubagentSessionKey(sessionKey) &&

@@ -124,44 +124,41 @@ type RuntimeModelAuth = ReturnType<
   ReturnType<typeof createModelAuthAvailabilityResolver>["evaluateRuntimeModelAuth"]
 >;
 
-/** Only providers with catalog routes report `selectedRoute`; others bill by credential kind. */
 function resolveBillingRequirement(
   auth: RuntimeModelAuth,
 ): BillingRoute["requirement"] | undefined {
-  // The configured runtime decides this route even when Doctor cannot probe its credentials.
-  // Those credentials may be a subscription login or an environment key the CLI reads itself,
-  // so warnings name them as the runtime's own credentials, not as a subscription.
   if (auth.runtimeAuth?.source === "native" && !auth.selectedProfileId) {
     return "native";
   }
   if (auth.availability !== true) {
     return undefined;
   }
-  // The route owner classifies credential kinds, including AWS SDK credentials as metered.
   return resolveProviderModelRouteAuthRequirement(
     auth.selectedAuthMode,
     auth.selectedRoute?.authRequirement,
   );
 }
 
-async function collectBillingRoutes(params: {
+export type ModelBillingRoutes = ReadonlyMap<string, BillingRoute>;
+
+export async function collectModelBillingRoutes(params: {
   cfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
   metadataSnapshot?: PluginMetadataSnapshot;
-  authStores: AuthStores;
-}): Promise<Map<string, BillingRoute>> {
-  const { cfg, env, metadataSnapshot } = params;
+  authStores?: AuthStores;
+}): Promise<ModelBillingRoutes> {
+  const { cfg, metadataSnapshot, authStores = new Map() } = params;
+  const env = process.env;
   const owners = new Map<string | undefined, Awaited<ReturnType<typeof prepareOwner>>>();
   const prepareOwner = async (agentId: string | undefined) => {
     const agentDir = agentId ? resolveAgentDir(cfg, agentId, env) : undefined;
     const workspaceDir = agentId ? resolveAgentWorkspaceDir(cfg, agentId, env) : undefined;
-    let authStore = params.authStores.get(agentDir);
+    let authStore = authStores.get(agentDir);
     if (!authStore) {
       authStore = await loadAuthProfileStoreForSecretsRuntimeAsync(agentDir, {
         config: cfg,
         externalCli: { mode: "none" },
       });
-      params.authStores.set(agentDir, authStore);
+      authStores.set(agentDir, authStore);
     }
     const options = {
       cfg,
@@ -221,20 +218,19 @@ async function collectBillingRoutes(params: {
   return routes;
 }
 
-/** Compare resolved billing facts; missing credentials are not evidence of a route change. */
 export async function collectModelBillingRouteMigrationWarnings(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
+  authStoreChange?: { before: ModelBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const authStores: AuthStores = new Map();
-  const options = {
-    env: process.env,
-    metadataSnapshot: params.metadataSnapshot,
-    authStores,
-  };
-  const before = await collectBillingRoutes({ ...options, cfg: params.before });
-  const after = await collectBillingRoutes({ ...options, cfg: params.after });
+  const { authStoreChange } = params;
+  const options = { metadataSnapshot: params.metadataSnapshot, authStores };
+  const before =
+    authStoreChange?.before ??
+    (await collectModelBillingRoutes({ ...options, cfg: params.before }));
+  const after = await collectModelBillingRoutes({ ...options, cfg: params.after });
   const describe = (route: BillingRoute) =>
     `${route.modelRef} via ${
       route.requirement === "native"
@@ -246,7 +242,11 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
   const warnings: string[] = [];
   for (const [consumer, previous] of before) {
     const current = after.get(consumer);
-    if (current && current.requirement !== previous.requirement) {
+    if (
+      current &&
+      current.requirement !== previous.requirement &&
+      (authStoreChange?.profileId === undefined || current.profileId === authStoreChange.profileId)
+    ) {
       warnings.push(
         sanitizeDoctorNote(
           `Billing route changed for ${previous.consumer}: ${describe(previous)} -> ${describe(current)}. Review its model and authentication settings.`,

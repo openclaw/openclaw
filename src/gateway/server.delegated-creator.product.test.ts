@@ -1,7 +1,5 @@
 import { randomUUID, X509Certificate } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-// Real authenticated Gateway, agent/tool dispatch and persisted creator effects.
-// Only provider HTTP is replayed; authorization and storage use production owners.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
@@ -49,7 +47,6 @@ it(
         VITEST: process.env.VITEST,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        // The replay server is local; retain the ambient proxy for external traffic.
         NO_PROXY: "127.0.0.1,localhost,::1",
         no_proxy: "127.0.0.1,localhost,::1",
       },
@@ -230,7 +227,6 @@ it(
       "Use my selected execution identity for this request.",
       "steer",
     );
-    // A started ACK owns input custody; the selected person must join this turn first.
     await awaitGateBeforeSettlement(
       steerAccepted.promise,
       terminal,
@@ -267,8 +263,6 @@ it(
     await share(creator, false);
     expect(entry()?.publicShare).toBeUndefined();
 
-    // Pause only after the real sharing owner has admitted this request. Revoke via
-    // the real administration RPC, then let the unchanged handler reach its effect.
     const admitted = createDeferredCore();
     const resume = createDeferredCore();
     const settled = createDeferredCore();

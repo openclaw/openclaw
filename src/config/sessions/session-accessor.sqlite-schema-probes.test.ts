@@ -174,7 +174,6 @@ it("refreshes admitted session readers after worker commits without schema or fr
       {
         identityAgentId: options.agentId,
         beforeCommit() {
-          // The real maintenance connection holds SQLite until this grant returns.
           configured = withOpenClawAgentDatabaseWrite(
             options,
             () => {
@@ -220,7 +219,6 @@ it("refreshes admitted session readers after worker commits without schema or fr
       statements: 0,
     });
     const nativeWriter = requireNativeSqliteDatabase(writer.db);
-    // Exercise both native execution paths with statements retained before observation.
     const probeGroups = [
       ["schema_version", "user_version", "data_version"].map((name) =>
         nativeWriter.prepare(`PRAGMA ${name}`),
@@ -402,7 +400,6 @@ it.each<{
     }
     expect(entries.map(({ sessionKey }) => sessionKey)).toEqual(fullKeys);
     if (scope.cronRetention?.limit === 1 || scope.expiredCronRuns) {
-      // Expiry validates both own cron identities, then captures only selected full snapshots.
       const hotRowBudget = (scope.expiredCronRuns ? 2 : fullKeys.length) + fullKeys.length;
       expect(hotPayloadRows).toBeLessThanOrEqual(hotRowBudget);
       expect(hotPayloadBytes).toBeLessThan(
@@ -560,7 +557,6 @@ describe.each([
 it("retains unrelated canonical-key errors for an empty selection", () => {
   const { database, read } = fixture(listSessionEntriesReadOnly);
   read();
-  // Explicitly pending repair rows must not disappear behind an unrelated selection.
   database.db
     .prepare(
       "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at, entry_valid) VALUES(?, ?, ?, ?, 1)",

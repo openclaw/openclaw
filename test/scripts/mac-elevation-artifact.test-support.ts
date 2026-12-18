@@ -22,7 +22,6 @@ const entitlements = "<plist><dict/></plist>\n";
 export const runtimeRoot = "Contents/Resources/runtime";
 export const runtimeDist = "lib/node_modules/openclaw/dist";
 export const addon = "lib/node_modules/native [fixture]/addon.node";
-// Universal file output repeats the path; names must not choose the binary format.
 export const library = "lib/node_modules/native [fixture]/library ERROR COFF.dylib";
 const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -35,11 +34,9 @@ export function expectExit<T extends { status: number | null; stderr: string }>(
 }
 
 export function createMacCases<Fixture>(
-  register: ReturnType<typeof createMacScriptTest>,
+  register: ReturnType<typeof createMacScriptTest>["concurrent"],
   prepare: (mac: MacScriptFixture) => Fixture | Promise<Fixture>,
 ) {
-  // Track the actual body, not fixture teardown: timed-out commands must settle
-  // before their lifetime can remove the inputs they still own.
   const run = (
     mac: MacScriptFixture,
     body: (fixture: Fixture, mac: MacScriptFixture) => Promise<void>,
@@ -330,7 +327,6 @@ plutil() {
   };
   const verifyProgram = async (program: string, fault: string) => {
     const script = readFileSync(installer, "utf8");
-    // Retain actual owners and cleanup, but exclude every operational entrypoint.
     await chmod(installer, 0o755);
     await write(
       installer,
@@ -350,7 +346,6 @@ ${program}`,
   };
   const runProgram = async (name: string, body: string, fault = "") => {
     const file = path.join(home, `${name}.bash`);
-    // BASH_ENV is read for a script file, not for -c on system Bash.
     await write(file, `set -euo pipefail\n${body}`);
     return run([file, app], fault);
   };

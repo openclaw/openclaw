@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { listAgentIds } from "../agents/agent-roster.js";
-import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.native.js";
 import { inspectAuthProfileJsonCellReadOnly } from "../agents/auth-profiles/sqlite.js";
 import {
   assertConfiguredWorkspaceStateReady,
@@ -86,7 +86,6 @@ function normalizeFixture(value: unknown, root: string): unknown {
   return value;
 }
 
-/** Observe closed synthetic fixtures; never initialize, repair, or normalize away readiness. */
 export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
   assert.ok(
     env.OPENCLAW_STATE_DIR && env.OPENCLAW_CONFIG_PATH,
@@ -109,7 +108,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
   await assertConfiguredWorkspaceStateReady({ cfg: config.sourceConfig, env });
   const sharedCleanClose = readSqliteDatabaseCleanClose(statePath);
   using shared = openNodeSqliteDatabase(statePath, { readOnly: true });
-  // Seals accelerate startup; the canonical reader also admits valid unsealed stores.
   assertExistingOpenClawStateRuntimeSchema(shared, statePath);
   assert.equal(
     executeSqliteQueryTakeFirstSync(
@@ -200,12 +198,10 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
     })),
   };
   const machines = machineState
-    // Current fresh schemas do not consult these Doctor bookkeeping timestamps.
     .filter(
       ({ key }) =>
         key !== "config.lastTouchedAt" &&
         key !== "state.repair.acpReplayUtf8Accounting" &&
-        // update-result-claim.ts records update-run provenance, not startup policy.
         key !== "telemetry.updateResults",
     )
     .map((row) => {
@@ -217,7 +213,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
         Number.isSafeInteger(row.value.revision),
         "Plugin metadata revision must be recorded",
       );
-      // Revision and generation time describe this refresh, not the indexed startup policy.
       return { key: row.key, value: pluginIndex };
     });
   const auth = (kind: "agent" | "shared-state", pathname: string) => {
@@ -251,7 +246,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
       }
       const db = getNodeSqliteKysely<AgentDB>(database.db);
       const canonicalReceipt = loadOpenClawAgentCanonicalValidationReceipt(database);
-      // Fresh empty stores are admitted without a durable canonical-validation receipt.
       const canonicalEntries = scanCanonicalSqliteSessionEntries(database);
       assert.equal(hasPendingCanonicalSessionValidation(database), false);
       agents.push({
@@ -260,7 +254,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
         canonicalReceipt,
         canonicalEntries,
         mainKey: readStoredCanonicalSessionMainKey(database),
-        // This cursor belongs to Doctor; canonical startup admission is asserted above.
         schema: executeSqliteQuerySync(
           database.db,
           db
@@ -283,8 +276,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
   if (legacySessions.armed) {
     assert.equal(legacySessions.complete, true, "Legacy session migration must be complete");
     if (!legacySessions.ledgerComplete) {
-      // Only Doctor writes the historical import ledger. Ordinary fresh startup
-      // needs no such receipt when a full detect pass finds no legacy rows.
       assert.deepEqual(
         legacySessions.outcomes.map(({ kind }) => kind),
         ["no-legacy-rows"],

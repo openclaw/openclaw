@@ -1,4 +1,3 @@
-// Runtime registry loader assembles process-root plugin runtimes from config metadata.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../../agents/agent-scope-config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
@@ -14,6 +13,7 @@ import { collectConfiguredMemoryEmbeddingProviderIds } from "../gateway-startup-
 import { createInstalledPluginIndexScopeLookup } from "../installed-plugin-index-scope-lookup.js";
 import { loadAndActivateRootPluginRegistry } from "../loader.js";
 import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
+import { clearActivePluginRegistry } from "../runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./load-context.resolve.js";
 
@@ -24,7 +24,6 @@ export type PluginRegistryScope =
   | "sandbox-backends"
   | "all";
 
-// Core-owned backends must keep their registry ownership if a plugin reuses an id.
 const CORE_SANDBOX_BACKEND_IDS = new Set(["docker", "podman", "ssh"]);
 
 function resolveMemoryPluginIds(
@@ -74,7 +73,6 @@ function resolveSandboxBackendPluginIds(
     ) {
       continue;
     }
-    // Backend ids have no manifest ownership contract; only an exact installed plugin id is safe.
     pluginIds.add(lookup.normalizePluginId(normalizedBackendId));
   }
   return [...pluginIds].toSorted();
@@ -87,7 +85,7 @@ export async function ensurePluginRegistryLoaded(options?: {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   persistedSandboxBackendIds?: readonly string[];
-}): Promise<void> {
+}): Promise<() => Promise<void>> {
   const scope = options?.scope ?? "all";
   const context = resolvePluginRuntimeLoadContext({
     ...options,
@@ -111,8 +109,6 @@ export async function ensurePluginRegistryLoaded(options?: {
       });
       break;
     case "memory":
-      // Memory CLI commands must use the same backend and embedding adapters as
-      // Gateway, without activating unrelated explicitly enabled plugins.
       pluginIds = resolveMemoryPluginIds(context);
       break;
     case "sandbox-backends":
@@ -135,7 +131,7 @@ export async function ensurePluginRegistryLoaded(options?: {
         pluginIds,
       }) ?? context.activationSourceConfig)
     : context.activationSourceConfig;
-  await loadAndActivateRootPluginRegistry(
+  const registry = await loadAndActivateRootPluginRegistry(
     buildPluginRuntimeLoadOptions(
       { ...context, config, activationSourceConfig },
       {
@@ -150,4 +146,5 @@ export async function ensurePluginRegistryLoaded(options?: {
       },
     ),
   );
+  return () => clearActivePluginRegistry(registry);
 }

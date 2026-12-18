@@ -222,7 +222,6 @@ function formatCodexResumeHint(threadId: string): string {
   return `/codex resume ${safe}`;
 }
 
-/** Escapes Codex-originated text so it is safe to render in chat command output. */
 export function formatCodexDisplayText(value: string): string {
   return escapeCodexChatText(formatCodexTextForDisplay(value));
 }

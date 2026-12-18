@@ -5,8 +5,8 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { createMemorySessionActorOwner } from "../../config/sessions/session-actor-memory.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { InitialSessionTranscriptWriter } from "../../config/sessions/session-transcript-writer.types.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { assistantText, expectCancelledReads } from "./session-manager-fixtures.test-support.js";
 import { readSessionManagerModelContextAsync } from "./session-manager-incognito.js";
 import { withSessionMetadataWorker } from "./session-manager-metadata-runtime.js";
@@ -187,18 +187,16 @@ it("keeps a completed-turn snapshot while a later rewrite invalidates its anchor
 
 it("drains accepted manager work on release while preserving manager-local order", async () => {
   const { actor, run, manager } = await fixture("release");
-  const entered = createDeferredCore();
-  const finish = createDeferredCore();
+  const gate = createEnteredGate();
   const writing = run(() =>
     withSessionManagerWrite(manager, async () => {
-      entered.resolve();
-      await finish.promise;
+      await gate.hold();
       return manager.appendMessageAsync(userMessage("accepted", 1));
     }),
   );
-  await entered.promise;
+  await gate.entered;
   const released = actor.release();
-  finish.resolve();
+  gate.release();
   const entryId = await writing;
   await released;
   assert(entryId, "Missing accepted message entry");

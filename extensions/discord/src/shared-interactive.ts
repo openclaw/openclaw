@@ -30,10 +30,6 @@ import { buildDiscordQuestionCustomId } from "./question-custom-id.js";
 
 const DISCORD_INTERACTIVE_BUTTON_ROW_SIZE = 5;
 
-/**
- * Agent controls are stateless only when every one fits its id; otherwise all of them use the
- * registry, so one tap consumes them together.
- */
 type AgentControlIds = { stateless: boolean; index: number; overflow: boolean };
 
 function buildDiscordButtonComponent(
@@ -191,7 +187,13 @@ function buildDiscordPresentationBlocks(
   agentIds: AgentControlIds,
 ): NonNullable<DiscordComponentMessageSpec["blocks"]> {
   const blocks: NonNullable<DiscordComponentMessageSpec["blocks"]> = [];
-  if (presentation.title) {
+  if (presentation.title && presentation.titleUrl) {
+    const label = presentation.title.replace(/[\\[\]()*_~`|<>]/g, "\\$&");
+    const url = presentation.titleUrl.replace(/[<>]/g, (character) =>
+      encodeURIComponent(character),
+    );
+    blocks.push({ type: "text", text: `**[${label}](<${url}>)**` });
+  } else if (presentation.title) {
     blocks.push({ type: "text", text: presentation.title });
   }
   for (const block of presentation.blocks) {

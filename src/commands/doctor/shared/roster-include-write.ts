@@ -6,7 +6,6 @@ import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { InstalledPluginIdRecovery } from "./installed-plugin-id-recovery.js";
 
-/** Plan one guarded owner write and retain the exact paths still awaiting publication. */
 export function prepareDoctorConfigWriteStage(params: {
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
@@ -60,7 +59,6 @@ export function prepareDoctorConfigWriteStage(params: {
   };
 }
 
-/** Preview the same physical-owner sequence that the guarded Doctor writer uses. */
 export function canWriteDoctorInclude(
   snapshot: ConfigFileSnapshot,
   nextConfig: OpenClawConfig,

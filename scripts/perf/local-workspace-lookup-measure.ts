@@ -1,14 +1,3 @@
-/**
- * Synthetic large-row workspace identity lookup through the real state-read pool.
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-lookup-measure.ts prepare .local/lookup
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-lookup-measure.ts run .local/lookup candidate [timing|allocation|cpu] [iterations=1000]
- * Set OPENCLAW_BENCH_BASELINE_DIR to a sparse original-source overlay for baseline.
- * Alternate arms; sampling is a separate pass. The fixture has 10,000 workspace
- * rows, one pending 2 MiB recovery pack and a 2 MiB checkpoint. Four lookup and
- * four config reads contend per cohort. This measures owner/pool work, not a
- * whole Gateway or filesystem reconciliation. Exact identity facts and unchanged
- * recovery bytes are checked; no schema, lease, or production state is modified.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -19,7 +8,7 @@ import { serialize } from "node:v8";
 
 const [mode, scratchArgument, label, instrumentation = "timing", iterationsArgument = "1000"] =
   process.argv.slice(2);
-assert.ok(mode === "prepare" || mode === "run");
+assert.ok(mode === "prepare" || mode === "run" || mode === "open");
 assert.ok(scratchArgument);
 const scratch = path.resolve(scratchArgument);
 const iterations = Number(iterationsArgument);
@@ -70,6 +59,7 @@ const distribution = (values: number[]) => {
   return {
     samples: values.length,
     p50Ms: values[Math.ceil(values.length * 0.5) - 1],
+    p95Ms: values[Math.ceil(values.length * 0.95) - 1],
     p99Ms: values[Math.ceil(values.length * 0.99) - 1],
     maxMs: values.at(-1),
   };
@@ -116,6 +106,72 @@ try {
       }
     });
     console.log(JSON.stringify({ prepared: 10_000, recoveryBytes: 4 * 1024 * 1024 }));
+  } else if (mode === "open") {
+    const { withLocalWorkspaceStore } =
+      await import("../../src/gateway/worker-environments/local-workspace-store.js");
+    const { serializeWorkerWorkspaceManifest } =
+      await import("../../src/gateway/worker-environments/workspace-manifest.js");
+    const { onWorkerRequestMetrics } =
+      await import("../../src/infra/worker-request-diagnostics.js");
+    const { setDiagnosticsEnabledForProcess } =
+      await import("../../src/infra/diagnostic-events.js");
+    const rawManifest = serializeWorkerWorkspaceManifest({
+      version: 1,
+      baseCommit: "a".repeat(40),
+      entries: [{ path: "keep.txt", type: "file", mode: 0o644, size: 1, sha256: "b".repeat(64) }],
+    });
+    const scan = {
+      rawManifest,
+      manifestRef: `sha256:${digest(rawManifest)}`,
+      buildCacheInputs: [],
+    };
+    const rows = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        withLocalWorkspaceStore(
+          { worktreeId: `synthetic-workspace-${index}`, env },
+          async (store) => {
+            const row = store.get();
+            assert.ok(row && !row.tree_root_digest, "run prepare in a fresh directory first");
+            const converted = await store.update(row, {}, undefined, scan);
+            assert.ok(converted.tree_root_digest);
+            return converted;
+          },
+        ),
+      ),
+    );
+    const batch = () =>
+      Promise.all(
+        rows.map(async (row) => {
+          const start = performance.now();
+          const actual = await withLocalWorkspaceStore(
+            { worktreeId: row.worktree_id, env },
+            async (store) => store.get(),
+          );
+          const ms = performance.now() - start;
+          assert.deepEqual(actual, row);
+          return ms;
+        }),
+      );
+    await batch();
+    await batch();
+    const hostLoad = os.loadavg();
+    const samples: number[] = [];
+    for (let pass = 0; pass < 32; pass++) {
+      samples.push(...(await batch()));
+    }
+    const requests: Record<string, number> = {};
+    setDiagnosticsEnabledForProcess(true);
+    const stop = onWorkerRequestMetrics((kind, requestClass, phase) => {
+      if (phase === "completed") {
+        const key = `${kind}:${requestClass}`;
+        requests[key] = (requests[key] ?? 0) + 1;
+      }
+    });
+    for (let pass = 0; pass < 8; pass++) {
+      await batch();
+    }
+    stop();
+    console.log(JSON.stringify({ label, hostLoad, opens: distribution(samples), requests }));
   } else {
     const { executeExistingOpenClawStateRead } =
       await import("../../src/state/openclaw-state-db-readonly.js");

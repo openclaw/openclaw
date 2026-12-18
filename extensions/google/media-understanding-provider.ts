@@ -18,8 +18,8 @@ import {
 } from "./generation-provider-metadata.js";
 import { resolveGoogleGenerativeAiHttpRequestConfig } from "./http-request.js";
 import { normalizeGoogleModelId } from "./model-id.js";
+import { GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
 
-const DEFAULT_GOOGLE_AUDIO_PROMPT = "Transcribe the audio.";
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
 
 async function generateGeminiInlineDataText(params: {
@@ -110,13 +110,14 @@ export async function transcribeGeminiAudio(
   params: AudioTranscriptionRequest,
 ): Promise<AudioTranscriptionResult> {
   const language = params.language?.trim();
+  const defaultPrompt = GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS.prompt.text;
   return await generateGeminiInlineDataText({
     ...params,
     prompt: language
-      ? `${params.prompt?.trim() || DEFAULT_GOOGLE_AUDIO_PROMPT}\nTranscription language: ${language}.`
+      ? `${params.prompt?.trim() || defaultPrompt}\nTranscription language: ${language}.`
       : params.prompt,
     defaultModel: GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS.audio,
-    defaultPrompt: DEFAULT_GOOGLE_AUDIO_PROMPT,
+    defaultPrompt,
     defaultMime: "audio/wav",
     httpErrorLabel: "Audio transcription failed",
     missingTextError: "Audio transcription response missing text",

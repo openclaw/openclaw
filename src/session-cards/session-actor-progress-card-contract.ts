@@ -1,7 +1,6 @@
 import type { ProgressCard } from "../../packages/gateway-protocol/src/index.js";
 import type { ProgressCardWrite } from "./progress-card-values.js";
 
-/** An empty card retains its revision so a delayed dismissal cannot erase new work. */
 export type SessionActorMemoryProgressCard = Omit<ProgressCard, "sessionKey">;
 export type SessionActorProgressCardReads = {
   "progressCard.get": {

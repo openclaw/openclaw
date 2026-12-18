@@ -1,4 +1,3 @@
-// Feishu tests cover streaming card plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { LookupFn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { jsonResponse, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
@@ -695,7 +694,6 @@ describe("FeishuStreamingSession", () => {
   it("drops a surrogate pair whole when truncating the closeout summary", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(4_200);
-    // Summary's 47-code-unit cut lands inside this emoji's surrogate pair.
     const finalText = `${"a".repeat(46)}\u{1F600}${"b".repeat(20)}`;
     const settingsBodies: string[] = [];
     const deps = await createStreamingFetch(({ url, body, res }) => {

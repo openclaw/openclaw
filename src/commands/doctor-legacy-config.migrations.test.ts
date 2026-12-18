@@ -1,4 +1,3 @@
-// Load the shared migration mocks before their production consumers.
 // oxfmt-ignore
 import { mockPluginProviders, useDoctorLegacyConfigFixture } from "./doctor/shared/legacy-config-fixture.test-support.js";
 import { describe, expect, it } from "vitest";
@@ -19,10 +18,7 @@ import { collectBlockedLegacyOpenAICodexProviderPlan } from "./doctor/shared/leg
 import { repairStaleAgentModelRefs } from "./doctor/shared/stale-agent-model-ref-repair.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
-function makeModel(
-  id: string,
-  overrides: Partial<ModelDefinitionConfig> = {},
-): ModelDefinitionConfig {
+function makeModel(id: string, overrides: Partial<ModelDefinitionConfig>): ModelDefinitionConfig {
   return createTestModelDefinition(id, { contextWindow: 128_000, maxTokens: 32_000, ...overrides });
 }
 
@@ -212,7 +208,6 @@ describe("normalizeCompatibilityConfigValues", () => {
       },
     });
 
-    // No implicit model remains, so the first live fallback becomes the primary.
     expect(result.config.agents?.defaults?.model).toEqual({
       primary: "custom/kept",
       fallbacks: ["openai/gpt-6-astra"],
@@ -398,6 +393,41 @@ describe("normalizeCompatibilityConfigValues", () => {
     expect(repaired.warnings[0]).toContain(
       "Doctor retained matching legacy refs in config, sessions, and cron",
     );
+  });
+
+  it("keeps explicit native Codex routes and wildcard policy alongside an OpenAI catalog", async () => {
+    const raw = {
+      models: {
+        providers: {
+          codex: {
+            baseUrl: "http://127.0.0.1:9/v1",
+            nativeCodexRouting: true,
+            models: [makeModel("broker/vendor/project/model", {})],
+          },
+          openai: {
+            baseUrl: "https://api.openai.com/v1",
+            models: [makeModel("gpt-5.4", {})],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          model: "codex/broker/vendor/project/model",
+          modelPolicy: { allow: ["codex/broker/vendor/project/*"] },
+        },
+      },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    const migrated = migrateCodexConfig(structuredClone(raw));
+    const blockedProviderPlan = collectBlockedLegacyOpenAICodexProviderPlan(migrated);
+    const { config } = await normalizeCompatibilityConfigValues(migrated, {
+      blockedModelIdentities: new Set(blockedProviderPlan.blockedModelIdentities),
+    });
+    const repaired = maybeRepairCodexRoutes({ cfg: config, blockedProviderPlan });
+
+    expect(repaired.cfg.models?.providers).toEqual(raw.models.providers);
+    expect(repaired.cfg.agents?.defaults).toMatchObject(raw.agents.defaults);
+    expect(repaired.warnings).toEqual([]);
   });
 
   it("migrates a 2026.6 wizard-shaped Codex config into gateway-loadable canonical state", async () => {
@@ -632,6 +662,29 @@ describe("normalizeCompatibilityConfigValues", () => {
       expect(res.changes).toEqual(["Removed nano-banana-pro from skills.allowBundled."]);
     },
   );
+
+  it("reports the Firecrawl setting after moving search and removing the fetch opt-out", async () => {
+    const result = await normalizeCompatibilityConfigValues({
+      tools: {
+        web: {
+          search: { firecrawl: { apiKey: "search-key" } },
+          fetch: { firecrawl: { enabled: false } },
+        },
+      },
+    });
+    expect(result.config.plugins?.entries?.firecrawl).toEqual({
+      enabled: true,
+      config: { webSearch: { apiKey: "search-key" } },
+    });
+    expect(result.config.tools?.web?.fetch).toEqual({});
+    const notice = result.changes.find((change) =>
+      change.includes("tools.web.fetch.firecrawl.enabled=false"),
+    );
+    expect(notice).toContain("plugins.entries.firecrawl.enabled=true");
+    expect(notice).toContain("tools.web.fetch.provider");
+    expect(result.changes.join(" ")).not.toContain("search-key");
+    expect((await normalizeCompatibilityConfigValues(result.config)).changes).toEqual([]);
+  });
 
   it("migrates legacy web search provider config to plugin-owned config paths", async () => {
     const res = await normalizeCompatibilityConfigValues({

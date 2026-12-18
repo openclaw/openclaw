@@ -7,7 +7,6 @@ import {
   readStringArrayParam,
   readStringParam,
   resolveCacheTtlMs,
-  resolveTimeoutSeconds,
   writeCache,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -74,7 +73,6 @@ export function createXSearchTool(options?: {
   config?: unknown;
   runtimeConfig?: Record<string, unknown> | null;
   auth?: XaiToolAuthContext;
-  /** Exposed only through Grok OAuth: never fall back to a billed API key. */
   subscriptionOnly?: boolean;
 }) {
   const xSearchConfig = resolveEffectiveXSearchConfig(options?.config as never);
@@ -174,7 +172,7 @@ export function createXSearchTool(options?: {
       apiKey,
       endpoint,
       model,
-      timeoutSeconds: resolveTimeoutSeconds(xSearchConfig?.timeoutSeconds, 30),
+      timeoutSeconds: xSearchConfig?.timeoutSeconds,
       inlineCitations,
       maxTurns,
       options: xSearchOptions,

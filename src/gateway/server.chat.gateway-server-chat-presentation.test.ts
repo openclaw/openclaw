@@ -220,16 +220,18 @@ describe("gateway server chat", () => {
       expect(spy.mock.calls.length).toBe(callsBefore);
     }));
 
-  test("routes /btw without transcript injection", () =>
+  test.each([false, true])("replays side replies without history (error=%s)", (isError) =>
     withMainSessionStore(async () => {
       await replaceMainTranscriptMessages([
         createGatewayHistoryText("user", "main thread context", Date.now()),
       ]);
-      mockDispatchedReplies("final", [{ text: "323", btw: { question: "what is 17 * 19?" } }]);
-      const sideResultPromise = waitForChatEvent("idem-btw-1", true);
-      const finalPromise = waitForChatEvent("idem-btw-1");
+      const runId = `idem-btw-${isError}`;
+      const text = isError ? "Side question failed." : "323";
+      mockDispatchedReplies("final", [{ text, isError, btw: { question: "what is 17 * 19?" } }]);
+      const sideResultPromise = waitForChatEvent(runId, true);
+      const finalPromise = waitForChatEvent(runId);
 
-      await sendChat("idem-btw-1", "/btw what is 17 * 19?");
+      await sendChat(runId, "/btw what is 17 * 19?");
       await vi.waitFor(() => expect(dispatchInboundMessageMock).toHaveBeenCalled(), {
         interval: 1,
       });
@@ -237,19 +239,31 @@ describe("gateway server chat", () => {
       const finalEvent = await finalPromise;
       expectRecordFields(sideResult.payload, {
         kind: "btw",
-        runId: "idem-btw-1",
+        runId,
         sessionKey: "agent:main:main",
         question: "what is 17 * 19?",
-        text: "323",
+        text,
+        isError,
       });
       expectRecordFields(finalEvent.payload, {
-        runId: "idem-btw-1",
+        runId,
         sessionKey: "agent:main:main",
         state: "final",
       });
 
+      const receipt = await rpcReq(ws, "agent.wait", { runId, timeoutMs: 8_000 });
+      expect(receipt.ok).toBe(true);
+      const calls = dispatchInboundMessageMock.mock.calls.length;
+      const replay = await sendChat(runId, "/btw what is 17 * 19?");
+      expect(replay.payload).toMatchObject({
+        runId,
+        status: "ok",
+        result: { payloads: [{ text, isError, btw: { question: "what is 17 * 19?" } }] },
+      });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(calls);
       expect(collectHistoryTextValues(await readHistory())).toEqual(["main thread context"]);
-    }));
+    }),
+  );
 
   test("chat.history persists assistant image data URLs as managed image blocks", async () => {
     await withMainSessionStore(

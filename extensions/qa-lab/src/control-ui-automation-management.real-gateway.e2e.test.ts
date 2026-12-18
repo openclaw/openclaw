@@ -101,7 +101,6 @@ function startGateway(
       executablePath: process.execPath,
       argsPrefix: [path.join(repoRoot, "openclaw.mjs")],
       cwd: repoRoot,
-      // Repository fixtures stage auth directly; packaged bootstrap has dedicated coverage.
       usePackagedPlugins: false,
     },
     providerMode: "mock-openai",
@@ -115,7 +114,6 @@ function startGateway(
     controlUiAllowedOrigins: [new URL(suite.server.baseUrl).origin],
     mutateConfig: (cfg) => {
       if (transport) {
-        // Admission includes a non-owner; automation authority still belongs to configured owners.
         cfg.commands = { ...cfg.commands, ownerAllowFrom: ["telegram:100001", "telegram:100002"] };
         cfg.session = { ...cfg.session, dmScope: "per-channel-peer" };
       }
@@ -125,7 +123,6 @@ function startGateway(
         ...toolPolicy,
         codeMode: false,
         toolSearch: false,
-        // Ordinary full-access turns can create disabled automations.
         ...(!transport ? { exec: { mode: "full" as const } } : {}),
       };
       const entries = ((cfg.agents ??= {}).entries ??= {});
@@ -396,9 +393,8 @@ suite.define(() => {
         textIncludes: `${nonOwnerMarker}:`,
         timeoutMs: 60_000,
       });
-      // The definition stays visible for prompt caching; execution requires owner authority.
       const nonOwnerRefusal =
-        "automations needs the owner's authority, and this turn was not started by the owner. Do not retry automations.";
+        "OpenClaw did not run automations. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry automations.";
       expect(provider.toolAvailability.get(nonOwnerMarker)).toBe(true);
       expect(provider.results.get(nonOwnerMarker)).toBe(nonOwnerRefusal);
       expect(nonOwnerReply.text).toContain(nonOwnerRefusal);
@@ -455,14 +451,12 @@ suite.define(() => {
             }).toBe(true);
           }
           await waitForReply(page, marker);
-          // Persisted replies can precede the browser's terminal event.
           await page.getByRole("button", { name: "Stop", exact: true }).waitFor({
             state: "hidden",
           });
           await screenshot(page, `${marker}-result`);
         }
       });
-      // Both configured-owner reads and removal's revision lookup are audited.
       expect(managementAuditEvents()).toHaveLength(actions.length + 3);
     }),
   );

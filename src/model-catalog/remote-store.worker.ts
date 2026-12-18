@@ -1,29 +1,19 @@
 import { updateConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state.js";
-import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
   WorkerWriteOperationContext,
 } from "../state/worker-operation-registry.js";
+import type { RemoteModelCatalogWriteResult, RemoteModelCatalogCheck } from "./remote-store.js";
 import {
-  readRemoteModelCatalog,
   REMOTE_MODEL_CATALOG_STATE_KEY,
   PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY,
   LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY,
   type RemoteModelCatalogSnapshot,
-  type RemoteModelCatalogWriteResult,
-  type RemoteModelCatalogCheck,
-} from "./remote-store.js";
+} from "./remote-store.read.worker.js";
 
 export const modelCatalogOperations = {
-  "modelCatalog.remote.read": (
-    input: { artifactPreservingReadOnly: boolean },
-    { stateOptions },
-  ) => {
-    const read = () => readRemoteModelCatalog(stateOptions());
-    return input.artifactPreservingReadOnly ? withArtifactPreservingStateReads(read) : read();
-  },
   "modelCatalog.remote.write": (
     row: RemoteModelCatalogSnapshot,
     { writeAdmitted },
@@ -34,7 +24,6 @@ export const modelCatalogOperations = {
         db,
         REMOTE_MODEL_CATALOG_STATE_KEY,
         (current) => {
-          // A fetch may finish behind a newer CLI or Gateway refresh. Compare under the lock.
           if (
             current &&
             current.source_url === row.source_url &&
@@ -63,7 +52,6 @@ export const modelCatalogOperations = {
         (stored) => {
           let current = stored;
           if (current == null) {
-            // Adopt older snapshots only into this reader generation; keep their original bytes.
             const legacyJson =
               readConfigMachineStateRowInDatabase(db, PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY)
                 ?.value_json ??

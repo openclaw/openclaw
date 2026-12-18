@@ -1,9 +1,11 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, onTestFailed, vi } from "vitest";
 import * as apple from "../../scripts/apple-app-i18n.ts";
+import { NATIVE_I18N_LOCALES } from "../../scripts/native-i18n-locales.ts";
+
 type Entry = Parameters<typeof apple.buildIosCatalog>[1][number];
 const emptyCatalog = { sourceLanguage: "en", strings: {}, version: "1.0" };
 const unit = (value: string, state = "translated") => ({ stringUnit: { state, value } });
@@ -21,6 +23,7 @@ function artifact(translations: Record<string, string>) {
 
 const probe = vi.hoisted(() => ({
   source: "",
+  nativeTranslationFixture: "",
   catalogs: new Map<string, string>(),
   captureWrites: false,
   paths: [
@@ -35,7 +38,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    // Synthetic calls are opt-in and limited to production-source reads; all other I/O stays real.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const file = typeof args[0] === "string" ? args[0].replaceAll("\\", "/") : "";
       const source = probe.catalogs.get(path.resolve(file)) ?? (await actual.readFile(...args));
@@ -44,6 +46,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         probe.paths.some((entry) => file.endsWith("/" + entry))
         ? source + "\n" + probe.source
         : source;
+    },
+    readdir: (...args: Parameters<typeof actual.readdir>) => {
+      const directory = typeof args[0] === "string" ? path.resolve(args[0]) : "";
+      if (directory === path.resolve("apps/.i18n/native") && probe.nativeTranslationFixture) {
+        return actual.readdir(probe.nativeTranslationFixture, { withFileTypes: true });
+      }
+      return actual.readdir(...args);
     },
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       if (probe.captureWrites && typeof args[0] === "string" && typeof args[1] === "string") {
@@ -55,8 +64,39 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+async function installNativeTranslationFixture(missingLocale?: string) {
+  probe.catalogs.clear();
+  probe.nativeTranslationFixture = "";
+  const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-apple-native-i18n-"));
+  const directory = path.join(root, "native");
+  await mkdir(directory);
+  for (const locale of NATIVE_I18N_LOCALES) {
+    if (locale === missingLocale) {
+      continue;
+    }
+    const fixtureArtifact = {
+      glossaryHash: "synthetic-fixture",
+      locale,
+      translations: {},
+      version: 2,
+    };
+    const contents = JSON.stringify(fixtureArtifact);
+    await writeFile(path.join(directory, `${locale}.json`), contents);
+    probe.catalogs.set(path.resolve(`apps/.i18n/native/${locale}.json`), contents);
+  }
+  probe.nativeTranslationFixture = directory;
+  return root;
+}
+
+async function removeNativeTranslationFixture(root: string) {
+  probe.source = "";
+  probe.nativeTranslationFixture = "";
+  probe.catalogs.clear();
+  await rm(root, { recursive: true, force: true });
+}
+
 it("verification and compile-macos reject raw macOS interpolation and retain shared/iOS coverage", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-apple-runtime-"));
+  const root = await installNativeTranslationFixture();
   const output = path.join(root, "output");
   const gates = [() => apple.verifyAppleAppI18n(), () => apple.compileMacosLocalizations(output)];
   try {
@@ -86,9 +126,52 @@ it("verification and compile-macos reject raw macOS interpolation and retain sha
     for (const key of ["Expires in %lld minutes", "^[%lld message](inflect: true)"]) {
       expect(english).toContain(`"${key}" = "${key}";`);
     }
+    await expect(readdir(path.join(output, "fr.lproj"))).resolves.toEqual(
+      expect.arrayContaining(["Localizable.strings", "InfoPlist.strings"]),
+    );
   } finally {
-    probe.source = "";
-    await rm(root, { recursive: true, force: true });
+    await removeNativeTranslationFixture(root);
+  }
+});
+
+it("verifies source without a missing locale artifact while strict Apple paths reject it", async () => {
+  const root = await installNativeTranslationFixture("fr");
+  const output = path.join(root, "missing-output");
+  try {
+    await expect(apple.verifyAppleAppI18n()).resolves.toBeUndefined();
+    await expect(apple.checkAppleAppI18n()).rejects.toThrow("Apple/native locale parity drift");
+    await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
+      "Apple/native locale parity drift",
+    );
+    await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await removeNativeTranslationFixture(root);
+  }
+});
+
+it("rejects missing placeholders in artifact-derived macOS strings before writing output", async () => {
+  const root = await installNativeTranslationFixture();
+  const output = path.join(root, "output");
+  const source = "Remaining %@";
+  const id = "native.apple.remaining";
+  try {
+    probe.catalogs.set(
+      path.resolve("apps/.i18n/native-source.json"),
+      JSON.stringify({
+        version: 3,
+        sites: [{ ...site("ui-call", "macos"), surface: "apple", id, source }],
+      }),
+    );
+    probe.catalogs.set(
+      path.resolve("apps/.i18n/native/fr.json"),
+      JSON.stringify(artifact({ [id]: "Restant" })),
+    );
+    await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
+      'placeholder drift in fr for "Remaining %@"',
+    );
+    await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await removeNativeTranslationFixture(root);
   }
 });
 
@@ -103,7 +186,6 @@ it("checks both app catalogs through the public strict and obsolete-warning path
       record.finished = performance.now();
     };
   };
-  // Keep failure diagnostics bounded without wrapping or rescheduling the real checks.
   onTestFailed(() => {
     const observedAt = performance.now();
     console.error(
@@ -117,8 +199,8 @@ it("checks both app catalogs through the public strict and obsolete-warning path
       ),
     );
   });
+  const root = await installNativeTranslationFixture();
   try {
-    // Source PRs defer generated locale files; normalize all sibling artifacts in memory.
     probe.captureWrites = true;
     const finishSync = startStage("sync");
     const { build, macosBuild } = await apple.syncAppleAppI18n();
@@ -158,7 +240,7 @@ it("checks both app catalogs through the public strict and obsolete-warning path
     }
   } finally {
     probe.captureWrites = false;
-    probe.catalogs.clear();
+    await removeNativeTranslationFixture(root);
   }
 });
 
@@ -185,8 +267,6 @@ it.each(["ios", "macos"] as const)(
     const warnings: string[] = [];
     const reportObsolete = (message: string) => warnings.push(message);
     const check = (actual: string, report?: (message: string) => void) => {
-      // Rebuild from each input: translated units survive generation and must still pass
-      // semantic validation after comparison, just as in the public check.
       const build = buildCatalog(JSON.parse(actual) as typeof catalog, inventory, []);
       apple.assertAppleCatalogCurrent(platform, actual, build.catalog, report);
       apple.validateAppleCatalog(platform, build.catalog);
@@ -258,7 +338,6 @@ it.each(["ios", "macos"] as const)(
       "translated German unit",
     ).value = "Missing format argument";
     const invalidBuild = buildCatalog(invalidTranslation, inventory, []);
-    // A translated value can be current byte-for-byte and still violate placeholders.
     expect(() =>
       apple.assertAppleCatalogCurrent(
         platform,

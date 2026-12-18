@@ -39,7 +39,6 @@ export function createGoogleGenerateContentStreams<
   return {
     stream,
     streamSimple: (model, context, options) => {
-      // Sampling controls are Google call options, not part of the shared base projection.
       const { topP, seed } = asRecord(options);
       return stream(model, context, {
         ...buildBaseOptions(model, options, resolveSimpleApiKey?.(model, options)),

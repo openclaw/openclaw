@@ -1,6 +1,3 @@
-// Real document HTTP/auth owners; no Gateway CLI build, model, or real account.
-// pnpm exec tsx scripts/bench-control-ui-document.ts --port 19671 --warm 11
-// --serve --bundle-dir dist/control-ui serves the existing browser cold-load bench.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -33,7 +30,6 @@ await mkdir(scratch, { recursive: true });
 const root = await mkdtemp(path.join(scratch, "document-bench-"));
 const stateDir = path.join(root, "state");
 await mkdir(stateDir, { recursive: true });
-// Install isolated selectors before importing any state/config owner.
 process.env.OPENCLAW_STATE_DIR = stateDir;
 const configPath = path.join(root, "openclaw.json");
 process.env.OPENCLAW_CONFIG_PATH = configPath;
@@ -217,7 +213,6 @@ try {
     isTerminalEnabled: () => false,
   });
   server = listener;
-  // This is the synthetic identity-provider boundary, outside the measured handler.
   listener.prependListener("request", (req) => Object.assign(req.headers, proxyHeaders));
   await new Promise<void>((resolve, reject) => {
     listener.once("error", reject);

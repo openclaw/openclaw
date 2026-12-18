@@ -24,7 +24,6 @@ for (const key of [
     env[key] = process.env[key];
   }
 }
-// Native release fixtures use only this synthetic provider credential.
 if (process.env.OPENAI_API_KEY) {
   if (!process.env.OPENAI_API_KEY.endsWith("synthetic-key")) {
     throw new Error("Native candidate qualification refuses a real provider credential.");

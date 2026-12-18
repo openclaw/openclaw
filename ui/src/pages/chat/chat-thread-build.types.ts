@@ -12,7 +12,6 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     sessionKey: string;
     archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
     compactionStatus?: CompactionStatus | null;
-    /** Invalidates cached display copy when the active UI language changes. */
     locale?: string;
     messages: unknown[];
     messageRecovery?: ChatMessageRecovery;
@@ -21,13 +20,10 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     guardianNotices?: ChatGuardianNotice[];
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;
-    /** The answer is visible or the runtime only owns background settlement. */
+    revealedMessageKeys?: ReadonlySet<string>;
     runFinalizing?: boolean;
-    /** True while the current session has an abortable live run. */
     runActive?: boolean;
-    /** Set while a run that handed off is idle and its subagents are still running. */
     subagentWait?: { startedAt: number; runId: string };
     questionPrompts?: readonly QuestionPrompt[];
-    /** True while chat history is loading (initial load or background reload). */
     loading?: boolean;
   };

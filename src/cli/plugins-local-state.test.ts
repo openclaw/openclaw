@@ -95,7 +95,6 @@ vi.mock("../hooks/install-record-transaction.js", async (importOriginal) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeAll(() => {
-  // The shared synthetic storage fixture skips custody; this suite exercises the real guard.
   vi.doUnmock("./plugins-local-state.js");
 });
 

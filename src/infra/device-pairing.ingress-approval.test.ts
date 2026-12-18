@@ -24,7 +24,7 @@ const requestOperator = (scopes: string[]) => requestPairing({ role: "operator",
 const approveProxy = (
   requestId: string,
   scopes: string[],
-  approvedVia: "trusted-proxy" | "remote-ingress" | "silent" = "trusted-proxy",
+  approvedVia: "trusted-proxy" | "remote-ingress" | "silent",
 ) =>
   approveDevicePairing(
     requestId,
@@ -32,7 +32,7 @@ const approveProxy = (
     baseDir,
   );
 
-async function setupProxyDevice(approvedVia: "trusted-proxy" | "remote-ingress" = "trusted-proxy") {
+async function setupProxyDevice(approvedVia: "trusted-proxy" | "remote-ingress") {
   const initial = await requestOperator(read);
   await approveProxy(initial.request.requestId, read, approvedVia);
 }

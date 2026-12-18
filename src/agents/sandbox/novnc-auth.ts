@@ -1,8 +1,3 @@
-/**
- * noVNC observer authentication helpers.
- *
- * Issues short-lived observer tokens and builds local noVNC URLs without exposing long-lived browser bridge state.
- */
 import crypto from "node:crypto";
 import {
   asDateTimestampMs,
@@ -30,7 +25,6 @@ export function isNoVncEnabled(params: { noVncEnabled: boolean; headless: boolea
 }
 
 export function generateNoVncPassword() {
-  // VNC auth uses an 8-char password max.
   let out = "";
   for (let i = 0; i < NOVNC_PASSWORD_LENGTH; i += 1) {
     out += NOVNC_PASSWORD_ALPHABET[crypto.randomInt(0, NOVNC_PASSWORD_ALPHABET.length)];
@@ -45,7 +39,6 @@ export function issueNoVncObserverToken(params: { noVncPort: number; password?: 
     minRemainingMs: 1,
   });
   if (expiresAt === undefined) {
-    // An unusable clock yields a token nothing can redeem.
     return crypto.randomBytes(24).toString("hex");
   }
   return NO_VNC_OBSERVER_TOKENS.mint(

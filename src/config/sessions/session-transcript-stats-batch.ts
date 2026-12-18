@@ -14,7 +14,6 @@ type TranscriptStatsBatch = {
   indexes: number[];
 };
 
-/** Preserve input order while reading each durable store in one worker request. */
 export async function readTranscriptStatsBatchReadOnlyAsync(
   scopes: readonly SessionTranscriptReadScope[],
 ): Promise<Array<SessionTranscriptStats | null>> {

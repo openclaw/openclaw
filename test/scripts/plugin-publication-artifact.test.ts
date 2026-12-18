@@ -1071,7 +1071,6 @@ describe("plugin publication artifact", () => {
   it("rejects changed ZIP payload bytes with matching header checksums", () => {
     const zip = createZip([{ bytes: Buffer.from("payload"), name: "payload.txt" }]);
     const dataOffset = 30 + Buffer.byteLength("payload.txt");
-    // Keep both header CRCs unchanged so corruption reaches the payload check.
     zip[dataOffset] = zip.readUInt8(dataOffset) ^ 0xff;
 
     expect(() => inspectTestZip(zip)).toThrow(/checksum mismatch for payload\.txt/u);

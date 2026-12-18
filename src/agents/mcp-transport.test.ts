@@ -48,14 +48,15 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 
 // mock-isolation: Keep transport requests on the synthetic fetch and agent fixtures.
 vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: (options: unknown) => ({ options }),
+  createHttp1Agent: (options: unknown) => ({ options, dispatch: vi.fn() }),
   createHttp1EnvHttpProxyAgent: (options: unknown) => ({ options }),
   createHttp1ProxyAgent: (options: unknown) => ({ options }),
   loadUndiciRuntimeDeps: () => ({ fetch: runtimeFetchMock }),
 }));
 
 // mock-isolation: These tests inspect transport selection and guarded fetch options.
-vi.mock("./mcp-http-transport.js", () => ({
+vi.mock("./mcp-http-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-http-transport.js")>()),
   OpenClawStreamableHTTPClientTransport: streamableTransportConstructorMock,
   OpenClawSSEClientTransport: sseTransportConstructorMock,
 }));

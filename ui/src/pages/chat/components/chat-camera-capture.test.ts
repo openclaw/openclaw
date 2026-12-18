@@ -145,9 +145,21 @@ describe("composer camera capture", () => {
   });
 
   it.each([
-    ["NotFoundError", "Couldn’t find a camera", "Upload photo"],
-    ["SecurityError", "Couldn’t access your camera", "Use device camera"],
-    ["NotReadableError", "Couldn’t start your camera", "Use device camera"],
+    [
+      "NotFoundError",
+      "Couldn’t find a camera to use. Check that your camera is connected, or select Upload photo.",
+      "Upload photo",
+    ],
+    [
+      "SecurityError",
+      "Couldn’t access your camera. Check camera access in your browser and system settings, then try again.",
+      "Use device camera",
+    ],
+    [
+      "NotReadableError",
+      "Couldn’t start the camera preview. Try again or select Upload photo.",
+      "Use device camera",
+    ],
   ])("reports %s and offers explicit recovery through %s (%s)", async (name, copy, action) => {
     getUserMedia.mockRejectedValue(new DOMException("camera error", name));
     await show();
@@ -179,7 +191,9 @@ describe("composer camera capture", () => {
     capture.track.dispatchEvent(new Event("ended"));
     playing.resolve();
     await settle();
-    expect(component.querySelector("[role=alert]")?.textContent).toContain("Your camera stopped");
+    expect(component.querySelector("[role=alert]")?.textContent).toContain(
+      "The camera feed isn’t available. Try again or select Upload photo.",
+    );
     expect(capture.track.stop).toHaveBeenCalledOnce();
   });
 

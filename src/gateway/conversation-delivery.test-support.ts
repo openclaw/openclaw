@@ -35,7 +35,6 @@ export async function queueConversationDeliveryForTest(
   await markDurableDeliveryQueued(completion, queueId, undefined, undefined, undefined, target);
 }
 
-// Inspect committed state without joining the writer deliberately held by these tests.
 export function readConversationDeliveryStateForTest(
   scope: delivery.ConversationDeliveryStoreScope,
   operationId: string,

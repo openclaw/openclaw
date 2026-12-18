@@ -122,7 +122,7 @@ clicking its catalog row opens.
 ## Codex sessions and transcripts
 
 The official `codex` plugin can expose non-archived Codex sessions on a
-headless node host or native macOS node. Catalog registration no longer depends
+headless node host or native macOS node. Catalog registration does not depend
 on `supervision.enabled`; that option gates the agent-facing supervision tools.
 Set `sessionCatalog.enabled: false` in the Codex plugin config to disable the
 operator catalog and paired-node catalog commands without disabling the
@@ -190,9 +190,13 @@ A remote macOS app node advertises
 `anthropic.claude.sessions.list.v1` and `anthropic.claude.sessions.read.v1`
 when the Anthropic plugin is enabled and its Claude projects directory exists:
 `$CLAUDE_CONFIG_DIR/projects/` when the app's environment sets
-`CLAUDE_CONFIG_DIR`, otherwise `~/.claude/projects/`. Claude Desktop metadata
-always comes from the user's home directory. Approve the node pairing upgrade
-when those commands first appear.
+`CLAUDE_CONFIG_DIR`, otherwise `~/.claude/projects/`. Approve the node pairing
+upgrade when those commands first appear.
+
+The catalog reads Claude Desktop metadata from
+`~/Library/Application Support/Claude/claude-code-sessions` on macOS. For Windows
+MSIX installs, it reads `claude-code-sessions` in the app's package-family
+directory under `%LOCALAPPDATA%\Claude-Data`.
 
 A native node host with the Claude CLI available also advertises
 `anthropic.claude.terminal.resume.v1`. Eligible CLI and Desktop rows can open

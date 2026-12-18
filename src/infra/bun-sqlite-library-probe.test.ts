@@ -20,7 +20,7 @@ it("probes with the current runtime and no inherited startup hooks, then removes
   vi.stubEnv("NODE_OPTIONS", "--require=/unrelated/operator-preload.cjs");
   vi.stubEnv("BUN_OPTIONS", "--preload=/unrelated/operator-preload.mjs");
   vi.stubEnv("OPENCLAW_SQLITE_LIBRARY", "/unrelated/library.dylib");
-  const candidate = "/sqlite path/'\";invalid-source.dylib";
+  const candidate = "/sqlite path/current/../'\";invalid-source.dylib";
   expect(probeBunSqliteLibrary(candidate)).toEqual({
     version: "3.53.4",
     extensionLoadingSupported: true,

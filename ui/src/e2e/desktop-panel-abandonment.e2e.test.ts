@@ -43,7 +43,6 @@ suite.define(() => {
         application.evaluate((context, original) => {
           return context.gateway.snapshot.client === original && original?.connected === true;
         }, requester);
-      // Only the RFB peer is scripted; the mounted viewer uses the real noVNC implementation.
       const rfb = await installScriptedRfbServer(page);
       const panel = page.locator("openclaw-desktop-panel");
       const open = () =>

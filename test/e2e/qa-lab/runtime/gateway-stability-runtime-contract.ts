@@ -1,4 +1,3 @@
-// Pure artifact-destination CLI contract shared by Gateway QA scripts and fast unit coverage.
 import path from "node:path";
 
 export type GatewayStabilityRuntimeOptions = {

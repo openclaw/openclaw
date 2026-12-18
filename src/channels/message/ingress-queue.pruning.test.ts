@@ -1,4 +1,3 @@
-// Pruning keeps durable ingress retention bounded without loading retained rows.
 import { describe, expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
@@ -33,14 +32,16 @@ describe("channel ingress pruning", () => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir, { now: () => 10 });
 
-      for (const id of ["z", "a"]) {
+      for (const id of ["z", "y", "m", "a"]) {
         await queue.enqueue(id, { text: id });
       }
 
-      expect(await queue.prune({ pendingMaxEntries: 1, protectIds: [" a ", "", "   "] })).toBe(0);
+      expect(await queue.prune({ pendingMaxEntries: 2, protectIds: ["z", " a ", "", "   "] })).toBe(
+        1,
+      );
       expect(
         (await queue.listPending({ limit: "all", orderBy: "id" })).map((row) => row.id),
-      ).toEqual(["a", "z"]);
+      ).toEqual(["a", "y", "z"]);
     });
   });
 
@@ -74,7 +75,6 @@ describe("channel ingress pruning", () => {
       );
       try {
         const options = { pendingMaxEntries: 2, protectIds: protectedIds };
-        // Instrument the worker-owned kernel's native row materialization.
         const prune = () =>
           runOpenClawStateWriteTransaction(
             (tx) => pruneChannelIngressInDatabase(tx.db, { queueName, options, now: 600 }),

@@ -9,7 +9,7 @@ import { LearnMoreLink } from "./settings-ui.tsx";
 
 registerRouteSubtitlesEnglish();
 
-export type HubPageHeaderTabs<T extends NavigationRouteId> = {
+type HubPageHeaderTabs<T extends NavigationRouteId> = {
   id: string;
   items: readonly { value: T; label: JSX.Element }[];
   ariaLabel: string;
@@ -18,15 +18,12 @@ export type HubPageHeaderTabs<T extends NavigationRouteId> = {
   onSelect: (tab: T) => void;
 };
 
-/** Shared header for built-in pages: route title, subtitle, docs link, optional route tabs and actions. */
-export type HubPageHeaderProps<T extends NavigationRouteId> = {
+type HubPageHeaderProps<T extends NavigationRouteId> = {
   active: T;
-  /** Replaces the route title or subtitle when page state changes the heading, such as a filter. */
   title?: JSX.Element;
   subtitle?: JSX.Element;
   docsUrl?: string;
   tabs?: HubPageHeaderTabs<T>;
-  /** Span the full content column for pages whose body is not width-capped. */
   wide?: boolean;
   class?: string;
   actions?: JSX.Element;

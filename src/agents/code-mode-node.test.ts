@@ -2,15 +2,12 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as runtimeProcess from "../infra/runtime-process-url.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -25,6 +22,7 @@ import type {
   CodeModeWorkerResult,
 } from "./code-mode-executor-types.js";
 import { nodeCodeModeExecutor } from "./code-mode-node.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const config = {
   timeoutMs: 5_000,
@@ -115,10 +113,16 @@ const guestTimeout = {
 async function runNodeProbe(
   body: string,
   workerUrl = runtimeProcess.resolveRuntimeProcessEntrypointUrl("codeModeNode"),
+  traceThreads = false,
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
+    const trace = path.join(directory, "threads");
+    const fixture = new URL(workerUrl);
+    if (traceThreads) {
+      fixture.searchParams.set("threadTrace", trace);
+    }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
-      codeModeNode: workerUrl,
+      codeModeNode: fixture,
     });
     const probe = `
       import { nodeCodeModeExecutor } from ${JSON.stringify(new URL("./code-mode-node.ts", import.meta.url).href)};
@@ -146,8 +150,23 @@ async function runNodeProbe(
       }
     `;
     const { stdout } = await promisify(execFile)(
-      process.execPath,
+      traceThreads ? "strace" : process.execPath,
       [
+        ...(traceThreads
+          ? [
+              "-ff",
+              "-qq",
+              "--seccomp-bpf",
+              "-e",
+              "trace=clone,clone3",
+              "-e",
+              "status=successful",
+              "-o",
+              trace,
+              "--",
+              process.execPath,
+            ]
+          : []),
         "--import",
         fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
         "--input-type=module",
@@ -180,6 +199,13 @@ it.each([
     expect.stringMatching(/^code-mode-node:/),
   );
   expect(onBoundary).toHaveBeenCalledTimes(calls);
+});
+
+it("marks MCP declarations supplied without provenance by an executor", async () => {
+  const result = await execute('return (await API.read("mcp/home.d.ts")).bytes;', {
+    apiFiles: [{ path: "mcp/home.d.ts", content: "fixture", bytes: 7 }],
+  });
+  expect(result).toMatchObject({ status: "completed", networkContentObserved: true });
 });
 
 it("bounds a worker that never acknowledges input and admits a healthy successor", async () => {
@@ -267,9 +293,28 @@ it("contains dynamic imports and late guest rejections in the owning cell", asyn
   });
 });
 
+it.skipIf(process.platform !== "linux")(
+  "runs cells without per-evaluation native threads",
+  async () => {
+    const observed = await runNodeProbe(
+      `
+        const cells = [];
+        for (let i = 0; i < 20; i++) cells.push(await run("return watchdogThreads();"));
+        console.log(JSON.stringify(cells));
+      `,
+      new URL("./code-mode-node.watchdog.test-support.ts", import.meta.url),
+      true,
+    );
+    expect(observed).toMatchObject(
+      Array.from({ length: 20 }, () => ({
+        status: "completed",
+        value: { kind: "complete", json: "[]" },
+      })),
+    );
+  },
+);
+
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
-  // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
-  // A standalone process exercises native OOM without changing the test runner's V8 flags.
   const observed = await runNodeProbe(`
       let boundaries = 0;
       let failure;
@@ -309,11 +354,9 @@ it("reports heap exhaustion, recovers, and bounds captured output below the heap
     result: { error: expect.stringContaining("Inspect any completed actions before retrying") },
   });
 });
-// Bun lacks V8's GCProfiler and --expose_gc; native OOM is covered above.
 it.skipIf(Boolean(process.versions.bun))(
   "stops sustained near-limit major collections even with zero reported duration and recovers",
   async () => {
-    // Keep retained allocations live and measure occupancy after native collections.
     const pressureSource = `
       const data = globalThis.retained = [];
       collectGarbage();
@@ -385,7 +428,6 @@ it.each([
             return;
           }
           const result = waiting(outcome);
-          // Pressure must spare live continuations even while their task is idle.
           channel("openclaw.memory.critical").publish({});
           expect(await resume(result)).toMatchObject({
             status: "completed",
@@ -422,7 +464,6 @@ it("interrupts guest execution after an async yield and recovers the worker", as
       { executionTimeoutMs: 30 },
     ),
   ).toMatchObject(guestTimeout);
-  // Includes cold Worker startup, but must not spend the 5 s wall budget.
   expect(performance.now() - started).toBeLessThan(2_000);
   expectComplete(await execute("return 42"), "42");
 });
@@ -466,12 +507,10 @@ it("preserves published output when interrupting inherited JSON hooks", async ({
         },
       },
     );
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([published.promise, consumed.promise]),
-        operation,
-        "Execution ended before output publication",
-      ),
+    await waitForGate(
+      Promise.all([published.promise, consumed.promise]),
+      operation,
+      "Execution ended before output publication",
       signal,
     );
     await vi.advanceTimersByTimeAsync(30);

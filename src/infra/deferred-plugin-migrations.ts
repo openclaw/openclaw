@@ -80,7 +80,6 @@ const migrationReceipt: SqliteDatabaseAdmissionKey<object> = {
   read: (value) => (isRecord(value) ? value : undefined),
 };
 
-/** Committed migration writes invalidate readiness; ordinary state writes do not. */
 export function readDeferredPluginMigrationReceipt(databasePath: string): object | undefined {
   return peekSqliteDatabaseAdmissionForPath(databasePath, migrationReceipt);
 }
@@ -94,7 +93,6 @@ type ConfigMigrationCompletion = {
 };
 const configMigrationCompletion = new AsyncLocalStorage<ConfigMigrationCompletion>();
 
-/** The package owner may finish inspected config-only work through the normal file publisher. */
 export async function withDeferredPluginConfigCompletion<T>(
   params: Omit<ConfigMigrationCompletion, "published">,
   run: () => Promise<T>,
@@ -102,7 +100,6 @@ export async function withDeferredPluginConfigCompletion<T>(
   return await configMigrationCompletion.run({ ...params, published: false }, run);
 }
 
-/** The file rollback's live owner also restores its completed migration obligations. */
 export function withDeferredPluginConfigRollback(
   params: { configPath: string; env?: NodeJS.ProcessEnv; assertCurrent: () => void },
   publish: () => void,
@@ -139,20 +136,16 @@ export function withDeferredPluginConfigRollback(
       if (!didMutate()) {
         throw new Error("Config rollback did not publish its restoration.");
       }
-      // Each mutation checked its live owner. No await remains; settle the observed file effect
-      // even when post-publication verification has since refused that file guard.
     },
     { env: params.env },
     { operationLabel: "state.plugin-migration-input-rollback" },
   );
   completion.published = false;
-  // A post-rename verification error must not undo already-restored obligations.
   if (failure) {
     throw failure.error;
   }
 }
 
-/** Ordinary writes consume canonical config; only migration owners supply pending facts. */
 export async function readConfigWritePendingMigrations(
   configPath: string,
   env?: NodeJS.ProcessEnv,
@@ -166,7 +159,6 @@ export async function readConfigWritePendingMigrations(
   if (completion.published) {
     return await readDeferredPluginMigrationsAsync({ env });
   }
-  // Publication asserts this generation inside its write transaction; reading it here only repeats that.
   return completion.expectedPending.filter(
     (entry) => !completion.resolvedPluginIds.includes(entry.pluginId),
   );
@@ -174,6 +166,7 @@ export async function readConfigWritePendingMigrations(
 
 export class DeferredPluginMigrationConflictError extends Error {
   readonly pending: readonly DeferredPluginMigration[];
+  readonly code = "plugin-migration-obligations-changed";
 
   constructor(
     pending: readonly DeferredPluginMigration[],
@@ -231,7 +224,6 @@ function formatChangedObligationFields(
   return formatConflictIds(changed);
 }
 
-/** Missing metadata cannot release inputs already claimed by an unfinished migration. */
 export function mergeDeferredPluginMigration(
   previous: DeferredPluginMigration | undefined,
   current: DeferredPluginMigration,
@@ -276,7 +268,6 @@ export function readDeferredPluginMigrations(
     path?: string;
     env?: NodeJS.ProcessEnv;
     artifactPreservingReadOnly?: boolean;
-    /** Dormant obligations still gate runtime and must reach Doctor after activation. */
     includeDeferred?: boolean;
   } = {},
 ): readonly DeferredPluginMigration[] {
@@ -287,7 +278,6 @@ export function readDeferredPluginMigrations(
   return read(({ db }) => readPendingMigrationRecords(db, options.includeDeferred), options) ?? [];
 }
 
-/** Prime resolution in this module before the updater replaces its package. */
 export async function prepareDeferredPluginMigrationRuntime(): Promise<void> {
   const { prepareOpenClawStateLeaseWorkerRuntime } =
     await import("../state/openclaw-state-lease-worker-operation.js");
@@ -298,7 +288,6 @@ export async function prepareDeferredPluginMigrationRuntime(): Promise<void> {
   ]);
 }
 
-/** Keep Doctor and update inspection off the main thread without creating state. */
 export async function readDeferredPluginMigrationsAsync(
   options: Parameters<typeof readDeferredPluginMigrations>[0] = {},
 ): Promise<readonly DeferredPluginMigration[]> {
@@ -316,7 +305,6 @@ export async function readDeferredPluginMigrationsAsync(
   return reply.pending;
 }
 
-/** The caller holds the plugin lifecycle lease until its last synchronous policy guard. */
 export async function withLeasePinnedDeferredPluginMigrations<T>(
   options: {
     env: NodeJS.ProcessEnv;
@@ -348,7 +336,6 @@ export async function withLeasePinnedDeferredPluginMigrations<T>(
   );
 }
 
-/** Completion receipts resolve historical warnings without loading their retired reports. */
 export function readDeferredPluginMigrationCompletions(
   options: Parameters<typeof readDeferredPluginMigrations>[0] = {},
 ) {
@@ -373,7 +360,6 @@ export function readDeferredPluginMigrationCompletions(
   );
 }
 
-/** Bind asynchronous settlement to the same pending records, including newly added owners. */
 export function assertDeferredPluginMigrationsCurrent(params: {
   env?: NodeJS.ProcessEnv;
   expectedPending: readonly DeferredPluginMigration[];
@@ -381,7 +367,6 @@ export function assertDeferredPluginMigrationsCurrent(params: {
   withDeferredPluginMigrationsCurrent(params, () => undefined);
 }
 
-/** Keep competing obligation writers excluded until synchronous input publication finishes. */
 export function withDeferredPluginMigrationsCurrent<T>(
   params: {
     env?: NodeJS.ProcessEnv;
@@ -408,7 +393,6 @@ export function withDeferredPluginMigrationsCurrent<T>(
         existsSync(databasePath) ? withDeferredPluginMigrationsCurrent(params, publish) : publish(),
       );
     }
-    // Historical empty state needs exclusion, but publication never owns its schema upgrade.
     const db = openTrackedStateDatabase(databasePath, { existingOnly: true });
     let publication: { value: T } | undefined;
     runWithSqliteCleanup(
@@ -457,7 +441,6 @@ export function withDeferredPluginMigrationsCurrent<T>(
     ({ db }) => {
       const pending = pendingMigrationRecords(readPendingMigrationRows(db));
       if (params.onConflict && !sameDeferredPluginMigrationInputs(pending, expectedPending)) {
-        // Commit preservation facts against these rows; callers refuse publication after return.
         return params.onConflict(pending);
       }
       assertPendingGeneration(
@@ -497,7 +480,6 @@ export function formatDeferredPluginMigration(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const retry = pending.command === "openclaw doctor --fix" ? "" : ', then "openclaw doctor --fix"';
-  // This formatter also ships in the minimal PR bootstrap, without Doctor command modules.
   const packageSwap =
     isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) &&
     !isTruthyEnvValue(env.OPENCLAW_UPDATE_POST_CORE_CONVERGENCE);
@@ -519,7 +501,6 @@ export type DeferredPluginMigrationRecordInput = {
   expectedPending?: readonly DeferredPluginMigration[];
 };
 
-/** Native row transform; the worker owns its transaction and lease grants. */
 export function recordDeferredPluginMigrationsInTransaction(
   db: EngineConnection,
   params: Omit<DeferredPluginMigrationRecordInput, "env">,
@@ -601,10 +582,6 @@ export function recordDeferredPluginMigrationsInTransaction(
   return { deferred, resolved, pending: pendingMigrationRecords(readPendingMigrationRows(db)) };
 }
 
-/**
- * Reopen only this updater's exact obligations. Later Doctor decisions stay
- * authoritative; their plugin IDs are returned instead of refusing the rest.
- */
 export async function restorePluginCohortMigrationPublications(
   publications: readonly PluginCohortMigrationPublication[],
   authority: { env: NodeJS.ProcessEnv; assertCurrent: () => void },
@@ -620,8 +597,6 @@ export async function restorePluginCohortMigrationPublications(
   );
   authority.assertCurrent();
   if (!present) {
-    // A pre-migration backup can predate this obligation table. Settlement must not
-    // initialize the candidate schema, so any original obligations stay as restored.
     return [...rows.values()].flatMap((row) => (row.before ? [row.pluginId] : []));
   }
   const { withPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
@@ -651,7 +626,6 @@ export async function restorePluginCohortMigrationPublications(
   );
 }
 
-/** Only the migration owner can resolve a pending record after its work completes. */
 export async function recordDeferredPluginMigrations(
   params: DeferredPluginMigrationRecordInput,
 ): Promise<readonly DeferredPluginMigration[] | undefined> {

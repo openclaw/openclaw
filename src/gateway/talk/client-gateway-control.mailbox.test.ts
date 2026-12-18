@@ -62,7 +62,6 @@ const channelTurn = {
 
 const order: string[] = [];
 
-/** Parks the next backend run until the returned gate is released. */
 function gate(backend = true) {
   const started = createDeferred();
   const released = createDeferred();
@@ -276,7 +275,6 @@ it("keeps an in-flight consult running across a preserveRuns transport replaceme
   await expect(mocks.consultRealtimeVoiceAgent.mock.results[0]?.value).resolves.toEqual({
     text: "answer: survives",
   });
-  // The retired transport owns no presentation; the run itself still completed.
   expect(bridge.submitToolResult).not.toHaveBeenCalled();
   const next = gate();
   const replacement = createOwner();

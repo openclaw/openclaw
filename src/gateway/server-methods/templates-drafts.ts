@@ -76,11 +76,11 @@ async function templateClawHubConnection(
   assertCurrent: () => void,
 ) {
   const target = personalClawHubTarget(options);
-  // The legacy environment/CLI credential belongs to the Gateway owner, never
-  // to another administrator who happens to connect to the same Gateway.
   const token =
     (await readPersonalTemplateClawHubToken(target)) ??
-    (target.profileId === GATEWAY_OWNER_PROFILE_ID ? await resolveClawHubAuthToken() : undefined);
+    (target.profileId === GATEWAY_OWNER_PROFILE_ID
+      ? await resolveClawHubAuthToken(target.baseUrl)
+      : undefined);
   assertCurrent();
   return { token, baseUrl: target.baseUrl };
 }
@@ -95,7 +95,6 @@ async function personalPublisher(options: ClawHubFetchOptions) {
       "Sign in to ClawHub before reviewing or publishing this Template.",
     );
   }
-  // Capture the same credential and registry for identity, review, and publication.
   return { publisher, connection: { ...options, token, baseUrl } };
 }
 
@@ -142,7 +141,6 @@ async function observeTemplatePublication(
 ): Promise<NonNullable<TemplatesDraftsReviewResult["publicationState"]>> {
   const digest = snapshot.integrity.replace(/^sha256:/, "");
   const unconfirmed = { status: "unconfirmed" } as const;
-  // Public presence cannot recover the original attempt binding after a lost receipt.
   if (!attemptId) {
     return unconfirmed;
   }
@@ -197,7 +195,6 @@ async function observeTemplatePublication(
         version: snapshot.version,
       }),
     ]);
-    // Exact release reads exclude pending publications. A clean scan alone is not publication proof.
     if (
       release.package?.name !== snapshot.name ||
       release.package.family !== "template" ||
@@ -224,7 +221,6 @@ async function observeTemplatePublication(
       ),
     };
   } catch {
-    // A missing/invisible version or a read failure never proves that a write did not happen.
     return unconfirmed;
   }
 }
@@ -260,6 +256,7 @@ async function reviewTemplateDraft(
     items: snapshot.items,
     files: snapshot.files,
     scope: snapshot.scope,
+    ...(snapshot.skippedBinaryFiles ? { skippedBinaryFiles: snapshot.skippedBinaryFiles } : {}),
     ...(snapshot.iconUrl ? { iconUrl: snapshot.iconUrl } : {}),
     ...(publicationState ? { publicationState } : {}),
   };
@@ -301,8 +298,6 @@ async function publishTemplateDraft(
     "template.tgz",
   );
   assertCurrent();
-  // Never retry this write: a timeout may follow a committed publication. The
-  // immutable name/version identifies the result for the creator to reconcile.
   let result: {
     ok?: boolean;
     publicationStatus?: "pending" | "published";
@@ -538,8 +533,13 @@ export const templatesDraftsHandlers: GatewayRequestHandlers = {
           sourceSessionKey: params.sourceSessionKey,
           draftId: params.draftId,
           assertCurrent: () => {
-            authority.assertCurrent();
-            source.authorization?.assertCurrent();
+            if (!hasCurrentPersonalGatewaySource(options.client, context)) {
+              throw new TemplateProjectError(
+                "human_required",
+                "Create, review, and publish Templates from the OpenClaw app while connected as an administrator.",
+              );
+            }
+            options.sessionMutationCommitGuard?.();
             if (resolveClawHubBaseUrl() !== identity.baseUrl) {
               throw new TemplateProjectError(
                 "clawhub_registry_changed",
@@ -627,7 +627,6 @@ export const templatesDraftsHandlers: GatewayRequestHandlers = {
         authority.assertCurrent();
         options.respond(true, result);
       } catch (error) {
-        // Once POST starts, even a known authority/cleanup failure cannot prove no write.
         options.respond(false, undefined, draftError(error, true, publicationStarted));
       }
     },

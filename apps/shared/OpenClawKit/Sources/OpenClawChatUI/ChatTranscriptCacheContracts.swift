@@ -159,6 +159,8 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     public let thinking: String
     /// A per-message choice; nil leaves the Gateway's session queue mode in charge.
     public let queueMode: OpenClawChatQueueMode?
+    /// The recorded message this one replies to, sent as `chat.send` `replyToId`.
+    public let replyToId: String?
     /// Permission and tool state captured with this command. Durable replay
     /// must use this command-owned fence, never the currently visible session.
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
@@ -183,6 +185,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         attachments: [OpenClawChatOutboxAttachment] = [],
         thinking: String,
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
         createdAt: Double,
         status: Status,
@@ -201,6 +204,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         self.attachments = attachments
         self.thinking = thinking
         self.queueMode = queueMode
+        self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(replyToId)
         self.expectedSessionSettings = expectedSessionSettings
         self.createdAt = createdAt
         self.status = status
@@ -325,11 +329,17 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     /// Canonical gateway history may complete the matching attempt, including
     /// a sending row whose request ACK was lost.
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
+    func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
 
 extension OpenClawChatCommandOutbox {
+    public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
     public func parkQueuedCommands(
         in _: OpenClawChatOutboxScope,
         lastError _: String) async -> Bool
@@ -423,6 +433,33 @@ extension OpenClawChatCommandOutbox {
         replacementID _: String? = nil) async -> OpenClawChatOutboxUpdateResult
     {
         .unavailable
+    }
+}
+
+/// The last known look of one agent on one Gateway, so a cold start can draw the agent's name
+/// and avatar before `agents.list` and `agent.identity.get` answer.
+public struct OpenClawChatCachedAgentIdentity: Equatable, Sendable {
+    public let agentID: String
+    public let rosterName: String?
+    public let identityName: String?
+    public let emoji: String?
+    public let isDefault: Bool
+    public let avatar: Data?
+
+    public init(
+        agentID: String,
+        rosterName: String?,
+        identityName: String?,
+        emoji: String?,
+        isDefault: Bool,
+        avatar: Data?)
+    {
+        self.agentID = agentID
+        self.rosterName = rosterName
+        self.identityName = identityName
+        self.emoji = emoji
+        self.isDefault = isDefault
+        self.avatar = avatar
     }
 }
 

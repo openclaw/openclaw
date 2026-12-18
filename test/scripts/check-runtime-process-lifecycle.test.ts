@@ -74,9 +74,18 @@ it("requires lifecycle budgets for new and retargeted core entrypoints", () => {
     expect.stringContaining("needs an expected memory budget"),
   );
   const budgeted = declaration(64);
-  const twoModes = { added: { ...budgeted, queued: budgeted.whenNeeded } };
+  const pluginOwner = "extensions/example/src/launcher.ts";
+  const twoModes = {
+    added: { ...budgeted, queued: { ...budgeted.whenNeeded, owner: pluginOwner } },
+  };
+  write(pluginOwner, "export {};\n");
   write(lifecycleFile, JSON.stringify(twoModes));
-  git("add", ".");
+  git("add", "src", lifecycleFile);
+  expect(main(root, ["--staged", "--base", "HEAD"])).toBe(1);
+  expect(error).toHaveBeenLastCalledWith(
+    expect.stringContaining(`added/queued references a missing lifecycle owner: ${pluginOwner}`),
+  );
+  git("add", pluginOwner);
   expect(main(root, ["--staged", "--base", "HEAD"])).toBe(0);
   git("commit", "-qm", "declare new launcher");
 
@@ -85,8 +94,17 @@ it("requires lifecycle budgets for new and retargeted core entrypoints", () => {
   expect(error).toHaveBeenLastCalledWith(
     expect.stringContaining("added/queued was removed without changing its lifecycle owner"),
   );
-  write(owner, "export const queued = false;\n");
+  write(pluginOwner, "export const queued = false;\n");
   expect(main(root, ["--base", "HEAD"])).toBe(0);
+  git("add", lifecycleFile);
+  expect(main(root, ["--staged", "--base", "HEAD"])).toBe(1);
+  expect(error).toHaveBeenLastCalledWith(
+    expect.stringContaining(
+      `added/queued was removed without changing its lifecycle owner ${pluginOwner}`,
+    ),
+  );
+  git("add", pluginOwner);
+  expect(main(root, ["--staged", "--base", "HEAD"])).toBe(0);
 
   write(lifecycleFile, JSON.stringify({ added: declaration(null) }));
   expect(main(root, ["--base", "HEAD"])).toBe(1);

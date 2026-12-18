@@ -422,7 +422,6 @@ describe("ExecApprovalManager lifetime", () => {
     expect(authoritySettled).not.toHaveBeenCalled();
     expect(onExpired).not.toHaveBeenCalled();
     expect(onLifecycle).toHaveBeenCalledOnce();
-    // A past read time inspects the stored row without letting the lookup itself expire it.
     expect(await read(databaseOptions, record.createdAtMs)).toEqual(before);
 
     await closeOpenClawStateDatabaseByPathAsync(originalDatabaseOptions.path);
@@ -571,7 +570,6 @@ describe("ExecApprovalManager lifetime", () => {
         expect(getActiveGatewayRootWorkCount()).toBe(0);
         manager.beginClose();
         await rejected;
-        // Only a real transition retains its resolver root; the pending request stays idle.
         await withRootAdmission(async () => {
           expect(
             terminal === "allow-once"

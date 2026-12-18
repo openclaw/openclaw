@@ -62,7 +62,6 @@ describe("doctor canonical session-key retention repair", () => {
         const selectedEntry =
           variant === "historical" ? { sessionId: "renamed-current", updatedAt: 2 } : entry;
         if (variant === "historical") {
-          // Retain a historical window no longer mentioned by the current entry.
           sessionSqlFixture(database("newname").db)`UPDATE session_nodes
           SET current_session_id = ${selectedEntry.sessionId}, entry_json = ${JSON.stringify(selectedEntry)}
           WHERE session_key = ${sessionKey}`.run();

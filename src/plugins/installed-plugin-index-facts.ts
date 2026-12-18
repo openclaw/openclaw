@@ -5,7 +5,6 @@ import type {
 } from "./installed-plugin-index-types.js";
 import { getPluginCache } from "./plugin-cache.js";
 
-/** Package facts share the existing generation; mutable management inputs stay uncached. */
 export function getInstalledPluginIndexFacts(
   index: InstalledPluginIndex,
 ): InstalledPluginIndexFacts | undefined {

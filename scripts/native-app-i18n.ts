@@ -12,7 +12,7 @@ import {
   lineNumber,
   selectDeterministicTranslation,
 } from "./android-app-i18n.ts";
-import type { translateNativeEntries } from "./control-ui-i18n.ts"; // Verification never initializes providers.
+import type { translateNativeEntries } from "./control-ui-i18n.ts";
 import { compareAscii as compareCodePoints } from "./lib/canonical-json.mjs";
 import {
   type NativeI18nInventoryEntry,
@@ -25,7 +25,6 @@ import { NATIVE_I18N_LOCALES } from "./native-i18n-locales.ts";
 export { NATIVE_I18N_LOCALES };
 
 export type NativeI18nEntry = NativeI18nInventoryEntry & {
-  /** Request-only owner excerpt; never persisted in the source inventory. */
   sourceContext?: string;
 };
 
@@ -204,14 +203,11 @@ const APPLE_BUILTIN_UI_CALLS = new Set([
   "searchable",
 ]);
 const APPLE_PLIST_KEYED_STRINGS = /<key>([^<]+)<\/key>\s*<string>([\s\S]*?)<\/string>/gu;
-// macOS uses this legacy privacy key instead of the *UsageDescription suffix.
 const APPLE_LOCALIZABLE_DESCRIPTION_KEYS = new Set(["NSScreenCaptureDescription"]);
 const GENERATED_PATH_RE = /(?:^|[\\/])(?:build|\.gradle|\.build|DerivedData)(?:$|[\\/])/u;
 const EXCLUDED_PATH_RE = /(?:^|[\\/])(?:Tests?|UITests?|test|Preview(?:s)?)(?:$|[\\/])/u;
 const EXCLUDED_FILE_RE = /(?:Tests?|UITests?|Previews?|Testing)\.(?:swift|kt|kts)$/u;
 const GENERATED_FILE_RE = /(?:^|[\\/])NativeStringResources\.kt$/u;
-// These files emit mobile.ui protocol evidence, not UI copy. Keep their text verbatim so
-// developer-screen diagnostics match the agent-facing action results and snapshot refs.
 const ANDROID_NATIVE_I18N_EXCLUDED_FILES = new Set([
   path.join(
     ROOT,
@@ -277,8 +273,6 @@ export function isConditionalBranchIdentifier(source: string): boolean {
     index += 1;
   }
 
-  // Keep this scanner linear: PR-controlled native source passes through CI,
-  // so a backtracking regex here can become a cheap native-i18n DoS trigger.
   if (index === 0 || index >= source.length || !isAsciiUppercaseLetter(source.charAt(index))) {
     return false;
   }
@@ -301,8 +295,6 @@ function isTranslatableCandidate(source: string, kind: string, literalSource: st
     return false;
   }
   const isDirectUiText = kind.startsWith("ui-") || kind.startsWith("resource-");
-  // Interpolation variables are not copy. Require a literal identifier separator
-  // before filtering their surroundings so compact prose such as "\(hours)h" remains.
   const identifierSource = /[.:/_-]/u.test(literalSource) ? literalSource : source;
   if (
     !isDirectUiText &&
@@ -486,8 +478,6 @@ function readAdjacentStringLiterals(
     }
     cursor += separator.length;
     const next = readNativeStringLiteral(surface, source, cursor);
-    // A runtime concatenation is not a compile-time literal. Dropping the whole
-    // candidate prevents the inventory from preserving a misleading prefix.
     if (!next) {
       return null;
     }
@@ -899,7 +889,6 @@ export function extractNativeI18nCandidates(
       const bodyOffset = (collection.index ?? 0) + collection[0].indexOf(body);
       for (const item of body.matchAll(ANDROID_RESOURCE_ITEMS)) {
         const value = item[1]?.trim();
-        // Resource references inherit translatability from their target.
         if (value && !value.startsWith("@")) {
           addCandidate(context, value, "resource-item", bodyOffset + (item.index ?? 0));
         }
@@ -1057,8 +1046,6 @@ export function collectNativeI18nEntriesFromSources(
     surface: NativeI18nSurface;
   }>,
 ): NativeI18nEntry[] {
-  // Learned UI helpers belong to their platform. A Swift View helper named
-  // header must not enroll Kotlin HTTP header names in translation resources.
   const uiCallNames: Record<NativeI18nSurface, Set<string>> = {
     android: new Set([...APPLE_BUILTIN_UI_CALLS, ...ANDROID_BUILTIN_UI_CALLS]),
     apple: new Set([...APPLE_BUILTIN_UI_CALLS, ...ANDROID_BUILTIN_UI_CALLS]),
@@ -1337,17 +1324,13 @@ export async function syncNativeLocale(
       throw new Error(`unknown native refresh ID: ${id}`);
     }
   }
-  // Native runtime resources are owned by the Android and Apple slices; these
-  // artifacts keep the shared translation-memory handoff current between them.
   const artifactPath = path.join(options.translationsDir ?? TRANSLATIONS_DIR, `${locale}.json`);
   let previousRaw = "";
   let previous: NativeTranslationArtifact | NativeTranslationArtifactV1 | undefined;
   try {
     previousRaw = await readFile(artifactPath, "utf8");
     previous = JSON.parse(previousRaw) as NativeTranslationArtifact | NativeTranslationArtifactV1;
-  } catch {
-    // The first refresh creates the locale artifact.
-  }
+  } catch {}
   const migratingV1 = previous?.version === 1;
   const reusableById = new Map<string, string>();
   if (previous?.version === 2 && isRecord(previous.translations)) {
@@ -1385,8 +1368,6 @@ export async function syncNativeLocale(
       sourcePath: entry.sites[0]?.path ?? "apps/.i18n/native-source.json",
       sourceContext: entry.sourceContext,
     }));
-  // Default v1 migration is provider-free; an explicit refresh also completes
-  // its ordinary pending work instead of silently carrying selected translations.
   const translatePending = !migratingV1 || options.force || refreshIds.size > 0;
   const translated =
     pending.length && translatePending
@@ -1543,10 +1524,6 @@ async function main() {
     }
   }
   if (parsed.command === "sync" && parsed.write && !parsed.locale) {
-    // The inventory and native/*.json feed the generated Android/Apple app
-    // artifacts. Regenerate them once after a full sync; per-locale workers
-    // only update their independent translation artifact so their patches can
-    // be combined deterministically by the serialized finalizer.
     const [{ syncAndroidAppI18n }, { syncAppleAppI18n }] = await Promise.all([
       import("./android-app-i18n.ts"),
       import("./apple-app-i18n.ts"),

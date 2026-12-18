@@ -20,7 +20,10 @@ import { prepareSessionCreatorProfile } from "../session-creator.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { sharingIdentity } from "../session-sharing-policy.js";
 import { resolveSessionSharingRole, resolveSessionSharingTargetAsync } from "../session-sharing.js";
-import { createSessionCatalogRequestEntrySnapshot } from "./session-catalog-entry-snapshot.js";
+import {
+  createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
+} from "./session-catalog-entry-snapshot.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 type SessionCatalogVisibility = { cacheKey: string } & (
@@ -68,7 +71,6 @@ export function resolveSessionCatalogVisibility(
   if (!profileId) {
     return { cacheKey, kind: "restricted-unprofiled" };
   }
-  // The cache key and this synchronous publication use the same identity facts.
   const isCreator = prepareSessionCreatorProfile(profileId, profileAliases);
   if (others === "invited") {
     return { cacheKey, kind: "restricted-invited", others, profileId, isCreator };
@@ -79,7 +81,6 @@ export function resolveSessionCatalogVisibility(
 }
 
 export function isPublishedCatalogVisible(visibility: SessionCatalogVisibility): boolean {
-  // No role cap keeps adopted catalogs owner-only, but does not restrict publications.
   return (
     visibility.kind === "unrestricted" ||
     visibility.kind === "restricted-shared" ||
@@ -100,8 +101,6 @@ function visibleCatalogSessionEntry(params: {
     return undefined;
   }
   const entry = params.requestEntries.entryForSession(sessionKey);
-  // Provider rows omit privacy flags; only the request-owned canonical session snapshot can
-  // prove a foreign adopted thread is neither a draft nor incognito.
   return entry !== undefined &&
     entry.incognito !== true &&
     (params.visibility.isCreator(entry.createdActor) ||
@@ -193,8 +192,6 @@ export async function resolveSessionCatalogThreadVisibility(params: {
     if (!host) {
       return null;
     }
-    // Providers may populate planning entries before awaiting IO. Re-read privacy and caller
-    // policy after enumeration, before granting read or mutation authority.
     while (projection.needsSelectionPreparation()) {
       await projection.prepareSelection();
     }
@@ -211,7 +208,11 @@ export async function resolveSessionCatalogThreadVisibility(params: {
       cfg: config,
       fallbackAgentId: params.fallbackAgentId,
       projection,
-      sessionKeys: host.sessions.flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+      selection: selectSessionCatalogEntryKeys(
+        config,
+        params.fallbackAgentId,
+        host.sessions.flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+      ),
     });
     const instances = new Map();
     planningEntries.captureHostInstances(host, instances);
@@ -222,8 +223,6 @@ export async function resolveSessionCatalogThreadVisibility(params: {
         (!params.sourceHomeId || candidate.sourceHomeId === params.sourceHomeId),
     );
     if (session) {
-      // Gateway-hosted catalogs already live inside this Gateway's trust domain.
-      // Method scopes and creation policy remain the read/mutation authority.
       if (params.audience === "gateway-operators") {
         return { visibility };
       }

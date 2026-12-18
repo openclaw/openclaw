@@ -1,4 +1,3 @@
-/** Active browse taxonomy, ordered with the core configuration surfaces first. */
 export const PLUGIN_CATEGORY_SLUGS = [
   "channels",
   "models",
@@ -25,7 +24,6 @@ export const PLUGIN_CATEGORY_SLUGS = [
   "other",
 ] as const;
 
-/** Published declarations remain readable while authors adopt the active taxonomy. */
 const LEGACY_PLUGIN_CATEGORY_SLUGS = ["tools", "runtime", "gateway"] as const;
 const ACCEPTED_PLUGIN_CATEGORY_SLUGS = [
   ...PLUGIN_CATEGORY_SLUGS,
@@ -38,7 +36,6 @@ export type PluginCategoriesValidationResult =
   | { ok: true; categories?: PluginCategorySlug[] }
   | { ok: false; error: string };
 
-/** Validate optional ordered package-owned plugin categories. */
 export function validatePluginCategories(value: unknown): PluginCategoriesValidationResult {
   if (value === undefined) {
     return { ok: true };

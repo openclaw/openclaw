@@ -366,8 +366,6 @@ describe("secrets tool", () => {
         timeoutMs: 900_000,
         questions: [expect.objectContaining(secretQuestion)],
       }),
-      // Store-bound minting is admin-gated server-side; the tool must declare
-      // the scope explicitly instead of the questions-scope default.
       { scopes: ["operator.admin"], requireAgentRuntimeIdentity: true },
     );
   });

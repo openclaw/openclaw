@@ -1,4 +1,3 @@
-// Slack tests cover stream mode plugin behavior.
 import { describe, expect, it } from "vitest";
 import { applyAppendOnlyStreamUpdate, resolveSlackStreamingConfig } from "./stream-mode.js";
 
@@ -57,7 +56,6 @@ describe("applyAppendOnlyStreamUpdate", () => {
     },
   ]) {
     it(name, () => {
-      // Keep each invocation's input and expectation fresh, including retries.
       const next = applyAppendOnlyStreamUpdate({ ...input });
       expect(next).toEqual({ ...expected });
     });

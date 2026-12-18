@@ -1,8 +1,8 @@
-// Shared scanner for guard scripts that reject disallowed source callsites.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { SourceFile } from "typescript/ast";
-import { createNativeTypeScriptParser } from "./native-typescript.mts";
+import { API } from "typescript/sync";
+import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
 import { collectTypeScriptFilesFromRoots, resolveSourceRoots } from "./ts-guard-utils.mts";
 
@@ -11,6 +11,7 @@ type CallsiteGuardParams = {
   sourceRoots: string[];
   extraTestSuffixes?: string[];
   skipRelativePath?: (relativePath: string) => boolean;
+  shouldParseSource?: (content: string) => boolean;
   findCallLines: (content: string, filePath: string, sourceFile: SourceFile) => number[];
   allowCallsite?: (callsite: string) => boolean;
   header: string;
@@ -18,7 +19,6 @@ type CallsiteGuardParams = {
   sortViolations?: boolean;
 };
 
-/** Run a callsite guard over TypeScript roots and exit non-zero on violations. */
 export async function runCallsiteGuard(params: CallsiteGuardParams): Promise<void> {
   const repoRoot = resolveRepoRoot(params.importMetaUrl);
   const sourceRoots = resolveSourceRoots(repoRoot, params.sourceRoots);
@@ -26,18 +26,25 @@ export async function runCallsiteGuard(params: CallsiteGuardParams): Promise<voi
     extraTestSuffixes: params.extraTestSuffixes,
   });
   const violations: string[] = [];
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   for (const filePath of files) {
     const relPath = path.relative(repoRoot, filePath).replaceAll(path.sep, "/");
     if (params.skipRelativePath?.(relPath)) {
       continue;
     }
     const content = await fs.readFile(filePath, "utf8");
-    for (const line of params.findCallLines(
-      content,
-      filePath,
-      parser.parseSourceFile(filePath, content),
-    )) {
+    if (params.shouldParseSource?.(content) === false) {
+      continue;
+    }
+    using source = (parser.api ??= new API({
+      cwd: repoRoot,
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(filePath, content);
+    for (const line of params.findCallLines(content, filePath, source.sourceFile)) {
       const callsite = `${relPath}:${line}`;
       if (params.allowCallsite?.(callsite)) {
         continue;

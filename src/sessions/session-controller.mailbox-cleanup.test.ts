@@ -73,7 +73,7 @@ it("keeps receipt expiry and deduplication without retaining completed run conte
   } finally {
     for (const mailbox of mailboxes) {
       mailbox.recentSources.clear();
-      clearFollowupQueue(mailbox.key, mailbox);
+      clearFollowupQueue(mailbox.key, "reset", mailbox);
     }
     context.disable();
   }
@@ -98,15 +98,17 @@ it("notifies a native producer once when a full clear retains its pending cleanu
     "Expected the queued native producer",
   );
   try {
-    clearMailbox(mailbox, completeFollowupRunLifecycle);
+    clearMailbox(mailbox, completeFollowupRunLifecycle, "reset");
     expect(onCancelled).toHaveBeenCalledOnce();
     expect(events).toEqual(["cancelled", "settling"]);
     expect(start).not.toHaveBeenCalled();
-    expect(await admissionResult).toEqual(new Error("Session mailbox cleared"));
+    expect(await admissionResult).toEqual(
+      Object.assign(new Error("Session mailbox cleared"), { abortCause: "reset" }),
+    );
     expect(input.abortSignal.aborted).toBe(true);
     expect(mailbox.entries).toContain(input);
 
-    clearMailbox(mailbox, completeFollowupRunLifecycle);
+    clearMailbox(mailbox, completeFollowupRunLifecycle, "reset");
     expect(onCancelled).toHaveBeenCalledOnce();
     expect(onSettled).toHaveBeenCalledOnce();
     expect(mailbox.entries).toContain(input);
@@ -115,7 +117,7 @@ it("notifies a native producer once when a full clear retains its pending cleanu
     expect(mailbox.entries).not.toContain(input);
   } finally {
     cleanup.resolve();
-    clearMailbox(mailbox, completeFollowupRunLifecycle);
+    clearMailbox(mailbox, completeFollowupRunLifecycle, "reset");
     await input.settlement.promise;
   }
 });
@@ -143,11 +145,17 @@ it.each([true, false])(
     trackSourceWork(first, rawWork.promise);
     try {
       expect(() =>
-        clearMailbox(mailbox, completeFollowupRunLifecycle, captured ? inputs : undefined, () => {
-          if (!current) {
-            throw new Error("cancellation authority revoked");
-          }
-        }),
+        clearMailbox(
+          mailbox,
+          completeFollowupRunLifecycle,
+          "reset",
+          captured ? inputs : undefined,
+          () => {
+            if (!current) {
+              throw new Error("cancellation authority revoked");
+            }
+          },
+        ),
       ).toThrow("cancellation authority revoked");
       expect(first.abortSignal.aborted).toBe(true);
       expect(first.retirementRequested).toBe(true);
@@ -166,7 +174,7 @@ it.each([true, false])(
       expect(mailbox.entries).not.toContain(first);
     } finally {
       rawWork.resolve();
-      clearFollowupQueue(key, mailbox);
+      clearFollowupQueue(key, "reset", mailbox);
       await Promise.all(inputs.map((input) => input.settlement.promise));
     }
   },
@@ -184,7 +192,7 @@ it("keeps a reentrant successor outside the cleared mailbox generation", async (
     enqueueFollowupRun(key, successor, settings);
   });
   try {
-    clearMailbox(mailbox, completeFollowupRunLifecycle);
+    clearMailbox(mailbox, completeFollowupRunLifecycle, "reset");
     const successorInput = inputFor(successor);
     expect(first.queueAbortSignal?.aborted).toBe(true);
     expect(successor.queueAbortSignal?.aborted).toBe(false);
@@ -193,7 +201,7 @@ it("keeps a reentrant successor outside the cleared mailbox generation", async (
     expect(mailbox.entries).not.toContain(input);
     expect(successorInput.mailbox.items).toEqual([successor]);
     expect(existingMailbox(key, successorInput.target)).toBe(successorInput.mailbox);
-    clearMailbox(mailbox, completeFollowupRunLifecycle, [input]);
+    clearMailbox(mailbox, completeFollowupRunLifecycle, "reset", [input]);
     expect(successor.queueAbortSignal?.aborted).toBe(false);
     expect(successorInput.abortSignal.aborted).toBe(false);
     const claim = await claimSessionControllerInput(successor);
@@ -201,6 +209,6 @@ it("keeps a reentrant successor outside the cleared mailbox generation", async (
     releaseSessionControllerClaim(claim);
     await claim.settlement.promise;
   } finally {
-    clearFollowupQueue(key, successor.controllerInput?.mailbox ?? mailbox);
+    clearFollowupQueue(key, "reset", successor.controllerInput?.mailbox ?? mailbox);
   }
 });

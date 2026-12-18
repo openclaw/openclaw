@@ -305,7 +305,7 @@ class MainActivityTest {
     assertNull(snapshot.failure)
     assertEquals(listOf("openai/gpt-a"), snapshot.models.map(WearModel::ref))
     assertEquals(listOf("anthropic/claude"), snapshot.modelSearchResults.map(WearModel::ref))
-    assertFalse(state.resetForPhoneChange().modelCatalogRefreshFailed)
+    assertFalse(state.resetForPhoneChange("phone-b").modelCatalogRefreshFailed)
     assertTrue(state.containsModelRef("openai/gpt-a"))
     assertTrue(state.containsModelRef("anthropic/claude"))
     assertFalse(state.containsModelRef("google/gemini"))

@@ -6,7 +6,8 @@ import * as updateCheck from "../../infra/update-check.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import { readGitRuntimeArtifactIdentity } from "../../infra/update-git-runtime.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
-import { updateRunReportInputFromResult } from "../../infra/update-run-report.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
+import { upsertStep } from "../../infra/update-run-step-upsert.js";
 import {
   updateRunStepsFromResultStep,
   updateRunWarningMessages,
@@ -62,6 +63,7 @@ import * as shared from "./shared.js";
 import * as pluginConfig from "./update-command-config.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
+import * as postCoreDoctor from "./update-command-fresh-doctor.js";
 import * as plugins from "./update-command-plugins.js";
 import * as postCore from "./update-command-post-core.js";
 import * as sourceRuntime from "./update-command-runtime.js";
@@ -138,6 +140,30 @@ function doctorOperation(args: string[]) {
 }
 
 describe("candidate convergence Doctor dispatch authority", () => {
+  it("retains plugin advisories within the bounded update ledger", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("candidate-advisories-"));
+    vi.mocked(shared.readPackageVersion).mockResolvedValue(VERSION);
+    vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
+    const warnings = Array.from({ length: 140 }, (_, index) => ({
+      pluginId: `fixture-${index}`,
+      reason: "doctor-advisory" as const,
+      message: `Plugin ${index} needs attention.`,
+      guidance: [],
+    }));
+    vi.spyOn(postCoreDoctor, "completePostCorePluginUpdate").mockResolvedValue(
+      candidateResult({ status: "warning", warnings }),
+    );
+    const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
+    const record = createUpdateRunRecordFixture("advisories", { status: "running" });
+    for (const step of resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep)) {
+      upsertStep(record, step);
+    }
+    expect(record.steps.length).toBeLessThanOrEqual(128);
+    expect(
+      updateRunWarningMessages(resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep)),
+    ).toEqual(warnings.map(({ message }) => message));
+  });
+
   it.each([false, true])("reports only final candidate warnings (pending=%s)", async (pending) => {
     const migrations = await import("../../infra/deferred-plugin-migrations.js");
     const freshDoctor = await import("./update-command-fresh-doctor.js");
@@ -177,12 +203,9 @@ describe("candidate convergence Doctor dispatch authority", () => {
     });
     const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
     expect(resultWithPostUpdate.status).toBe("ok");
-    const projected = updateRunReportInputFromResult(resultWithPostUpdate);
-    expect(updateRunWarningMessages(projected.steps)).toEqual([
-      advisory,
-      ...(pending ? [finalWarning] : []),
-    ]);
-    expect(JSON.stringify(projected)).not.toContain("Let the current update or repair finish.");
+    const steps = resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep);
+    expect(updateRunWarningMessages(steps)).toEqual([advisory, ...(pending ? [finalWarning] : [])]);
+    expect(JSON.stringify(steps)).not.toContain("Let the current update or repair finish.");
   });
   it("converges plugins for a switched Git release in the updater, without Doctor", async () => {
     const { createGitReleaseDirs, publishGitRelease } = await import("../../infra/git-release.js");
@@ -193,7 +216,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     await fs.mkdir(releaseRoot, { recursive: true });
     await publishGitRelease({ prefix, releaseRoot, trial: false });
     vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
-    // An older target's fresh process would require Doctor maintenance the serving Gateway holds.
     const child = vi.spyOn(postCore, "continuePostCoreUpdateInFreshProcess");
     const doctor = vi.spyOn(freshDoctor, "completePostCorePluginUpdate");
     const { resultWithPostUpdate } = await converge({
@@ -221,7 +243,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     const releaseRoot = (await createGitReleaseDirs(prefix)).releaseRoot;
     await fs.mkdir(releaseRoot, { recursive: true });
     await publishGitRelease({ prefix, releaseRoot, trial: false });
-    // The channel write is a state change: the run copies its originals first.
     const order: string[] = [];
     const persist = vi
       .spyOn(pluginConfig, "persistRequestedUpdateChannel")
@@ -259,7 +280,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
     const { resultWithPostUpdate } = await converge({
       root: gitReleaseSlot(prefix),
-      // The CLI ran from the preserved checkout; the runner reports the release link.
       previousInstallRoot: tempDirs.make("checkout-"),
       coreAlreadyCurrent: true,
       result: {
@@ -281,7 +301,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
       vi.mocked(shared.readPackageVersion).mockResolvedValue(VERSION);
       vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
       const order: string[] = [];
-      // Convergence writes the requested channel; no plugin changes, so no Doctor runs.
       mocks.convergeCandidate.mockImplementationOnce(async () => {
         order.push("converge");
         return candidateResult({ changed: false });
@@ -549,7 +568,6 @@ await fs.writeFile(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, ${JSON.str
         }
         return doctorOutput(args);
       });
-      // Exercise the real target capability refusal, including its resumed:false outcome.
       const delegate = vi.spyOn(postCore, "continuePostCoreUpdateInFreshProcess");
       const runtime = vi
         .spyOn(sourceRuntime, "completeSourceUpdateRuntime")

@@ -61,7 +61,6 @@ export async function verifyCancelledDrainRollbackLease(
     expect(() => cancelledLease.assertOwned()).toThrow();
     expect(cancelledLease.signal.aborted).toBe(true);
     expect(reloading.settled).toBe(false);
-    // Cancellation ends the wait, not the writer's custody of pending rollback.
     await expect(
       withPluginLifecycleLease({ env, waitMs: 0 }, async () => "competing owner"),
     ).rejects.toMatchObject({ outcome: { kind: "held" } });

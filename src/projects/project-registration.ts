@@ -38,7 +38,6 @@ export async function registerPreparedProjectRegistry(
   onRegistered?: () => void,
   assertCurrent?: () => void,
 ): Promise<ProjectRegistryRecord> {
-  // A deletion can win after planning; revalidate under the original checkout owner.
   const current = await resolveProjectCheckout(prepared.project.repoRoot);
   if (current.repoRoot !== prepared.project.repoRoot) {
     throw new ProjectCheckoutError(
@@ -55,7 +54,6 @@ export async function registerPreparedProjectRegistry(
         type: "projects.insert",
         input: { project: prepared.project, leases: identities },
       });
-      // Preserve acknowledgement before worker and lease finalization can fail.
       onRegistered?.();
       return project;
     },

@@ -15,7 +15,7 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-export async function prepareAuthenticatedProfile(
+export async function prepareAuthenticatedProfileMutation(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
 ) {
@@ -46,7 +46,6 @@ export async function prepareAuthenticatedProfile(
     }
   };
   assertConnection();
-  // Failed provider acquisition must never create an email alias for its login.
   const legacyEmail = !profileReference && !sync && !provider ? email : undefined;
   const reference =
     profileReference ??
@@ -56,7 +55,6 @@ export async function prepareAuthenticatedProfile(
     ? await prepareUserProfileRoleAuthority(reference, { includeProfile })
     : undefined;
   assertConnection();
-  // Bind the alias after authority capture to reject relinking between the two reads.
   if (
     legacyEmail &&
     (await ensureProfileIdForEmail(legacyEmail, {}, assertConnection)) !== profile?.profileId
@@ -73,12 +71,22 @@ export async function prepareAuthenticatedProfile(
   return { profileId: profile?.profileId, listItem: profile?.listItem, assertCurrent };
 }
 
+export async function prepareAuthenticatedProfile(
+  options: GatewayRequestHandlerOptions,
+  includeProfile = false,
+) {
+  const { profileId, listItem } = await prepareAuthenticatedProfileMutation(
+    options,
+    includeProfile,
+  );
+  return { profileId, listItem };
+}
+
 export async function prepareProfileMutationAccess(
   options: GatewayRequestHandlerOptions,
   profileId: string,
 ) {
-  const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
+  const requester = await prepareAuthenticatedProfileMutation(options);
   const target = options.client?.connect.scopes?.includes(ADMIN_SCOPE)
     ? undefined
     : await prepareUserProfileRoleAuthority(profileId);
@@ -94,7 +102,7 @@ export async function prepareProfileMutationAccess(
   };
   try {
     assertCurrent();
-    return assertCurrent;
+    return { assertCurrent, requesterProfileId: requester.profileId };
   } catch (error) {
     options.respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, formatErrorMessage(error)));
     return undefined;
@@ -159,10 +167,6 @@ export async function prepareUserProfileAdministration(options: GatewayRequestHa
   return assertCurrent;
 }
 
-/**
- * Refuses only unknown roles. An assignment saved before gateway.roles.default exists grants
- * nothing until a default turns enforcement on, so administrators can be chosen first.
- */
 export function resolveUserRoleAssignmentError(
   getConfig: () => OpenClawConfig,
   role: string | null,

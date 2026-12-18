@@ -16,18 +16,20 @@ import {
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { listPairingChannels, notifyPairingApproved } from "../channels/plugins/pairing.js";
+import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { bootstrapCommandOwnerFromPairing } from "../pairing/command-owner.js";
 import { resolvePairingIdLabel } from "../pairing/pairing-labels.js";
 import { approveChannelPairingCode, listChannelPairingRequests } from "../pairing/pairing-store.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
 import { formatCliCommand } from "./command-format.js";
+import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
-/** Parse channel, allowing extension channels not in core registry. */
 function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel {
   const value = normalizeLowercaseStringOrEmpty(normalizeStringifiedOptionalString(raw) ?? "");
   if (!value) {
@@ -46,7 +48,6 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
     return normalized;
   }
 
-  // Allow extension channels: validate format but don't require registry
   if (/^[a-z][a-z0-9_-]{0,63}$/.test(value)) {
     return value as PairingChannel;
   }
@@ -57,8 +58,6 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
 
 function resolveAccountId(raw: unknown): string | undefined {
   const accountId = normalizeStringifiedOptionalString(raw);
-  // Omission intentionally leaves pairing unscoped; an explicit blank must not
-  // silently remove the account restriction.
   if (raw !== undefined && !accountId) {
     throwExpectedCliError("--account must not be blank");
   }
@@ -67,7 +66,6 @@ function resolveAccountId(raw: unknown): string | undefined {
 
 export function registerPairingCli(program: Command) {
   const channels = listPairingChannels();
-  // Avoid rendering a bare "()" enum when no channels are configured.
   const channelHint = channels.length > 0 ? channels.join(", ") : "none configured";
   const pairing = program
     .command("pairing")
@@ -85,7 +83,6 @@ export function registerPairingCli(program: Command) {
       const channelRaw = opts.channel ?? channelArg ?? (channels.length === 1 ? channels[0] : "");
       if (!channelRaw) {
         if (channels.length === 0) {
-          // `pairing` is chat DM only; TUI/device approvals live under `openclaw devices`.
           throwExpectedCliError(
             `No chat DM pairing channels are configured. To approve a TUI or device request, ` +
               `use ${formatCliCommand("openclaw devices approve")} instead.`,
@@ -152,6 +149,7 @@ export function registerPairingCli(program: Command) {
     .argument("<codeOrChannel>", "Pairing code (or channel when using 2 args)")
     .argument("[code]", "Pairing code (when channel is passed as the 1st arg)")
     .option("--notify", "Notify the requester on the same channel", false)
+    .option("--owner", "Also set the first command owner if none is configured", false)
     .action(async (codeOrChannel, code, opts) => {
       const defaultChannel = channels.length === 1 ? channels[0] : "";
       const usingPositionalChannel = !opts.channel && code != null;
@@ -188,13 +186,24 @@ export function registerPairingCli(program: Command) {
       defaultRuntime.log(
         `${theme.success("Approved")} ${theme.muted(terminalText`${channel}`)} sender ${theme.command(terminalText`${approved.entry.meta?.senderId ?? approved.id}`)}.`,
       );
-      const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
-        channel,
-        id: approved.id,
-      });
-      if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+      if (opts.owner) {
+        const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
+          channel,
+          accountId: approved.entry.meta?.accountId ?? accountId,
+          id: approved.id,
+        });
+        if (ownerBootstrap.status === "configured") {
+          defaultRuntime.log(
+            `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          );
+        } else if (ownerBootstrap.status === "already-configured") {
+          defaultRuntime.log(
+            terminalText`No command owner added because one is already configured. ${ownerBootstrap.hint}`,
+          );
+        }
+      } else if (!hasConfiguredCommandOwners(await captureRuntimeConfigAsyncReader()())) {
         defaultRuntime.log(
-          `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          "Sender is not a command owner. Use --owner when approving to also set the first command owner.",
         );
       }
 
@@ -204,10 +213,23 @@ export function registerPairingCli(program: Command) {
       const approvedAccountId =
         accountId || normalizeStringifiedOptionalString(approved.entry?.meta?.accountId);
       try {
+        const config = await captureRuntimeConfigAsyncReader()();
+        const secretTargets = getScopedChannelsCommandSecretTargets({
+          config,
+          channel,
+          accountId: approvedAccountId,
+        });
+        const { effectiveConfig } = await resolveCommandConfigWithSecrets({
+          config,
+          commandName: "pairing approve",
+          targetIds: secretTargets.targetIds,
+          ...(secretTargets.allowedPaths ? { allowedPaths: secretTargets.allowedPaths } : {}),
+          runtime: defaultRuntime,
+        });
         await notifyPairingApproved({
           channelId: channel,
           id: approved.id,
-          cfg: await captureRuntimeConfigAsyncReader()(),
+          cfg: effectiveConfig,
           ...(approvedAccountId ? { accountId: approvedAccountId } : {}),
           ...(approved.entry.meta ? { meta: approved.entry.meta } : {}),
         });

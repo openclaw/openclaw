@@ -35,8 +35,6 @@ export const LEGACY_PLUGIN_PROMPT_PERMISSION: LegacyConfigMigrationSpec = {
         typeof previous !== "boolean" ||
         (Object.hasOwn(hooks, "allowPromptModification") && current !== previous)
       ) {
-        // Doctor migrates a private candidate before unknown-key removal or publication.
-        // Refuse instead of dropping a denial or guessing which conflicting grant wins.
         throw new Error(
           `Cannot migrate ${path}: allowPromptInjection must be a boolean and must agree with any allowPromptModification value. Resolve the conflicting or invalid keys, then rerun "openclaw doctor --fix". The source config was not changed.`,
         );

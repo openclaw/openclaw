@@ -94,7 +94,6 @@ export function AppearancePicker(props: AppearancePickerProps) {
       : ([...EMOJI_CHOICES, ...SESSION_ICON_GLYPH_IDS].find((icon) => icon === props.currentIcon) ??
         EMOJI_CHOICES[0]),
   );
-  // `slot` keys roving focus; the repeated clear choice gets its own and is never the tab stop.
   const choice = (icon: string | null, glyph = false, slot: string | null = icon) => (
     <button
       type="button"
@@ -206,8 +205,7 @@ export function AppearancePicker(props: AppearancePickerProps) {
             class="session-menu__icon-section-label"
             label={t("sessionsView.iconEmojiSection")}
           />
-          {/* Emoji and glyph share one icon slot; both sections lead with the same clear
-              choice, but only the first one is a tab stop. */}
+          {}
           <div class="session-menu__icon-grid">
             {props.clearable !== false ? choice(null, true) : undefined}
             <For each={EMOJI_CHOICES}>{(icon) => choice(icon)}</For>

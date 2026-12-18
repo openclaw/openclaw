@@ -39,7 +39,6 @@ function pruneExpiredEntries(nowMs: number): void {
   }
 }
 
-/** Records a platform message id emitted by a channel's own outbound send path. */
 export function recordOutboundMessageIdentity(identity: OutboundMessageIdentity): void {
   const keys = resolveIdentityKeys(identity);
   if (keys.length === 0) {
@@ -55,7 +54,6 @@ export function recordOutboundMessageIdentity(identity: OutboundMessageIdentity)
   }
 }
 
-/** Returns whether an inbound platform message matches a recently emitted outbound id. */
 export function isRecentOutboundMessageIdentity(identity: OutboundMessageIdentity): boolean {
   for (const key of resolveIdentityKeys(identity)) {
     const expiresAt = outboundMessageIdentities.get(key);

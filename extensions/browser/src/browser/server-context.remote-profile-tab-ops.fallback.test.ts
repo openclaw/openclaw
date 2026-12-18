@@ -159,7 +159,8 @@ describe("browser remote profile fallback and attachOnly behavior", () => {
     expect(createTargetViaCdp).toHaveBeenCalledWith({
       cdpUrl: "http://127.0.0.1:18800",
       url: "https://example.com",
-      ssrfPolicy: undefined,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      ssrfPolicy: { allowPrivateNetwork: true },
       signal: expect.any(AbortSignal),
       waitForNavigationResult: true,
       timeouts: { httpTimeoutMs: 2345, handshakeTimeoutMs: 6789 },

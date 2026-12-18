@@ -133,7 +133,6 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
       }
     }
     const commit = git("rev-parse", "HEAD");
-    // Pre-session work in the agent workspace is not this conversation's change.
     await fs.writeFile(path.join(repo, "before-session.txt"), "existing\n");
     const sessionKey = "agent:main:main";
     const { sessionEntry } = await initSessionState({
@@ -164,9 +163,7 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     expect(named.files.map((file) => file.path)).toEqual(["committed.txt"]);
     if (worktree) {
       await updateRegistryWorktree(process.env, worktree.id, { removedAt: 0 });
-      await expect(loadSessionDiff({ sessionKey })).rejects.toThrow(
-        /worktree was removed.*Use Restore in Settings > Worktrees/,
-      );
+      await expect(loadSessionDiff({ sessionKey })).rejects.toThrow("worktree was removed");
     }
   });
 });

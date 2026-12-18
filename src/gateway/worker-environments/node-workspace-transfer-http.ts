@@ -94,7 +94,6 @@ function sendOpaqueNotFound(res: ServerResponse): void {
   sendJson(res, 404, OPAQUE_NOT_FOUND);
 }
 
-/** Reserve and authenticate the node workspace transfer namespace before normal HTTP routing. */
 export async function handleNodeWorkspaceTransferHttpRequest(
   params: ArtifactTransferHttpRequest & { callback?: NodeWorkspaceTransferHttpCallback },
 ): Promise<boolean> {
@@ -132,8 +131,6 @@ export function createNodeWorkspaceTransferHttpCallback(
           AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
         ]);
         const abortTransfer = () => {
-          // The request can be fully read and destroyed while its uploader still
-          // awaits staging validation on the open response.
           res.destroy(signal.reason instanceof Error ? signal.reason : undefined);
           req.destroy(signal.reason instanceof Error ? signal.reason : undefined);
         };
@@ -164,8 +161,6 @@ export function createNodeWorkspaceTransferHttpCallback(
                   { signal },
                 );
               }
-              // Token revocation need not abort the context. Revalidate after zlib
-              // completes, then queue the complete response without another await.
               if (!stillCurrent()) {
                 if (!signal.aborted) {
                   sendOpaqueNotFound(res);

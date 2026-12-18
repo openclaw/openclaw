@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestProviderAuthChoice } from "../plugins/provider-auth-choices.js";
 import { buildProviderPluginMethodChoice } from "../plugins/provider-plugin-choice.js";
@@ -28,14 +29,15 @@ export async function resolveProviderPluginSetupOptions(params: {
     );
 }
 
-export async function maybeHandleProviderPluginSelection(params: {
+export async function applyProviderModelSelection(params: {
   selection: string;
+  configBeforeSetup?: OpenClawConfig;
   cfg: OpenClawConfig;
   prompter: WizardPrompter;
   agentDir?: string;
   workspaceDir?: string;
   runtime?: RuntimeEnv;
-}): Promise<{ model?: string; config?: OpenClawConfig } | null> {
+}): Promise<{ model?: string; config?: OpenClawConfig }> {
   let pluginResolution: string | null = null;
   let pluginProviders: ProviderPlugin[] = [];
   if (params.selection.startsWith("provider-plugin:")) {
@@ -54,7 +56,17 @@ export async function maybeHandleProviderPluginSelection(params: {
       : null;
   }
   if (!pluginResolution) {
-    return null;
+    const model = normalizeAgentModelRefForConfig(params.selection);
+    const { runProviderModelSelectedHook } = await loadResolvedModelPickerRuntime();
+    await runProviderModelSelectedHook({
+      config: params.cfg,
+      configBeforeSetup: params.configBeforeSetup,
+      model,
+      prompter: params.prompter,
+      agentDir: params.agentDir,
+      workspaceDir: params.workspaceDir,
+    });
+    return { model };
   }
   if (!params.agentDir || !params.runtime) {
     await params.prompter.note(
@@ -122,6 +134,7 @@ export async function maybeHandleProviderPluginSelection(params: {
   if (applied.defaultModel) {
     await runProviderModelSelectedHook({
       config: applied.config,
+      configBeforeSetup: params.cfg,
       model: applied.defaultModel,
       prompter: params.prompter,
       agentDir: params.agentDir,

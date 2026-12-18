@@ -1,4 +1,3 @@
-// Durable local onboarding ownership; inference configuration alone does not prove setup finished.
 import path from "node:path";
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -16,7 +15,6 @@ import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.j
 
 export type { LocalOnboardingState } from "./local-onboarding-state-shared.js";
 
-/** Synchronous CLI onboarding inspection; runtime recovery uses the async reader below. */
 export function readLocalOnboardingState(
   configPath: string,
   database: OpenClawStateDatabaseOptions = {},
@@ -27,7 +25,6 @@ export function readLocalOnboardingState(
   );
 }
 
-/** A replaced config at the same path must never inherit another installation's receipt. */
 export function readLocalOnboardingStateForConfig(
   configPath: string,
   config: Pick<OpenClawConfig, "wizard">,
@@ -41,7 +38,6 @@ export function readLocalOnboardingStateForConfig(
   return state?.securityAcknowledgedAt === securityAcknowledgedAt ? state : undefined;
 }
 
-/** Claim approved setup before provisioning; failed provider probes do not claim a run. */
 export function beginLocalOnboarding(params: {
   configPath: string;
   workspace: string;
@@ -78,8 +74,6 @@ export function beginLocalOnboarding(params: {
     localOnboardingStateKey(params.configPath),
     (value) => {
       const current = normalizeLocalOnboardingState(value, params.configPath);
-      // Reset may replace only its previously observed receipt. A delayed
-      // concurrent run must not reopen either a pending or completed owner.
       if (current && (!params.replace || current.runId !== params.expectedRunId)) {
         return current;
       }
@@ -89,7 +83,6 @@ export function beginLocalOnboarding(params: {
   );
 }
 
-/** Read onboarding through the shared-state worker for runtime recovery. */
 export async function readLocalOnboardingStateForConfigAsync(
   configPath: string,
   config: Pick<OpenClawConfig, "wizard">,
@@ -106,7 +99,6 @@ export async function readLocalOnboardingStateForConfigAsync(
   return state?.securityAcknowledgedAt === securityAcknowledgedAt ? state : undefined;
 }
 
-/** Complete only the owning run in the worker's serialized write transaction. */
 export async function completeLocalOnboarding(params: {
   configPath: string;
   runId: string;

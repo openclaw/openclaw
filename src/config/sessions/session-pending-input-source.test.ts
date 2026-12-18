@@ -12,6 +12,7 @@ import {
 import { upsertSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
+import { hasRegisteredRunInput } from "./session-pending-input-source.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { prepareTranscriptPayload } from "./transcript-payload.js";
@@ -64,6 +65,20 @@ it("does not create missing storage for a submitted-input lookup", async () => {
     await readSessionSubmittedInput({ ...scope(), storePath }, "missing:user"),
   ).toBeUndefined();
   expect(fs.existsSync(storePath)).toBe(false);
+});
+
+it("checks the verified lifecycle revision in the registered input read", async () => {
+  const runId = "registered-child";
+  const input = message(runId);
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, lifecycleRevision: "current" });
+  await appendTranscriptMessage(scope(), { message: input, now: 100 });
+  const occurrence = { runId, createdAt: 100, endedAt: 101, lifecycleRevision: "current" };
+  const key = `${runId}:user`;
+  expect(await hasRegisteredRunInput(scope(), key, occurrence)).toBe(true);
+  expect(
+    await hasRegisteredRunInput(scope(), key, { ...occurrence, lifecycleRevision: "previous" }),
+    "launch evidence from a different revision",
+  ).toBe(false);
 });
 
 it.each(["pending", "committed"] as const)(

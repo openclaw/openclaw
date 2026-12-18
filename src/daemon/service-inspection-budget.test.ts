@@ -90,7 +90,6 @@ it.each([true, false])("keeps queued budgets scope-local (shared=%s)", async (sh
     });
     const second = b.run(() => queue.run(50, execute));
     const settled = shared ? second : expect(second).rejects.toThrow("deadline expired");
-    // The old timer is due after a slow guard; only its own scope discounts it.
     guard(shared ? 1_000 : 100);
     await vi.advanceTimersByTimeAsync(50);
     if (!shared) {

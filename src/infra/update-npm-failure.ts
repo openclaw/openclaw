@@ -4,11 +4,16 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
   normalizeSupportDiagnosticErrorCode,
+  redactPublicSupportVersion,
   redactSupportDiagnosticLine,
   type SupportRedactionContext,
 } from "../logging/diagnostic-support-redaction.js";
+import { getOfficialExternalPluginCatalogEntryForPackage } from "../plugins/official-external-plugin-catalog.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { npmFailurePackageSpec, parseNpmErrorCode } from "./npm-error.js";
+import { parseRegistryNpmSpec } from "./npm-registry-spec.js";
+import { parseOpenClawReleaseVersion } from "./semver.js";
+import { DEV_BRANCH, normalizeUpdateChannel } from "./update-channels.js";
 import type { UpdateFailureFact } from "./update-failure-facts.js";
 import { updatePreflightDetailMessage } from "./update-preflight-details.js";
 
@@ -26,7 +31,6 @@ function sanitizeNpmLines(lines: readonly string[], context: SupportRedactionCon
   });
 }
 
-/** Capture npm's error lines before command tails or permission guidance replace them. */
 export function createNpmFailureFacts(
   stdout: string,
   stderr: string,
@@ -44,8 +48,6 @@ export function createNpmFailureFacts(
   const npmErrorCode = UPDATE_NPM_ERROR_CODES.find((entry) => entry === code) ?? "unknown";
   const packageSpec = npmFailurePackageSpec(output);
   const context = { env, stateDir: resolveStateDir(env) };
-  // The existing ledger admits five 200-character facts. Stay within that contract
-  // and a stricter UTF-8 budget instead of introducing a second diagnostic store.
   return sanitizeNpmLines(
     lines.length ? lines : [`${manager} error (no error lines captured)`],
     context,
@@ -58,24 +60,43 @@ export function createNpmFailureFacts(
   }));
 }
 
-export function formatNpmFailureFacts(
-  facts: readonly UpdateFailureFact[],
-  context: SupportRedactionContext,
-): string[] {
+export function isPublicReleaseVersion(value: string): boolean {
+  const version = value.replace(/^v(?=\d)/u, "");
+  return (
+    redactPublicSupportVersion(version) === version ||
+    (version.trim() === version && parseOpenClawReleaseVersion(version) !== null)
+  );
+}
+
+export function isPublicUpdateSelector(value: string): boolean {
+  return (
+    isPublicReleaseVersion(value) ||
+    value === "latest" ||
+    value === DEV_BRANCH ||
+    normalizeUpdateChannel(value) === value
+  );
+}
+
+export function publicNpmPackageSpec(spec: string | undefined): string | undefined {
+  const parsed = spec ? parseRegistryNpmSpec(spec) : null;
+  if (
+    !parsed ||
+    (parsed.name !== "openclaw" && !getOfficialExternalPluginCatalogEntryForPackage(parsed.name))
+  ) {
+    return undefined;
+  }
+  return parsed.selector && !isPublicUpdateSelector(parsed.selector) ? parsed.name : parsed.raw;
+}
+
+export function formatNpmFailureFacts(facts: readonly UpdateFailureFact[]): string[] {
   const npm = facts.filter((fact) => fact.check === "npm" || fact.check === "bun").slice(0, 5);
   if (!npm.length) {
     return [];
   }
   const code = normalizeSupportDiagnosticErrorCode(npm[0]?.code) ?? "unknown";
+  const spec = publicNpmPackageSpec(npm[0]?.packageSpec);
   const remedy = updatePreflightDetailMessage(
     `npm-${code === "EPERM" ? "EACCES" : code === "E404" ? "ETARGET" : code}`,
-  )?.replace("<spec>", npm[0]?.packageSpec ? quoteCliArg(npm[0].packageSpec) : "<spec>");
-  return [
-    `${npm[0]?.check} failure code: ${code}`,
-    ...sanitizeNpmLines(
-      npm.flatMap((fact) => (fact.message ? [fact.message] : [])),
-      context,
-    ),
-    ...(remedy ? [`Next step: ${remedy}`] : []),
-  ];
+  )?.replace("<spec>", spec ? quoteCliArg(spec) : "<spec>");
+  return [`${npm[0]?.check} failure code: ${code}`, ...(remedy ? [`Next step: ${remedy}`] : [])];
 }

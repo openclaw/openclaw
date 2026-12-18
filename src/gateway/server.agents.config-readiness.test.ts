@@ -1,4 +1,3 @@
-// Load the Gateway's deferred runtime during collection, outside the RPC deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -12,6 +11,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { readRegisteredAgentDatabasePaths } from "../agents/agent-delete-databases.js";
 import { localStateOwnerFixtureEntrypoint } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import {
@@ -19,12 +19,15 @@ import {
   readConfigFileSnapshot,
   registerConfigWriteListener,
 } from "../config/config.js";
+import * as configAudit from "../config/io.audit.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
+import { getActiveGatewayRootWorkHolders } from "../process/gateway-work-admission.js";
+import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
@@ -51,6 +54,8 @@ const publicationEntered = createDeferred();
 const releasePublication = createDeferred();
 const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
+const watcherFirstAgent = "watcher-first";
+let observeAcceptedWrite: (() => void) | undefined;
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -90,6 +95,12 @@ beforeAll(async () => {
       reloadScheduler = options.scheduler;
       return startReloader({
         ...options,
+        onConfigAccepted: async (...args) => {
+          await options.onConfigAccepted?.(...args);
+          if (args[2].agents?.entries?.[watcherFirstAgent]) {
+            observeAcceptedWrite?.();
+          }
+        },
         onHotReload: async (...args) => {
           if (!publicationHeld && args[1].agents?.entries?.[agentId]) {
             publicationHeld = true;
@@ -234,7 +245,6 @@ it("publishes agent mutations before acknowledging immediate session and roster 
       ),
       signal,
     );
-    // Finish a wire read after creation bookkeeping, while publication remains held.
     await expect(rpc("agents.list", {})).resolves.toMatchObject({
       agents: expect.not.arrayContaining([expect.objectContaining({ id: agentId })]),
     });
@@ -367,27 +377,46 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
                 operator.request("agents.delete", deletion),
                 otherOperator.request("agents.delete", deletion),
               ]);
-              expect(results.filter((result) => result.status === "fulfilled")).toEqual([
-                {
-                  status: "fulfilled",
-                  value: expect.objectContaining({ ok: true, agentId: overlapAgentId }),
-                },
-              ]);
-              const failure: unknown = results.find(
-                (result) => result.status === "rejected",
-              )?.reason;
-              if (failure instanceof GatewayClientRequestError && failure.code === "UNAVAILABLE") {
-                // Cleanup can outlast the concurrent loser's five-second lease wait.
-                expect(failure.message).toContain(
+              expect(results).toContainEqual({
+                status: "fulfilled",
+                value: expect.objectContaining({ ok: true, agentId: overlapAgentId }),
+              });
+              for (const result of results) {
+                if (result.status === "fulfilled") {
+                  expect(result.value).toMatchObject({
+                    ok: true,
+                    agentId: overlapAgentId,
+                    removed: [],
+                    failed: [],
+                  });
+                  continue;
+                }
+                expect(result.reason).toBeInstanceOf(GatewayClientRequestError);
+                expect(result.reason).toMatchObject({ code: "UNAVAILABLE" });
+                expect(result.reason.message).toContain(
                   `agent deletion core:agent-deletion/${overlapAgentId} is held by `,
                 );
-                expect(failure.message).toContain("code=OPENCLAW_STATE_LEASE_HELD");
-              } else {
-                expect(failure).toMatchObject({
-                  code: "INVALID_REQUEST",
-                  message: `agent "${overlapAgentId}" not found`,
-                });
+                expect(result.reason.message).toContain("code=OPENCLAW_STATE_LEASE_HELD");
               }
+              const workspace = path.join(state.home, overlapAgentId);
+              const journal = await readAgentDeletionJournalAsync(overlapAgentId);
+              expect(journal).toMatchObject({
+                deleteFiles: false,
+                cleanupCompleted: true,
+                workspaceDir: workspace,
+              });
+              assert.isDefined(journal);
+              const registered = await readRegisteredAgentDatabasePaths(overlapAgentId);
+              expect(registered).not.toHaveLength(0);
+              await matches(otherOperator.request("agents.delete", deletion), {
+                ok: true,
+                agentId: overlapAgentId,
+                removed: [],
+                failed: [],
+              });
+              await Promise.all([workspace, journal.agentDir].map((kept) => fs.access(kept)));
+              expect(await readAgentDeletionJournalAsync(overlapAgentId)).toEqual(journal);
+              expect(await readRegisteredAgentDatabasePaths(overlapAgentId)).toEqual(registered);
             } else {
               await matches(operator.request("agents.delete", deletion), {
                 ok: true,
@@ -404,6 +433,96 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
     await disconnectGatewayClient(peer);
   }
   expect(recoveryRestart).not.toHaveBeenCalled();
+});
+
+it("repeats a completed keep-files deletion as a no-op and later deletes its recorded files", async () => {
+  const id = "repeat-keep-files";
+  const peer = `${id}-peer`;
+  const workspace = path.join(state.home, id);
+  for (const name of [id, peer]) {
+    await matches(rpc("agents.create", { name, workspace: path.join(state.home, name) }), {
+      agentId: name,
+    });
+  }
+  const peerKey = `agent:${peer}:chat`;
+  await matches(rpc("sessions.create", { agentId: peer, key: peerKey }), { key: peerKey });
+  const keepFiles = { agentId: id, deleteFiles: false };
+  await matches(rpc("agents.delete", keepFiles), { ok: true, agentId: id });
+  const journal = await readAgentDeletionJournalAsync(id);
+  expect(journal).toMatchObject({
+    deleteFiles: false,
+    cleanupCompleted: true,
+    workspaceDir: workspace,
+  });
+  assert.isDefined(journal);
+  const registered = await readRegisteredAgentDatabasePaths(id);
+  expect(registered).not.toHaveLength(0);
+  const defaultWorkspaceFile = path.join(state.stateDir, `workspace-${id}`, "keep.txt");
+  await fs.mkdir(path.dirname(defaultWorkspaceFile), { recursive: true });
+  await fs.writeFile(defaultWorkspaceFile, "keep");
+
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    await matches(rpc("agents.delete", keepFiles), {
+      ok: true,
+      agentId: id,
+      removed: [],
+      failed: [],
+    });
+  }
+  await Promise.all([workspace, journal.agentDir].map((kept) => fs.access(kept)));
+  expect(await readAgentDeletionJournalAsync(id)).toEqual(journal);
+  expect(await readRegisteredAgentDatabasePaths(id)).toEqual(registered);
+  expect(getRuntimeConfig().agents?.entries?.[peer]).toBeDefined();
+  await matches(rpc("sessions.list", { agentId: peer }), {
+    sessions: expect.arrayContaining([expect.objectContaining({ key: peerKey })]),
+  });
+
+  await matches(rpc("agents.delete", { agentId: id, deleteFiles: true }), {
+    ok: true,
+    agentId: id,
+    failed: [],
+    removed: expect.arrayContaining([{ path: workspace, method: "trash" }]),
+  });
+  await expect(fs.access(workspace)).rejects.toThrow();
+  expect(await readRegisteredAgentDatabasePaths(id)).toEqual([]);
+  expect(await fs.readFile(defaultWorkspaceFile, "utf8")).toBe("keep");
+  await fs.access(path.join(state.home, peer));
+  expect(recoveryRestart).not.toHaveBeenCalled();
+});
+
+it("uses one reload root for an agent write already published by the watcher", async ({
+  signal,
+}) => {
+  const id = watcherFirstAgent;
+  const accepted = createDeferred();
+  const holders: string[][] = [];
+  observeAcceptedWrite = () => {
+    holders.push(getActiveGatewayRootWorkHolders());
+    accepted.resolve();
+  };
+  const append = configAudit.appendConfigAuditRecord;
+  const audit = vi
+    .spyOn(configAudit, "appendConfigAuditRecord")
+    .mockImplementation(async (...args) => {
+      await append(...args);
+      if (args[0].record.event === "config.write") {
+        await withinTest(accepted.promise, signal);
+      }
+    });
+  try {
+    await matches(rpc("agents.create", { name: id, workspace: path.join(state.home, id) }), {
+      agentId: id,
+    });
+    await matches(rpc("agents.list", {}), roster({ id }));
+    expect(holders.length).toBeGreaterThanOrEqual(2);
+    for (const owners of holders) {
+      expect(owners).toContain("reload:config");
+    }
+  } finally {
+    accepted.resolve();
+    observeAcceptedWrite = undefined;
+    audit.mockRestore();
+  }
 });
 
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {
@@ -425,7 +544,7 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
     return scheduler.schedule(job);
   });
   try {
-    for (const reason of ["storage-error", "lifecycle-busy"] as const) {
+    for (const reason of ["storage-error", "lifecycle-busy", "lost-before-reload"] as const) {
       written = createDeferred();
       const unavailableAgent = `unavailable-${reason}`;
       awaitingAgent = unavailableAgent;
@@ -439,21 +558,29 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
           (error: unknown) => ({ error }),
         );
       await withinTest(written.promise, signal);
-      const acquire = vi
-        .spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync")
-        .mockRejectedValue(
+      const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+      const acquire = vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync");
+      if (reason === "lost-before-reload") {
+        acquire.mockImplementationOnce((options, run) =>
+          withLease(options, (lease) => {
+            vi.spyOn(lease, "assertOwned").mockRejectedValueOnce(new Error("lease lost"));
+            return run(lease);
+          }),
+        );
+      } else {
+        acquire.mockRejectedValue(
           new OpenClawStateLeaseAcquisitionError("plugin lifecycle lease", {
             kind: "store-unavailable",
             reason,
           }),
         );
+      }
       try {
-        for (const delay of reason === "storage-error"
-          ? [0]
-          : [0, 250, 500, 1000, 2000, 4000, 5000]) {
+        const delays = reason === "lifecycle-busy" ? [0, 250, 500, 1000, 2000, 4000, 5000] : [0];
+        for (const delay of delays) {
           await clock.advanceBy(delay);
         }
-        expect(acquire).toHaveBeenCalledTimes(reason === "storage-error" ? 1 : 7);
+        expect(acquire).toHaveBeenCalledTimes(delays.length);
         expect(await withinTest(failedCreation, signal)).toMatchObject({
           error: { code: "UNAVAILABLE", message: expect.stringContaining("(failed)") },
         });
@@ -468,7 +595,6 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
     await scheduler.stop();
   }
 
-  // Reload-off changes the shared Gateway config, so this case must remain last.
   const saved = (await readConfigFileSnapshot()).sourceConfig;
   await state.writeConfig({
     ...saved,

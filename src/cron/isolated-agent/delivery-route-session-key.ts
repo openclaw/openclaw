@@ -4,7 +4,6 @@ import {
 } from "../../infra/outbound/channel-target-prefix.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 
-/** Only a matching conversation may supply provider-specific routing context. */
 export function selectCronRouteCurrentSessionKey(
   sessionKey: string | undefined,
   agentId: string,

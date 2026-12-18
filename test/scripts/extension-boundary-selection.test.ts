@@ -129,7 +129,6 @@ describe("extension package PR selection", () => {
     expect(selected.mode).toBe("affected");
     expect(selectedPackages(selected)).toEqual(["consumer", ...smoke]);
     expect(missing.reason).toContain("comparison base unavailable in checkout");
-    // Another fetched parent is not the pinned main contribution boundary.
     checkoutGit("fetch", "--no-tags", "--depth=1", "origin", pullHead);
     expect(select(pullHead).mode).toBe("full");
   });

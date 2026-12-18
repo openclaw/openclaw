@@ -49,11 +49,8 @@ it.each([
       settled = true;
     });
   try {
-    // Invoke only this operation's listener; never signal the shared test process.
     const handler = process.listeners(signal).find((entry) => !previous.includes(entry))!;
     handler(signal);
-    // The leaf sees the original signal before generic abort; ownership stays
-    // pending for arbitrary asynchronous cleanup, without a second grace timer.
     expect(aborted).toBe(false);
     await Promise.resolve();
     expect(aborted).toBe(true);

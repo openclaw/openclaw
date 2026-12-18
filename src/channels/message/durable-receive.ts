@@ -4,7 +4,6 @@ import type {
   ChannelIngressQueueRecord,
 } from "./ingress-queue.types.js";
 
-/** Pending inbound receive record kept until agent dispatch or durable send completes. */
 type DurableInboundReceivePendingRecord<TPayload, TMetadata = unknown> = Omit<
   ChannelIngressQueueRecord<TPayload, TMetadata>,
   "channelId" | "accountId" | "queueName" | "laneKey"

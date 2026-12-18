@@ -110,7 +110,6 @@ it("reuses committed schema repair across worker bindings and repairs later impo
       expect(second).toEqual(first);
       expect(repairCalls()).toEqual([]);
 
-      // A sibling import changes data without changing the admitted table contracts.
       using sibling = openNodeSqliteDatabase(target.path);
       sibling.exec(`
         INSERT INTO memory_index_sources (path, source, hash, mtime, size)
@@ -280,7 +279,6 @@ it.each(["valid", "invalid"])(
         pragmas: readMemoryConnectionPragmas(source, "Unable to read shadow fixture pragmas"),
       });
       try {
-        // Dimension changes and publication both replace virtual tables.
         for (const dimensions of [2, 3]) {
           resize(backend, dimensions);
         }
@@ -342,7 +340,6 @@ it.each(["valid", "invalid"])(
       if (seal === "invalid") {
         fs.writeFileSync(`${target.path}.seal`, "interrupted seal write");
       }
-      // Same-process reopen deliberately retains physical proof; only a new process tests the seal.
       const restart = async (mode: "runtime" | "full", verification: unknown) => {
         const { stdout } = await promisify(execFile)(process.execPath, [
           ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(memoryAdmissionRestartEntrypoint)),

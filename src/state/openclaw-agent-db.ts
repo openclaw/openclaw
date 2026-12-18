@@ -47,7 +47,11 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  assertAgentDatabaseAdmitted,
+  classifyAgentDatabaseFailure,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -150,11 +154,6 @@ export {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
 
-/**
- * Clear a terminal open failure after doctor rewrites the database file.
- * Returns false when the persisted quarantine row survived; callers must
- * surface that, or the next open re-quarantines the repaired file.
- */
 export function clearOpenClawAgentDatabaseOpenFailure(
   pathname: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -195,24 +194,20 @@ function* openOpenClawAgentDatabaseSteps(
   assertAgentDatabaseAdmitted(agentId, { env: options.env });
   const databaseOptions = { ...options, agentId };
   const pathname = resolveOpenClawAgentSqlitePath(databaseOptions);
+  const existingIdentity = preparedLease?.existingIdentity ?? repairAdmission?.expectedIdentity;
   const assertCurrent = (database?: Pick<OpenClawAgentDatabase, "db" | "path">) => {
     repairAdmission?.assertCurrent?.();
-    if (repairAdmission?.expectedIdentity) {
+    if (existingIdentity) {
       if (database) {
-        assertOpenClawAgentDatabaseIdentity(database, repairAdmission.expectedIdentity);
+        assertOpenClawAgentDatabaseIdentity(database, existingIdentity);
       } else {
-        assertExistingDatabaseIdentity(
-          pathname,
-          repairAdmission.expectedIdentity.key,
-          repairAdmission.expectedIdentity.birthtime,
-        );
+        assertExistingDatabaseIdentity(pathname, existingIdentity.key, existingIdentity.birthtime);
       }
     }
   };
   assertCurrent();
   assertAgentCreationClaimCurrent(databaseOptions);
   getAgentDeletionDatabaseCleanup(databaseOptions)?.assertCurrent();
-  // A live successful cache entry is authoritative; failed entries remain only for disposal.
   const opened = getOpenClawAgentDatabaseIfOpen(databaseOptions);
   if (opened) {
     assertCurrent(opened);
@@ -230,11 +225,9 @@ function* openOpenClawAgentDatabaseSteps(
   }
   const cached = cache.databases.get(pathname);
   const allowExtension = !process.permission && supportsNodeSqliteExtensionLoading();
-  if (!repairAdmission?.expectedIdentity) {
+  if (!existingIdentity) {
     quarantineOrphanedSqliteSidecars(pathname);
   }
-  // Latched paths are quarantined; every fresh open fails fast here until
-  // doctor repairs the file and clears the latch plus the persisted row.
   revalidateAgentDatabaseTerminalOpen(pathname);
   const persistedFailure = readOpenClawDatabaseQuarantineFailure("agent", pathname, {
     env: databaseOptions.env,
@@ -244,12 +237,10 @@ function* openOpenClawAgentDatabaseSteps(
     throw persistedFailure;
   }
   if (cached) {
-    // A closed handle can leave Kysely and WAL helpers cached; clear both before reopening.
     closeCachedOpenClawAgentDatabase(cached);
     cache.databases.delete(pathname);
     cache.failures.delete(pathname);
   }
-  // Lease release must retain its original state owner after ambient env changes.
   const leaseEnvironment = {
     ...(options.env ?? process.env),
     OPENCLAW_STATE_DIR: resolveStateDir(options.env ?? process.env),
@@ -305,7 +296,6 @@ function* openOpenClawAgentDatabaseSteps(
     assertCurrent();
     if (preparedLease && !isMainThread) {
       try {
-        // Capture proof after stale-lease cleanup, but refuse before opening a native writer.
         requestSqliteWorkerOperationAdmission({
           stage: "prepare",
           facts: { kind: "agent-validation-start", lease: preparedLease.receipt },
@@ -314,38 +304,33 @@ function* openOpenClawAgentDatabaseSteps(
         throw new SqliteWorkerOpenRefusedError(error);
       }
     }
-    if (!repairAdmission?.expectedIdentity) {
+    if (!existingIdentity) {
       ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
       prepareSqliteDatabaseDirectory(pathname);
     }
     closeIdleOpenClawAgentDatabaseReadOnly(pathname);
-    // Ordinary agent state also works with SQLite builds that omit extensions.
-    // Trusted borrowers may enable them only when both the runtime and permissions allow it.
     const db = openNodeSqliteDatabase(
-      repairAdmission?.expectedIdentity ? resolveExistingSqliteFileUri(pathname) : pathname,
+      existingIdentity ? resolveExistingSqliteFileUri(pathname) : pathname,
       { allowExtension, timeout: engineInput ? undefined : OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
     );
     openedDb = db;
     let selected: EngineConnection = db;
     registerOpenClawAgentDatabaseIdentity(db, resolveOpenClawStateSqlitePath(leaseEnvironment));
     assertCurrent({ db, path: pathname });
-    if (repairAdmission?.expectedIdentity) {
+    if (existingIdentity) {
       ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
     }
     db.enableLoadExtension(false);
     enableNodeSqliteKyselyStatementCache(db);
     if (preparedLease) {
-      // Worker TEMP policy precedes schema/session caches and any exposed connection.
       db.exec("PRAGMA temp_store = FILE");
     }
     finishPhase("open");
-    // Physical admission survives idle connection retirement for the process lifetime.
     const validationDatabase = { db, path: pathname, agentId };
     if (validation && !engineInput) {
       adoptOpenClawAgentDatabaseValidation(validationDatabase, validation);
     }
     let isValidatedReopen = Boolean(getOpenClawAgentDatabaseValidation(validationDatabase));
-    // Lease history governs first admission; it cannot expire this process's checked file.
     const reuseAdmittedIntegrity =
       reuseIntegrity || (pending?.workerPrepared === true && pending.integrityRevoked !== true);
     let reusedSchema = false;
@@ -400,7 +385,6 @@ function* openOpenClawAgentDatabaseSteps(
             },
           );
         }
-        // The host grant can revoke transferred proof; decide reuse after it returns.
         diagnostics.integrityGateReason =
           preparedLease?.integrityRevoked === true ||
           pending?.integrityRevoked === true ||
@@ -414,7 +398,6 @@ function* openOpenClawAgentDatabaseSteps(
           isValidatedReopen = false;
           reusedSchema = false;
         } else if (reuseIntegrity) {
-          // Path admission can precede replacement detection; borrow only this native file's proof.
           verification = readSqliteDatabaseIntegrityVerification(db);
         }
         const requiresCurrentVersionConvergence = yield* agentDatabaseIntegrityBeforeMutationSteps(
@@ -422,14 +405,13 @@ function* openOpenClawAgentDatabaseSteps(
           agentId,
           pathname,
           {
-            runtimeAdmission: !preparedLease?.startupIntegrityRequired,
+            runtimeAdmission: true,
             diagnostics,
             verification,
             reuseRuntimeIntegrity:
               (isValidatedReopen && reuseAdmittedIntegrity) ||
               (diagnostics.integrityGateReason === "lease-class" &&
                 liveOwnerProvenance !== undefined &&
-                // Re-read after the native open: the claim's file must be the one this handle opened.
                 readAgentDatabaseLeaseProvenance(pathname) === liveOwnerProvenance),
             admittedSchema: reusedSchema,
             integrityCheck,
@@ -441,8 +423,6 @@ function* openOpenClawAgentDatabaseSteps(
           delete diagnostics.integrityGateReason;
         }
         if (isValidatedReopen && (!existingSchema || requiresCurrentVersionConvergence)) {
-          // New files and same-version divergence cannot inherit an earlier validation.
-          // The existing full path initializes or converges them before exposure.
           invalidateOpenClawAgentDatabaseValidation(pathname, "a reopen that must converge");
           isValidatedReopen = false;
         }
@@ -453,7 +433,6 @@ function* openOpenClawAgentDatabaseSteps(
         });
         walMaintenance = configureSqliteConnectionPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          // Native workers already checkpoint on maintenance ticks, outside foreground commits.
           autoCheckpointPages: 0,
           databaseLabel: `openclaw-agent:${agentId}`,
           databasePath: pathname,
@@ -497,13 +476,15 @@ function* openOpenClawAgentDatabaseSteps(
       if (!current || current.db === db) {
         invalidateOpenClawAgentDatabaseValidation(pathname, "a failed open");
       }
+      const refused = classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
       if (
+        !(refused instanceof AgentDatabaseAdmissionError) &&
         err instanceof Error &&
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      throw err;
+      throw refused;
     }
     assertCurrent({ db: selected, path: pathname });
     ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
@@ -535,8 +516,6 @@ function* openOpenClawAgentDatabaseSteps(
           path: pathname,
           env: options.env,
           schemaVersion: readExistingAgentSchemaMeta(selected)?.schemaVersion ?? undefined,
-          // Bounded admission retains process proof without minting a FULL receipt or seal.
-          // Temporary QUICK repair handles still cannot publish runtime admission.
           admittedDb:
             integrityCheck === "quick" && diagnostics.integrityGateOutcome !== "pending"
               ? undefined
@@ -548,8 +527,6 @@ function* openOpenClawAgentDatabaseSteps(
       publishOpenClawAgentDatabaseSchema(database);
     }
     cache.terminal.clear(pathname);
-    // Safety net for processes that end without an orderly close: agent DBs have
-    // no shutdown owner like the ACP/gateway state DB closes. Closing unregisters.
     cache.unregisterExitClose ??= registerProcessExitCleanup(closeOpenClawAgentDatabases);
     finishPhase("registration");
     registerAgentDatabaseHandle(database, leaseId, leaseEnvironment);
@@ -569,7 +546,6 @@ function* openOpenClawAgentDatabaseSteps(
     releaseCreationAdmission?.();
     return database;
   } catch (error) {
-    // The host releases a refused prepared worker's lease after native exit.
     const deferLeaseRelease =
       preparedLease !== undefined && !isMainThread && error instanceof SqliteWorkerOpenRefusedError;
     let closeError: unknown;
@@ -583,8 +559,6 @@ function* openOpenClawAgentDatabaseSteps(
     if (openedDb && (openedDb.isOpen || sqlPublicationAnchor(openedDb).isOpen)) {
       const successor = cache.databases.get(pathname);
       if (pending && successor && successor.db !== openedDb) {
-        // A synchronous opener may supersede pending work. Retain failed cleanup
-        // with its original native owner; never overwrite the replacement cache/lease.
         const retainedDb = openedDb;
         retainFailedAgentDatabaseClose(agentId, pathname, () => {
           openedWalMaintenance?.close();
@@ -613,7 +587,6 @@ function* openOpenClawAgentDatabaseSteps(
             close: () => false,
           },
         } satisfies OpenClawAgentDatabase);
-      // Failed opens remain disposal-owned but cannot become successful cache hits.
       cache.databases.set(pathname, retainedDatabase);
       refreshAgentDatabaseIdleTimer(retainedDatabase);
       cache.leases.set(pathname, { leaseId, env: leaseEnvironment });
@@ -637,7 +610,6 @@ function* openOpenClawAgentDatabaseSteps(
   }
 }
 
-/** Retain the exact verified connection across awaits; explicit disposal still revokes it. */
 export function borrowOpenClawAgentDatabase(options: OpenClawAgentDatabaseOptions): {
   db: EngineConnection;
   release: () => void;
@@ -650,7 +622,6 @@ export function isOpenClawAgentDatabaseOpen(pathname: string): boolean {
   return cache.databases.get(path.resolve(pathname))?.db.isOpen === true;
 }
 
-/** Pin only admitted native readers already present in captured discovery families. */
 export function retainOpenClawAgentDatabaseReadCandidates(
   candidates: readonly Pick<OpenClawAgentDatabaseReadCandidateResource, "path" | "scope">[],
   env: NodeJS.ProcessEnv,
@@ -680,8 +651,6 @@ export function retainOpenClawAgentDatabaseReadCandidates(
           env,
         });
       } catch {
-        // A refused cached writer cannot supply a read continuation. Fresh reads
-        // retain the existing independent read-only schema and ownership checks.
         continue;
       }
       if (admitted === database) {

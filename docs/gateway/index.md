@@ -84,24 +84,28 @@ startup stops with guidance to run `openclaw doctor` or
 
 ### Module compile cache
 
-The Gateway main thread runs without Node's on-disk module compile cache. Node
-flushes cached bytecode synchronously, which can stall the event loop during
-startup or shutdown. This trades main-thread cache reuse for responsive lifecycle
-handling. Gateway workers and child processes retain the cache and flush their
-startup and newly loaded database operation modules on their own threads.
+The packaged Gateway main thread normally runs without Node's on-disk module
+compile cache. Node flushes cached bytecode synchronously, which can stall the
+event loop during startup or shutdown. This default trades main-thread cache
+reuse for responsive lifecycle handling. Gateway workers and child processes
+retain the cache and flush startup and newly loaded database operation modules
+on their own threads.
 
-Cache entries live outside the release directory, under the operating system's
-temporary directory by default. Set `NODE_COMPILE_CACHE` to a writable persistent
-root to retain worker caches across host reboots. OpenClaw namespaces that root
-by package version and build identity; each new build starts with its own cache.
-`NODE_DISABLE_COMPILE_CACHE=1` disables caching for the Gateway and its workers.
-An unavailable cache produces a diagnostic and startup continues.
+Worker cache entries live outside the release directory, under the operating
+system's temporary directory by default, namespaced by package version and build
+identity. Keep `NODE_COMPILE_CACHE` unset for a launcher-managed Gateway service;
+see the [update recovery steps](/install/updating#startup-tuning-blocks-updates)
+if earlier tuning added it. `NODE_DISABLE_COMPILE_CACHE=1` disables caching for
+the Gateway and its workers. An unavailable cache produces a diagnostic and
+startup continues.
 
-An inherited active cache requires a startup respawn to leave the main thread
-uncached; platforms with `execve` preserve the serving PID. Node's permission
-model retains an already-active caller cache because it may forbid process
-replacement. One-shot commands keep caching opt-in through `NODE_COMPILE_CACHE`;
-explicit release prewarming still populates the cache. See
+Outside the launcher, an inherited active cache can require a startup respawn to
+leave the main thread uncached; platforms with `execve` preserve the serving PID.
+A launcher-connected process instead keeps its inherited cache to preserve the
+private readiness channel. Node's permission model also retains an already-active
+caller cache when it may forbid replacement. Packaged one-shot CLI commands can
+opt in to a persistent cache through a command-scoped `NODE_COMPILE_CACHE`;
+explicit release prewarming still populates worker caches. See
 [compile-cache environment policy](/help/environment#temporary-compile-cache).
 
 Deployment systems can
@@ -342,7 +346,10 @@ openclaw gateway stop
 Native Windows managed startup uses a Scheduled Task named `OpenClaw Gateway`
 (or `OpenClaw Gateway (<profile>)` for named profiles). If Scheduled Task
 creation is denied, OpenClaw falls back to a per-user Startup-folder launcher
-that points at `gateway.cmd` inside the state directory.
+that points at `gateway.cmd` inside the state directory. New installs use a hidden VBS launcher.
+Reinstalling an older generated CMD login item keeps that file, so the Gateway
+can still start at sign-in when Windows Script Host is disabled. If a CMD and VBS already exist for the same Gateway
+in Startup, reinstall leaves both files in place, including operator edits.
 
   </Tab>
 
@@ -392,7 +399,7 @@ sudo systemctl enable --now openclaw-gateway[-<profile>].service
   </Tab>
 </Tabs>
 
-Invalid configuration errors exit with code `78`. Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
+Invalid configuration errors exit with code `78`. Direct-Gateway Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. For launcher-managed installs outside a trial, exit `78` restarts the child with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
 
 When a systemd service starts on state that needs migration while another OpenClaw process holds that state, the Gateway waits for it and then exits with code `1`, not `78`, so systemd retries instead of leaving the service down.
 

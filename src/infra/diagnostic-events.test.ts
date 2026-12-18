@@ -666,12 +666,14 @@ describe("diagnostic-events", () => {
     expect(events).toMatchObject([{ type: "tool.execution.error", toolCallId: "call-immutable" }]);
   });
 
-  it("skips uncloneable pending diagnostics during queue inspection", async () => {
-    onInternal(() => {});
-    emit({
+  it("rejects an uncloneable queued payload and delivers the following event", async () => {
+    const events = collectEvents(onInternal);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const invalidEvent = {
       ...modelStartedEvent("run-uncloneable", "call-uncloneable"),
       badValue: () => undefined,
-    } as never);
+    };
+    emit(invalidEvent);
     emitTrusted(toolErrorEvent("run-cloneable", "call-cloneable"));
 
     expect(
@@ -682,6 +684,13 @@ describe("diagnostic-events", () => {
           event.toolCallId === "call-cloneable",
       ),
     ).toBe(true);
+
+    await drain();
+
+    expect(events).toMatchObject([{ type: "tool.execution.error", toolCallId: "call-cloneable" }]);
+    expect(errors).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("[diagnostic-events] queue snapshot error type=model.call.started:"),
+    );
   });
 
   it("keeps trusted private data off shared internal diagnostic listeners", async () => {

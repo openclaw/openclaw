@@ -1,4 +1,3 @@
-// Tool Display script supports OpenClaw repository automation.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,8 +93,6 @@ function collectToolNamesFromFile(sourcePath: string, names: Set<string>) {
 }
 
 function serializeToolDisplayConfig(config: ToolDisplayConfig = TOOL_DISPLAY_CONFIG): string {
-  // Clients render prepared activity and only consume icon/title/detail/action metadata.
-  // Progress labels and reference policy stay in the Gateway's source registry.
   const clientSpec = ({ progress: _progress, actions, ...spec }: ToolDisplayConfig["fallback"]) =>
     actions
       ? {

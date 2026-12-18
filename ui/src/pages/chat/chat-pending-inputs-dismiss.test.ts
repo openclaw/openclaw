@@ -29,23 +29,18 @@ type PageItem = ChatPendingInputsPage["items"][number];
 
 const sessionKey = "agent:main:retired-inputs";
 const sessionId = "retired-input-session";
-const retained = (
-  id: string,
-  state: PageItem["state"],
-  content: unknown,
-  acceptedAt: number,
-): PageItem => ({
+const cancelledInput = (id: string, content: string, acceptedAt: number): PageItem => ({
   id,
   runId: `${id}-run`,
   acceptedAt,
-  state,
+  state: "cancelled",
   message: { role: "user", content, timestamp: acceptedAt },
 });
 const page: ChatPendingInputsPage = {
   total: 2,
   items: [
-    retained("first-input", "cancelled", "Draft the release notes", 100),
-    retained("cancelled-input", "cancelled", "Rename the staging bucket", 101),
+    cancelledInput("first-input", "Draft the release notes", 100),
+    cancelledInput("cancelled-input", "Rename the staging bucket", 101),
   ],
 };
 const tombstone = (input: PageItem): PageItem => ({
@@ -99,7 +94,6 @@ async function setup(
     currentSessionId: sessionId,
     requestHandlers: {
       "chat.pendingInputs.dismiss": dismiss,
-      // An overlapping refresh may still return the pre-dismissal page.
       "chat.history": () => ({ sessionId, pendingInputs: initial }),
     },
   });
@@ -174,7 +168,7 @@ describe("cancelled pending input dismissal", () => {
         items: [
           ...page.items,
           {
-            ...retained("user-stopped", "cancelled", "Keep my stopped request", 104),
+            ...cancelledInput("user-stopped", "Keep my stopped request", 104),
             endCause: "user-stop",
           },
         ],
@@ -184,8 +178,13 @@ describe("cancelled pending input dismissal", () => {
     expect(writer.text()).toContain("Keep my stopped request");
     expect(writer.named(firstLabel)).not.toBeNull();
     expect(writer.text()).not.toContain("Dismiss all");
-    const viewer = await setup(() => dismissed([]), { canDismissPendingInputs: false });
+    const viewer = await setup(() => dismissed([]), {
+      canSend: false,
+      canDismissPendingInputs: false,
+    });
     expect(viewer.dismissButtons()).toHaveLength(0);
+    expect(viewer.text()).toContain("Canceled");
+    expect(viewer.text()).not.toMatch(/send it again/i);
   });
 
   it("hides a dismissed row at once and keeps it hidden after the Gateway confirms", async () => {
@@ -199,7 +198,6 @@ describe("cancelled pending input dismissal", () => {
     view.rerender();
     expect(view.hasRow("first-input")).toBe(false);
     expect(view.hasRow("cancelled-input")).toBe(true);
-    // Wait for RPC admission after the cold action import, independently of its load time.
     await requested.promise;
     view.expectDismiss(["first-input"]);
     reply.resolve(dismissed(["first-input"]));
