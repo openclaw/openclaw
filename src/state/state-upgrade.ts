@@ -904,7 +904,12 @@ function stateUpgradeAgentCustody(targets: readonly DatabaseTarget[], env: NodeJ
         },
       );
       void operation.catch(ready.reject);
-      held = await ready.promise;
+      try {
+        held = await ready.promise;
+      } catch (error) {
+        operation = undefined;
+        throw error;
+      }
     }
     held.assertCurrent();
     return held.enter(work);

@@ -704,7 +704,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
   }, 90_000);
 
-  it("publishes an owned retry when replacement accounting becomes unwritable after retention", async () => {
+  it("refuses an unrecorded replacement and retries after accounting becomes writable", async () => {
     const f = await fixture(41);
     const second = path.join(f.root, "state", "second.sqlite");
     f.ownedPaths.add(second);
@@ -729,15 +729,27 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       db.exec(`CREATE TRIGGER reject_replacement BEFORE INSERT ON replaced_postgres_recovery
         BEGIN SELECT RAISE(ABORT, 'replacement receipt unavailable'); END`);
     }
+    let priorPublication: unknown;
+    {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+      priorPublication = db.prepare("SELECT * FROM published_postgres_recovery").all();
+    }
     await f.write("acknowledged-before-retry");
-    await expect(f.publish([{ path: second, engine: "postgres" }])).resolves.toBeUndefined();
+    const copiesBeforeRetry = copying.mock.calls.length;
+    await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+      "replacement receipt unavailable",
+    );
+    expect(copying).toHaveBeenCalledTimes(copiesBeforeRetry);
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+    expect(readBackupEngine(f.preimage)).toEqual(old);
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-first-copy"');
+    expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
     const retained = fs
       .readdirSync(root)
       .filter((name) => /^retained-[a-f0-9]{64}\.sqlite$/u.test(name));
     expect(retained).toHaveLength(1);
     expect(readBackupEngine(path.join(root, retained[0]!))).toEqual(old);
     expect(await f.value(path.join(root, retained[0]!))).toBe('"acknowledged-before-first-copy"');
-    expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
     await expect(
       discardUpdatePostgresRecovery({
         releaseRoot: f.releaseRoot,
@@ -745,7 +757,22 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         env: f.env,
         requireRestoreManifest: true,
       }),
-    ).rejects.toThrow(/retained|inspection|incomplete/iu);
+    ).rejects.toThrow(/manifest|retained|inspection|incomplete/iu);
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-first-copy"');
+    {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"));
+      expect(db.prepare("SELECT * FROM published_postgres_recovery").all()).toEqual(
+        priorPublication,
+      );
+      expect(db.prepare("SELECT * FROM replaced_postgres_recovery").all()).toEqual([]);
+      db.exec("DROP TRIGGER reject_replacement");
+    }
+    await f.publish([{ path: second, engine: "postgres" }]);
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
+    expect(
+      (await f.client.query("SELECT to_regnamespace($1) AS value", [old.namespace])).rows[0]?.value,
+    ).toBeNull();
+    expect(fs.existsSync(root)).toBe(false);
     await f.write("failed-trial-only-write");
     retireSqliteDatabaseAdmissionForPath(f.sourcePath);
     runInNewContext(
@@ -1162,7 +1189,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       expect(fs.readFileSync(f.preimage)).toEqual(originalBytes);
       expect(fs.existsSync(`${f.preimage}.tmp-${process.pid}`)).toBe(false);
       expect(await f.history(f.preimage)).toEqual(await f.history(f.sourcePath));
-      expect(retire).not.toHaveBeenCalledWith(f.preimage, expect.anything(), expect.anything());
+      expect(retire.mock.calls.map(([anchor]) => anchor)).not.toContain(f.preimage);
       expect(await f.value(f.preimage)).toBe(expected);
       expect(await f.value(`${second}.pre-${f.generation}`)).toBe(expected);
       expect(await f.value(f.sourcePath)).toBe(expected);

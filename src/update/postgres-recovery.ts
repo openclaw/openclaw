@@ -17,7 +17,9 @@ import {
   ensureDurableDirectory,
   publishFileNoClobber,
   requireDirectorySync,
+  syncDirectorySync,
 } from "../infra/directory-durability.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
 import {
@@ -231,8 +233,13 @@ export async function preparePostgresRecovery(params: {
   sourcePaths: readonly string[];
   config: OpenClawConfig;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
 }): Promise<{ prepared: number; changed: number }> {
-  params.signal?.throwIfAborted();
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+  };
+  assertCurrent();
   const sourcePaths = [...new Set(params.sourcePaths.map((source) => path.resolve(source)))];
   if (sourcePaths.length === 0) {
     return { prepared: 0, changed: 0 };
@@ -259,13 +266,14 @@ export async function preparePostgresRecovery(params: {
   let prepared = 0;
   let changed = 0;
   for (const sourcePath of sourcePaths) {
-    params.signal?.throwIfAborted();
+    assertCurrent();
     const name = anchorName(sourcePath);
     const anchor = path.join(root, name);
     const before = await readOptionalFingerprint(
       () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
       params.signal,
     );
+    assertCurrent();
     if (!before) {
       changed++;
       continue;
@@ -283,7 +291,7 @@ export async function preparePostgresRecovery(params: {
       }
     };
     const retireUnverifiedClone = async () => {
-      params.signal?.throwIfAborted();
+      assertCurrent();
       if (
         !recorded ||
         !fs.lstatSync(anchor).isFile() ||
@@ -293,7 +301,7 @@ export async function preparePostgresRecovery(params: {
           "Prepared PostgreSQL clone anchor changed or is unrecorded; preserve it for inspection",
         );
       }
-      params.signal?.throwIfAborted();
+      assertCurrent();
       await retirePostgresUpgrade(
         anchor,
         params.config,
@@ -311,6 +319,7 @@ export async function preparePostgresRecovery(params: {
           "DELETE FROM prepared_postgres_recovery WHERE run_id = ? AND source_path = ?",
         ).run(params.runId, sourcePath);
       }
+      assertCurrent();
     };
     try {
       try {
@@ -323,14 +332,13 @@ export async function preparePostgresRecovery(params: {
           recordClone,
         );
         recordClone(clone);
-      } catch {
+      } catch (error) {
         needsCleanup = fs.existsSync(anchor);
-        params.signal?.throwIfAborted();
-        changed++;
-        continue;
+        assertCurrent();
+        throw error;
       }
       needsCleanup = true;
-      params.signal?.throwIfAborted();
+      assertCurrent();
       const after = await readOptionalFingerprint(
         () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
         params.signal,
@@ -355,7 +363,7 @@ export async function preparePostgresRecovery(params: {
         changed++;
         continue;
       }
-      params.signal?.throwIfAborted();
+      assertCurrent();
       const sealed = sealClone.run(
         after.generation,
         captured.imageGeneration,
@@ -376,7 +384,7 @@ export async function preparePostgresRecovery(params: {
       }
     }
   }
-  params.signal?.throwIfAborted();
+  assertCurrent();
   return { prepared, changed };
 }
 
@@ -504,7 +512,9 @@ export async function retainPreparedPostgresRecoveryImage(params: {
   publication?: { sourcePath: string; databaseIdentity: string };
   sourcePath?: string;
   config?: OpenClawConfig;
+  signal?: AbortSignal;
 }): Promise<boolean> {
+  params.signal?.throwIfAborted();
   const root = directory(params.releaseRoot);
   const directoryReceipt = await ensureDurableDirectory({ directoryPath: root, mode: 0o700 });
   requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
@@ -529,10 +539,18 @@ export async function retainPreparedPostgresRecoveryImage(params: {
           publication.anchor_sha256 === expected,
       );
       if (prior) {
-        await readPostgresBackupFamily(params.anchorPath, params.config, prior.database_identity);
+        await readPostgresBackupFamily(
+          params.anchorPath,
+          params.config,
+          prior.database_identity,
+          params.signal,
+        );
+        params.signal?.throwIfAborted();
         published = prior;
       }
-    } catch {}
+    } catch {
+      params.signal?.throwIfAborted();
+    }
   }
   try {
     const captures = readCaptures(params.releaseRoot, params.runId);
@@ -565,7 +583,7 @@ export async function retainPreparedPostgresRecoveryImage(params: {
   }
   if (published) {
     let recordedReplacement: unknown;
-    try {
+    {
       const file = receiptFile(params.releaseRoot);
       const exists = fs.existsSync(file);
       using db = openNodeSqliteDatabase(file);
@@ -587,8 +605,6 @@ export async function retainPreparedPostgresRecoveryImage(params: {
       recordedReplacement = db
         .prepare("SELECT * FROM replaced_postgres_recovery WHERE anchor_name = ?")
         .get(path.basename(retained));
-    } catch {
-      return true;
     }
     const replacement = replacementSchema.parse(recordedReplacement);
     if (
@@ -612,7 +628,11 @@ function independentAnchorDigest(root: string, file: string): string | undefined
     ) {
       return sha256FileSync(file);
     }
-  } catch {}
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+  }
   return undefined;
 }
 
@@ -639,6 +659,16 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   if (params.reused && !capture) {
     throw new Error("Reused PostgreSQL recovery capture receipt is missing or retired");
   }
+  const root = directory(params.releaseRoot);
+  const rootEntry = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rootEntry) {
+    fs.mkdirSync(root, { mode: 0o700 });
+    requireDirectorySync(syncDirectorySync(path.dirname(root)), "PostgreSQL recovery parent");
+  } else if (!rootEntry.isDirectory()) {
+    throw new Error(
+      "Prepared PostgreSQL recovery directory is invalid; preserve it for inspection",
+    );
+  }
   const published = sha256FileSync(params.preimage);
   if (params.reused && published !== capture?.anchor_sha256) {
     throw new Error("Reused PostgreSQL recovery capture does not match its publication receipt");
@@ -646,13 +676,16 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   if (!independentAnchorMatches(directory(params.releaseRoot), params.preimage, published)) {
     throw new Error("Published PostgreSQL recovery anchor must be independent");
   }
-  if (!fs.existsSync(receiptFile(params.releaseRoot)) && !params.reused) {
-    return;
-  }
   const databaseIdentity = digest.parse(
     params.reused ? capture?.database_identity : params.databaseIdentity,
   );
-  using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
+  const file = receiptFile(params.releaseRoot);
+  const exists = fs.existsSync(file);
+  using db = openNodeSqliteDatabase(file);
+  if (!exists) {
+    initializeReceipt(db);
+    requireDirectorySync(syncDirectorySync(root), "PostgreSQL recovery receipt directory");
+  }
   db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
   try {
     if (capture) {
@@ -939,10 +972,13 @@ export function prepareUpdatePostgresRecovery(params: {
   sourcePaths: readonly string[];
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
+  assertCurrent?: () => void;
 }): Promise<{ prepared: number; changed: number }> {
   params.signal.throwIfAborted();
+  params.assertCurrent?.();
   return withRecoveryConfig(params.env, async (config) => {
     params.signal.throwIfAborted();
+    params.assertCurrent?.();
     if (!allPostgres(config)) {
       return { prepared: 0, changed: 0 };
     }

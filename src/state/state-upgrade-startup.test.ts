@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -19,6 +20,7 @@ import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.j
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import * as agentLease from "./openclaw-agent-db-maintenance-lease.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -27,6 +29,7 @@ import {
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import * as inventory from "./state-upgrade-databases.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -63,6 +66,51 @@ const startupPrimaryConfig: OpenClawConfig = {
     },
   },
 };
+
+it("reports the original agent custody acquisition refusal without suppressing it during disposal", async () => {
+  await withOpenClawTestState({ label: "startup-agent-lease-refusal" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const agentPath = path.join(
+      state.env.OPENCLAW_STATE_DIR!,
+      "agents",
+      "main",
+      "agent",
+      "openclaw-agent.sqlite",
+    );
+    vi.spyOn(inventory, "discoverDatabases").mockResolvedValueOnce({
+      targets: [
+        {
+          engine: "postgres",
+          kind: "agent",
+          agentId: "main",
+          path: agentPath,
+          version: 42,
+          minReader: 42,
+        },
+      ],
+      metadataRows: [],
+      registeredAgents: [],
+    });
+    const refusal = new DOMException("Agent maintenance acquisition cancelled", "AbortError");
+    const acquire = vi
+      .spyOn(agentLease, "withAgentDatabaseMaintenanceLease")
+      .mockRejectedValueOnce(refusal);
+    const lock = await acquireGatewayLock({
+      env: state.env,
+      role: "sqlite-maintenance",
+      allowInTests: true,
+    });
+    try {
+      const result = await lock!.run(() =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+      );
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(result).toEqual({ status: "refused", reason: formatErrorMessage(refusal) });
+    } finally {
+      await lock?.release();
+    }
+  });
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

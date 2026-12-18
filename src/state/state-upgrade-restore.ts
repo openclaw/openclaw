@@ -290,6 +290,7 @@ export async function publishStateUpgradeRestore(
               anchorPath: preimage,
               sourcePath: live,
               config: plan.config,
+              signal: getOpenClawDatabaseMaintenanceScope()?.signal,
             });
           }
           assertCurrent(live);

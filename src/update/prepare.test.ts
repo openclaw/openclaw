@@ -38,6 +38,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import * as maintenance from "../state/openclaw-state-maintenance-context.js";
+import * as deadlines from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
@@ -1654,6 +1655,23 @@ it.each([
     priorStatus: null,
     failedDeadline,
   })),
+  ...(
+    [
+      "identified",
+      "missing receipt",
+      "published manifest",
+      "different run",
+      "pending trial",
+      "serving release",
+    ] as const
+  ).map((retryCapture) => ({
+    name: "abandoned unpublished capture: " + retryCapture,
+    captureFails: true,
+    cleanupFails: false,
+    priorStatus: null,
+    failedDeadline: "expired" as const,
+    retryCapture,
+  })),
   { name: "uncertain cleanup", captureFails: true, cleanupFails: true, priorStatus: null },
   {
     name: "committed capture cleanup",
@@ -1716,6 +1734,8 @@ it.each([
     const priorCleanup = "priorCleanup" in scenario ? scenario.priorCleanup : undefined;
     const captureLoss = "captureLoss" in scenario ? scenario.captureLoss : undefined;
     let captureObservedCancellation = false;
+    let captureOwnershipFailure: unknown;
+    const retryCapture = "retryCapture" in scenario ? scenario.retryCapture : undefined;
     const cancelled = new AbortController();
     const lost = new Error("Maintenance custody lost during cleanup");
     let revoked = false;
@@ -1783,9 +1803,21 @@ it.each([
           captureObservedCancellation = params.signal.aborted && params.signal.reason === lost;
         } else if (captureLoss === "owner lost on return") {
           revoked = true;
+          try {
+            params.assertCurrent?.();
+          } catch (error) {
+            captureOwnershipFailure = error;
+          }
         }
         if (captureFails) {
-          if (failedDeadline) {
+          if (retryCapture) {
+            vi.spyOn(deadlines, "scheduleAbsoluteDeadline").mockImplementationOnce(
+              (_at, expire) => {
+                expire();
+                return () => {};
+              },
+            );
+          } else if (failedDeadline) {
             now = failedDeadline === "expired" ? deadline : deadline - 1;
           }
           throw new Error("Fixture recovery capture failed");
@@ -1927,7 +1959,7 @@ it.each([
           vi.spyOn(maintenance, "getOpenClawDatabaseMaintenanceScope").mockReturnValueOnce(scope);
         });
       }
-      if (failedDeadline) {
+      if (failedDeadline && !retryCapture) {
         vi.spyOn(Date, "now").mockImplementation(() => now);
       }
       if (cleanupDeadline) {
@@ -1955,6 +1987,8 @@ it.each([
         expect(capture).toHaveBeenCalledOnce();
         if (captureLoss === "cancelled in flight") {
           expect(captureObservedCancellation).toBe(true);
+        } else if (captureLoss === "owner lost on return") {
+          expect(captureOwnershipFailure).toBe(lost);
         }
         expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
         expect(await readTrial()).toBeNull();
@@ -2008,6 +2042,85 @@ it.each([
           ).isDirectory(),
         ).toBe(true);
         expect(await readUpdateLock()).toBeNull();
+        if (retryCapture) {
+          const oldRoot = preparedRoot!;
+          const container = path.dirname(oldRoot);
+          const recovery = path.join(container, ".postgres-recovery");
+          const receipt = path.join(recovery, "receipts.sqlite");
+          if (retryCapture !== "missing receipt") {
+            await fs.writeFile(receipt, retryCapture === "different run" ? priorRunId : run.runId);
+          }
+          if (retryCapture === "published manifest") {
+            await fs.writeFile(path.join(container, ".restore"), "preserve");
+          }
+          if (retryCapture === "pending trial") {
+            await switchLink(target.checkout);
+            await releaseStore.createTrialPending({
+              runId: run.runId,
+              target: path.relative(resolvePrefix(), oldRoot),
+              previous: path.relative(resolvePrefix(), target.checkout),
+              version: "2026.11.6",
+            });
+          }
+          if (retryCapture === "serving release") {
+            await switchLink(oldRoot);
+          }
+          const retry = await createUpdateRunAsync({
+            trigger: "cli",
+            before: { version: "2026.11.6" },
+          });
+          let retired = false;
+          let refusedIdentity = false;
+          discard.mockImplementation(async (params) => {
+            if (params.releaseRoot !== oldRoot) {
+              return;
+            }
+            expect(params.runId).toBe(run.runId);
+            expect((await readUpdateLock())?.runId).toBe(retry.runId);
+            params.assertCurrent?.();
+            expect(params.signal?.aborted).toBe(false);
+            if ((await fs.readFile(receipt, "utf8")) !== params.runId) {
+              refusedIdentity = true;
+              throw new Error("Recovery receipt belongs to a different run");
+            }
+            await fs.unlink(receipt);
+            await fs.rmdir(recovery);
+            retired = true;
+          });
+          vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(
+            new Error("Stop after cleanup admission"),
+          );
+          const second = await prepareUpdate({
+            runId: retry.runId,
+            runningRoot: retryCapture === "serving release" ? oldRoot : runningRoot,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+            timeoutMs,
+          });
+          expect(second).toMatchObject({
+            status: "failed",
+            reason: retryCapture === "different run" ? "update-failed" : "no-target",
+          });
+          expect(retired).toBe(retryCapture === "identified");
+          expect(refusedIdentity).toBe(retryCapture === "different run");
+          expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(
+            retryCapture === "identified" || retryCapture === "different run" ? 1 : 0,
+          );
+          if (retryCapture === "different run") {
+            expect(capture).toHaveBeenCalledTimes(1);
+          }
+          expect(
+            await fs.stat(recovery).then(
+              () => true,
+              () => false,
+            ),
+          ).toBe(!retired);
+          if (retryCapture === "published manifest") {
+            expect(await fs.readFile(path.join(container, ".restore"), "utf8")).toBe("preserve");
+          }
+          expect(await readUpdateLock()).toBeNull();
+        }
         return;
       }
       if (wrongInstallation) {

@@ -940,22 +940,23 @@ it.each(["absent", "row removed", "retired"] as const)(
 );
 
 it.each([false, true])(
-  "falls back after a clean online clone failure, created=%s",
+  "reports an online clone failure before shutdown after cleanup, created=%s",
   async (created) => {
     const f = fixture();
     const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+    const error = new Error("online clone unavailable");
     vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (...args) => {
       if (created) {
         const result = await copy(...args);
         args[5]?.(result);
       }
-      throw new Error("online clone unavailable");
+      throw error;
     });
-    expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+    await expect(f.prepare()).rejects.toBe(error);
     expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(created ? 1 : 0);
-    await f.publish();
-    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
-    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(f.targetPath)).toBe(false);
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -1961,3 +1962,208 @@ it.each(["capture", "replacement"] as const)(
     expect(fs.existsSync(root)).toBe(false);
   },
 );
+
+it.each(["before clone", "before retirement"] as const)(
+  "review-15 rechecks projected ownership %s without requiring an aborted signal",
+  async (phase) => {
+    const f = fixture();
+    const second = path.join(f.root, "second.sqlite");
+    writeValue(second, "second-store");
+    const lost = new Error("capture owner projection lost");
+    let revoked = false;
+    const controller = new AbortController();
+    const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+    if (phase === "before clone") {
+      vi.mocked(backup.fingerprintPostgresUpdate).mockImplementationOnce(async (...args) => {
+        const result = await scan(...args);
+        revoked = true;
+        return result;
+      });
+    } else {
+      vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (source, anchor) => {
+        fs.copyFileSync(source, anchor);
+        writeValue(source, "changed while capture ran");
+        revoked = true;
+        return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
+      });
+    }
+    const params = {
+      ...f,
+      sourcePaths: [f.sourcePath, second],
+      signal: controller.signal,
+      assertCurrent() {
+        if (revoked) {
+          throw lost;
+        }
+      },
+    };
+    await expect(preparePostgresRecovery(params)).rejects.toBe(lost);
+    expect(controller.signal.aborted).toBe(false);
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(phase === "before clone" ? 0 : 1);
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+    expect(fs.existsSync(f.targetPath)).toBe(false);
+    if (phase === "before retirement") {
+      const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+      expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").all()).toEqual([
+        { retired: 0 },
+      ]);
+    }
+  },
+);
+
+it("review-15 propagates a persistent online copy refusal before shutdown", async () => {
+  const f = fixture();
+  const refused = new Error("permission denied for schema creation");
+  vi.mocked(backup.clonePostgresUpgrade).mockRejectedValueOnce(refused);
+  await expect(f.prepare()).rejects.toBe(refused);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+  expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+});
+
+it("review-15 does not acknowledge a known replacement whose receipt insert failed", async () => {
+  const f = fixture();
+  await f.prepare();
+  const old = path.join(f.root, "old-publication.sqlite");
+  writeValue(old, "known completed clone");
+  const expected = fingerprint(old);
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const receipt = path.join(root, "receipts.sqlite");
+  {
+    using db = new DatabaseSync(receipt);
+    db.exec(
+      "CREATE TRIGGER refuse_replacement BEFORE INSERT ON replaced_postgres_recovery BEGIN SELECT RAISE(ABORT, 'replacement receipt unavailable'); END",
+    );
+  }
+  const params = {
+    ...f,
+    anchorPath: old,
+    publication: { sourcePath: f.sourcePath, databaseIdentity: "b".repeat(64) },
+  };
+  await expect(retainPreparedPostgresRecoveryImage(params)).rejects.toThrow(
+    "replacement receipt unavailable",
+  );
+  expect(fingerprint(old)).toBe(expected);
+  expect(fingerprint(path.join(root, "retained-" + expected + ".sqlite"))).toBe(expected);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  {
+    using db = new DatabaseSync(receipt);
+    expect(db.prepare("SELECT * FROM replaced_postgres_recovery").all()).toEqual([]);
+    db.exec("DROP TRIGGER refuse_replacement");
+  }
+  await expect(retainPreparedPostgresRecoveryImage(params)).resolves.toBe(true);
+  using db = new DatabaseSync(receipt, { readOnly: true });
+  expect(
+    db.prepare("SELECT source_path, database_identity FROM replaced_postgres_recovery").all(),
+  ).toEqual([{ source_path: f.sourcePath, database_identity: "b".repeat(64) }]);
+});
+
+it("review-15 records a fresh unprepared publication before a later store fails", async () => {
+  const f = fixture();
+  const second = path.join(f.root, "second.sqlite");
+  writeValue(second, "second-store");
+  f.ownedPaths.add(second);
+  const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+  const copyError = new Error("second copy refused");
+  let failSecond = true;
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementation(async (...args) => {
+    if (args[0] === second && failSecond) {
+      throw copyError;
+    }
+    return copy(...args);
+  });
+  const publish = () =>
+    f.scope.run(() =>
+      publishStateUpgradeRestore(
+        {
+          file: path.join(f.root, "release", ".restore"),
+          stateDir: f.root,
+          runId: f.runId,
+          generation: "candidate",
+          existing: undefined,
+        },
+        {
+          targets: [
+            { path: f.sourcePath, engine: "postgres" },
+            { path: second, engine: "postgres" },
+          ],
+          config: f.config,
+          allowPreparedPostgres: false,
+        },
+      ),
+    );
+  await expect(publish()).rejects.toBe(copyError);
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const receipt = path.join(root, "receipts.sqlite");
+  expect(fs.existsSync(receipt)).toBe(true);
+  {
+    using db = new DatabaseSync(receipt, { readOnly: true });
+    expect(
+      db
+        .prepare(
+          "SELECT source_path, database_identity, anchor_path FROM published_postgres_recovery",
+        )
+        .all(),
+    ).toEqual([
+      { source_path: f.sourcePath, database_identity: "a".repeat(64), anchor_path: f.targetPath },
+    ]);
+  }
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+  writeValue(f.sourcePath, "new acknowledged write");
+  failSecond = false;
+  await publish();
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(fs.existsSync(root)).toBe(false);
+});
+
+it("review-15 propagates storage failure while inspecting the surviving preimage", async () => {
+  const f = fixture();
+  await f.prepare();
+  await f.scope.run(f.reuse);
+  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  fs.writeFileSync(
+    path.join(f.root, "release", ".restore"),
+    JSON.stringify({
+      v: 1,
+      runId: f.runId,
+      files: [{ live: f.sourcePath, preimage: f.targetPath }],
+    }),
+  );
+  const error = Object.assign(new Error("preimage read failed"), { code: "EIO" });
+  const read = cryptoDigest.sha256FileSync;
+  vi.spyOn(cryptoDigest, "sha256FileSync").mockImplementation((file) => {
+    if (file === f.targetPath) {
+      throw error;
+    }
+    return read(file);
+  });
+  await expect(
+    discardPreparedPostgresRecovery({ ...f, requireRestoreManifest: true }),
+  ).rejects.toMatchObject({ cause: error });
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("review-15 cancels replaced-image lookup instead of claiming unknown provenance", async () => {
+  const f = fixture();
+  await f.prepare();
+  await f.scope.run(f.reuse);
+  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  const controller = new AbortController();
+  const cancelled = new Error("replacement lookup custody cancelled");
+  vi.mocked(backup.readPostgresBackupFamily).mockImplementationOnce(async () => {
+    controller.abort(cancelled);
+    throw new Error("database lookup stopped");
+  });
+  const params = { ...f, anchorPath: f.targetPath, signal: controller.signal };
+  await expect(retainPreparedPostgresRecoveryImage(params)).rejects.toBe(cancelled);
+  expect(backup.readPostgresBackupFamily).toHaveBeenCalledExactlyOnceWith(
+    f.targetPath,
+    f.config,
+    "a".repeat(64),
+    controller.signal,
+  );
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  expect(fs.readdirSync(root).some((name) => name.startsWith("unidentified-"))).toBe(false);
+  expect(fs.existsSync(f.targetPath)).toBe(true);
+});
