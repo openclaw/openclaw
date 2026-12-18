@@ -3,6 +3,7 @@ import type { SessionCatalogPullRequestSummary } from "../../../../packages/gate
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
@@ -515,20 +516,26 @@ export function createSessionCapability(
         return;
       }
       void sessionEventSubscription.ensure(scope);
-      void roster
-        .bootstrap(
-          {
-            ...roster.lastOptions(),
-            agentId: agentSelection.state.selectedId ?? undefined,
-          },
-          canonicalListScopeKey === presentationScope.key,
-        )
-        .then(() => {
-          if (connection.isCurrent(scope)) {
-            void roster.refreshManagedLists();
-          }
-        })
-        .catch(() => undefined);
+      const refresh = () =>
+        roster
+          .bootstrap(
+            {
+              ...roster.lastOptions(),
+              agentId: agentSelection.state.selectedId ?? undefined,
+            },
+            canonicalListScopeKey === presentationScope.key,
+          )
+          .then(() => {
+            if (connection.isCurrent(scope)) {
+              void roster.refreshManagedLists();
+            }
+          })
+          .catch(() => undefined);
+      if (pendingReconnectReply(scope.client)) {
+        void background(roster, refresh);
+      } else {
+        void refresh();
+      }
     }
   });
 

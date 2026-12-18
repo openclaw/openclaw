@@ -1,6 +1,7 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
@@ -8,8 +9,47 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxHead } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
+
+export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
+  if (host.client?.offlineRecoveryRetired) {
+    return undefined;
+  }
+  if (host.connected && host.client?.recoveryScopeReady === false) {
+    return null;
+  }
+  if (host.chatRunId) {
+    return host.chatRunId;
+  }
+  const item = chatOutboxHead(host, host.chatQueue);
+  if (
+    item?.sendRunId &&
+    !item.pendingRunId &&
+    !item.localCommandName &&
+    (item.sendState === "waiting-reconnect" ||
+      item.sendState === "submitting" ||
+      item.sendState === "sending" ||
+      item.sendState === "waiting-idle") &&
+    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
+    !isQueuedMessageBeingEdited(host, item.id)
+  ) {
+    return item.sendRunId;
+  }
+  if (row && isSessionRunStateActive(row)) {
+    const active = row.activeRunIds?.[0] ?? row.lastRunId;
+    if (
+      active &&
+      active !== host.lastLocalTerminalReconcile?.runId &&
+      active !== host.chatRunStatus?.runId
+    ) {
+      return active;
+    }
+  }
+  return undefined;
+}
 
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {
   const items = chatOutboxOwner(host).allItems(host);

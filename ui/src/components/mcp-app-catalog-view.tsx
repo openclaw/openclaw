@@ -177,7 +177,12 @@ export function McpAppCatalogView(props: {
                 class="btn btn--sm"
                 type="button"
                 aria-expanded={expanded() ? "true" : "false"}
-                onClick={() => setExpanded(!expanded())}
+                onClick={() => {
+                  if (!expanded()) {
+                    props.catalog.refreshDeferred();
+                  }
+                  setExpanded(!expanded());
+                }}
               >
                 <Icon name="puzzle" />
                 {t(surface() === "file" ? "mcpApp.openWith" : "mcpApp.threadApps")}

@@ -28,6 +28,7 @@ export function McpAppCatalog(props: {
       agentId: props.agentId || context.agentSelection.state.selectedId || undefined,
     }),
     () => surface() === "global",
+    () => surface() === "thread",
   );
   onSettled(() => props.bindResourceCatalog?.(catalog));
   const entries = (server: McpAppDiscoveredServer) =>

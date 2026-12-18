@@ -112,12 +112,14 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
@@ -142,7 +144,6 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;

@@ -5,6 +5,19 @@ export type ConnectionBootstrapCoordinator = ReturnType<
 >;
 
 const MAX_CONNECTION_BOOTSTRAP_CONCURRENCY = 2;
+const MAX_RECONNECT_PRIORITY_MS = 120_000;
+const replies = new WeakMap<object, Promise<boolean>>();
+
+export function pendingReconnectReply(client: object) {
+  return replies.get(client);
+}
+
+type ForegroundPane = {
+  sessionKey: string;
+  client: object | null;
+  ready: boolean;
+  replyRunId?: () => string | null | undefined;
+};
 
 type QueuedBootstrapTask = {
   promise: Promise<void>;
@@ -18,17 +31,43 @@ export function createConnectionBootstrapCoordinator() {
   let client: object | null = null;
   let active = 0;
   let foregroundRoute: string | null | undefined = null;
-  let foregroundPane:
-    | { owner: object; sessionKey: string; client: object | null; ready: boolean }
-    | undefined;
+  let foregroundPane: (ForegroundPane & { owner: object }) | undefined;
+  let budget: { turn: string; until: number } | undefined;
+  let priority: { owner: object; client: object; finish: (resume: boolean) => void } | undefined;
+  const foregroundTurn = (source: object) => {
+    if (foregroundPane?.client !== source || foregroundPane.sessionKey !== foregroundRoute) {
+      return undefined;
+    }
+    const runId = foregroundPane.replyRunId?.();
+    return runId && JSON.stringify([foregroundRoute, runId]);
+  };
+  const waitingForReply = (source: object) => {
+    const turn = foregroundTurn(source);
+    return turn != null && (turn !== budget?.turn || Date.now() < budget.until);
+  };
+  const finishPriority = (resume: boolean) => {
+    if (priority) {
+      replies.delete(priority.client);
+      priority.finish(resume);
+      priority = undefined;
+    }
+  };
   const tasks = new Map<string | object, QueuedBootstrapTask>();
   const foregroundPending = () =>
-    foregroundRoute !== null &&
-    (!foregroundPane?.ready ||
-      foregroundPane.client !== client ||
-      foregroundPane.sessionKey !== foregroundRoute);
+    priority !== undefined ||
+    (foregroundRoute !== null &&
+      (!foregroundPane?.ready ||
+        foregroundPane.client !== client ||
+        foregroundPane.sessionKey !== foregroundRoute));
 
   const drain = () => {
+    if (priority) {
+      const changedPane = priority.owner !== foregroundPane?.owner;
+      const turn = changedPane ? undefined : foregroundTurn(priority.client);
+      if (changedPane || (turn !== null && turn !== budget?.turn)) {
+        finishPriority(true);
+      }
+    }
     for (const [key, task] of tasks) {
       if (!client || active >= MAX_CONNECTION_BOOTSTRAP_CONCURRENCY) {
         return;
@@ -54,7 +93,11 @@ export function createConnectionBootstrapCoordinator() {
     }
   };
 
-  const reset = () => {
+  const reset = (retainBudget = false) => {
+    finishPriority(false);
+    if (!retainBudget) {
+      budget = undefined;
+    }
     client = null;
     active = 0;
     foregroundPane = undefined;
@@ -68,6 +111,39 @@ export function createConnectionBootstrapCoordinator() {
 
   return {
     reset,
+    waitingForReply,
+    prioritizeReconnect(this: void, source: object) {
+      const turn = foregroundTurn(source);
+      if (priority || !foregroundPane || !turn) {
+        return;
+      }
+      const now = Date.now();
+      if (turn !== budget?.turn) {
+        budget = { turn, until: now + MAX_RECONNECT_PRIORITY_MS };
+      }
+      if (budget.until <= now) {
+        return;
+      }
+      const reply = createDeferredCore<boolean>();
+      const timer = setTimeout(() => {
+        finishPriority(true);
+        drain();
+      }, budget.until - now);
+      priority = {
+        client: source,
+        owner: foregroundPane.owner,
+        finish: (resume) => {
+          clearTimeout(timer);
+          reply.resolve(resume);
+        },
+      };
+      replies.set(source, reply.promise);
+    },
+    reconcileReply(this: void, owner: object) {
+      if (priority?.owner === owner) {
+        drain();
+      }
+    },
     cancelQueued(this: void, key: string | object) {
       const task = tasks.get(key);
       if (task && !task.started) {
@@ -81,7 +157,7 @@ export function createConnectionBootstrapCoordinator() {
     synchronize(this: void, params: { client: object | null; connected: boolean }) {
       const nextClient = params.connected ? params.client : null;
       if (!nextClient || (client && client !== nextClient)) {
-        reset();
+        reset(params.client !== null && (!client || client === params.client));
       }
       client = nextClient;
       drain();
@@ -90,11 +166,7 @@ export function createConnectionBootstrapCoordinator() {
       foregroundRoute = sessionKey;
       drain();
     },
-    setForegroundPane(
-      this: void,
-      owner: object,
-      state: { sessionKey: string; client: object | null; ready: boolean } | null,
-    ) {
+    setForegroundPane(this: void, owner: object, state: ForegroundPane | null) {
       if (state && (foregroundRoute === undefined || state.sessionKey === foregroundRoute)) {
         foregroundPane = { owner, ...state };
       } else if (!state && foregroundPane?.owner === owner) {

@@ -48,6 +48,20 @@ export function parkedChatQueueRows(
   return parkedRows.get(pauseKey(host, scope));
 }
 
+export function chatOutboxHead(
+  host: Host,
+  queue: readonly ChatQueueItem[],
+  scope = paneScope(host),
+  fresh?: ReadonlySet<string>,
+) {
+  const parked = parkedChatQueueRows(host, scope);
+  return queue.find(
+    (entry) =>
+      fresh?.has(entry.id) ||
+      (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName)),
+  );
+}
+
 export function resumeParkedChatQueueItem(
   host: Host,
   scope: StoredChatOutboxScope,

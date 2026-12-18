@@ -697,7 +697,9 @@ export function renderChatComposerView(
                     toolOverrides: props.toolOverrides,
                     onOpenChange: (open) => {
                       setCapabilityOpen(open);
-                      if (!open) {
+                      if (open) {
+                        threadCatalog()?.refreshDeferred();
+                      } else {
                         setCapabilityView("root");
                       }
                     },
