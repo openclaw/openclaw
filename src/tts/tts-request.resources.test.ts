@@ -273,7 +273,7 @@ describe.each([
 describe.each([
   ["telephony", textToSpeechTelephony],
   ["buffered speech", synthesizeSpeech],
-] as const)("%s provider selection and ownership", (_surface, synthesize) => {
+] as const)("%s provider selection and ownership", (surface, synthesize) => {
   const createFixture = (id = "native-speech", reject = false, order = 10) =>
     createNativeSpeechFixture(synthesize, id, reject, order);
   it.each(["managed", "managed-config", "raw"] as const)(
@@ -413,7 +413,9 @@ describe.each([
       const reason = new Error("speech stopped with cleanup pending");
       fixture.state.callbacks.trackTail = owner === "process" || owner === "abort" ? owner : true;
       fixture.state.prepareResume.resolve();
-      if (owner === "async") fixture.state.synthesizeResume.resolve();
+      if (owner === "async") {
+        fixture.state.synthesizeResume.resolve();
+      }
       await withFixtures([fixture], async () => {
         let settled = false;
         const pending = settle(
