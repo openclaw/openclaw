@@ -93,6 +93,11 @@ export async function prepareWorkerTurnMedia(params: {
   const media = recordedMedia?.length
     ? applyRunHydrationSuppression(recordedMedia, turn.media)
     : (turn.media ?? []);
+  if (media.some((fact) => fact.nativeAudio)) {
+    throw new Error(
+      "This worker cannot send recordings to the model. Send the clip in a Gateway chat instead.",
+    );
+  }
   const localWorkspace = params.workspace.kind === "local" ? params.workspace.path : undefined;
   const deviceFolder = params.workspace.kind === "device-folder";
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({

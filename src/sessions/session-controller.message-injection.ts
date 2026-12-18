@@ -16,7 +16,7 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
@@ -557,19 +557,20 @@ async function beginPreparedReplyMessageInjectionTarget(
       ...(resolved.runtimeReason ? { runtimeReason: resolved.runtimeReason } : {}),
       ...(resolved.errorMessage ? { errorMessage: resolved.errorMessage } : {}),
     };
-    const cancelPendingImage =
+    const mediaKind = promptAnswerMediaKind(options);
+    const cancelPendingMedia =
       allowPendingUserInputAnswer !== false &&
       options?.isInboundUserMessage === true &&
-      hasPromptImageInput(options) &&
+      mediaKind &&
       (resolved.reason === "tool_authority_mismatch" ||
         resolved.reason === "input_visibility_mismatch" ||
         resolved.reason === "image_input_unsupported")
         ? resolved.cancelPendingUserInput
         : undefined;
     let outcome: Promise<ReplyMessageInjectionOutcome> = Promise.resolve(immediateRejection);
-    if (cancelPendingImage) {
+    if (cancelPendingMedia) {
       try {
-        outcome = Promise.resolve(cancelPendingImage("image-reply")).then(
+        outcome = Promise.resolve(cancelPendingMedia(`${mediaKind}-reply`)).then(
           () => immediateRejection,
           resolvePreAcceptanceFailure,
         );

@@ -105,9 +105,9 @@ it("keeps current and replayed native recordings out of worker transfers and att
     contentType: "audio/wav",
     nativeAudio: true,
   };
-  const current = await f.prepare([clip]);
+  await expect(f.prepare([clip])).rejects.toThrow(/recording.*Gateway/i);
+  await expect(f.prepare([clip], [], false, "")).rejects.toThrow(/recording.*Gateway/i);
   expect(f.stageAttachments).not.toHaveBeenCalled();
-  expect(current.prompt).toBe("Inspect this workspace");
   const history = buildPersistedUserTurnMessage({ text: "Listen", media: [clip] });
   const data = Buffer.from("ordinary document");
   const document = await saveMediaBuffer(data, "text/plain", "inbound");
