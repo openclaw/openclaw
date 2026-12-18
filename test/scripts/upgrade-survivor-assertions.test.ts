@@ -18,9 +18,9 @@ import { UPGRADE_SURVIVOR_ASSERTION_SCENARIOS } from "../../scripts/lib/upgrade-
 import { readLegacySessionStoreEntries } from "../../src/config/sessions/legacy-store-inspection.js";
 import type { PluginInstallRecord } from "../../src/config/types.plugins.js";
 import type { PluginUpdateOutcome } from "../../src/plugins/update.js";
+import { withTempDirSync } from "../../src/test-helpers/temp-dir.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import { withInstallerTempDirSync } from "./installer-temp-dir.test-support.js";
 import {
   writePluginInspectFixture,
   type PluginInspectFixture,
@@ -32,7 +32,7 @@ const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 const ASSERTIONS_PATH = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
 
 it("requires durable legacy delivery recovery when the resident launcher bypasses the service shim", () => {
-  withInstallerTempDirSync("openclaw-resident-delivery-", (root) => {
+  withTempDirSync({ prefix: "openclaw-resident-delivery-" }, (root) => {
     const env = {
       ...process.env,
       OPENCLAW_STATE_DIR: root,
@@ -104,7 +104,7 @@ it("requires durable legacy delivery recovery when the resident launcher bypasse
 it.each(["(params) {", "(e) {", "(e){"])(
   "injects the upgrade deadline into a built plugin owner %s",
   (signature) => {
-    withInstallerTempDirSync("openclaw-upgrade-deadline-", (root) => {
+    withTempDirSync({ prefix: "openclaw-upgrade-deadline-" }, (root) => {
       const dist = join(root, "dist");
       mkdirSync(dist);
       writeFileSync(
@@ -385,7 +385,7 @@ describe("upgrade recovery result assertions", () => {
     ],
   };
   it("accepts already-current but not a claimed activation without a trial", () => {
-    withInstallerTempDirSync("qa-update-status-", (root) => {
+    withTempDirSync({ prefix: "qa-update-status-" }, (root) => {
       const build = { version: lifecycle.after.version, buildId: "selected" };
       const candidate = join(root, "candidate.json");
       const receipt = join(root, "update.json");
@@ -895,7 +895,7 @@ function runSessionStateAssertion(
   setup: (stateDir: string) => NodeJS.ProcessEnv | undefined,
   options: { scenario?: string; commands?: string[] } = {},
 ): void {
-  withInstallerTempDirSync("openclaw-upgrade-survivor-session-state-", (root) => {
+  withTempDirSync({ prefix: "openclaw-upgrade-survivor-session-state-" }, (root) => {
     const stateDir = join(root, "state");
     const workspace = join(root, "workspace");
     mkdirSync(join(stateDir, "agents", "main", "sessions"), { recursive: true });
@@ -959,7 +959,7 @@ printf '%s' "\${OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED:-}"
 }
 
 function assertConfiguredPluginState(params: { installPath?: string } = {}): void {
-  withInstallerTempDirSync("openclaw-upgrade-survivor-", (root) => {
+  withTempDirSync({ prefix: "openclaw-upgrade-survivor-" }, (root) => {
     const stateDir = join(root, "state");
     const workspace = join(root, "workspace");
     const matrixInstallDir = params.installPath ?? join(stateDir, "extensions", "matrix");
@@ -1022,7 +1022,7 @@ function assertConfig(params: {
   stage?: "baseline" | "survival";
   updateChannel?: string;
 }): void {
-  withInstallerTempDirSync("openclaw-upgrade-survivor-config-", (root) => {
+  withTempDirSync({ prefix: "openclaw-upgrade-survivor-config-" }, (root) => {
     const configPath = join(root, "openclaw.json");
     const coveragePath = join(root, "coverage.json");
     writeJson(configPath, params.config);
@@ -1084,7 +1084,7 @@ function assertCompanionPluginRecords(
     isolateAssertionRuntime?: boolean;
   } = {},
 ): void {
-  withInstallerTempDirSync("openclaw-upgrade-survivor-companions-", (root) => {
+  withTempDirSync({ prefix: "openclaw-upgrade-survivor-companions-" }, (root) => {
     const stateDir = join(root, "state");
     const version = "2026.8.1";
     const discordInstallPath = join(
@@ -1243,7 +1243,7 @@ describe("upgrade survivor assertions", () => {
   ])(
     "selects upgrade assertion ownership from immutable target %s",
     (version, selected, baseline, workingVersion) => {
-      withInstallerTempDirSync("openclaw-upgrade-oracle-", (root) => {
+      withTempDirSync({ prefix: "openclaw-upgrade-oracle-" }, (root) => {
         const proof = selectFrozenUpgradeOracle(root, version, baseline, workingVersion);
         expect(proof.result.status, proof.result.stderr).toBe(0);
         expect(proof.oracle).toBe(
@@ -1386,7 +1386,7 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
   ])(
     "classifies baseline shared state for $name",
     ({ sdkPath, declaresTypes, runtime, failure }) => {
-      withInstallerTempDirSync("openclaw-upgrade-baseline-sdk-", (root) => {
+      withTempDirSync({ prefix: "openclaw-upgrade-baseline-sdk-" }, (root) => {
         const packageRoot = join(root, "package");
         const stateDir = join(root, "state");
         const version = "1.0.0";
@@ -1723,7 +1723,7 @@ process.stdout.write(sessionDir + "\\n");
   });
 
   it.each(["base"])("seeds recent ordered session timestamps for %s", (scenario) => {
-    withInstallerTempDirSync("openclaw-upgrade-survivor-seed-", (root) => {
+    withTempDirSync({ prefix: "openclaw-upgrade-survivor-seed-" }, (root) => {
       const stateDir = join(root, "state");
       const workspace = join(root, "workspace");
       mkdirSync(stateDir, { recursive: true });
@@ -1810,7 +1810,7 @@ process.stdout.write(sessionDir + "\\n");
   });
 
   it("requires every baseline cron SQLite specimen before update", () => {
-    withInstallerTempDirSync("openclaw-upgrade-survivor-cron-", (root) => {
+    withTempDirSync({ prefix: "openclaw-upgrade-survivor-cron-" }, (root) => {
       const stateDir = join(root, "state");
       const workspace = join(root, "workspace");
       const env = {
@@ -2237,7 +2237,7 @@ process.stdout.write(sessionDir + "\\n");
   it.each(["queued", "cli-failed", "wrong-reply"])(
     "requires a completed persisted managed serving reply (%s)",
     (outcome) => {
-      withInstallerTempDirSync("openclaw-survivor-serving-turn-", (root) => {
+      withTempDirSync({ prefix: "openclaw-survivor-serving-turn-" }, (root) => {
         const bin = join(root, "bin");
         mkdirSync(bin);
         writeFileSync(
@@ -2357,7 +2357,7 @@ process.stdout.write(JSON.stringify(result));
 
   it("accepts ClawHub npm-pack installs only inside the managed extensions root", () => {
     expect(() => assertConfiguredPluginState()).not.toThrow();
-    withInstallerTempDirSync("openclaw-upgrade-survivor-outside-", (root) => {
+    withTempDirSync({ prefix: "openclaw-upgrade-survivor-outside-" }, (root) => {
       expect(() =>
         assertConfiguredPluginState({ installPath: join(root, "outside-matrix") }),
       ).toThrow(/managed extensions root/);

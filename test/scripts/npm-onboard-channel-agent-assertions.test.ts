@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { withInstallerTempDirSync } from "./installer-temp-dir.test-support.js";
+import { withTempDirSync } from "../../src/test-helpers/temp-dir.js";
 
 const assertionsPath = path.resolve("scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs");
 const disableExperimentalWarning = "--disable-warning=ExperimentalWarning";
@@ -153,7 +153,7 @@ function runStatusAssert(
   statusText: string,
   env: NodeJS.ProcessEnv = {},
 ) {
-  return withInstallerTempDirSync("openclaw-status-assertions-", (tempDir) => {
+  return withTempDirSync({ prefix: "openclaw-status-assertions-" }, (tempDir) => {
     const channelsStatusPath = path.join(tempDir, "channels-status.json");
     const statusTextPath = path.join(tempDir, "status.txt");
     fs.writeFileSync(channelsStatusPath, JSON.stringify(channelsStatus));
@@ -171,7 +171,7 @@ function runStatusAssert(
 
 describe("npm onboard channel agent assertions", () => {
   it("rejects loose mock OpenAI port args", () => {
-    withInstallerTempDirSync("openclaw-onboard-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       for (const command of ["configure-mock-model", "assert-mock-model-config"]) {
         const result = runMockModelAssert(tempDir, command, "1e3");
 
@@ -288,7 +288,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("validates OpenAI env refs from a frozen release's primary agent store", () => {
-    withInstallerTempDirSync("openclaw-onboard-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       writeOnboardConfig(tempDir);
       writeLegacyPrimaryAuthProfileStoreSqlite(tempDir, {
         version: 1,
@@ -320,7 +320,7 @@ describe("npm onboard channel agent assertions", () => {
     ];
 
     for (const store of cases) {
-      withInstallerTempDirSync("openclaw-onboard-assertions-", (tempDir) => {
+      withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
         writeOnboardConfig(tempDir);
         writeSharedAuthProfileStoreSqlite(tempDir, store);
 
@@ -333,7 +333,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("rejects inline OpenAI keys in the SQLite auth profile store", () => {
-    withInstallerTempDirSync("openclaw-onboard-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       writeOnboardConfig(tempDir);
       writeSharedAuthProfileStoreSqlite(tempDir, {
         version: 1,
@@ -382,7 +382,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("validates channel tokens in their canonical config fields", () => {
-    withInstallerTempDirSync("openclaw-channel-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         discord: { enabled: true, token: storeRef("A") },
         slack: { enabled: true, appToken: storeRef("B"), botToken: storeRef("C") },
@@ -408,7 +408,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("rejects tokens persisted on the wrong channel config field", () => {
-    withInstallerTempDirSync("openclaw-channel-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         telegram: { enabled: true, token: storeRef("A") },
       });
@@ -421,7 +421,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("rejects plaintext channel tokens in config", () => {
-    withInstallerTempDirSync("openclaw-channel-assertions-", (tempDir) => {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         telegram: { enabled: true, botToken: "telegram-token" },
       });
