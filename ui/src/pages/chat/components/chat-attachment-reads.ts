@@ -98,10 +98,6 @@ export class ChatAttachmentReadLifecycle {
     return this.controller.signal;
   }
 
-  get hasFailedReads(): boolean {
-    return this.entries.some(({ state }) => state === "error");
-  }
-
   get videoPreparationStatus(): { message: string; busy: boolean } | undefined {
     if (this.entries.some((entry) => entry.preparation === "offer")) {
       return { message: t("chat.attachments.compressionRequired"), busy: false };
@@ -134,20 +130,8 @@ export class ChatAttachmentReadLifecycle {
       []) {
       retained.set(attachment.id, attachment);
     }
-    const entries = this.project(attachments);
-    const present = new Set(entries.map(({ attachment }) => attachment.id));
-    const position = entries.findIndex(({ attachment }) => attachment.id === admittingId);
-    entries.forEach(({ attachment, state }, index) => {
-      if (state === "reading" || (state === "waiting" && (position < 0 || index < position))) {
-        retained.set(attachment.id, attachment);
-      }
-    });
-    const goal = this.recoveryBudget?.goalMode();
-    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
-    for (const { id, selection } of slots ?? []) {
-      if (selection && !retained.has(id) && !present.has(id)) {
-        retained.set(id, this.newAttachment(selection, id));
-      }
+    for (const { attachment } of this.reservations(attachments, admittingId)) {
+      retained.set(attachment.id, attachment);
     }
     if (admittingId !== undefined) {
       retained.delete(admittingId);
@@ -160,7 +144,6 @@ export class ChatAttachmentReadLifecycle {
     limits: ChatAttachmentLimits | undefined,
     replacingId?: string,
   ): number {
-    const goal = this.recoveryBudget?.goalMode();
     const ready = this.retainedAttachments(attachments);
     const missing = this.recoveryBudget
       ? this.recoveryBudget.missingAttachments([...ready.values()])
@@ -174,30 +157,49 @@ export class ChatAttachmentReadLifecycle {
       admitted.add(replacingId);
     }
     let bytes = missingBytes + chatAttachmentBatchBytes([...ready.values()]);
-    for (const { attachment, state, selection } of this.entries) {
-      if (
-        (state === "reading" || (state === "waiting" && selection?.reservedBytes !== undefined)) &&
-        !admitted.has(attachment.id)
-      ) {
+    for (const { attachment, selection } of this.reservations(attachments, replacingId)) {
+      if (!admitted.has(attachment.id)) {
         bytes +=
           selection?.reservedBytes ??
-          attachmentReservationBytes(attachment.sizeBytes ?? 0, attachment.mimeType, limits);
+          (selection?.file
+            ? this.reservation(selection.file, limits, bytes)
+            : selection
+              ? Infinity
+              : attachmentReservationBytes(attachment.sizeBytes ?? 0, attachment.mimeType, limits));
         admitted.add(attachment.id);
       }
     }
-    const present = new Set(this.entries.map(({ attachment }) => attachment.id));
+    return bytes;
+  }
+
+  private reservations(attachments: readonly ChatAttachment[], admittingId?: string) {
+    const current = new Map(this.project(attachments).map((entry) => [entry.attachment.id, entry]));
+    const goal = this.recoveryBudget?.goalMode();
     const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
+    const entries: ChatAttachmentRead[] = [];
     for (const { id, selection } of slots ?? []) {
-      if (
-        selection &&
-        !admitted.has(id) &&
-        (selection.reservedBytes !== undefined || !present.has(id))
-      ) {
-        bytes += selection.reservedBytes ?? this.reservation(selection.file, limits, bytes);
-        admitted.add(id);
+      const entry = current.get(id);
+      current.delete(id);
+      if (entry) {
+        entries.push(entry);
+      } else if (selection) {
+        entries.push({
+          attachment: this.newAttachment(selection, id),
+          state: "waiting",
+          selection,
+        });
       }
     }
-    return bytes;
+    entries.push(...current.values());
+    const position = entries.findIndex(({ attachment }) => attachment.id === admittingId);
+    return entries.filter(
+      ({ state, selection, attachment }, index) =>
+        attachment.id !== admittingId &&
+        (state === "reading" ||
+          (selection?.reservedBytes !== undefined &&
+            (state === "waiting" || slots?.some(({ id }) => id === attachment.id))) ||
+          (state === "waiting" && (position < 0 || index < position))),
+    );
   }
 
   updatePending(readSignal: AbortSignal, delta: 1 | -1): void {
@@ -241,9 +243,9 @@ export class ChatAttachmentReadLifecycle {
     return {
       id,
       origin: "file",
-      mimeType: file.type || "application/octet-stream",
-      fileName: file.name || undefined,
-      sizeBytes: file.size,
+      mimeType: file?.type || "application/octet-stream",
+      fileName: file?.name || undefined,
+      sizeBytes: file?.size,
       ...(browserAnnotation ? { browserAnnotation } : {}),
     };
   }
@@ -277,6 +279,9 @@ export class ChatAttachmentReadLifecycle {
           continue;
         }
         const { file, browserAnnotation } = selection;
+        if (!file) {
+          continue;
+        }
         const limits = destination.attachmentLimits;
         const ready = destination.getAttachments();
         const bytes = this.stagedBytes(ready, limits, entry.attachment.id);
@@ -328,6 +333,37 @@ export class ChatAttachmentReadLifecycle {
     } else {
       resume(true);
     }
+  }
+
+  beginAcquisition(destination: ChatAttachmentReadDestination): ChatAttachmentRead {
+    this.ownerDestination ??= destination;
+    this.project(destination.getAttachments());
+    const selection: AttachmentReadSelection = {};
+    const entry: ChatAttachmentRead = {
+      attachment: this.newAttachment(selection),
+      state: "reading",
+      selection,
+    };
+    this.entries.push(entry);
+    this.notify();
+    return entry;
+  }
+
+  completeAcquisition(entry: ChatAttachmentRead, file: File): void {
+    if (!entry.selection) {
+      return;
+    }
+    entry.selection.file = file;
+    for (const current of this.entries) {
+      if (current.selection === entry.selection) {
+        current.attachment = this.newAttachment(entry.selection, current.attachment.id);
+        if (current.state === "reading") {
+          current.state = "waiting";
+          this.pendingReads += 1;
+        }
+      }
+    }
+    this.resumeWaiting();
   }
 
   begin(

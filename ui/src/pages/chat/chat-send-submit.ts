@@ -1,4 +1,3 @@
-import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
 import {
   captureChatWorkContext,
   formatChatWorkContext,
@@ -42,6 +41,8 @@ import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
   chatSubmitKey,
+  chatCommandRetention,
+  executesLocalCommand,
   clearSubmittedComposerState,
   retainsAttachment,
   type ChatComposerRetention,
@@ -103,13 +104,6 @@ async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promis
     return false;
   }
   return host.sessionKey === sessionKey;
-}
-
-function executesLocalCommand(parsed: ReturnType<typeof parseSlashCommand>) {
-  return (
-    parsed?.command.executeLocal &&
-    !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args))
-  );
 }
 
 type RecoveredSubmission = {
@@ -308,6 +302,7 @@ async function submitChatDraft(
     !inlineEdit ||
     (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
   let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  const commandRetention = chatCommandRetention(rawParsedCommand);
   if (submitted.mentions?.length && rawParsedCommand) {
     setChatError(host, t("chat.mentions.unsupported"));
     return undefined;
@@ -336,7 +331,9 @@ async function submitChatDraft(
     return undefined;
   }
   if (goalObjective) {
-    const recovered = afterAttachmentRecovery();
+    const goal = currentChatGoalSession(host)?.goal;
+    const retention = goal && goal.status !== "complete" ? "all" : "none";
+    const recovered = afterAttachmentRecovery("live", retention);
     if (recovered) {
       return recovered;
     }
@@ -356,7 +353,7 @@ async function submitChatDraft(
         submitGuardOptions.isCurrent() &&
         host.currentSessionId === submittedSessionId
       ) {
-        clearComposer("all");
+        clearComposer(retention);
         recordHistory();
       }
       return replaced;
@@ -373,7 +370,7 @@ async function submitChatDraft(
     (item) =>
       !item.selectionAnnotation &&
       !item.workContext &&
-      !(rawParsedCommand && item.browserAnnotation),
+      !(rawParsedCommand && retainsAttachment(commandRetention, item)),
   );
   const attachments = deliveredAttachments.length ? deliveredAttachments : undefined;
   const rejectOversizedAttachments = () => {
@@ -393,7 +390,7 @@ async function submitChatDraft(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
-      const retention = "all";
+      const retention = commandRetention;
       const recovered = afterAttachmentRecovery("known", retention);
       if (recovered) {
         return recovered;
@@ -456,7 +453,7 @@ async function submitChatDraft(
       parsed?.command.key === "approve" &&
       (isChatBusy(host) || isInitialChatHistoryUnavailable(host))
     ) {
-      const retention = "annotations";
+      const retention = commandRetention;
       const recovered = afterAttachmentRecovery("live", retention);
       if (recovered) {
         return recovered;
@@ -496,7 +493,7 @@ async function submitChatDraft(
             inlineFailures,
           );
           recordHistory();
-          clearComposer("all");
+          clearComposer(commandRetention);
           const queued = enqueueChatMessage(
             host,
             message,
@@ -533,7 +530,10 @@ async function submitChatDraft(
       const forksConversation = key === "fork";
       const exportsSession = key === "export-session";
       if (isRunCommand || forksConversation) {
-        const recovered = afterAttachmentRecovery(forksConversation ? "known" : undefined);
+        const recovered = afterAttachmentRecovery(
+          forksConversation ? "known" : "live",
+          commandRetention,
+        );
         if (recovered) {
           return recovered;
         }
@@ -558,9 +558,7 @@ async function submitChatDraft(
           ? submitGuardOptions.scope
           : resolveUiConversationIdentity(host, submittedSessionKey);
         recordHistory();
-        const recoveryComposer = exportsSession
-          ? undefined
-          : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
+        const recoveryComposer = exportsSession ? undefined : clearComposer(commandRetention);
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
@@ -578,7 +576,7 @@ async function submitChatDraft(
           fromComposer &&
           submittedCommandScopeIsVisible(host, recovery)
         ) {
-          clearComposer("all");
+          clearComposer(commandRetention);
         }
         if (completed || dispatchResult === "failed" || dispatchResult === "cancelled") {
           settleChatCommandComposer(
@@ -599,10 +597,6 @@ async function submitChatDraft(
     }
   }
 
-  const recovered = afterAttachmentRecovery(!intent ? "live" : undefined);
-  if (recovered) {
-    return recovered;
-  }
   if ((!message && !hasAttachments) || rejectOversizedAttachments()) {
     return undefined;
   }
@@ -625,6 +619,11 @@ async function submitChatDraft(
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
   const keepsReference = !(workContext && attachedContext);
+  const retention = rawParsedCommand ? commandRetention : keepsReference ? "references" : "none";
+  const recovered = afterAttachmentRecovery("live", retention);
+  if (recovered) {
+    return recovered;
+  }
   const appContext = acceptsAmbientContext
     ? inlineEdit
       ? inlineEdit.source.appContext
@@ -751,7 +750,7 @@ async function submitChatDraft(
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
-      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
+      ...clearComposer(retention),
       previousGoalDraftMode,
     };
     recordHistory();

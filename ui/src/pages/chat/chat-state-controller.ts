@@ -103,9 +103,12 @@ export function createChatState<TState extends ChatPageHost>(
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
   const composerPersistence = new ChatComposerPersistence(
     () => stateValue,
-    () => {
+    (ownerChanged) => {
       if (disposed || !stateValue) {
         return;
+      }
+      if (ownerChanged) {
+        attachmentReadsValue.abortReads();
       }
       attachmentReadsValue.reconcileRestoredOrder(stateValue.chatAttachments);
       attachmentReadsValue.resumeWaiting();

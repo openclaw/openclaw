@@ -5,7 +5,7 @@ import {
 } from "./attachment-payload-store.ts";
 
 export type AttachmentReadSelection = {
-  file: File;
+  file?: File;
   reservedBytes?: number;
   browserAnnotation?: ChatAttachment["browserAnnotation"];
 };

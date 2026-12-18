@@ -7,7 +7,8 @@ import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
-import { appendChatAttachmentFiles, stagedAttachmentBytes } from "./chat-attachments.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
+import { ChatAttachmentReadLifecycle } from "./chat-attachment-reads.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
@@ -159,8 +160,17 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
       request === admitted &&
       sameIdentity(currentScope, readIdentity(props)) &&
       enabled();
-    const updatePending = chat.onPendingReadsChange;
+    const reads = chat.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
+    const entry = reads.beginAcquisition({
+      ...chat,
+      getAttachments: () => currentAttachments(chat),
+      onAttachmentsChange: chat.onAttachmentsChange!,
+    });
+    const stagedBytes = () =>
+      reads.stagedBytes(currentAttachments(chat), chat.attachmentLimits, entry.attachment.id);
+    let completed = false;
     let held = true;
+    const updatePending = chat.onPendingReadsChange;
     updatePending?.(1);
     const release = () => {
       if (held) {
@@ -172,6 +182,7 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
       signal,
       "abort",
       () => {
+        reads.remove(entry);
         release();
         admitted.retired.resolve();
         if (request === admitted) {
@@ -182,7 +193,7 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
     );
     const completion = (async () => {
       try {
-        if (!Number.isFinite(stagedAttachmentBytes(chat))) {
+        if (!Number.isFinite(stagedBytes())) {
           const waiting = chat.waitForAttachmentMetadata?.();
           if (waiting && !(await Promise.race([waiting, admitted.retired.promise]))) {
             return;
@@ -190,7 +201,7 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
           if (!current()) {
             return;
           }
-          if (!Number.isFinite(stagedAttachmentBytes(chat))) {
+          if (!Number.isFinite(stagedBytes())) {
             throw new Error(t("chat.outboxRecoveryAttachmentMissing"));
           }
         }
@@ -226,7 +237,7 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
           }
           const maxBytes = Math.max(
             0,
-            (chat.attachmentLimits?.maxBatchBytes ?? Infinity) - stagedAttachmentBytes(chat),
+            (chat.attachmentLimits?.maxBatchBytes ?? Infinity) - stagedBytes(),
           );
           const bytes = await readResponseBytesWithinLimit(response, maxBytes);
           if (!current()) {
@@ -242,7 +253,8 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
         if (!current()) {
           return;
         }
-        appendChatAttachmentFiles([new File([blob], result.filename, { type: blob.type })], chat);
+        reads.completeAcquisition(entry, new File([blob], result.filename, { type: blob.type }));
+        completed = true;
       } catch (error) {
         if (current()) {
           showToast({ message: formatUiError(error), severity: "error" });
@@ -250,6 +262,9 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
       } finally {
         stopAbort();
         release();
+        if (!completed) {
+          reads.remove(entry);
+        }
         if (request === admitted) {
           request = null;
         }

@@ -298,6 +298,10 @@ const pendingRecoveryCases = [
   "live Goal attachment during a storage outage",
   "browser annotation before attachment metadata",
   "waiting annotations checkpointed by Edit Goal",
+  "waiting annotations checkpointed by Edit Goal with later hidden",
+  "newer membership during a caption edit",
+  "waiting file across authenticated owner replacement",
+  "waiting file across same-owner client reconnect",
   "waiting files checkpointed by Edit Goal",
   "accepted capture across no-peer eviction",
   "new selection during Send recovery",
@@ -321,6 +325,9 @@ it.each(pendingRecoveryCases)(
     const request = vi.fn(async (method: string, _params?: unknown) => {
       if (method === "chat.send") {
         return { status: "started", runId: "sent" };
+      }
+      if (method === "agents.list") {
+        return { agents: [{ id: "main" }], defaultId: "main", mainKey: "main" };
       }
       return method.endsWith(".abort") ? { aborted: true } : { messages: [] };
     });
@@ -350,6 +357,105 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
+    if (flow.startsWith("waiting file across")) {
+      first.persistence.stop();
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const release = await lookup;
+      const file = new File(["Owner A file"], "owner-a.pdf", { type: "application/pdf" });
+      expect(appendChatAttachmentFiles([file], view.owner.attachmentInputProps(view.state))).toBe(
+        1,
+      );
+      expect(view.owner.attachmentReads.pendingReads).toBe(1);
+      const replacement = createTestGatewayClient(request);
+      const changed = flow.includes("authenticated");
+      if (changed) {
+        Object.defineProperty(replacement, "recoveryScope", { value: "replacement-owner" });
+        Object.defineProperty(replacement, "offlineRecoveryScope", { value: "replacement-owner" });
+      }
+      view.pane.applyGatewaySnapshot({
+        ...view.pane.context.gateway.snapshot,
+        client: replacement,
+        phase: "connected",
+      });
+      view.persistence.persistChangedState();
+      release();
+      await view.persistence.restoring;
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        changed ? [] : ["data:application/pdf;base64," + btoa("Owner A file")],
+      );
+      expect(
+        view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .some(({ selection }) => selection?.file === file),
+      ).toBe(false);
+      return;
+    }
+    if (flow === "newer membership during a caption edit") {
+      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+      first.state.handleChatDraftChange("Original caption");
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: { attachments: [expect.anything()] },
+        });
+      first.persistence.stop();
+      const saved = await draftApi.readDurableComposerDraft(scope);
+      expect(saved.status).toBe("found");
+      if (saved.status !== "found") {
+        throw new Error("Missing saved draft");
+      }
+      const newer = await draftApi.writeDurableComposerDraft(
+        scope,
+        {
+          ...saved.draft,
+          revision: saved.draft.revision + 1,
+          attachmentVersion: "newer-membership",
+          attachments: [
+            ...saved.draft.attachments,
+            {
+              draftId: "added",
+              blob: new Blob(["added bytes"], { type: "image/png" }),
+              mimeType: "image/png",
+            },
+          ],
+          attachmentManifest: { visible: [...saved.draft.attachmentManifest!.visible, "added"] },
+        },
+        { expectedRevision: saved.draft.revision, writeId: "newer-membership" },
+      );
+      expect(newer.status).toBe("persisted");
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const release = await lookup;
+      view.state.handleChatDraftChange("Edited caption");
+      release();
+      await view.persistence.restoring;
+      expect(view.state.chatMessage).toBe("Edited caption");
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
+      view.persistence.persistNow();
+      await expect
+        .poll(async () => {
+          const result = await draftApi.readDurableComposerDraft(scope);
+          return result.status === "found"
+            ? {
+                text: result.draft.text,
+                bytes: await Promise.all(result.draft.attachments.map(({ blob }) => blob.text())),
+              }
+            : result.status;
+        })
+        .toEqual({ text: "Edited caption", bytes: ["original bytes", "added bytes"] });
+      view.persistence.stop();
+      const reopened = open();
+      await reopened.persistence.restoring;
+      expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        original,
+        added,
+      ]);
+      return;
+    }
     if (
       flow === "legacy lookup before callback reload" ||
       flow === "first file before callback reload" ||
@@ -910,7 +1016,7 @@ it.each(pendingRecoveryCases)(
           .project(view.state.chatAttachments)
           .find(({ attachment }) => attachment.browserAnnotation?.modelContext === "x");
         expect(refused?.state).toBe("error");
-        expect(await refused?.selection?.file.text()).toBe("added bytes");
+        expect(await refused?.selection?.file?.text()).toBe("added bytes");
         const preview = attachmentPreview(view);
         expect(preview.getByRole("status").textContent).toContain("Remove it to continue");
         expect(await view.state.waitForSubmissionAttachments?.("live")).toBe(false);
@@ -1070,7 +1176,7 @@ it.each(pendingRecoveryCases)(
         .project(view.state.chatAttachments)
         .find(({ state }) => state === "error");
       expect(refused?.attachment.fileName).toBe("later.pdf");
-      expect(await refused?.selection?.file.text()).toBe("5678");
+      expect(await refused?.selection?.file?.text()).toBe("5678");
       view.owner.setGoalDraftMode(null);
       expect(view.state.chatAttachments.map(({ fileName }) => fileName)).toEqual([
         undefined,
@@ -1119,7 +1225,7 @@ it.each(pendingRecoveryCases)(
       );
       return;
     }
-    if (flow === "waiting annotations checkpointed by Edit Goal") {
+    if (flow.startsWith("waiting annotations checkpointed by Edit Goal")) {
       const stopReceiving = receiveBrowserCaptures(first.pane);
       for (const context of ["original one", "original two", "original three"]) {
         expect(dispatchBrowserAnnotation(browserCapture(context, original))).toBe("accepted");
@@ -1140,9 +1246,24 @@ it.each(pendingRecoveryCases)(
       receiveBrowserCaptures(view.pane);
       const release = await lookup;
       for (const context of ["first waiting", "later waiting"]) {
-        expect(dispatchBrowserAnnotation(browserCapture(context, added))).toBe("accepted");
+        expect(dispatchBrowserAnnotation(browserCapture(context, added, `${context}.png`))).toBe(
+          "accepted",
+        );
       }
       enterGoal(view);
+      if (flow.endsWith("with later hidden")) {
+        const preview = attachmentPreview(view);
+        const later = view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .find(
+            ({ attachment }) => attachment.browserAnnotation?.modelContext === "later waiting",
+          )!;
+        const remove = preview.container.querySelector<HTMLButtonElement>(
+          `[data-attachment-id="${later.attachment.id}"] .chat-attachment-remove`,
+        );
+        expect(remove).not.toBeNull();
+        remove!.click();
+      }
       release();
       await view.persistence.restoring;
       await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
@@ -1152,7 +1273,9 @@ it.each(pendingRecoveryCases)(
       const refused = view.owner.attachmentReads
         .project(view.state.chatAttachments)
         .find(({ state }) => state === "error");
-      expect(await refused?.selection?.file.text()).toBe("added bytes");
+      if (!flow.endsWith("with later hidden")) {
+        expect(await refused?.selection?.file?.text()).toBe("added bytes");
+      }
       view.owner.setGoalDraftMode(null);
       expect(
         view.state.chatAttachments.map(({ browserAnnotation }) => browserAnnotation?.modelContext),

@@ -4,14 +4,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ChatAttachment } from "../lib/chat/chat-types.ts";
-import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
+import { captureChatOutboxAdmission, storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayload,
 } from "../pages/chat/attachment-payload-store.ts";
 import { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
+import { loadChatComposerState } from "../pages/chat/composer-draft-storage.ts";
+import { ChatComposerPersistence } from "../pages/chat/composer-persistence.ts";
+import { admitStoredChatComposerQueueItemResult } from "../pages/chat/composer-queue-persistence.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
+import { createStorageMock } from "../test-helpers/storage.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import {
   registerControlUiReloadGuard,
@@ -204,9 +208,11 @@ it("discards only the reviewed private fallback and preserves other retained inp
   expect(canReloadControlUiDocument()).toBe(true);
 });
 
-it.each([null, undefined])(
+it.each([null, undefined, "queue-only"] as const)(
   "keeps protected private input through empty pane handoffs with %s membership",
   (manifest) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    cleanups.push(() => vi.unstubAllGlobals());
     const fixture = createApplicationGateway();
     const owner = { recoveryScope: "owner-a", recoveryScopeReady: true } as GatewayBrowserClient;
     fixture.publish({ ...fixture.gateway.snapshot, phase: "connected", client: owner });
@@ -214,12 +220,41 @@ it.each([null, undefined])(
     const privateFile = storedAttachment("private-before-empty-handoffs");
     prepare(handoff, owner, "original", "private", [privateFile], { incognito: true });
     for (let index = 0; index < 35; index++) {
+      const state = {
+        settings: { gatewayUrl: "https://example.test" },
+        client: owner,
+        connected: true,
+        selectedChatSessionIncognito: false,
+        sessionKey: "agent:main:queue-only",
+        chatMessage: "",
+        chatQueue: [],
+      };
+      const persistence = new ChatComposerPersistence(() => state);
+      if (manifest === "queue-only") {
+        expect(
+          admitStoredChatComposerQueueItemResult(
+            state,
+            captureChatOutboxAdmission(state, state.sessionKey),
+            {
+              id: "queued",
+              text: "Queued work",
+              createdAt: 1,
+            },
+          ),
+        ).toBe("admitted");
+        expect(loadChatComposerState(state, state.sessionKey).snapshot?.queue).toHaveLength(1);
+        persistence.start();
+      }
       prepare(handoff, owner, `pane-${index}`, `scope-${index}`, [], {
-        attachmentCustody: {
-          membership: { scope: `scope-${index}`, manifest },
-          draftRevision: 1,
-        },
+        attachmentCustody:
+          manifest === "queue-only"
+            ? persistence.captureAttachmentCustody()
+            : {
+                membership: { scope: `scope-${index}`, manifest },
+                draftRevision: 1,
+              },
       });
+      persistence.stop();
     }
     expect(canReloadControlUiDocument()).toBe(false);
     expect(getChatAttachmentDataUrl(privateFile)).not.toBeNull();

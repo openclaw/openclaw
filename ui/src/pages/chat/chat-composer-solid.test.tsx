@@ -233,13 +233,22 @@ it("submits typed Stop with a retained failed attachment", async () => {
     );
   enter();
   await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
-  expect(owner.attachmentReads.hasFailedReads).toBe(true);
-  expect(entry.selection?.file).toBe(file);
+  expect(
+    owner.attachmentReads.project(state.chatAttachments).find((item) => item.state === "error")
+      ?.selection?.file,
+  ).toBe(file);
 });
 
-it.each(["/stop", "/status", "/approve approval-1 allow-once"])(
-  "admits only non-consuming %s while attachment metadata is waiting",
-  async (command) => {
+it.each([
+  { command: "/stop", annotation: false, consumes: false },
+  { command: "/status", annotation: false, consumes: true },
+  { command: "/approve approval-1 allow-once", annotation: false, consumes: true },
+  { command: "/status", annotation: true, consumes: false },
+  { command: "/fork New branch", annotation: false, consumes: false },
+  { command: "/btw What changed?", annotation: false, consumes: false },
+])(
+  "admits only consumed material for $command with annotation=$annotation while metadata is waiting",
+  async ({ command, annotation, consumes: consumesFiles }) => {
     const onSend = vi.fn();
     const { owner, state, view, input, enter } = mountOwnedComposer({
       onSend,
@@ -253,12 +262,31 @@ it.each(["/stop", "/status", "/approve approval-1 allow-once"])(
     };
     view.update(props);
     onTestFinished(() => owner.attachmentReads.abortReads());
-    expect(owner.attachmentReads.waitForAdmission([{ file }], props)).toBe(true);
+    expect(
+      owner.attachmentReads.waitForAdmission(
+        [
+          {
+            file,
+            ...(annotation
+              ? {
+                  browserAnnotation: {
+                    modelContext: "Retained browser context",
+                    title: "Page",
+                    displayUrl: "example.test",
+                    inspectedElement: false,
+                    markedRegionCount: 1,
+                  },
+                }
+              : {}),
+          },
+        ],
+        props,
+      ),
+    ).toBe(true);
     input("Send these notes");
     flush();
     expect(findPrimaryButton(view.container).disabled).toBe(true);
     input(command);
-    const consumesFiles = command !== "/stop";
     await waitForSolid(() =>
       expect(findPrimaryButton(view.container).disabled).toBe(consumesFiles),
     );
@@ -539,8 +567,10 @@ it("restores a read completed during goal editing after Save", async () => {
   expect(onGoalSubmit).toHaveBeenCalledOnce();
   expect(view.textarea().value).toBe("Review these notes");
   expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
-  expect(owner.attachmentReads.hasFailedReads).toBe(true);
-  expect(failed.selection?.file).toBe(failedFile);
+  expect(
+    owner.attachmentReads.project(state.chatAttachments).find((item) => item.state === "error")
+      ?.selection?.file,
+  ).toBe(failedFile);
 });
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
