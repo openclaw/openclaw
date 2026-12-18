@@ -349,6 +349,12 @@ def public_receipts(raw, mode, builds):
     same(product["ownedNamespaces"], names)
     require(isinstance(names, list) and 1 <= len(names) <= 64 and len(names) == len(set(names)))
     require(restored["schema"] in names and (reuse or prepared["schema"] not in names))
+    baseline = before["ownedNamespaces"]
+    require(isinstance(baseline, list) and 1 <= len(baseline) <= 64 and source["schema"] in baseline)
+    require(all(isinstance(ns, str) for ns in baseline) and len(baseline) == len(set(baseline)))
+    def recovery_names(inventory):
+        return {ns for ns in inventory if isinstance(ns, str) and re.fullmatch(CLONE, ns)}
+    same(recovery_names(names), recovery_names(baseline) | {restored["schema"]})
     for ns in names:
         if isinstance(ns, str) and re.fullmatch(CLONE, ns):
             continue

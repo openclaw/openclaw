@@ -620,17 +620,17 @@ export async function acquireGatewayLock(
     }
     stateOwner.assertDatabaseAccess(requestedPath);
   };
-  const resources =
-    role === "sqlite-maintenance"
-      ? createOpenClawDatabaseMaintenanceScope({
-          schemaMaintenance: true,
-          signal: (await captureStateDatabaseAccess(databasePath)).processOwner?.signal,
-          assertOwnerCurrent: (access) => assertStateOwnerCurrent(undefined, access),
-          assertDatabaseAccess,
-        })
-      : undefined;
+  let resources: ReturnType<typeof createOpenClawDatabaseMaintenanceScope> | undefined;
   let ownerLease: GatewayOwnerLease | undefined;
   try {
+    if (role === "sqlite-maintenance") {
+      resources = createOpenClawDatabaseMaintenanceScope({
+        schemaMaintenance: true,
+        signal: (await captureStateDatabaseAccess(databasePath)).processOwner?.signal,
+        assertOwnerCurrent: (access) => assertStateOwnerCurrent(undefined, access),
+        assertDatabaseAccess,
+      });
+    }
     assertStateOwnerCurrent(opts.assertCurrent);
     const shouldReclaim = ({ payload: previous }: { payload: unknown }) => {
       const holder = LockPayloadSchema.safeParse(previous).data;

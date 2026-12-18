@@ -1309,7 +1309,7 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture", hasLogicalMinReader 
       ...(version === 43 ? { "proof.cutover.migrated": true } : {}),
     },
     run: { run_id: runId, prepared: isPrepared },
-    ownedNamespaces: [source.schema, anchor.schema]
+    ownedNamespaces: [source.schema, clone(8).schema, anchor.schema]
       .filter((n, i, a) => a.indexOf(n) === i)
       .toSorted(),
   });
@@ -1520,6 +1520,21 @@ it.each([
   expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
   expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
   expect(JSON.parse(f.read("proof/public/cleanup.json")).resourcesAbsent).toBe(true);
+});
+
+it.each(["reuse", "recapture"] as const)("rejects an extra recovery namespace after %s", (mode) => {
+  const { f, run } = nestedReceiptFixture();
+  const extra = "restore_12345678123442348234123456789abc";
+  for (const name of ["state-restored", "product-evidence"]) {
+    const file = `${mode}/${name}.json`;
+    const receipt = JSON.parse(f.read(file));
+    receipt.ownedNamespaces.push(extra);
+    f.file(file, JSON.stringify(receipt));
+  }
+  const result = run();
+  expect(result.status, result.stderr).not.toBe(0);
+  expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
+  expect(readdirSync(f.file("proof/public/" + mode))).toEqual([]);
 });
 
 it("withholds consistently absent receipt columns when the sealed schema defines min_reader", () => {

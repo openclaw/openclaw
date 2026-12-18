@@ -21,11 +21,11 @@ import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
-import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import {
   discardUpdatePostgresRecovery,
   prepareUpdatePostgresRecovery,
 } from "./postgres-recovery.js";
+import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
 const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -298,12 +298,13 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       await f.writeHistory("verifying");
       retireSqliteDatabaseAdmissionForPath(f.sourcePath);
       runInNewContext(
-        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+        `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
         {
           fs,
           path,
           stateDir: f.root,
-          suffix: `.pre-${f.generation}`,
+          trial: { target: f.releaseRoot, runId: f.runId },
+          linked: (target: string) => target,
         },
       );
       expect(await f.value(f.sourcePath)).toBe(expected);
@@ -340,8 +341,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     await f.writeHistory("verifying");
     retireSqliteDatabaseAdmissionForPath(f.sourcePath);
     runInNewContext(
-      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+      {
+        fs,
+        path,
+        stateDir: f.root,
+        trial: { target: f.releaseRoot, runId: f.runId },
+        linked: (target: string) => target,
+      },
     );
     expect(await f.value(f.sourcePath)).toBe(expected);
     expect(await f.history(f.sourcePath)).toEqual(expectedHistory);
@@ -506,8 +513,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       await f.write("failed-trial-write");
       retireSqliteDatabaseAdmissionForPath(f.sourcePath);
       runInNewContext(
-        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-        { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+        `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+        {
+          fs,
+          path,
+          stateDir: f.root,
+          trial: { target: f.releaseRoot, runId: f.runId },
+          linked: (target: string) => target,
+        },
       );
       expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-success"');
     },
@@ -563,8 +576,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       await f.write("failed-trial-only-write");
       retireSqliteDatabaseAdmissionForPath(f.sourcePath);
       runInNewContext(
-        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-        { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+        `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+        {
+          fs,
+          path,
+          stateDir: f.root,
+          trial: { target: f.releaseRoot, runId: f.runId },
+          linked: (target: string) => target,
+        },
       );
       expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
       expect(await f.value(privateAnchor)).toBe('"before-capture"');
@@ -610,8 +629,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     await f.write("failed-trial-only-write");
     retireSqliteDatabaseAdmissionForPath(f.sourcePath);
     runInNewContext(
-      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+      {
+        fs,
+        path,
+        stateDir: f.root,
+        trial: { target: f.releaseRoot, runId: f.runId },
+        linked: (target: string) => target,
+      },
     );
     expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
   }, 90_000);
@@ -661,8 +686,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     await f.write("failed-trial-only-write");
     retireSqliteDatabaseAdmissionForPath(f.sourcePath);
     runInNewContext(
-      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+      {
+        fs,
+        path,
+        stateDir: f.root,
+        trial: { target: f.releaseRoot, runId: f.runId },
+        linked: (target: string) => target,
+      },
     );
     expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
   }, 90_000);
@@ -907,8 +938,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         await f.write("failed-trial-write");
         retireSqliteDatabaseAdmissionForPath(f.sourcePath);
         runInNewContext(
-          `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-          { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+          `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+          {
+            fs,
+            path,
+            stateDir: f.root,
+            trial: { target: f.releaseRoot, runId: f.runId },
+            linked: (target: string) => target,
+          },
         );
       }
       await discardUpdatePostgresRecovery({
@@ -970,8 +1007,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(fs.existsSync(privateRoot)).toBe(false);
     retireSqliteDatabaseAdmissionForPath(f.sourcePath);
     runInNewContext(
-      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
-      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+      {
+        fs,
+        path,
+        stateDir: f.root,
+        trial: { target: f.releaseRoot, runId: f.runId },
+        linked: (target: string) => target,
+      },
     );
     expect(await f.value(f.sourcePath)).toBe(expected);
   }, 90_000);

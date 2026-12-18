@@ -12,6 +12,10 @@ vi.mock("node:fs", async (importOriginal) => {
   const overrides = { chmodSync: vi.fn(actual.chmodSync) };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
+vi.mock("./gateway-state-owner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./gateway-state-owner.js")>();
+  return { ...actual, captureStateDatabaseAccess: vi.fn(actual.captureStateDatabaseAccess) };
+});
 const { default: fsSync, chmodSync: nativeChmodSync } = await vi.importActual<
   typeof import("node:fs") & { default: typeof import("node:fs") }
 >("node:fs");
@@ -24,6 +28,22 @@ beforeEach(() => {
   vi.mocked(chmodSync).mockImplementation(nativeChmodSync);
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("releases maintenance ownership when custody signal lookup fails", async () => {
+  const { captureStateDatabaseAccess } = await import("./gateway-state-owner.js");
+  const stateDir = roots.make("signal-lookup");
+  const options = { env: { OPENCLAW_STATE_DIR: stateDir }, role: "sqlite-maintenance" as const };
+  const error = new Error("fixture signal lookup failed");
+  vi.mocked(captureStateDatabaseAccess).mockRejectedValueOnce(error);
+  await expect(acquire(options)).rejects.toBeDefined();
+  const next = await acquire(options);
+  try {
+    expect(next).not.toBeNull();
+    next?.assertCurrent();
+  } finally {
+    await next?.release();
+  }
+});
 
 it.skipIf(process.platform === "win32")(
   "acquires a writable database on a filesystem that rejects chmod",

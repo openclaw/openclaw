@@ -1417,6 +1417,70 @@ if (process.argv[2] !== 'install') {
 
 registerAlreadyCurrentUpdateTests();
 
+it("keeps a pending PostgreSQL trial available to the launcher on an already-current request", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("HOME", root);
+  const prefix = resolvePrefix();
+  const previous = "releases/serving/openclaw";
+  const target = "releases/candidate/openclaw";
+  const serving = path.join(prefix, previous);
+  const recoveryDir = path.join(prefix, "releases/candidate/.postgres-recovery");
+  const version = "2026.11.21";
+  await fs.mkdir(serving, { recursive: true });
+  await fs.mkdir(recoveryDir, { recursive: true });
+  await fs.writeFile(
+    path.join(serving, "package.json"),
+    JSON.stringify({ name: "openclaw", version }),
+  );
+  await switchLink(serving);
+  const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
+  vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
+  vi.spyOn(targets, "resolveTarget").mockResolvedValueOnce({
+    kind: "package",
+    version,
+    spec: "openclaw@" + version,
+  });
+  await executable("npm", "console.log('10.0.0');");
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const prior = await createUpdateRunAsync({ trigger: "cli" });
+    const pending = {
+      v: 2,
+      runId: prior.runId,
+      target,
+      previous,
+      phase: "pending",
+      version,
+      createdAt: 0,
+      attempts: 0,
+    } as const;
+    await writeTrial(pending);
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const discard = vi
+      .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
+      .mockImplementation(async () => {
+        await writeTrial({ ...pending, phase: "trial", attempts: 1 });
+      });
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: serving,
+      runningVersion: version,
+      channel: "stable",
+      tag: version,
+      node,
+    });
+    expect(await readTrial()).toEqual(pending);
+    expect(result).toMatchObject({ status: "failed", reason: "update-running" });
+    expect((await getUpdateRunAsync(prior.runId))?.status).toBe("running");
+    expect(discard).not.toHaveBeenCalled();
+    expect((await fs.stat(recoveryDir)).isDirectory()).toBe(true);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+});
+
 describe("update preflight", () => {
   it("refuses an incompatible engine before preparation", async () => {
     const target = await repository(false, ">=999");
@@ -1513,6 +1577,13 @@ describe("update preflight", () => {
 it.each([
   { name: "success", captureFails: false, cleanupFails: false, priorStatus: null },
   { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
+  ...(["expired", "in-flight"] as const).map((failedDeadline) => ({
+    name: "failed capture deadline: " + failedDeadline,
+    captureFails: true,
+    cleanupFails: false,
+    priorStatus: null,
+    failedDeadline,
+  })),
   { name: "uncertain cleanup", captureFails: true, cleanupFails: true, priorStatus: null },
   {
     name: "committed capture cleanup",
@@ -1544,6 +1615,7 @@ it.each([
   "online PostgreSQL preparation keeps trial publication ordered: $name",
   async (scenario) => {
     const { captureFails, cleanupFails, priorStatus } = scenario;
+    const failedDeadline = "failedDeadline" in scenario ? scenario.failedDeadline : undefined;
     const wrongInstallation = "wrongInstallation" in scenario && scenario.wrongInstallation;
     const cleanupDeadline = "cleanupDeadline" in scenario ? scenario.cleanupDeadline : undefined;
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -1600,6 +1672,9 @@ it.each([
         preparedRoot = params.releaseRoot;
         await fs.mkdir(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"));
         if (captureFails) {
+          if (failedDeadline) {
+            now = failedDeadline === "expired" ? deadline : deadline - 1;
+          }
           throw new Error("Fixture recovery capture failed");
         }
         return { prepared: 1, changed: 0 };
@@ -1613,7 +1688,7 @@ it.each([
     const discard = vi
       .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
       .mockImplementation(async (params) => {
-        if (cleanupDeadline) {
+        if (cleanupDeadline || failedDeadline) {
           now = deadline;
           if (cleanupDeadline === "between retirements") {
             params.assertCurrent?.();
@@ -1666,6 +1741,9 @@ it.each([
         );
         await fs.writeFile(path.join(runningRoot, "openclaw.mjs"), "console.log('other');");
       }
+      if (failedDeadline) {
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+      }
       if (cleanupDeadline) {
         vi.spyOn(Date, "now").mockImplementation(() => now);
         const assertOwner = updateCli.assertGlobalUpdateOwner;
@@ -1679,7 +1757,7 @@ it.each([
         runningRoot,
         runningVersion: "2026.11.6",
         channel: "dev",
-        ...(cleanupDeadline ? { timeoutMs } : {}),
+        ...(cleanupDeadline || failedDeadline ? { timeoutMs } : {}),
         node,
       });
       if (cleanupDeadline) {
@@ -1696,6 +1774,22 @@ it.each([
           expect(abortedBeforeSettlement).toBe(true);
           expect(settlingLockOwner).toBe(run.runId);
         }
+        expect(await readUpdateLock()).toBeNull();
+        return;
+      }
+      if (failedDeadline) {
+        expect(outcome).toMatchObject({ status: "failed" });
+        expect(capture).toHaveBeenCalledOnce();
+        expect(discard).toHaveBeenCalledTimes(failedDeadline === "expired" ? 0 : 1);
+        if (failedDeadline === "in-flight") {
+          expect(abortedBeforeSettlement).toBe(true);
+          expect(settlingLockOwner).toBe(run.runId);
+        }
+        expect(
+          (
+            await fs.stat(path.join(path.dirname(preparedRoot!), ".postgres-recovery"))
+          ).isDirectory(),
+        ).toBe(true);
         expect(await readUpdateLock()).toBeNull();
         return;
       }

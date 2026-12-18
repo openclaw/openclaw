@@ -13,6 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -142,7 +143,12 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
-  const discardPriorRecovery = async (trial: Trial) => {
+  const discardRecovery = async (
+    options: Pick<
+      Parameters<typeof discardUpdatePostgresRecovery>[0],
+      "releaseRoot" | "runId" | "requireRestoreManifest"
+    >,
+  ) => {
     const controller = new AbortController();
     const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
     const assertCurrent = () => {
@@ -154,21 +160,29 @@ export async function prepareUpdate(params: {
     try {
       assertCurrent();
       await discardUpdatePostgresRecovery({
-        releaseRoot: path.resolve(prefix, trial.target),
-        runId: trial.runId,
+        ...options,
         env,
-        requireRestoreManifest: trial.phase !== "pending",
         assertCurrent,
         signal: controller.signal,
+      });
+      assertCurrent();
+    } finally {
+      cancelDeadline();
+    }
+  };
+  const discardPriorRecovery = async (trial: Trial) => {
+    try {
+      await discardRecovery({
+        releaseRoot: path.resolve(prefix, trial.target),
+        runId: trial.runId,
+        requireRestoreManifest: trial.phase !== "pending",
       });
     } catch {
       createSubsystemLogger("update").warn(
         "Prior-trial PostgreSQL recovery images were retained for inspection.",
       );
-    } finally {
-      cancelDeadline();
     }
-    return !controller.signal.aborted && Date.now() < deadline;
+    return Date.now() < deadline;
   };
   const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
@@ -190,16 +204,25 @@ export async function prepareUpdate(params: {
   };
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+    if (supersededTrial) {
       if (Date.now() >= deadline) {
         return cleanupTimedOut();
       }
-      await interruptSuperseded(supersededTrial.runId);
-      const withinDeadline = await discardPriorRecovery(supersededTrial);
-      await removeTrial(prefix);
-      if (!withinDeadline) {
-        return cleanupTimedOut();
+      const recovery = path.join(
+        path.dirname(path.resolve(prefix, supersededTrial.target)),
+        ".postgres-recovery",
+      );
+      if (
+        (await fs.lstat(recovery).catch(ignoreMissingPath)) ||
+        !isDeepStrictEqual(await readTrial(prefix), supersededTrial)
+      ) {
+        return fail(
+          "update-running",
+          "A prepared update is awaiting or undergoing activation. Let the Gateway finish that update before trying again.",
+        );
       }
+      await removeTrial(prefix);
+      await interruptSuperseded(supersededTrial.runId);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
     await finishRun({ status: "skipped", reason: "already-current" });
@@ -745,7 +768,7 @@ export async function prepareUpdate(params: {
         let recoveryRetired = true;
         if (preparedRecovery && releaseRoot) {
           try {
-            await discardUpdatePostgresRecovery({ releaseRoot, runId: params.runId, env });
+            await discardRecovery({ releaseRoot, runId: params.runId });
           } catch {
             recoveryRetired = false;
             createSubsystemLogger("update").warn(

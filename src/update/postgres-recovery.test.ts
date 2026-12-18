@@ -4,8 +4,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as cryptoDigest from "../infra/crypto-digest.js";
 import * as imageInspection from "../infra/database-engine/physical-store-inspection.js";
 import * as physical from "../infra/database-engine/physical-store.js";
+import * as durability from "../infra/directory-durability.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
@@ -14,6 +17,8 @@ import {
   discardPreparedPostgresRecovery,
   preparePostgresRecovery,
   reusePreparedPostgresRecovery,
+  retainPreparedPostgresRecoveryImage,
+  recordPreparedPostgresRecoveryPublication,
 } from "./postgres-recovery.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -1376,4 +1381,163 @@ it("review-10 refuses manifest narrowing after its owner is lost", async () => {
   lost = true;
   expect(() => complete?.()).toThrow("manifest owner lost");
   expect(fs.readFileSync(path.join(f.root, "release", ".restore"))).toEqual(before);
+});
+
+it("preserves a dangling previous recovery reference before refusing replacement", async () => {
+  const f = fixture();
+  const missing = path.join(f.root, "unavailable-old-image");
+  fs.symlinkSync(missing, f.targetPath);
+  await expect(f.publish(false)).rejects.toThrow(/invalid|inspection/u);
+  expect(fs.lstatSync(f.targetPath).isSymbolicLink()).toBe(true);
+  expect(fs.readlinkSync(f.targetPath)).toBe(missing);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+});
+
+it("durably creates the private recovery directory before replacing an unknown image", async () => {
+  const f = fixture();
+  fs.writeFileSync(f.targetPath, "old recovery reference");
+  const sync = vi
+    .spyOn(durability, "ensureDurableDirectory")
+    .mockRejectedValueOnce(new Error("parent sync unavailable"));
+  await expect(f.publish(false)).rejects.toThrow("parent sync unavailable");
+  expect(sync).toHaveBeenCalledOnce();
+  expect(fs.readFileSync(f.targetPath, "utf8")).toBe("old recovery reference");
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "changed", "unrecorded"] as const)(
+  "retains a replacement-only image when the final publication is %s",
+  async (disposition) => {
+    const f = fixture();
+    await f.prepare();
+    const root = path.join(f.root, "release", ".postgres-recovery");
+    {
+      using db = new DatabaseSync(path.join(root, "receipts.sqlite"));
+      const row = db.prepare("SELECT anchor_name FROM prepared_postgres_recovery").get()!;
+      fs.unlinkSync(path.join(root, String(row.anchor_name)));
+      db.exec("DELETE FROM prepared_postgres_recovery");
+    }
+    const previous = path.join(f.root, "completed-old-clone.sqlite");
+    fs.copyFileSync(f.sourcePath, previous);
+    await retainPreparedPostgresRecoveryImage({
+      ...f,
+      anchorPath: previous,
+      publication: {
+        sourcePath: f.sourcePath,
+        databaseIdentity: "a".repeat(64),
+      },
+    });
+    if (disposition !== "missing") {
+      fs.copyFileSync(f.sourcePath, f.targetPath);
+      if (disposition === "changed") {
+        writeValue(f.targetPath, "unrecorded-image");
+      }
+    }
+    fs.writeFileSync(
+      path.join(f.root, "release", ".restore"),
+      JSON.stringify({
+        v: 1,
+        runId: f.runId,
+        files: [{ live: f.sourcePath, preimage: f.targetPath }],
+      }),
+    );
+    const receipt = fingerprint(path.join(root, "receipts.sqlite"));
+    await expect(
+      discardPreparedPostgresRecovery({ ...f, requireRestoreManifest: true }),
+    ).rejects.toThrow(/missing|unknown|independent|identity/u);
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+    expect(fingerprint(path.join(root, "receipts.sqlite"))).toBe(receipt);
+    expect(fs.readdirSync(root).some((name) => name.startsWith("retained-"))).toBe(true);
+  },
+);
+
+it("indexes surviving anchor digests once for a recaptured store inventory", async () => {
+  const f = fixture();
+  const sources = Array.from({ length: 8 }, (_, index) =>
+    path.join(f.root, `store-${index}.sqlite`),
+  );
+  for (const source of sources) {
+    writeValue(source, "before");
+  }
+  await preparePostgresRecovery({ ...f, sourcePaths: sources });
+  const files = sources.map((source) => {
+    writeValue(source, "after");
+    const preimage = `${source}.pre-candidate`;
+    fs.copyFileSync(source, preimage);
+    recordPreparedPostgresRecoveryPublication({
+      ...f,
+      sourcePath: source,
+      preimage,
+      reused: false,
+      databaseIdentity: "a".repeat(64),
+    });
+    return { live: source, preimage };
+  });
+  fs.writeFileSync(
+    path.join(f.root, "release", ".restore"),
+    JSON.stringify({ v: 1, runId: f.runId, files }),
+  );
+  const anchors = new Set(files.flatMap(({ live, preimage }) => [live, preimage]));
+  const hashes = vi.spyOn(cryptoDigest, "sha256FileSync");
+  await discardPreparedPostgresRecovery({ ...f, requireRestoreManifest: true });
+  const anchorReads = hashes.mock.calls.filter(([file]) => anchors.has(file));
+  expect(anchorReads.length).toBeLessThanOrEqual(sources.length * 6);
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(sources.length);
+});
+
+it("retains a completed worker clone before reporting cancellation at result delivery", async () => {
+  const f = fixture();
+  await f.prepare();
+  vi.mocked(backup.clonePostgresUpgrade).mockRestore();
+  const config = {
+    database: {
+      ...f.config.database,
+      postgres: { connection: "postgresql://localhost/cutover_test" },
+    },
+  };
+  const controller = new AbortController();
+  const scope = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    signal: controller.signal,
+    assertOwnerCurrent() {
+      controller.signal.throwIfAborted();
+    },
+    assertDatabaseAccess(file) {
+      if (file !== f.sourcePath) {
+        throw new Error("not owned");
+      }
+    },
+  });
+  const temporary = `${f.targetPath}.tmp-${process.pid}`;
+  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async (task) => {
+    expect(task).toMatchObject({ operation: "clone-upgrade" });
+    fs.copyFileSync(f.sourcePath, temporary);
+    controller.abort(new Error("cancelled after materialization"));
+    return { namespace: "completed_copy", databaseIdentity: "b".repeat(64) };
+  });
+  await expect(
+    scope.run(() =>
+      publishStateUpgradeRestore(
+        {
+          file: path.join(f.root, "release", ".restore"),
+          stateDir: f.root,
+          runId: f.runId,
+          generation: "candidate",
+          existing: undefined,
+        },
+        { targets: [{ path: f.sourcePath, engine: "postgres" }], config },
+      ),
+    ),
+  ).rejects.toThrow("cancelled after materialization");
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+  expect(
+    db
+      .prepare("SELECT source_path, database_identity, retired FROM replaced_postgres_recovery")
+      .all(),
+  ).toEqual([{ source_path: f.sourcePath, database_identity: "b".repeat(64), retired: 0 }]);
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+  expect(fs.existsSync(temporary)).toBe(false);
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
 });

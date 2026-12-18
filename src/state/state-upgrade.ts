@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -456,17 +457,15 @@ export async function upgradeStateDirectory(params: {
           }
         }
         const manifestOwner = getOpenClawDatabaseMaintenanceScope();
-        const publishRestore = () =>
+        const publishRestore = (custody?: ReturnType<typeof stateUpgradeAgentCustody>) =>
           measureStateUpgradeStep("recovery-publish", publishStateUpgradeRestore, restore, {
             targets: restoreTargets,
             config,
-            assertManifestOwnerCurrent: () => manifestOwner?.assertOwnerCurrent(),
-            withPostgresTargetCustody: (sourcePath, run) =>
-              withStateUpgradeDatabaseCustody(
-                protectedTargets.filter((target) => target.path === sourcePath),
-                env,
-                run,
-              ),
+            assertManifestOwnerCurrent: () => {
+              manifestOwner?.assertOwnerCurrent();
+              custody?.assertCurrent();
+            },
+            withPostgresTargetCustody: custody?.withTarget,
             allowPreparedPostgres: inventory.targets.every(
               (target) => target.engine === "postgres",
             ),
@@ -502,8 +501,7 @@ export async function upgradeStateDirectory(params: {
         const migrationResult = await runWithDoctorMigrationBackup(
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
-            const completeRestore = await publishRestore();
-            await withStateUpgradeDatabaseCustody(protectedTargets, env, async () => {
+            const migrateSchemas = async () => {
               for (const file of restore?.existing?.files ?? []) {
                 if (file.preimage !== null) {
                   recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
@@ -609,7 +607,13 @@ export async function upgradeStateDirectory(params: {
               } finally {
                 await closeOpenClawStateDatabaseAsync();
               }
-            });
+            };
+            let completeRestore: Awaited<ReturnType<typeof publishRestore>>;
+            {
+              await using custody = stateUpgradeAgentCustody(protectedTargets, env);
+              completeRestore = await publishRestore(custody);
+              await custody.run(migrateSchemas);
+            }
             try {
               admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
               if (
@@ -848,51 +852,74 @@ export async function upgradeStateDirectory(params: {
   return result;
 }
 
-async function withStateUpgradeDatabaseCustody<T>(
-  targets: readonly DatabaseTarget[],
-  env: NodeJS.ProcessEnv,
-  run: () => Promise<T>,
-): Promise<T> {
+function stateUpgradeAgentCustody(targets: readonly DatabaseTarget[], env: NodeJS.ProcessEnv) {
   const agents = new Set(
     targets
       .filter((target) => target.kind === "agent" && target.engine === "postgres")
       .map((target) => path.resolve(target.path)),
   );
-  if (agents.size === 0) {
-    return run();
-  }
-  const [{ createOpenClawDatabaseMaintenanceScope }, { withAgentDatabaseMaintenanceLease }] =
-    await Promise.all([
-      import("./openclaw-state-db-async-lifecycle.js"),
-      import("./openclaw-agent-db-maintenance-lease.js"),
-    ]);
   const parent = getOpenClawDatabaseMaintenanceScope();
-  if (!parent?.ownsSchemaMaintenance) {
-    throw new Error("PostgreSQL recovery requires exclusive maintenance ownership");
-  }
-  return withAgentDatabaseMaintenanceLease(
-    { env, processBound: true, schemaPolicy: "existing" },
-    async (lease) => {
-      const assertAgentOwnerCurrent = () => parent.run(() => lease.assertOwned());
-      const scope = createOpenClawDatabaseMaintenanceScope({
-        schemaMaintenance: true,
-        signal: lease.signal,
-        assertOwnerCurrent: assertAgentOwnerCurrent,
-        assertDatabaseAccess(databasePath) {
-          if (agents.has(path.resolve(databasePath))) {
-            assertAgentOwnerCurrent();
-          } else {
-            parent.assertDatabaseAccess(databasePath);
+  const released = Promise.withResolvers<void>();
+  type Held = { enter: ReturnType<typeof AsyncLocalStorage.snapshot>; assertCurrent: () => void };
+  let held: Held | undefined;
+  let operation: Promise<void> | undefined;
+  const run = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (agents.size === 0) {
+      return work();
+    }
+    if (!parent?.ownsSchemaMaintenance) {
+      throw new Error("PostgreSQL recovery requires exclusive maintenance ownership");
+    }
+    if (!held) {
+      const [{ createOpenClawDatabaseMaintenanceScope }, { withAgentDatabaseMaintenanceLease }] =
+        await Promise.all([
+          import("./openclaw-state-db-async-lifecycle.js"),
+          import("./openclaw-agent-db-maintenance-lease.js"),
+        ]);
+      const ready = Promise.withResolvers<Held>();
+      operation = withAgentDatabaseMaintenanceLease(
+        { env, processBound: true, schemaPolicy: "existing" },
+        async (lease) => {
+          const assertCurrent = () => parent.run(() => lease.assertOwned());
+          const scope = createOpenClawDatabaseMaintenanceScope({
+            schemaMaintenance: true,
+            signal: lease.signal,
+            assertOwnerCurrent: assertCurrent,
+            assertDatabaseAccess(databasePath) {
+              if (agents.has(path.resolve(databasePath))) {
+                assertCurrent();
+              } else {
+                parent.assertDatabaseAccess(databasePath);
+              }
+            },
+          });
+          try {
+            await scope.run(async () => {
+              ready.resolve({ enter: AsyncLocalStorage.snapshot(), assertCurrent });
+              await released.promise;
+            });
+          } finally {
+            await scope.close();
           }
         },
-      });
-      try {
-        return await scope.run(run);
-      } finally {
-        await scope.close();
-      }
+      );
+      void operation.catch(ready.reject);
+      held = await ready.promise;
+    }
+    held.assertCurrent();
+    return held.enter(work);
+  };
+  return {
+    run,
+    withTarget: (sourcePath: string, work: () => Promise<void>) =>
+      agents.has(path.resolve(sourcePath)) ? run(work) : work(),
+    assertCurrent: () => held?.assertCurrent(),
+    async [Symbol.asyncDispose]() {
+      released.resolve();
+      held = undefined;
+      await operation;
     },
-  );
+  };
 }
 
 function readPinnedVersions(statePath: string): Set<string> {

@@ -13,7 +13,11 @@ import {
   listDatabaseEngineStores,
   selectDatabaseEngine,
 } from "../infra/database-engine/registry.js";
-import { publishFileNoClobber } from "../infra/directory-durability.js";
+import {
+  ensureDurableDirectory,
+  publishFileNoClobber,
+  requireDirectorySync,
+} from "../infra/directory-durability.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
 import {
@@ -415,7 +419,8 @@ export async function retainPreparedPostgresRecoveryImage(params: {
   publication?: { sourcePath: string; databaseIdentity: string };
 }): Promise<boolean> {
   const root = directory(params.releaseRoot);
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const directoryReceipt = await ensureDurableDirectory({ directoryPath: root, mode: 0o700 });
+  requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
   if (!fs.lstatSync(root).isDirectory() || !fs.lstatSync(params.anchorPath).isFile()) {
     throw new Error("Prepared PostgreSQL recovery anchor is invalid; preserve it for inspection");
   }
@@ -435,6 +440,9 @@ export async function retainPreparedPostgresRecoveryImage(params: {
         const file = path.join(root, capture.anchor_name);
         return (
           capture.retired === 0 &&
+          (!published ||
+            (capture.source_path === published.source_path &&
+              capture.database_identity === published.database_identity)) &&
           capture.anchor_sha256 === expected &&
           fs.lstatSync(file).isFile() &&
           sha256FileSync(file) === expected
@@ -491,16 +499,20 @@ export async function retainPreparedPostgresRecoveryImage(params: {
   return true;
 }
 
-function independentAnchorMatches(root: string, file: string, expected: string): boolean {
+function independentAnchorDigest(root: string, file: string): string | undefined {
   try {
-    return (
+    if (
       fs.lstatSync(file).isFile() &&
-      !isPathStrictlyInside(fs.realpathSync(root), fs.realpathSync(file)) &&
-      sha256FileSync(file) === expected
-    );
-  } catch {
-    return false;
-  }
+      !isPathStrictlyInside(fs.realpathSync(root), fs.realpathSync(file))
+    ) {
+      return sha256FileSync(file);
+    }
+  } catch {}
+  return undefined;
+}
+
+function independentAnchorMatches(root: string, file: string, expected: string): boolean {
+  return independentAnchorDigest(root, file) === expected;
 }
 
 export function recordPreparedPostgresRecoveryPublication(params: {
@@ -605,10 +617,20 @@ export async function discardPreparedPostgresRecovery(params: {
   for (const publication of publications) {
     dispositions.set(publication.source_path, publication.anchor_sha256);
   }
+  const replacementSources = new Set(replacements.map((replacement) => replacement.source_path));
+  for (const sourcePath of replacementSources) {
+    if (!dispositions.has(sourcePath)) {
+      dispositions.set(sourcePath, null);
+    }
+  }
+  const manifestFiles = new Map(manifest?.files.map((file) => [file.live, file]));
+  const identities = new Map(
+    [...captures, ...publications].map((entry) => [entry.source_path, entry.database_identity]),
+  );
   for (const [sourcePath, published] of dispositions) {
     assertCurrent();
-    const file = manifest?.files.find((entry) => entry.live === sourcePath);
-    if (!published && !file) {
+    const file = manifestFiles.get(sourcePath);
+    if (!published && !file && !replacementSources.has(sourcePath)) {
       continue;
     }
     if (!file) {
@@ -628,9 +650,7 @@ export async function discardPreparedPostgresRecovery(params: {
         "Published PostgreSQL recovery anchor is missing, changed, or not independent; preserve it for inspection",
       );
     }
-    const identity =
-      publications.find((entry) => entry.source_path === sourcePath)?.database_identity ??
-      captures.find((entry) => entry.source_path === sourcePath)?.database_identity;
+    const identity = identities.get(sourcePath);
     if (!identity) {
       throw new Error(
         "Published PostgreSQL recovery identity is missing; preserve it for inspection",
@@ -655,7 +675,21 @@ export async function discardPreparedPostgresRecovery(params: {
           )
         : [],
     ) ?? [];
-  const preservedAnchors = [...(params.activeAnchors ?? []), ...protectedAnchors];
+  const preservedAnchors = [...new Set([...(params.activeAnchors ?? []), ...protectedAnchors])];
+  const anchorsByDigest = new Map<string, string[]>();
+  for (const file of preservedAnchors) {
+    assertCurrent();
+    const anchorDigest = independentAnchorDigest(root, file);
+    if (anchorDigest) {
+      const matches = anchorsByDigest.get(anchorDigest) ?? [];
+      matches.push(file);
+      anchorsByDigest.set(anchorDigest, matches);
+    }
+  }
+  const hasPreservedAnchor = (expectedDigest: string) =>
+    anchorsByDigest
+      .get(expectedDigest)
+      ?.some((file) => independentAnchorMatches(root, file, expectedDigest));
   const active = [...sources, ...preservedAnchors];
   for (const capture of captures) {
     assertCurrent();
@@ -663,9 +697,7 @@ export async function discardPreparedPostgresRecovery(params: {
     if (!fs.lstatSync(anchor).isFile() || sha256FileSync(anchor) !== capture.anchor_sha256) {
       throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
     }
-    const preserved = preservedAnchors.some((file) =>
-      independentAnchorMatches(root, file, capture.anchor_sha256),
-    );
+    const preserved = hasPreservedAnchor(capture.anchor_sha256);
     if (!preserved && capture.retired === 0) {
       await retirePostgresUpgrade(anchor, params.config, active, capture.database_identity);
       using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
@@ -687,9 +719,7 @@ export async function discardPreparedPostgresRecovery(params: {
     if (!fs.lstatSync(anchor).isFile() || sha256FileSync(anchor) !== replacement.anchor_sha256) {
       throw new Error("Replaced PostgreSQL recovery anchor changed; preserve it for inspection");
     }
-    const preserved = preservedAnchors.some((file) =>
-      independentAnchorMatches(root, file, replacement.anchor_sha256),
-    );
+    const preserved = hasPreservedAnchor(replacement.anchor_sha256);
     if (!preserved && replacement.retired === 0) {
       await retirePostgresUpgrade(anchor, params.config, active, replacement.database_identity);
       using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));

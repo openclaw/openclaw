@@ -278,7 +278,7 @@ export async function publishStateUpgradeRestore(
       try {
         if (target.engine === "postgres") {
           assertCurrent(live);
-          if (fs.existsSync(preimage)) {
+          if (fs.lstatSync(preimage, { throwIfNoEntry: false })) {
             await retainPreparedPostgresRecoveryImage({
               releaseRoot,
               runId: restore.runId,
@@ -302,6 +302,10 @@ export async function publishStateUpgradeRestore(
               temporary,
               plan.config,
               getOpenClawDatabaseMaintenanceScope()?.signal,
+              undefined,
+              (result) => {
+                databaseIdentity = result.databaseIdentity;
+              },
             );
             databaseIdentity = copied.databaseIdentity;
             assertCurrent(live);

@@ -31,6 +31,7 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import * as restoreModule from "./state-upgrade-restore.js";
 import { upgradeStateDirectory, type StateUpgradeResult } from "./state-upgrade.js";
 
 const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
@@ -358,6 +359,31 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     const originalInode = fs.statSync(statePath).ino;
     const originalAgentInode = fs.statSync(agentPath).ino;
     const originalAgentAnchor = fs.readFileSync(agentPath);
+    const readAgentOwner = async () =>
+      (
+        await client.query<{ owner: string }>(
+          `SELECT owner FROM "${namespace}".state_leases WHERE scope = 'core:agent-database-maintenance' AND lease_key = 'global'`,
+        )
+      ).rows[0]?.owner;
+    let captureOwner: string | undefined;
+    let publishedOwner: string | undefined;
+    const publish = restoreModule.publishStateUpgradeRestore;
+    vi.spyOn(restoreModule, "publishStateUpgradeRestore").mockImplementationOnce(
+      async (restore, plan) => {
+        const complete = await publish(restore, {
+          ...plan,
+          withPostgresTargetCustody: (sourcePath, run) =>
+            plan.withPostgresTargetCustody!(sourcePath, async () => {
+              if (sourcePath === agentPath) {
+                captureOwner = await readAgentOwner();
+              }
+              await run();
+            }),
+        });
+        publishedOwner = await readAgentOwner();
+        return complete;
+      },
+    );
     const originalAgentMetadata = (
       await client.query(
         `SELECT version::int, to_jsonb(meta) ? 'min_reader' AS has_min_reader,
@@ -424,6 +450,9 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     expect(fs.statSync(statePath).ino).toBe(originalInode);
     expect(fs.statSync(agentPath).ino).toBe(originalAgentInode);
     expect(fs.readFileSync(agentPath)).toEqual(originalAgentAnchor);
+    expect(captureOwner).toBeTruthy();
+    expect(publishedOwner).toBe(captureOwner);
+    expect(await readAgentOwner()).toBeUndefined();
     expect(readBackupEngine(agentPath)).toMatchObject({ namespace: agentNamespace });
     expect(
       (

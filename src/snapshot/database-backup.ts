@@ -138,6 +138,7 @@ async function runBackupTask<T>(
   task: BackupTask,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  onCompleted?: (result: T) => void,
 ): Promise<T> {
   assertCurrent();
   const { WorkerTaskPool } = await import("../infra/worker-task-pool.js");
@@ -155,6 +156,7 @@ async function runBackupTask<T>(
     });
     try {
       const result = await pool.run(task, signal ? { signal } : {});
+      onCompleted?.(result);
       assertCurrent();
       return result;
     } finally {
@@ -346,11 +348,13 @@ export function clonePostgresUpgrade(
   config: OpenClawConfig,
   signal?: AbortSignal,
   databaseIdentity?: string,
+  onCompleted?: (result: { namespace: string; databaseIdentity: string }) => void,
 ) {
   return runBackupTask<{ namespace: string; databaseIdentity: string }>(
     { operation: "clone-upgrade", params: { sourcePath, anchorPath, config, databaseIdentity } },
     () => signal?.throwIfAborted(),
     signal,
+    onCompleted,
   );
 }
 
