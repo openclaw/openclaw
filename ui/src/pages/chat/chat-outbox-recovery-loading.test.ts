@@ -15,6 +15,7 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 type DraftStore = typeof import("../../lib/chat/composer-draft-store.runtime.ts");
 const recoveryIo = vi.hoisted(() => ({
   loadRows: vi.fn<() => Promise<void>>(),
+  loadMutations: vi.fn<() => Promise<void>>(),
   confirm: vi.fn<(typeof import("../../components/confirm-dialog.ts"))["showConfirmDialog"]>(),
   prepare: vi.fn<DraftStore["prepareDurableComposerRecovery"]>(),
 }));
@@ -22,6 +23,11 @@ const recoveryIo = vi.hoisted(() => ({
 vi.mock("./chat-outbox-recovery-content.tsx", async (importOriginal) => {
   await recoveryIo.loadRows();
   return importOriginal<typeof import("./chat-outbox-recovery-content.tsx")>();
+});
+// mock-isolation: Delay the real mutation owner to exercise connection and pane retirement.
+vi.mock("../../lib/chat/outbox-recovery-mutations.runtime.ts", async (importOriginal) => {
+  await recoveryIo.loadMutations();
+  return importOriginal<typeof import("../../lib/chat/outbox-recovery-mutations.runtime.ts")>();
 });
 // mock-isolation: Keep the existing confirmation contract while observing exact admission.
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: recoveryIo.confirm }));
@@ -93,11 +99,14 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
   vi.stubGlobal("sessionStorage", createStorageMock());
   recoveryIo.prepare.mockResolvedValue({ status: "ready", entries: [] });
   const loading = createDeferred();
+  const mutationsLoading = createDeferred();
+  recoveryIo.loadMutations.mockReturnValue(mutationsLoading.promise);
   recoveryIo.loadRows.mockReturnValue(loading.promise);
   const views: ReturnType<typeof mountRecovery>[] = [];
   recoveryIo.confirm.mockResolvedValue(true);
   onTestFinished(async () => {
     loading.resolve();
+    mutationsLoading.resolve();
     await vi.dynamicImportSettled();
     for (const fixture of views) {
       fixture.view.dispose();
@@ -111,6 +120,7 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
   await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalled());
   expect(emptyView.view.container.querySelector(".chat-outbox-recovery")).toBeNull();
   expect(recoveryIo.loadRows).not.toHaveBeenCalled();
+  expect(recoveryIo.loadMutations).not.toHaveBeenCalled();
   emptyView.view.dispose();
 
   recoveryIo.prepare.mockResolvedValue({ status: "storage-failed" });
@@ -122,6 +132,7 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
     ).toBe(t("chat.outboxRecoveryStorageFailed")),
   );
   expect(recoveryIo.loadRows).not.toHaveBeenCalled();
+  expect(recoveryIo.loadMutations).not.toHaveBeenCalled();
   errorOnly.view.dispose();
   recoveryIo.prepare.mockResolvedValue({ status: "ready", entries: [] });
 
@@ -139,6 +150,31 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
     onRestored: retiredView.restored,
   });
 
+  const retiredReceipts: Array<{ host: ReturnType<typeof createHost>["host"]; record: string }> =
+    [];
+  for (const reason of ["removed", "reconnect"] as const) {
+    const expired = createHost(`recovery-expired-${reason}`);
+    seedRecovery(expired.host, "Retain this receipt", true);
+    expired.host.chatMessages = [
+      { role: "user", __openclaw: { id: "delivered", idempotencyKey: "pending-delivery" } },
+    ];
+    const expiredView = mountRecovery(expired.host);
+    views.push(expiredView);
+    await waitForSolid(() => expect(recoveryIo.loadMutations).toHaveBeenCalledOnce());
+    await waitForSolid(() =>
+      expect(expiredView.view.container.querySelector(".chat-outbox-recovery")).not.toBeNull(),
+    );
+    retiredReceipts.push({
+      host: expired.host,
+      record: JSON.stringify(readChatOutboxRecovery(expired.host)),
+    });
+    if (reason === "removed") {
+      expiredView.view.dispose();
+    } else {
+      expired.host.connectionEpoch! += 1;
+    }
+  }
+  mutationsLoading.resolve();
   const delivered = createHost("recovery-delivered");
   seedRecovery(delivered.host, "Already delivered input", true);
   const deliveredView = mountRecovery(delivered.host);
@@ -154,6 +190,9 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
   ];
   chatRunPresentation(delivered.host).publish();
   await waitForSolid(() => expect(readChatOutboxRecovery(delivered.host).entries).toEqual([]));
+  for (const { host, record } of retiredReceipts) {
+    expect(JSON.stringify(readChatOutboxRecovery(host))).toBe(record);
+  }
 
   const current = createHost("recovery-current");
   current.host.chatMessage = "Keep this composer draft";

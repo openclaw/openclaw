@@ -14,7 +14,6 @@ import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft
 import "../../styles/chat/outbox-recovery.css";
 import {
   readChatOutboxRecovery,
-  retireDeliveredChatOutboxRecovery,
   type ChatOutboxRecoveryEntry,
 } from "../../lib/chat/outbox-recovery.ts";
 import {
@@ -108,6 +107,17 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const request = ++generation;
     const host = props.host;
     const owner = readOwner();
+    const identity = props.identity;
+    const client = host?.client;
+    const connectionEpoch = host?.connectionEpoch;
+    const isCurrent = () =>
+      request === generation &&
+      isConnected() &&
+      props.host === host &&
+      props.identity === identity &&
+      host?.client === client &&
+      host?.connectionEpoch === connectionEpoch &&
+      JSON.stringify(readOwner()) === JSON.stringify(owner);
     if (!owner) {
       setDrafts([]);
       setEntries([]);
@@ -117,7 +127,17 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     try {
       let recovery = host ? readChatOutboxRecovery(host) : null;
       let retirementError = "";
-      if (host && recovery?.entries.length) {
+      setEntries(recovery?.entries ?? []);
+      if (
+        host &&
+        recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
+      ) {
+        // Receipt retirement must not wait for the optional recovery view to load.
+        const { retireDeliveredChatOutboxRecovery } =
+          await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+        if (!isCurrent()) {
+          return;
+        }
         const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
         if (result !== "unchanged") {
           recovery = readChatOutboxRecovery(host);
@@ -128,7 +148,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       }
       setEntries(recovery?.entries ?? []);
       const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
-      if (request !== generation || !isConnected()) {
+      if (!isCurrent()) {
         return;
       }
       if (result.status === "storage-failed") {
@@ -137,7 +157,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       setDrafts(result.entries);
       setError(retirementError || (recovery?.blocked ? t("chat.outboxRecoveryFull") : ""));
     } catch {
-      if (request !== generation || !isConnected()) {
+      if (!isCurrent()) {
         return;
       }
       setError(t("chat.outboxRecoveryStorageFailed"));

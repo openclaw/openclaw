@@ -5,7 +5,7 @@ import {
   captureChatOutboxRecoveryDestination,
   discardChatOutboxRecovery,
   restoreChatOutboxRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import {
   parseStoredChatOutboxScope,
   storedChatOutboxScopeKey,

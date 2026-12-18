@@ -5,9 +5,9 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   captureChatOutboxRecoveryDestination,
-  readChatOutboxRecovery,
   restoreChatOutboxRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,

@@ -4,9 +4,9 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   captureChatOutboxRecoveryDestination,
   discardChatOutboxRecovery,
-  readChatOutboxRecovery,
   restoreChatOutboxRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
 import type { StoredComposerSession } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
@@ -443,7 +443,7 @@ it.each([
     expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
     const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
     expect(saved).toMatchObject({ ...entry.session.queue![0]!, sessionKey: source });
-    expect(saved.routingSessionKey).toBeUndefined();
+    expect(saved.routingSessionKey).toBe(source);
     expect(saved.sessionId).toBeUndefined();
     expect(saved.sendRunId).toBeUndefined();
   },
@@ -704,7 +704,7 @@ it.each([
     });
     expect(destination).not.toBeNull();
     expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(result);
-    if (result === "conflict") {
+    if (result !== "restored") {
       expect(
         readChatOutboxRecovery(host).entries.flatMap((item) => item.session.queue ?? []),
       ).toMatchObject([{ id: "quarantined" }]);
@@ -713,7 +713,7 @@ it.each([
       const restored = listStoredChatOutboxes(host)[0]!.queue[0]!;
       expect(restored.sessionId).toBeUndefined();
       expect(restored.sendRunId).toBeUndefined();
-      expect(restored.routingSessionKey).toBe(ordinary ? "global" : undefined);
+      expect(restored.routingSessionKey).toBe(ordinary ? "global" : source);
     }
   },
 );
@@ -838,5 +838,74 @@ it.each(["alpha", "confirmed"])(
     expect(saved.sessionId).toBeUndefined();
     expect(saved.sendRunId).toBeUndefined();
     expect(saved.sendAttempts).toBe(0);
+  },
+);
+
+it.each([true, false])(
+  "restores a quarantined fieldless command only to its exact opaque conversation (same: %s)",
+  async (same) => {
+    const source = "agent:main:main:thread:$Ab";
+    const sibling = "agent:main:main:thread:$ab";
+    const selected = same ? source : sibling;
+    const host = makeChatHost({
+      settings: { gatewayUrl: "ws://quarantined-command.test" },
+      sessionKey: selected,
+      currentSessionId: "current-physical",
+      requestHandlers: {
+        "chat.history": idleChatHistory(selected),
+        "sessions.compact": { ok: true, compacted: true },
+      },
+    });
+    sessionStorage.setItem(
+      storageTargetForGateway(host.settings.gatewayUrl).legacyKey,
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          [`${source}\u0000agent:other`]: {
+            updatedAt: 1,
+            queue: [
+              {
+                id: "opaque-command",
+                text: "/compact",
+                createdAt: 1,
+                sessionKey: source,
+                agentId: "main",
+                localCommandName: "compact",
+                localCommandArgs: "",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const entry = readChatOutboxRecovery(host).entries[0]!;
+    expect(entry.session.queue![0]!.routingSessionKey).toBeUndefined();
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: selected,
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(
+      same ? "restored" : "destination-mismatch",
+    );
+    if (!same) {
+      expect(
+        readChatOutboxRecovery(host).entries.flatMap((row) => row.session.queue ?? []),
+      ).toEqual(entry.session.queue);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(host.request).not.toHaveBeenCalled();
+      return;
+    }
+    const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
+    expect(saved.sessionKey).toBe(sibling);
+    expect(saved.routingSessionKey).toBe(source);
+    reloadStorage();
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await retryQueuedChatMessage(host, "opaque-command", { source: "user" });
+    expect(requestCalls(host.request, "sessions.compact").map(([, params]) => params)).toEqual([
+      { key: source },
+    ]);
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(listStoredChatOutboxes(host).flatMap((row) => row.queue)).toEqual([]);
   },
 );

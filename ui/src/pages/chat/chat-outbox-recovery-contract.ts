@@ -1,9 +1,7 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
-import type {
-  captureChatOutboxRecoveryDestination,
-  ChatOutboxRecoveryEntry,
-} from "../../lib/chat/outbox-recovery.ts";
+import type { captureChatOutboxRecoveryDestination } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import type { ChatOutboxRecoveryEntry } from "../../lib/chat/outbox-recovery.ts";
 
 export type RecoveryEntry = ChatOutboxRecoveryEntry | DurableComposerRecoveryEntry;
 export type RecoveryHost = Parameters<typeof captureChatOutboxRecoveryDestination>[0] &

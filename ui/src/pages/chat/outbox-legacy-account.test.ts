@@ -7,7 +7,7 @@ import {
   captureChatOutboxRecoveryDestination as destinationFor,
   readChatOutboxRecovery as recovery,
   restoreChatOutboxRecovery as restore,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission as capture,
