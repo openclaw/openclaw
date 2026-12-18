@@ -8,13 +8,15 @@ export function isStoredAttachmentData(value: unknown): value is ArrayBuffer | B
   return value instanceof Blob || Object.prototype.toString.call(value) === "[object ArrayBuffer]";
 }
 
-export function encodeAttachments(attachments: DurableComposerDraftAttachment[]) {
-  return Promise.all(
-    attachments.map(async ({ blob, ...metadata }) => ({
-      ...metadata,
-      blob: await blob.arrayBuffer(),
-    })),
+export function usesTemporaryWebKitStorage(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    Reflect.get(window, "__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__") === true
   );
+}
+
+export function attachmentSize({ blob }: StoredAttachment): number {
+  return blob instanceof Blob ? blob.size : blob.byteLength;
 }
 
 export function attachmentBlob(blob: ArrayBuffer | Blob, mimeType: string): Blob {

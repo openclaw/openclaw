@@ -1,5 +1,5 @@
 import { listen } from "../reactive/listener.ts";
-import { attachmentBlob, encodeAttachments } from "./attachment-storage.ts";
+import { attachmentBlob, attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -539,11 +539,9 @@ export async function updatePendingComposerDictation(
   }, true);
 }
 
-const pendingDraftWrites = new Map<string, Promise<DurableComposerDraftWriteResult>>();
-
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: DurableComposerDraft,
+  draft: Omit<DurableComposerDraft, "attachments"> & { attachments: StoredAttachment[] },
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
@@ -552,33 +550,15 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const key = recordKey(scope);
-  const previous = pendingDraftWrites.get(key);
-  if (!previous && !draft.attachments.length) {
-    return persistDraft(scope, draft, options);
-  }
-  const write = () => persistDraft(scope, draft, options);
-  const pending = previous ? previous.then(write, write) : write();
-  pendingDraftWrites.set(key, pending);
-  try {
-    return await pending;
-  } finally {
-    if (pendingDraftWrites.get(key) === pending) {
-      pendingDraftWrites.delete(key);
-    }
-  }
-}
-
-async function persistDraft(
-  scope: DurableComposerDraftScope,
-  draft: DurableComposerDraft,
-  options: Parameters<typeof writeDurableComposerDraft>[2],
-): Promise<DurableComposerDraftWriteResult> {
   const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachment.blob.size;
+    return total + attachmentSize(attachment);
   }, 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
-    const fallbackResult = await persistDraft(scope, { ...draft, attachments: [] }, options);
+    const fallbackResult = await writeDurableComposerDraft(
+      scope,
+      { ...draft, attachments: [] },
+      options,
+    );
     return fallbackResult.status === "persisted"
       ? {
           status: "payload-too-large",
@@ -586,12 +566,6 @@ async function persistDraft(
           writeId: fallbackResult.writeId,
         }
       : fallbackResult;
-  }
-  const attachments = draft.attachments.length
-    ? await encodeAttachments(draft.attachments).catch(() => null)
-    : [];
-  if (!attachments) {
-    return { status: "storage-failed" };
   }
   return withDraftStore(async (store) => {
     const key = recordKey(scope);
@@ -641,7 +615,7 @@ async function persistDraft(
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-      attachments,
+      attachments: draft.attachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

@@ -4,7 +4,8 @@ import { getSafeSessionStorage } from "../../local-storage.ts";
 import { generateUUID } from "../uuid.ts";
 import {
   attachmentBlob,
-  encodeAttachments,
+  attachmentSize,
+  usesTemporaryWebKitStorage,
   isStoredAttachmentData,
   type StoredAttachment,
 } from "./attachment-storage.ts";
@@ -50,14 +51,22 @@ function storageFailure(error: unknown): { status: "failed"; reason: OutboxPaylo
 
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: StoredAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
-  const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
+  const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
   }
   try {
-    const stored = await encodeAttachments(attachments);
+    const stored =
+      usesTemporaryWebKitStorage() && attachments.some(({ blob }) => blob instanceof Blob)
+        ? await Promise.all(
+            attachments.map(async ({ blob, ...metadata }) => ({
+              ...metadata,
+              blob: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+            })),
+          )
+        : attachments;
     const database = await openControlUiDatabase();
     const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
     const completed = transactionComplete(transaction);
