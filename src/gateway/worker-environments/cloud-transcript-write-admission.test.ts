@@ -5,7 +5,7 @@ import { withSessionManagerWrite } from "../../agents/sessions/session-manager-w
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import * as sessionAccess from "../../config/sessions/session-accessor.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { projectWorkerSessionTurnClaim } from "./placement-record.js";
+import { createRemoteExecTunnel } from "./worker-turn-launcher-flow.test-support.js";
 import * as launcher from "./worker-turn-launcher.test-support.js";
 import { placements, sessionTarget } from "./worker-turn-launcher.test-support.js";
 import { withWorkerTurnTranscriptDatabase } from "./worker-turn-transcript-target.js";
@@ -65,90 +65,6 @@ describe("cloud transcript write admission", () => {
     await launcher.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
   });
 
-  it.each(["current", "run", "claim", "environment", "missing", "writer", "lifecycle"] as const)(
-    "checks %s authority after admitting the fallback user write",
-    async (change) => {
-      await launcher.seedActivePlacement();
-      const input = launcher.turn();
-      await patchEntry({
-        activeWriterRunId: input.runId,
-        lifecycleRevision: "initial-lifecycle",
-      });
-      const entry = sessionAccess.loadSessionEntry(sessionTarget);
-      assert(entry, "expected current session entry");
-      const fencedTarget = {
-        ...sessionTarget,
-        expectedWriterRunId: input.runId,
-        expectedLifecycleRevision: entry.lifecycleRevision,
-      };
-      const gate = deferTranscriptWrite(
-        change === "missing" ? () => deleteEntry(entry.sessionId) : undefined,
-      );
-      const notified = vi.fn();
-      const launch = vi
-        .fn<() => Promise<never>>()
-        .mockRejectedValue(new Error("fixture reached worker launch"));
-      const environment = launcher.attachedEnvironment();
-      const tunnel = launcher.createWorkerTurnTunnel({
-        launchTurn: launch,
-        reconcileWorkspace: vi.fn(launcher.reconcileUnchangedLocalWorkspace),
-      });
-      const provider = launcher.createWorkerSessionTurnPlacementProvider({
-        placements,
-        environments: launcher.workerTurnEnvironments(tunnel, {
-          get: () => environment,
-          acknowledgeCredentialDelivery: async () => true,
-        }),
-      });
-      let runCurrent = true;
-      const operation = provider
-        .executeTurn(
-          { ...sessionTarget, runId: input.runId },
-          { ...input, sessionTarget: fencedTarget, onUserMessagePersisted: notified },
-          vi.fn(),
-          undefined,
-          () => assert(runCurrent, "fixture run closed"),
-        )
-        .catch((error: unknown) => error);
-      try {
-        await gate.wait(operation, notified, launch);
-        await {
-          current: () => {},
-          run: () => (runCurrent = false),
-          claim: async () => {
-            const placement = placements.get(launcher.SESSION_ID);
-            const claim = placement ? projectWorkerSessionTurnClaim(placement) : undefined;
-            assert(claim, "expected current worker claim");
-            await placements.releaseTurn(claim);
-          },
-          environment: () => environment.ownerEpoch++,
-          missing: () => {},
-          writer: () => patchEntry({ activeWriterRunId: "replacement-run" }),
-          lifecycle: () => patchEntry({ lifecycleRevision: "replacement-lifecycle" }),
-        }[change]();
-        gate.release.resolve();
-        const outcome = await operation;
-        if (change === "missing") {
-          expect(sessionAccess.loadSessionEntry(sessionTarget)).toBeUndefined();
-        }
-        if (change === "current") {
-          expect(outcome).toMatchObject({ message: "fixture reached worker launch" });
-          expect(SessionManager.open(sessionTarget).getBranch()).toMatchObject([
-            { type: "message", message: { role: "user" } },
-          ]);
-          expect([notified.mock.calls.length, launch.mock.calls.length]).toEqual([1, 1]);
-        } else {
-          expect(outcome).toBeInstanceOf(Error);
-          expectUnwritten(notified, launch);
-        }
-      } finally {
-        gate.release.resolve();
-        await operation;
-        input.preparedRunAdmission.close();
-      }
-    },
-  );
-
   it.each([
     ["current", false],
     ["draining", false],
@@ -159,7 +75,7 @@ describe("cloud transcript write admission", () => {
   ] as const)(
     "checks %s workspace-report authority after admission (cleared: %s)",
     async (change, cleared) => {
-      await launcher.seedActivePlacement("remote-exec");
+      await launcher.seedActivePlacement();
       const placement = placements.get(launcher.SESSION_ID);
       assert(placement?.state === "active", "expected active placement");
       const { ENVIRONMENT_ID: environmentId, OWNER_EPOCH: ownerEpoch } = launcher;
@@ -183,8 +99,7 @@ describe("cloud transcript write admission", () => {
       assert(entry, "expected current session entry");
       const gate = deferTranscriptWrite();
       const publish = vi.fn();
-      const tunnel = launcher.createWorkerTurnTunnel({
-        launchTurn: vi.fn(),
+      const tunnel = createRemoteExecTunnel({
         reconcileWorkspace: async (request) => {
           assert(request.source.kind === "local", "expected local staged result");
           if (!cleared) {

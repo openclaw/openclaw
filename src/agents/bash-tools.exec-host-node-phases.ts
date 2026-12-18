@@ -162,13 +162,25 @@ export async function resolveNodeExecutionTarget(
       `exec node not allowed (bound to ${resolvedBoundNodeId}, requested resolved to ${resolvedRequestedNodeId})`,
     );
   }
+  // A placed command runs through the placement sandbox, so its device only
+  // needs to review it; ordinary host=node commands run through system.run.
+  const placed = params.placementDispatch !== undefined;
+  const required = placed ? "system.run.prepare" : "system.run";
   const nodeInfo = resolveEligibleNodeFromList(
     nodes,
     resolvedBoundNodeId ?? resolvedRequestedNodeId,
-    (node) => node.connected === true && node.commands?.includes("system.run") === true,
+    (node) => node.connected === true && node.commands?.includes(required) === true,
     {
       ineligibleExact: (query, eligibleIds) =>
-        `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
+        placed
+          ? nodes.some(
+              (node) =>
+                node.connected === true &&
+                node.nodeId === (resolvedBoundNodeId ?? resolvedRequestedNodeId),
+            )
+            ? `exec on this device needs its command review (system.run.prepare), which ${query} doesn't allow. Ask the device's admin to allow command review (system.run.prepare) for it.`
+            : `exec on this device needs it connected, and ${query} isn't connected. Reconnect the device, then retry.`
+          : `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
       nameResolveFailed: (reason, eligibleIds) =>
         `${reason} (eligible connected system.run node ids: ${eligibleIds})`,
       noneEligible: () =>
