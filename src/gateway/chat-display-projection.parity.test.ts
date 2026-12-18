@@ -105,4 +105,14 @@ it("refreshes the chat when a silent ending retires earlier activity from its ru
   expect(project(final)).toEqual([hidden, hidden]);
   const help = { ...final, content: [text("Which file should I use?")] };
   expect(project(help, final)).toEqual([run[META], run[META], run[META]]);
+  const caption = {
+    ...assistant(3, [text("Release chart"), { type: "image", url: "/media/chart.png" }]),
+    [META]: { ...run[META], id: "chart" },
+    phase: "commentary",
+  };
+  const page = projectChatDisplayMessagesWithState([caption, final], {
+    includeCommentaryFallbacks: true,
+  });
+  expect(page.messages).toMatchObject([{ content: [text("Release chart"), { type: "image" }] }]);
+  expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
 });

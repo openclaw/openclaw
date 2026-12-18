@@ -84,6 +84,17 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   ) {
     return "visible";
   }
+  let hasActivity = false;
+  for (const block of blocks ?? []) {
+    const type = asOptionalRecord(block)?.type;
+    if (isAssistantTextContentType(type)) {
+      continue;
+    }
+    if (!isAssistantInternalReasoningContentType(type) && !isChatHistoryToolActivityBlock(block)) {
+      return "visible";
+    }
+    hasActivity = true;
+  }
   if (message.stopReason === "toolUse" || resolveAssistantMessagePhase(message) === "commentary") {
     return "activity";
   }
@@ -105,29 +116,10 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
       return "silent";
     }
   }
-  if (
-    blocks?.length &&
-    blocks.some(
-      (block: unknown) =>
-        isChatHistoryToolActivityBlock(block) ||
-        isAssistantInternalReasoningContentType(asOptionalRecord(block)?.type),
-    ) &&
-    blocks.every((block: unknown) => {
-      const type = asOptionalRecord(block)?.type;
-      return (
-        isChatHistoryToolActivityBlock(block) ||
-        isAssistantInternalReasoningContentType(type) ||
-        isAssistantTextContentType(type)
-      );
-    })
-  ) {
+  if (hasActivity) {
     return "activity";
   }
-  if (
-    message.display !== false &&
-    (extractAssistantTextForSilentCheck(message)?.trim() ||
-      hasAssistantDisplayableNonTextContent(message))
-  ) {
+  if (message.display !== false && extractAssistantTextForSilentCheck(message)?.trim()) {
     return "visible";
   }
   return undefined;
