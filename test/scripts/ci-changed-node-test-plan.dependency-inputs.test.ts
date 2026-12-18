@@ -80,7 +80,9 @@ describe("CI changed Node test plan", () => {
           `Unresolved changed-owner test plan: ${mode}`,
         );
       }
-      expect(resolveChangedNodeTestTargets(["docs/ci.md"])).toEqual([...smokeTestFiles].toSorted());
+      expect(resolveChangedNodeTestTargets(["docs/index.md"])).toEqual(
+        [...smokeTestFiles].toSorted(),
+      );
     } finally {
       plan.mockRestore();
     }

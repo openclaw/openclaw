@@ -183,7 +183,7 @@ export async function collectBrowserReadinessFindings(
       lines.join("\n"),
       "fix-now",
       "Run the Gateway as a non-root user where possible. Provide a desktop session or set browser.headless=true for managed launch; in a trusted root container, explicitly configure browser.noSandbox=true if required.",
-      "https://docs.openclaw.ai/tools/browser-linux-troubleshooting",
+      "https://docs.openclaw.ai/tools/browser/troubleshooting#linux",
     );
   }
 

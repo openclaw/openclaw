@@ -914,6 +914,39 @@ it("coalesces observed advances while the template is advancing", async () => {
   expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - before).toBe(1);
 });
 
+it("keeps the failed discovery deadline when a successful create registers a new recipe", async () => {
+  const f = await fixture();
+  await f.create("seed");
+  expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  f.tick(31_000);
+  const retryAt = Date.now() + 120_000;
+  const origin = path.join(f.root, "remote.git");
+  const offline = path.join(f.root, "offline.git");
+  await fs.rename(origin, offline);
+  try {
+    await f.pass();
+    expect(recentWorktreeTemplates(process.env).size).toBe(0);
+  } finally {
+    await fs.rename(offline, origin);
+  }
+
+  await f.create("resumed");
+  expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  const tip = await f.advance("after recovery\n");
+  const observed: string[] = [];
+  using _ = observeWorktreeBase((repo, commit) => {
+    if (repo === f.repo) {
+      observed.push(commit);
+    }
+  });
+  f.tick(retryAt - Date.now() - 1);
+  await f.pass();
+  expect(observed).toEqual([]);
+  f.tick(1);
+  await f.pass();
+  expect(observed).toEqual([tip]);
+});
+
 it("bounds discovery to recent successful creates, idle admission and a repository cooldown", async () => {
   const f = await fixture();
   const observed: string[] = [];
