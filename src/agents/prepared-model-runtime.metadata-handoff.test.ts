@@ -263,6 +263,14 @@ describe("auth replacement publication", () => {
     await refresh({}, scoped);
     mutate("other");
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    // One failed component blocks the global notification, not the successful owner's check.
+    mocks.ensureOpenClawModelsJson
+      .mockImplementationOnce(async () => ({}))
+      .mockRejectedValueOnce(new Error("other failed"));
+    mutate("worker");
+    mutate("other");
+    await expect(dispatch("other")).rejects.toThrow("other failed");
+    await refresh({}, { ...scoped, agentIds: new Set(["other"]) });
     mocks.configuredAgentIds.push("new-agent");
     await using work = pendingWork();
     const pending = work.build();
@@ -274,6 +282,8 @@ describe("auth replacement publication", () => {
     await publication;
     expect(checks).toEqual([
       ["default", "other", "worker"],
+      ["worker"],
+      ["other"],
       ["worker"],
       ["other"],
       ["new-agent", "other", "worker"],

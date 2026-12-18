@@ -685,8 +685,9 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       }
       if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
         notifyPreparedModelRuntimePublication({ phase: "published" });
-        refreshCommittedProviderCatalogs(transaction.publishedOwners);
       }
+      // Independent auth components can commit even when a sibling is still unavailable.
+      refreshCommittedProviderCatalogs(transaction.publishedOwners);
     });
   };
   const publication = runInDetachedAsyncContext(() =>
