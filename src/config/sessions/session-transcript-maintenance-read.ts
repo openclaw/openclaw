@@ -93,22 +93,21 @@ export function readSessionTranscriptMaintenance(
         const incremental = events !== undefined;
         if (!events) {
           const candidates = new Set<number>();
-          const navigation = readTranscriptReportNavigation(
-            database,
-            target.sessionId,
-            fence?.beforeRawSeq,
-            {
+          const readNavigation = () =>
+            readTranscriptReportNavigation(database, target.sessionId, fence?.beforeRawSeq, {
               type: customType,
               candidates,
-            },
-          );
+            });
           if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
-            const sequences = navigation.customBranchSequences(request.leafEntryId, candidates);
+            const sequences = readNavigation().customBranchSequences(
+              request.leafEntryId,
+              candidates,
+            );
             if (sequences) {
               events = readTranscriptReportEvents(database, target.sessionId, sequences);
             }
           } else {
-            events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
+            events = readNavigation().readCustomBranch(request.leafEntryId, customType, (seq) =>
               candidates.has(seq)
                 ? readTranscriptReportEvent(database, target.sessionId, seq)
                 : undefined,

@@ -81,7 +81,6 @@ export function createWebSearchTool(options?: {
   config?: OpenClawConfig;
   enabled?: boolean;
   agentDir?: string;
-  sandboxed?: boolean;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   lateBindRuntimeConfig?: boolean;
   modelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
@@ -123,7 +122,6 @@ export function createWebSearchTool(options?: {
       const result = await runWebSearch({
         config,
         agentDir: options?.agentDir,
-        sandboxed: options?.sandboxed,
         runtimeWebSearch,
         args: toolArgs,
         modelSelection: options?.modelSelection,
