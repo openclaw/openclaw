@@ -165,10 +165,11 @@ generator input moves.
 
 The checksum covers every locale, ID and translated string in either format.
 
-```sh
-jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
+```bash
+set -o pipefail
+digest=$(jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
   .value as $text | (.key | split(" ")[]) | [$locale, ., $text]] | sort' \
-  apps/.i18n/native/*.json | shasum -a 256
+  apps/.i18n/native/*.json | shasum -a 256) && printf '%s\n' "$digest"
 ```
 
 ## Exact memory search benchmark
