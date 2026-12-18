@@ -247,8 +247,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 105093,
-    "roughTokens": 26274
+    "chars": 105006,
+    "roughTokens": 26252
   },
   "openClawBaseInstructions": {
     "chars": 6226,
@@ -267,8 +267,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 2946
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116878,
-    "roughTokens": 29220
+    "chars": 116791,
+    "roughTokens": 29198
   },
   "userInputText": {
     "chars": 879,

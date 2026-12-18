@@ -76,7 +76,7 @@ export default definePluginEntry({
           name: "mcp_events",
           label: "MCP Events",
           description:
-            "List webhook events and subscription argument schemas from a configured MCP server. Use the descriptors to create an Automation event source; this tool does not schedule or subscribe by itself. Pass nextCursor as cursor for another page.",
+            "Start here for notifications from a configured MCP server. List its events by serverName. Each schedule is a template. Fill schedule.options.arguments from inputSchema with every required value and all requested filters. Ask for missing values. Pass nextCursor as cursor for another page.",
           parameters: McpEventsParameters,
           execute: async (_id, input) => {
             context.assertInvocationCurrent();
