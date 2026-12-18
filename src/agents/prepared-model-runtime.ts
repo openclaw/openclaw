@@ -506,6 +506,7 @@ export function refreshPreparedModelRuntimeSnapshots(
   const acquisitionSignal = refreshCancellation.signal;
   const replacement = pendingModelRuntimeReplacement;
   let publicationAgentIds = initialAgentIds;
+  let configuredOwners: PreparedModelRuntimeOwner[] = [];
   const isPublicationCurrent = () =>
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const startup =
@@ -562,7 +563,10 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     replacement.resolve();
     notifyPreparedModelRuntimePublication({ phase: "published" });
-    refreshCommittedProviderCatalogs(owners.values());
+    const authOwners = adoptedAuthTransaction?.publishedOwners;
+    refreshCommittedProviderCatalogs(
+      authOwners?.size ? new Set([...configuredOwners, ...authOwners]) : configuredOwners,
+    );
   };
   const publication = publicationQueue
     .enqueue(async () => {
@@ -577,7 +581,7 @@ export function refreshPreparedModelRuntimeSnapshots(
         ? undefined
         : resolveSafeRefreshAgentIds(currentConfig, options, owners);
       retainedGatewayRunOwners.clear(owners);
-      await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
+      configuredOwners = await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
         currentConfig,
         { ...options, agentIds: publicationAgentIds },
         {
@@ -681,7 +685,7 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       }
       if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
         notifyPreparedModelRuntimePublication({ phase: "published" });
-        refreshCommittedProviderCatalogs(owners.values());
+        refreshCommittedProviderCatalogs(transaction.publishedOwners);
       }
     });
   };
