@@ -30,7 +30,10 @@ import {
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { resolveTranscriptBoundaryWindow } from "./session-accessor.sqlite-reset-window.js";
+import {
+  readLatestActiveResetBoundary,
+  resolveTranscriptBoundaryWindow,
+} from "./session-accessor.sqlite-reset-window.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
@@ -48,7 +51,7 @@ export function readActiveMessageCandidates(
     messageIds.length === 0 ||
     messageIds.length > SOURCE_PAGE_MAX_MESSAGES ||
     projection.hasUnindexedPrefix ||
-    resolveTranscriptBoundaryWindow(projection)
+    readLatestActiveResetBoundary(projection)
   ) {
     return [];
   }
