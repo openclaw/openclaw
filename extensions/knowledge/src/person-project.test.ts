@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
+import { featurePrincipal } from "./access.js";
 import type { MemoryProviderRuntime } from "./memory-provider-types.js";
 import { personGrantKey, type PersonGrantChangeInput } from "./person-grants-contract.js";
+import { createPersonGrantOperations } from "./person-grants.js";
 import { RegistryClient } from "./registry-client.js";
 import type { RegistryResponse } from "./registry-host.js";
 import { createKnowledgeService } from "./service.js";
 import type { RegistrySnapshot } from "./store-registry.js";
+import { parsePolicy } from "./stores-config.js";
+import { Stores } from "./stores.js";
 import {
   afterTest,
   hostApi,
@@ -299,6 +303,50 @@ it("revocation fences warmed provider leases and indexes and persists across a c
   );
   expect(await f.index("research")).toBeUndefined();
   expect((await f.service.records({}, f.person())).total).toBe(1);
+});
+
+it("stops an admitted writer on downgrade and an admitted reader on revocation", async () => {
+  const { api } = hostApi(dirs.make("person-revoke-"));
+  const stores = new Stores(
+    api,
+    parsePolicy({ operatorRead: true, writesEnabled: true }),
+    () => {},
+  );
+  afterTest(() => stores.stop());
+  const grants = createPersonGrantOperations(stores);
+  const admin = operatorContext(api, ["operator.admin"]);
+  const setGrant = async (access: PersonGrantChangeInput["access"]) => {
+    const { revision } = await grants.person_grants({}, admin);
+    const result = await grants.person_grant(
+      { expectedRevision: revision, profileId: "person-p", agent: "main", space: "orchid", access },
+      admin,
+    );
+    expect(result.outcome).toBe("applied");
+  };
+  const caller = toolContext(api, "main", {
+    kind: "owner-private",
+    agentId: "main",
+    requesterProfileId: "person-p",
+  });
+  const open = async (write: boolean) => {
+    const opened = await stores.open(
+      featurePrincipal(caller, true, write, "main", stores.grantFor, stores.personGrantFor),
+      { provision: true },
+    );
+    if (opened.kind !== "ready") {
+      throw new Error("Expected a provisioned person space");
+    }
+    return opened.access;
+  };
+  await setGrant("read-write");
+  const writer = await open(true);
+  const reader = await open(false);
+  writer.assertCurrent();
+  await setGrant("read");
+  reader.assertCurrent();
+  expect(() => writer.assertCurrent()).toThrow(/read-only/);
+  await setGrant("none");
+  expect(() => reader.assertCurrent()).toThrow(/person.*grant/);
 });
 
 it("fences old person authority when a committed revocation loses its registry reply", async () => {
