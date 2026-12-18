@@ -17,7 +17,11 @@ import {
   TAILSCALE_EXPOSURE_OPTIONS,
   TAILSCALE_MISSING_BIN_NOTE_LINES,
 } from "../gateway/gateway-config-prompts.shared.js";
-import { isLoopbackAddress, isTrustedProxyAddress } from "../gateway/net.js";
+import {
+  defaultGatewayBindMode,
+  isLoopbackAddress,
+  isTrustedProxyAddress,
+} from "../gateway/net.js";
 import { findTailscaleBinary } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { createGatewayEnvSecretRef } from "../secrets/ref-contract.js";
@@ -32,7 +36,10 @@ import {
 type GatewayAuthChoice = "token" | "password" | "trusted-proxy";
 type GatewayTokenInputMode = "plaintext" | "ref";
 
-export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
+export async function promptGatewayConfig(
+  cfg: OpenClawConfig,
+  options: { configExists: boolean },
+): Promise<{
   config: OpenClawConfig;
   port: number;
 }> {
@@ -123,6 +130,26 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
   if (tailscaleMode !== "off" && bind !== "loopback") {
     note("Tailscale requires bind=loopback. Adjusting bind to loopback.", "Note");
     bind = "loopback";
+  }
+
+  const previousBind = cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+  if (
+    options.configExists &&
+    bind === "loopback" &&
+    previousBind !== "loopback" &&
+    !(previousBind === "custom" && isLoopbackAddress(cfg.gateway?.customBindHost))
+  ) {
+    note(
+      [
+        `Switching this Gateway from ${previousBind} to loopback may remove direct network access.`,
+        "Remote nodes using the old address may disconnect even if they remain paired.",
+        "Before applying, plan a protected, reachable endpoint supported by each node client.",
+        "Update the node's saved endpoint and verify reconnection; do not reset pairing to fix reachability.",
+        "Remote access: https://docs.openclaw.ai/gateway/remote",
+        "CLI node hosts (SSH tunnel, token-auth example): https://docs.openclaw.ai/nodes/node-host#remote-gateway-via-ssh-tunnel-loopback-bind",
+      ].join("\n"),
+      "Node reachability",
+    );
   }
 
   if (tailscaleMode === "funnel" && authMode !== "password") {

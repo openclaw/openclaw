@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatCliCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isContainerEnvironment } from "../infra/container-environment.js";
+import { t } from "../wizard/i18n/index.js";
 import { committedConfigFiles } from "./committed-config.test-support.js";
 import {
   EMPTY_CONFIG_SNAPSHOT,
@@ -11,6 +13,9 @@ import {
   setupBaseWizardTestState as setupBaseWizardState,
   wizardTestMocks as mocks,
 } from "./configure.wizard.test-support.js";
+
+// mock-isolation: Exercise Gateway defaults without depending on the test host's container status.
+vi.mock("../infra/container-environment.js", () => ({ isContainerEnvironment: vi.fn() }));
 
 const { configureCommandFromSectionsArg } = await import("./configure.commands.js");
 
@@ -71,6 +76,147 @@ describe("runConfigureWizard", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.clackSelect).not.toHaveBeenCalled();
     expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
+  it.each<{
+    name: string;
+    gateway?: OpenClawConfig["gateway"];
+    exists: boolean;
+    container: boolean;
+    warning: boolean;
+  }>([
+    {
+      name: "explicit LAN",
+      gateway: { bind: "lan" },
+      exists: true,
+      container: false,
+      warning: true,
+    },
+    {
+      name: "implicit container bind",
+      gateway: { auth: { mode: "token", token: "test-token" } },
+      exists: true,
+      container: true,
+      warning: true,
+    },
+    { name: "first container setup", exists: false, container: true, warning: false },
+    { name: "implicit host loopback", gateway: {}, exists: true, container: false, warning: false },
+    {
+      name: "implicit Tailscale loopback",
+      gateway: { tailscale: { mode: "serve" } },
+      exists: true,
+      container: true,
+      warning: false,
+    },
+    {
+      name: "unchanged container loopback",
+      gateway: { bind: "loopback" },
+      exists: true,
+      container: true,
+      warning: false,
+    },
+  ])(
+    "handles $name before persisting and retains proxy consent",
+    async ({ gateway, exists, container, warning }) => {
+      const { promptGatewayConfig } =
+        await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
+      mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
+      const config: OpenClawConfig = gateway ? { gateway: { mode: "local", ...gateway } } : {};
+      setupBaseWizardState(config);
+      mocks.readConfigFileSnapshot.mockResolvedValue({ ...EMPTY_CONFIG_SNAPSHOT, exists, config });
+      vi.mocked(isContainerEnvironment).mockReturnValue(container);
+      queueWizardPrompts({
+        select: ["local", "loopback", "trusted-proxy", "off"],
+        confirm: [false],
+      });
+      for (const value of ["18789", "x-forwarded-user", "", "", "127.0.0.1"]) {
+        mocks.clackText.mockResolvedValueOnce(value);
+      }
+
+      await runConfigureWizard({ sections: ["gateway"] });
+
+      const warningIndex = mocks.note.mock.calls.findIndex(
+        ([, title]) => title === "Node reachability",
+      );
+      if (warning) {
+        expect(warningIndex).toBeGreaterThanOrEqual(0);
+        expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeLessThan(
+          mocks.writeConfigFile.mock.invocationCallOrder[0]!,
+        );
+      } else {
+        expect(warningIndex).toBe(-1);
+      }
+      expect(mocks.clackConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
+          initialValue: false,
+        }),
+      );
+      expect(written().gateway?.bind).toBe("loopback");
+      expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
+    },
+  );
+
+  it("warns before a same-session loopback cutover but not the initial save", async () => {
+    const { promptGatewayConfig } =
+      await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
+    mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
+    vi.mocked(isContainerEnvironment).mockReturnValue(true);
+    queueWizardPrompts({
+      select: [
+        "local",
+        "gateway",
+        "lan",
+        "trusted-proxy",
+        "off",
+        "gateway",
+        "loopback",
+        "trusted-proxy",
+        "off",
+        "__continue",
+      ],
+      confirm: [false, false],
+    });
+    for (const value of [
+      "18789",
+      "x-forwarded-user",
+      "",
+      "",
+      "127.0.0.1",
+      "18789",
+      "x-forwarded-user",
+      "",
+      "",
+      "127.0.0.1",
+    ]) {
+      mocks.clackText.mockResolvedValueOnce(value);
+    }
+
+    await runConfigureWizard({});
+
+    expect(mocks.writeConfigFile).toHaveBeenCalledTimes(2);
+    expect(mocks.writeConfigFile.mock.calls[0]![0].gateway?.bind).toBe("lan");
+    const warningIndex = mocks.note.mock.calls.findIndex(
+      ([, title]) => title === "Node reachability",
+    );
+    expect(warningIndex).toBeGreaterThanOrEqual(0);
+    expect(mocks.note.mock.calls.filter(([, title]) => title === "Node reachability")).toHaveLength(
+      1,
+    );
+    expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeGreaterThan(
+      mocks.writeConfigFile.mock.invocationCallOrder[0]!,
+    );
+    expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeLessThan(
+      mocks.writeConfigFile.mock.invocationCallOrder[1]!,
+    );
+    expect(mocks.clackConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
+        initialValue: false,
+      }),
+    );
+    expect(written().gateway?.bind).toBe("loopback");
+    expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
   });
 
   it("dispatches the memory section and persists its verified choice without gateway setup", async () => {
