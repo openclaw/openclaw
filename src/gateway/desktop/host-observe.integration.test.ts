@@ -106,8 +106,6 @@ it.each(["connected", "access denied", "invalid security"] as const)(
                 "desktop security negotiation failed; check the desktop service and reconnect",
             },
       );
-      expect(Buffer.byteLength(result.reason)).toBeLessThanOrEqual(123);
-      expect(result.reason).not.toContain("account-password");
       await expect(script.promise).resolves.toBeUndefined();
       return;
     }

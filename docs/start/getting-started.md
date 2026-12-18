@@ -81,7 +81,7 @@ is ready. Run `openclaw` for the TUI or
     additional settings. `openclaw onboard --classic` opens the classic
     step-by-step wizard instead.
 
-    See [Onboarding (CLI)](/start/wizard) for the full reference.
+    See [Onboarding](/start/onboarding#cli-onboarding) for the full reference.
 
   </Step>
   <Step title="Install the Gateway service">

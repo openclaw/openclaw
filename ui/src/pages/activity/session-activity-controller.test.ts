@@ -96,6 +96,27 @@ it("reads the time filter once per load while the same route is pending or settl
   expect(reads).toBe(3);
 });
 
+it("shares Activity reads without serializing fixed list options", async () => {
+  const filters = { personId: "first", time: "7d" as const, query: "release" };
+  await controller.load(client, filters);
+  const stringify = vi.spyOn(JSON, "stringify");
+  await controller.load(client, { ...filters });
+  expect(stringify).not.toHaveBeenCalledWith(expect.objectContaining({ source: "activity" }));
+  stringify.mockRestore();
+  expect(request).toHaveBeenCalledTimes(1);
+
+  await controller.load(client, { ...filters, query: "design" });
+  expect(request).toHaveBeenLastCalledWith(
+    "sessions.list",
+    expect.objectContaining({
+      involvingProfileId: "first",
+      search: "design",
+      activeMinutes: 10_080,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -305,6 +326,21 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses qualified recap keys only for the matching agent", async () => {
+    const first = row();
+    const second = row(first.key, { agentId: "work", sessionId: "other" });
+    await startBackfill([first, second]);
+    held.resolve(updating(row(first.key, { agentId: undefined })));
+    await waitForSummary(0, "updating");
+    expect(controller.result!.sessions[1]!.activitySummary?.state).toBe("stale");
+
+    const stringify = vi.spyOn(JSON, "stringify");
+    await controller.load(client, filters, "query", true);
+    expect(stringify).not.toHaveBeenCalledWith([first.agentId, first.key]);
+    stringify.mockRestore();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
     const kept = row();
     const returning = row("agent:main:returning");
@@ -343,6 +379,23 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reads a new recap revision only when recording its queued attempt", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const next = row("agent:main:next");
+    await startBackfill([...first, next], updating(next));
+
+    const readRevision = vi.fn(() => 1);
+    Object.defineProperty(controller.result!.sessions[20]!.activitySummary!, "updatedAt", {
+      get: readRevision,
+    });
+    held.resolve(updating(...first));
+    await waitForSummary(20, "updating");
+
+    expect(readRevision).toHaveBeenCalledTimes(1);
+    expectEnsure(next);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
     const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
     const target = row("shared");
@@ -357,15 +410,22 @@ describe("Activity recap generation", () => {
     const { agentId } = unrelated;
     const readAgent = vi.fn(() => agentId);
     Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    const stringify = vi.spyOn(JSON, "stringify");
     let readsAtDispatch = -1;
+    let targetKeys = -1;
     request.mockImplementationOnce(async () => {
       readsAtDispatch = readAgent.mock.calls.length;
+      targetKeys = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value[0] === target.agentId && value[1] === target.key,
+      ).length;
+      stringify.mockRestore();
       return updating(target);
     });
     held.resolve({ sessions: [] });
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
+    expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
   });
