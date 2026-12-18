@@ -2521,9 +2521,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["loadMemorySourceFileState", "refreshMemorySessionSourceState"],
+        operations: [
+          "loadMemorySourceFileState",
+          "refreshMemorySourceState",
+          "restoreMemoryFileProvenance",
+        ],
         evidence:
-          "manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata are the only runtime callers. Source synchronization and inspection await MemoryIndexDatabase.readSourceState; the kernel remains directly callable only by isolated tests.",
+          "manager-publication.worker.ts and the reviewed PostgreSQL publication worker own source.refresh and source.restoreFileProvenance; manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata own reads. Source synchronization and inspection await MemoryIndexDatabase operations; the kernels remain directly callable only by isolated tests.",
       },
     ],
   ],

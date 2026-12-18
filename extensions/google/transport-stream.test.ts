@@ -868,6 +868,7 @@ describe("google transport stream", () => {
     });
     expect(result).toMatchObject({
       stopReason: "error",
+      errorCode: "model_request_body_too_large",
       errorMessage: "Google request body must be smaller than 20000000 bytes",
     });
     expect(guardedFetchMock).not.toHaveBeenCalled();
@@ -974,7 +975,9 @@ describe("google transport stream", () => {
       },
     });
 
-    expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model);
+    expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model, undefined, {
+      assertRewrittenBodySize: expect.any(Function),
+    });
     const guardedCall = requireMockCall(guardedFetchMock, 0, "guarded fetch");
     expect(guardedCall[0]).toBe(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse",
@@ -1213,6 +1216,37 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each(["google", "google-vertex"])(
+    "does not report a cache miss when %s omits the measurement",
+    async (provider) => {
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3 },
+          },
+        ]),
+      );
+      if (provider === "google-vertex") {
+        vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
+        vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+        await useGoogleAuthLibraryCredentials("cache-report", "ya29.vertex-token");
+      }
+      const result =
+        provider === "google-vertex"
+          ? await runGoogleVertexStreamResult({ fetch: guardedFetchMock })
+          : await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage).toMatchObject({
+        input: 10,
+        output: 3,
+        cacheRead: 0,
+        cacheTelemetry: { state: "unavailable" },
+        contextUsage: { state: "available", promptTokens: 10, totalTokens: 13 },
+      });
+    },
+  );
+
   it.each([
     {
       name: "includes billed tool-result prompt tokens in input accounting",
@@ -1254,6 +1288,7 @@ describe("google transport stream", () => {
       input: expectedInput,
       output: 4,
       cacheRead: 2,
+      cacheTelemetry: { state: "available" },
       totalTokens: expectedTotal,
       cost: { input: expectedInput / 1_000_000 },
     });

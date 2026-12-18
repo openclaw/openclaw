@@ -42,7 +42,9 @@ const PARENT = sum(turn(100), turn(10));
 const CHILD_TURN = turn(7);
 const NEW_TURN = turn(5);
 
-it.each(["archived", "live"])("recounts %s forks once after an upgrade", async (kind) => {
+const recountCases = ["archived", "live", "rediscovered"];
+
+it.each(recountCases)("recounts %s forks once after an upgrade", async (kind) => {
   const label = "parent-fork-recount";
   const sessionRows = createResidentSessionRowReader();
   onTestFinished(() => sessionRows.dispose());
@@ -268,7 +270,9 @@ it.each(["archived", "live"])("recounts %s forks once after an upgrade", async (
     await refreshCostUsageCacheForAgent({
       config: getRuntimeConfig(),
       agentId: "main",
-      sessionFiles: continuation.files,
+      ...(kind === "rediscovered"
+        ? { background: true, maxFiles: 1 }
+        : { sessionFiles: continuation.files }),
       forkRecount: continuation.forks,
       waitForRefresh: true,
     });

@@ -368,10 +368,22 @@ async function prepareHistoryRead(
     case "model-context": {
       const { readSessionTranscriptModelContext } =
         await import("./session-accessor.sqlite-model-context.js");
-      return () =>
-        runWithSessionTranscriptReadFence(request.admission, () =>
+      const forkRead = request.forkRead;
+      const prepare = forkRead
+        ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
+        : undefined;
+      return () => {
+        const context = runWithSessionTranscriptReadFence(request.admission, () =>
           readSessionTranscriptModelContext(request.target, request.through, request.limits),
         );
+        if (prepare && forkRead) {
+          context.forkFacts = prepare(context.events, forkRead);
+          if (forkRead !== "token-pressure") {
+            context.events = [];
+          }
+        }
+        return context;
+      };
     }
     case "transcript-watermark": {
       const { readSessionTranscriptWatermark } =

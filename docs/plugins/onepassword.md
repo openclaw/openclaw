@@ -38,6 +38,8 @@ configured item registry.
   conversation text before sharing it.
 - The plugin invokes `op` once per cache miss. It does not retry rate limits or
   other failures.
+- Stopping the agent turn cancels an active `op` read. The configured CLI timeout
+  still applies independently.
 - Each `op` call runs with a minimal environment that disables 1Password
   desktop-app integration (`OP_LOAD_DESKTOP_APP_SETTINGS=false`,
   `OP_BIOMETRIC_UNLOCK_ENABLED=false`), so a 1Password app installed on the

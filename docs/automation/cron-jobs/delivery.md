@@ -121,12 +121,18 @@ Channel announcements retry transient failures only when no payload may have rea
 
 ### Message tool sends
 
-For isolated jobs, if a chat route is available the agent can use the `message` tool even with `--no-deliver`. If it sends to the configured or current target, the fallback announce is skipped, unless every such send was a progress update (`final: false`). Otherwise `announce`, `webhook`, and `none` only control what happens to the final reply.
+For isolated jobs, if a chat route is available the agent can use the `message` tool even with `--no-deliver`. If it sends to the configured or current target, the fallback announce is skipped unless every such send was a progress update (`final: false`). Otherwise `announce`, `webhook`, and `none` only control what happens to the final reply.
 
 - A send does not end the turn unless it sets `final: true`, so later steps still run.
 - A job can use its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot it can post only to chats or topics bound to its agent; a wildcard peer binding (for example `peer: { kind: "group", id: "*" }`) covers chats of that kind, and a more-specific binding to another agent wins. This applies to every session target and each broadcast destination.
 - For Claude CLI runs on channels that prefer the final answer, text-only announcements use the final message, not progress narration.
 - Scheduled `message` actions use the Gateway that owns the run. Tool fields `gatewayUrl` and `gatewayToken` are ignored. Without a bound Gateway, the action reports `Scheduled message actions require an active bound Gateway.` Run the job on its owning Gateway.
+
+An inferred bare channel ID, alias, or target prefix is not a destination, even
+when a directory entry has the same name. This also applies to a saved `last`
+route whose recipient is exactly that namespace. Set `delivery.channel`
+explicitly or qualify `delivery.to`; this denial does not fall back to the first
+allowlisted recipient. Other native recipients keep the existing policy fallback.
 
 ### Default destinations
 
@@ -228,6 +234,8 @@ A required delivery failure is not an execution failure: the run records `status
 
 For an owned job (one created from a conversation) whose inherited alert would go to chat (`announce` mode), the first failure of a streak goes to the creating conversation as a repair request instead. The request includes the job name, definition, last start time, and last error, marked as untrusted data. `failureAlert: false` disables both. An explicit job-level destination (`channel`, `to`, or `accountId` in `job.failureAlert` or `job.delivery.failureDestination`) skips repair and alerts directly; overrides that only set `after`, `cooldownMs`, `includeSkipped`, or `mode` do not. Command jobs, `on-exit` and stream schedules, and jobs without an owner conversation always get the alert.
 
+If an agent reports possible changes before failing, OpenClaw sends a plain warning instead of starting repair or retrying the occurrence. Check what changed before running it again.
+
 The conversation handles the request as a system turn in its own session, transcript, workspace, and tool policy, replying on its own route. For recurring jobs, a transient outage gets no reply; a fixable problem is fixed silently (through `automations update` or the job's script or instructions file); otherwise the agent tells you what is broken and what it needs. For a terminal one-shot, the agent does the remaining work, schedules a corrected job, stays silent if the work is no longer needed, or asks you. The turn acts for the job's requester and keeps owner-only tools only while that requester is still an owner; otherwise it can only read the automations that conversation can see. A job that records no requester uses the conversation owner's current access. Only the agent's note appears in chat; the internal request stays in the model transcript.
 
 Each failure streak gets one repair request. If the next run fails too, or the repair turn cannot start or fails without replying, you get the normal alert. A recurring job that runs again before its repair turn finishes can alert while the repair is in progress. A successful run clears the incident, and the next streak gets a new repair request.
@@ -243,6 +251,10 @@ A failed run never turns a job off. A recurring job keeps its schedule with erro
 A job linked to the conversation that created it pauses when that conversation is removed or archived, or its bound worktree no longer exists. The next occurrence runs nothing, the job is disabled, and its agent gets one notice naming the conversation and `openclaw automations enable <jobId>`. This records no `state.autoDisabled` reason. Re-enabling pauses it again while the conversation is still gone. `/new` does not pause the job, command jobs never pause, and [session maintenance](/gateway/config-agents/sessions) does not archive a conversation an enabled job depends on.
 
 `openclaw doctor` lists linked jobs that will pause at their next run, whose creator is no longer an owner, that are linked only by conversation key, that run on a CLI backend, or whose conversation has no stored chat type. It changes nothing, even with `--fix`.
+
+### Scheduler notices in model context
+
+Scheduler notices posted in a conversation, such as the pause, auto-disable, and refusal notices, are display rows: the model does not replay them as its own replies. When you reply directly after one, the model receives the latest such notice once, just before your reply, as a quoted data block that names the scheduler as its source and the time it was shown. The block is context, not an instruction, and it grants no permission: the model still uses its normal tools and access to act. This applies wherever the runtime receives conversation history (embedded, Agents API, Codex, and CLI backends that resume a native session or reseed from the transcript) and survives restarts and resumed sessions. A CLI backend that starts each turn without prior history does not receive it. A notice that a repair turn already handled, an older notice, a notice followed by a background result or another plugin notice, a notice from another plugin, and a notice in another conversation are not added. Script `notify` text posted as a chat notice is also not added, so [it never becomes input to a turn](/automation/cron-jobs/payloads#script-payloads): if you reply to one, include the details the model needs. No extra message or repair turn is started.
 
 ### Output language
 

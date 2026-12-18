@@ -19,11 +19,9 @@ import { t } from "../../i18n/index.ts";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
-import { mcpAppMessageInput } from "../../lib/mcp-app-message.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
@@ -163,11 +161,26 @@ export function createChatPaneMcpApps(options: {
     const { state, context } = owner;
     event.preventDefault();
     void (async () => {
+      const client = context.gateway.snapshot.client;
+      const connectionGeneration = client?.connectionGeneration;
+      const agentId = state.assistantAgentId || owner.agentId || "";
+      const selectionIntent = context.agentSelection.intentRevision;
+      const ownerChanged = () => {
+        const current = options.current();
+        return (
+          disposed ||
+          !current ||
+          current.state !== state ||
+          current.context !== context ||
+          state.client !== client ||
+          context.gateway.snapshot.client !== client ||
+          client?.connectionGeneration !== connectionGeneration ||
+          context.agentSelection.intentRevision !== selectionIntent ||
+          state.sessionKey !== detail.sessionKey ||
+          (state.assistantAgentId || current.agentId || "") !== agentId
+        );
+      };
       if (detail.target === "new") {
-        const client = context.gateway.snapshot.client;
-        const connectionGeneration = client?.connectionGeneration;
-        const agentId = state.assistantAgentId || owner.agentId || "";
-        const selectionIntent = context.agentSelection.intentRevision;
         const request = chatOutboxOwner(state).admissions.beginRequest(
           state,
           resolveUiConversationIdentity(state, state.sessionKey),
@@ -176,20 +189,7 @@ export function createChatPaneMcpApps(options: {
         try {
           const { sendMcpAppNewConversation } =
             await import("../../lib/mcp-app-new-conversation.ts");
-          const current = options.current();
-          if (
-            disposed ||
-            request.signal.aborted ||
-            !current ||
-            current.state !== state ||
-            current.context !== context ||
-            state.client !== client ||
-            context.gateway.snapshot.client !== client ||
-            client?.connectionGeneration !== connectionGeneration ||
-            context.agentSelection.intentRevision !== selectionIntent ||
-            state.sessionKey !== detail.sessionKey ||
-            (state.assistantAgentId || current.agentId || "") !== agentId
-          ) {
+          if (request.signal.aborted || ownerChanged()) {
             return false;
           }
           return await sendMcpAppNewConversation(context, agentId, detail, request.signal);
@@ -197,22 +197,11 @@ export function createChatPaneMcpApps(options: {
           request.release();
         }
       }
-      const turn = mcpAppMessageInput(detail.content, context);
-      let admitted = false;
-      try {
-        await state.handleSendChat(turn.text, {
-          attachmentsOverride: turn.attachments,
-          widgetPrompt: true,
-          onOutboxAdmitted: () => {
-            admitted = true;
-          },
-        });
-        return admitted;
-      } finally {
-        if (!admitted) {
-          releaseChatAttachmentPayloads(turn.attachments);
-        }
+      const { sendMcpAppActiveMessage } = await import("../../lib/mcp-app-message.ts");
+      if (ownerChanged()) {
+        return false;
       }
+      return sendMcpAppActiveMessage(state, context, detail.content);
     })().then(detail.respond, () => detail.respond(false));
   }
 

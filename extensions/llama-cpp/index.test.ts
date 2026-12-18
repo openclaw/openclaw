@@ -64,6 +64,7 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
   resolveLegacyLlamaCppModelCacheDir,
@@ -207,12 +208,31 @@ describe("llama.cpp provider plugin", () => {
 
     expect(count()).toBe(7_518_069_290);
     expect(selected).not.toHaveProperty("parameterCount");
+    const pinnedDefault = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`;
+    selected.params.modelPath = pinnedDefault;
+    expect(count()).toBe(7_518_069_290);
+    expect(selected.params.modelPath).toBe(pinnedDefault);
+    selected.params.modelPath = pinnedDefault.replace("hf:", "hf://");
+    expect(count()).toBe(7_518_069_290);
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI.replace("hf:", "hf://");
+    expect(count()).toBeUndefined();
+    expect(modelCatalog.resolveLlamaCppCatalogArtifact(pinnedDefault)).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#main`;
+    expect(count()).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${"0".repeat(40)}`;
+    expect(count()).toBeUndefined();
     selected.params.modelPath = "/models/chat.gguf";
     expect(count()).toBeUndefined();
     selected.params.modelPath =
       "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf#e87f176479d0855a907a41277aca2f8ee7a09523";
-    expect(count()).toBe(4_205_751_296);
-    selected.params.modelPath = selected.params.modelPath.replace(/#.*$/u, "");
+    const pinned = selected.params.modelPath;
+    for (const prefix of ["hf:", "hf://", "huggingface:", "huggingface://"]) {
+      const uri = pinned.replace("hf:", prefix);
+      selected.params.modelPath = uri;
+      expect(count()).toBe(4_205_751_296);
+      expect(selected.params.modelPath).toBe(uri);
+    }
+    selected.params.modelPath = pinned.replace(/#.*$/u, "");
     expect(count()).toBeUndefined();
 
     selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI;

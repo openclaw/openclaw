@@ -6,7 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { queryObjects } from "node:v8";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "retention", rawGenerations = "25", rawPlugins = "40", scenario = "modules"] =
   process.argv.slice(2);
@@ -291,8 +291,7 @@ try {
   }
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   const final = await census();
   const totalCpu = process.threadCpuUsage(totalCpuStarted);

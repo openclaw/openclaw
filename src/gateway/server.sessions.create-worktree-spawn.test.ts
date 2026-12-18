@@ -900,7 +900,6 @@ test("trusted cross-agent worktree spawns select the target agent's workspace", 
   };
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   const created = await createChild({ agentId: "other" });
   expect(created.entry.worktree?.repoRoot).toBe(otherRepository);
 });

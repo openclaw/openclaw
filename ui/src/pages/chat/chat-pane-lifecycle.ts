@@ -462,6 +462,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.context.agentSelection.subscribe((next) => {
         const previousAgentId = this.state?.assistantAgentId;
         applySelectedChatAgent(this.state, this.agentId ?? next.selectedId);
+        this.renewPresentedChatBranches();
         this.synchronizeSessionObservation();
         const agentChanged = this.state?.assistantAgentId !== previousAgentId;
         if (agentChanged) {
@@ -612,6 +613,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
+        if (!this.matchesSessionPresentation(nextSessionKey)) {
+          this.forgetMobilePresentation();
+        }
         this.sessionDiscussion.forgetState(nextSessionKey);
       }
       const catalogChanged = this.catalogRequestedSessionKey !== this.sessionKey;
@@ -638,12 +642,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.syncActiveBindings();
       this.activateComposerPresentation();
     }
-    if (
-      changes.draft &&
-      this.draft !== undefined &&
-      this.state &&
-      this.draft !== this.state.chatMessage
-    ) {
+    if (changes.draft && this.draft !== undefined && this.state) {
       this.state.handleChatDraftChange(this.draft, []);
     }
     this.adoptWorkContextAttachment();
@@ -715,6 +714,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   }
 
   override dispose() {
+    this.forgetMobilePresentation();
     this.retireTranscriptReads();
     this.panelActions = undefined;
     this.activeSessionResources.sync(null);

@@ -87,7 +87,9 @@ Any turn admitted with `operator.admin` can ask the agent to list, inspect, upda
 
 When `tools.gatewayPolicy.automations.scope` is `"caller"`, model turns keep ordinary caller scope even for administrators and channel owners. `allowCommandJobs: false` also blocks model changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 
-Administrators can create recurring jobs in chat, including `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created, and edit automations you own or created from any chat. With `operator.write` from a writable turn, you can run your own non-command, non-stream jobs and check their history. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority.
+Administrators can create recurring jobs in chat, including `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created, and edit automations you own or created from any chat. With `operator.write` in a writable turn, you can run your own non-command, non-stream jobs and check their history. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority.
+
+Save or enable your agent-turn automation as its signed-in `operator.write` owner to capture missing authority; runs and workers retain it. Read-only access, `operator.cron`, owner assignment, pausing, and transferring cannot authorize execution, and script copies need separate authorization.
 
 Management access is granted when the turn is admitted and applies only to that run. Channel owner membership is rechecked against the current owner list before each change; allowlists, wildcards, display names, account IDs, and session routes do not establish ownership. If access is denied or expires, retry from a fresh owner or administrator turn, or use the **Automations** page. After `sessions_yield`, a verified continuation keeps its existing scheduling rights; removal from the owner list, cancellation, session reset or archive, a new user turn, or a Gateway restart ends them. Ordinary inter-session messages and child results do not grant management access. Each admin request is logged under `cron: admin management`.
 
@@ -146,7 +148,7 @@ openclaw automations edit <jobId> --clear-agent
 - `--webhook <url>` on `add|create|edit` POSTs the finished run payload. It cannot combine with `--announce`, `--channel`, `--to`, `--thread-id`, or `--account`. The URL follows the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for a private receiver.
 - On `edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset one routing field each (not alongside the matching set flag). `--no-deliver` only disables runner fallback delivery.
 - `automations run <jobId>` returns after enqueueing. `--wait` polls the `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`.
-- The agent tool's `run` action defaults to `runMode: "due"`; pass `runMode: "force"` to run now (a not-due result explains this). It returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Main-session jobs and jobs in the calling session (including `session:global` and main-session aliases under global scope) return at once, since they start after the turn ends.
+- The agent tool's `run` action defaults to `runMode: "due"`; pass `runMode: "force"` to run now (a not-due result says so). It returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Main-session jobs and jobs in the calling session (including `session:global` and main-session aliases under global scope) return at once, since they start after the turn ends.
 - Gateway event sources can call `cron.run` with `mode: "if-enabled"` so they never override a disabled job. Operator run-now uses `force`.
 - Clearing **Timeout (seconds)** in the Control UI restores the [default runtime budget](/automation/cron-jobs/how-it-works). In `cron.update`, a number sets it, `timeoutSeconds: null` clears it, and omission keeps it. New jobs omit the field.
 
@@ -158,11 +160,10 @@ Archiving a session (Control UI, or `sessions.patch { key, archived: true, expec
 
 ### Run timing and one-shots
 
-- Run-now delivery measures lateness from when the request was accepted. Automatic and `--due` runs measure from the scheduled time or retry deadline, including restart recovery; a one-shot held by active hours measures from when its window first opens. Quiet hours do not count toward the three-hour late-start limit.
+- Run-now delivery measures lateness from when the request was accepted. Automatic and `--due` runs measure from the scheduled time or retry deadline, including restart recovery; a one-shot held by active hours measures from its first permitted start. Quiet hours do not count toward the three-hour late-start limit.
 - A manual run preserves the job's recurring cadence or future one-shot occurrence. Running a paused future one-shot leaves it paused.
 - After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only required delivery failed, enabling reruns the payload. Enabling a completed one-shot does not rerun it. A one-shot disabled during its run is not replayed on enable; use **Run now** or set a new time.
 - Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; declarations that omit it keep stopped jobs stopped.
-- Saving or enabling an agent-turn automation as its signed-in `operator.write` owner captures missing authority; runs and workers keep it for PR updates. Read-only access, `operator.cron`, owner assignment, pausing, and transferring cannot authorize execution, and script copies need separate authorization.
 - A successful one-shot's finished event omits `nextRunAtMs`.
 
 ### Run history
@@ -249,7 +250,9 @@ To block this, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST_EXECUTION=1`. 
 
 <AccordionGroup>
   <Accordion title="Retry behavior">
-    **One-shot retry**: transient errors (rate limit, overload, network, timeout, server error) retry up to three times after 30 seconds, 60 seconds, and 5 minutes. A later provider rate-limit reset delays the retry until then, across restarts, without holding the failure notice. Pausing a one-shot pauses its retry; resuming restores the deadline. Watchdog stalls and caller aborts use the same policy. User cancellation, revoked authentication, invalid configuration, and missing targets do not retry. After a permanent failure or the last retry, the job ends and its owner is notified. Restart interruptions follow the [restart recovery policy](/automation/cron-jobs/how-it-works#task-reconciliation).
+    **One-shot retry**: rate limits, overload, network errors, timeouts and server errors retry after 30 seconds, 60 seconds and 5 minutes. Provider resets delay retries across restarts without holding failure notices. Pause/resume preserves retry deadlines. Watchdog stalls and caller aborts share this policy. User cancellation, revoked authentication, invalid configuration and missing targets do not retry. Permanent or exhausted failures end the job and notify its owner. Restart interruptions follow [restart recovery](/automation/cron-jobs/how-it-works#task-reconciliation).
+
+    If an agent reports possible changes before failing, that occurrence is not retried. Check what changed before repeating it. Recurring jobs keep their next scheduled occurrence, subject to backoff. Failures before changes retain the retry policy above.
 
     **Recurring retry**: consecutive execution errors back off on an extended schedule (30s, 60s, 5m, 15m, 60m), resetting after the next success. A provider rate-limit reset time survives restarts and appears in the failure alert. A successful forced run, re-enabling, or a schedule edit restores the normal schedule.
 
