@@ -86,13 +86,12 @@ function acceptedCaller(fixture: RecoveryFixture) {
   };
   return {
     ...caller,
-    capture: (invocationAuthority?: { assertCurrent: () => void }) =>
+    capture: () =>
       prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),
         context: fixture.context,
         sourceAuthority: null,
         hasCurrentClientAuthority: caller.isCurrent,
-        invocationAuthority,
       }),
   };
 }
@@ -450,6 +449,30 @@ describe("scheduled authenticated operator source", () => {
       "slack",
     );
   });
+
+  it.each([true, false])(
+    "does not invent requester provenance during recovery (attested=%s)",
+    (attested) =>
+      withRecovery(async (fixture) => {
+        const snapshot = {
+          ...fixture.snapshot,
+        };
+        expect(snapshot.requesterBound).toBe(true);
+        if (!attested) {
+          // Older or execution-only state proves permissions, not an input requester.
+          delete snapshot.requesterBound;
+        }
+        const restored = await restoreGatewayOperatorSource({
+          snapshot,
+          context: fixture.context,
+          assertCurrent() {},
+        });
+        using _ = { [Symbol.dispose]: restored.release };
+        expectCurrent(restored.authority);
+        expect(restored.authority.profileId).toBe(snapshot.profileId);
+        expect(restored.authority.requesterBound).toBe(attested ? true : undefined);
+      }),
+  );
 
   it("keeps admitted authority independent of chat edits, resets, and deletion", () =>
     withRecovery(async (fixture) => {

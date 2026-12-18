@@ -213,7 +213,11 @@ it("renders a cached fallback failure without mounting raw diagnostics or a focu
 it("preserves a curated legacy title without rendering its diagnostic tail", () => {
   const title = "The session ended before the reply was saved.";
   const item = failure(title + "\n  at synthetic stack frame");
-  drawNotice({ ...item, runError: { ...item.runError, summaryAsTitle: true } });
+  drawNotice(
+    { ...item, runError: { ...item.runError, summaryAsTitle: true } },
+    { failureActionsRunId: item.runError.runId, onRetryRun: vi.fn() },
+  );
+  expect(part("retry")).toBeNull();
   expect(part("title")?.textContent).toBe(title);
   expect(container.textContent?.trim()).toBe(title);
   expect(query(disclosureTarget)).toBeNull();

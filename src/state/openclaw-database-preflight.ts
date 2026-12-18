@@ -10,15 +10,20 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
+import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
+  classifyAgentDatabaseFailure,
   createAgentDatabaseHeldRefusal,
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
+  isAgentDatabaseCorruptionRefusal,
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -68,7 +73,6 @@ import {
   inspectStateDatabaseSchema,
   type StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
-import { rememberStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 export type {
   IncompatibleOpenClawDatabase,
@@ -81,6 +85,13 @@ export { preflightOpenClawStateDatabasePath } from "./openclaw-database-prefligh
 export { OpenClawDatabaseSchemaPreflightError } from "./openclaw-database-preflight.messages.js";
 
 const indeterminateCauses = new WeakMap<IndeterminateOpenClawDatabase, unknown>();
+const indeterminateAgentIds = new WeakMap<IndeterminateOpenClawDatabase, string>();
+
+export function getIndeterminateAgentDatabaseId(
+  database: IndeterminateOpenClawDatabase,
+): string | undefined {
+  return database.agentId ?? indeterminateAgentIds.get(database);
+}
 
 export function getOpenClawDatabaseReadinessFailure(
   database: IndeterminateOpenClawDatabase,
@@ -111,6 +122,9 @@ export async function assertOpenClawDatabasesReady(
       ...(options.operation === "gateway-startup"
         ? { requireStartupMigrationReadiness: true }
         : {}),
+      ...(options.operation === "gateway-startup" || options.operation === "gateway-restart"
+        ? { skipCorruptAgentStores: true }
+        : {}),
       ...(options.operation === "doctor"
         ? {
             configuredAgentDatabaseTargets: options.configuredAgentDatabaseTargets,
@@ -124,16 +138,29 @@ export async function assertOpenClawDatabasesReady(
     options.operation === "doctor" ? "maintenance" : "runtime",
   );
   const failures: unknown[] = [];
-  for (const refusal of schemas.agentRefusals ?? []) {
+  const canary = getAgentDatabaseStartupAdmission()?.updateCanary;
+  const refusals = new Map(
+    [
+      ...(canary ? listAgentDatabaseAdmissionRefusals({ env: options.env }) : []),
+      ...(schemas.agentRefusals ?? []),
+    ].map((refusal) => [[refusal.agentId, ...refusal.paths, refusal.reason].join("\0"), refusal]),
+  );
+  for (const refusal of refusals.values()) {
     if (refusal.code === "agent-database-held") {
       continue;
     }
     const error = new AgentDatabaseAdmissionError(refusal);
+    const corrupt = isAgentDatabaseCorruptionRefusal(refusal);
     if (
       !options.config ||
+      (corrupt &&
+        (canary ||
+          (options.operation !== "gateway-startup" &&
+            !canIsolateAgentDatabase(options.config, refusal.agentId)))) ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&
+        !corrupt &&
         !canIsolateAgentDatabase(options.config, refusal.agentId))
     ) {
       failures.push(error);
@@ -274,7 +301,7 @@ export async function preflightOpenClawDatabaseSchemas(
               scope: options.scope,
             },
           },
-          { signal: options.signal, current: true },
+          { signal: options.signal, current: true, live: options.inspectStateInPlace },
         );
         if (!read) {
           throw new Error("Shared state disappeared during PostgreSQL startup admission");
@@ -295,16 +322,29 @@ export async function preflightOpenClawDatabaseSchemas(
         let stateLocation =
           activeSnapshot?.location ?? (liveState || assertStateSource ? statePath : undefined);
         options.signal?.throwIfAborted();
+        const sidecars =
+          stateLocation === undefined &&
+          options.preferStateWalRead === true &&
+          options.preserveSourceArtifacts !== false &&
+          purpose === "maintenance" &&
+          options.scope === "state"
+            ? readSourceSidecars(realpathSync.native(statePath))
+            : undefined;
+        const preferStateWalRead = sidecars?.wal && sidecars.shm && !sidecars.journal;
         const input: StateSchemaInspectionInput = {
           pathname: statePath,
           supportedVersion: supportedVersions.state,
           requireStartupMigrationReadiness: options.requireStartupMigrationReadiness,
           verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
           scope: options.scope,
+          inspectInPlace: options.inspectStateInPlace,
           purpose,
+          ...(preferStateWalRead ? { preserveSourceArtifacts: true } : {}),
         };
         const inspectSource =
-          stateLocation === undefined && options.preserveSourceArtifacts === false;
+          options.inspectStateInPlace ||
+          (stateLocation === undefined &&
+            (options.preserveSourceArtifacts === false || preferStateWalRead));
         await using reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
@@ -317,6 +357,9 @@ export async function preflightOpenClawDatabaseSchemas(
             ? await reader.inspectState(input, options.signal)
             : null;
         if (!inspection) {
+          if (options.inspectStateInPlace) {
+            throw new Error("Shared state could not be inspected in place");
+          }
           if (stateLocation === undefined) {
             stateSnapshot = await prepareSqliteReadOnlyLocation(realpathSync.native(statePath), {
               preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
@@ -371,9 +414,6 @@ export async function preflightOpenClawDatabaseSchemas(
           inspection.schemas.indeterminate.length === 0 &&
           !inspection.schemas.pendingMigrations?.length
         ) {
-          if (inspection.startupVerification) {
-            rememberStateStartupVerification(inspection.startupVerification);
-          }
           startup.recordStateSchemaPreparation(options.env);
         }
         if (options.scope === "state" || !inspection.deletionJournal) {
@@ -439,11 +479,24 @@ export async function preflightOpenClawDatabaseSchemas(
     }
     return false;
   });
+  const skipCorrupt = options.skipCorruptAgentStores === true;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
+    const refused =
+      row.agentId && skipCorrupt
+        ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+        : error;
+    if (
+      skipCorrupt &&
+      refused instanceof AgentDatabaseAdmissionError &&
+      isAgentDatabaseCorruptionRefusal(refused.refusal)
+    ) {
+      (inspection.agentRefusals ??= []).push(refused.refusal);
+      return true;
+    }
     if (startup?.recordInspectionFailure(row, inspection, error)) {
       return true;
     }
@@ -471,6 +524,10 @@ export async function preflightOpenClawDatabaseSchemas(
     async (row, inspection, claimAgentTarget, inspectSchema) => {
       const agentPath = row.path;
       if (refusalOwner?.reuseRefusal(row, inspection, priorRefusals)) {
+        return undefined;
+      }
+      const known = skipCorrupt && readAgentDatabaseCorruption(agentPath);
+      if (known && recordInspectionFailure(row, inspection, known)) {
         return undefined;
       }
       const { presence } = row;
@@ -516,10 +573,6 @@ export async function preflightOpenClawDatabaseSchemas(
           requireStartupMigrationReadiness: row.holdForDeletionRecovery
             ? false
             : options.requireStartupMigrationReadiness,
-          deferRuntimeIntegrity:
-            purpose === "runtime" &&
-            options.preserveSourceArtifacts !== true &&
-            scheduling?.canDefer(row),
         };
         schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
           purpose,
@@ -651,6 +704,9 @@ export async function preflightOpenClawDatabaseSchemas(
           reason: formatErrorMessage(error),
         };
         indeterminateCauses.set(failure, error);
+        if (row.agentId) {
+          indeterminateAgentIds.set(failure, row.agentId);
+        }
         inspection.indeterminate.push(failure);
       } finally {
         if (agentSnapshot) {

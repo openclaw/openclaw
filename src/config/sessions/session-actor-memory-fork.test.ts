@@ -138,7 +138,12 @@ describe("memory actor fork and cut", () => {
         },
       });
       await commitMemory(storage(child), "session.entry.create", {
-        entry: { ...forkInput.params.fallbackEntry, visibility: "draft" },
+        entry: {
+          ...forkInput.params.fallbackEntry,
+          visibility: "draft",
+          usageReport: { state: "available" },
+          cacheRead: 25,
+        },
       });
       const patch = mutateMemory(storage(parent), "session.entry.patch", {
         operation: {
@@ -176,6 +181,8 @@ describe("memory actor fork and cut", () => {
         },
       });
       expect(result.sessionEntry.cliSessionBindings?.claude?.forceReuse).toBeUndefined();
+      expect(result.sessionEntry.usageReport).toBeUndefined();
+      expect(result.sessionEntry.cacheRead).toBeUndefined();
       expect(result.sessionEntry.visibility).toBe(preserveVisibility ? "draft" : undefined);
       const activeChild = await acquire(childKey);
       const copied = await readMemory(storage(activeChild), "session.parentFork.source", {});
@@ -201,7 +208,7 @@ describe("memory actor fork and cut", () => {
   });
 
   it("rewinds and switches branches while retaining the original window and rejecting old identity", async () => {
-    const { parent, acquire } = await fixture();
+    const { parent, acquire } = await fixture({ usageReport: { state: "unavailable" } });
     const expectedState = { sessionId: "parent-session", lifecycleRevision: "parent-lifecycle" };
     const boundary = {
       type: "compaction",
@@ -238,6 +245,7 @@ describe("memory actor fork and cut", () => {
       editorAttachments: [{ mimeType: "image/png", data: "c3ludGhldGlj" }],
     });
     assert(rewind.status === "created", "Rewind failed");
+    expect(rewind.entry.usageReport).toBeUndefined();
     expect(rewind.entry.sessionId).toBe("parent-session");
     expect(rewind.entry.lifecycleRevision).not.toBe(expectedState.lifecycleRevision);
     expect(

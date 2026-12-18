@@ -328,8 +328,8 @@ it("keeps a pre-reboot original when its destination was restored as a new file"
   fs.renameSync(`${source}.restored`, source);
   finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
   expect((await cleanUp())(backup)).toMatchObject({
-    outcome: "blocked",
-    reason: "destination-verification-failed",
+    outcome: "protected",
+    reason: "destination-replaced",
   });
   expectBytesEqual(fs.readFileSync(backup), original, backup);
   const recorded = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!.databaseIdentity!;

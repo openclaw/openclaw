@@ -108,8 +108,8 @@ the normal dashboard without replacing the configured route.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, then eligible loaded models in Ollama, LM Studio, or
-llama.cpp. It activates the first connection that passes a live completion. If
+`ANTHROPIC_API_KEY`, then eligible local models in Llama, Ollama, LM Studio,
+or llama.cpp. It activates the first connection that passes a live completion. If
 none works, it installs or enables the official Codex plugin and uses its login
 or asks you to sign in with ChatGPT. Apple Foundation Models is never selected
 as the primary model, and native Claude/Codex conversation discovery stays off.
@@ -275,7 +275,7 @@ page you visited, such as **Usage**, for that Gateway origin. Explicit session
 links and navigation requests take precedence over the remembered page, and
 first-run model setup still runs when needed.
 
-In the macOS app's embedded dashboard, clicking an external web link opens it as a **Mac tab** in the **Browser** tab of the chat side panel. On non-chat routes, it opens in the shell-level Browser dock. While Settings is open, external links open in the default browser because the Browser panel is hidden. WebKit renders Mac tabs natively, alongside **Agent browser tabs** backed by the Gateway-controlled browser. Older Control UI bundles that still send the legacy `inline` link request open the default browser; current bundles open Mac tabs through the native Browser bridge.
+In the macOS app's embedded dashboard, clicking an external web link opens it as a **Mac tab** in the **Browser** tab of the chat side panel. On non-chat routes, it opens in the shell-level Browser dock. While Settings is open, external links open in the default browser because the Browser panel is hidden. WebKit renders Mac tabs natively, alongside **Agent browser tabs** backed by the Gateway-controlled browser.
 
 Use the tab strip to select or close a page, the URL bar to navigate, and the back, forward, reload, stop, and **Open in Default Browser** controls to manage the active Mac tab. Stop keeps the current page, including when the next navigation is still starting. When a page fails to load, the tab keeps the address you tried and shows the error with a **Reload** button that retries it. If a page's content keeps quitting, the tab reloads it automatically at most twice, then shows the failure and waits for **Reload**. Opening the same link again reuses its existing tab, including a retained original URL after an initial redirect. Mac tabs belong to each window and survive chat session switches. **Annotate** and **Inspect** capture a one-shot snapshot of a Mac tab for sharing page context with the agent. Navigating that tab to a different URL discards the capture and restores its live view. The window's titlebar back/forward controls and trackpad swipes navigate dashboard history; the Browser panel's controls navigate the active page.
 

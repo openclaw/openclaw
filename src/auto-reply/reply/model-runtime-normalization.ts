@@ -6,10 +6,14 @@ import {
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import {
+  prepareProvisionalModelProfile,
+  resolveModelProfileSelection,
+} from "../../agents/model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
   findNormalizedProviderKey,
-  modelKey,
   normalizeModelRef,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -48,14 +52,47 @@ export function findSelectedCatalogEntry(params: {
   model: string;
 }): ModelCatalogEntry | undefined {
   const normalizedProvider = normalizeProviderId(params.provider);
-  const selectedKey = modelKey(normalizedProvider, params.model);
-  return (
-    params.catalog?.find(
-      (entry) =>
-        normalizeProviderId(entry.provider) === normalizedProvider &&
-        entry.id.trim() === params.model.trim(),
-    ) ?? params.catalog?.find((entry) => modelKey(entry.provider, entry.id) === selectedKey)
+  // Selection already resolved the provider. A repeated prefix can be
+  // literal, so a partial refresh must not substitute a different model.
+  const modelId = params.model.trim();
+  return params.catalog?.find(
+    (entry) =>
+      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
   );
+}
+
+// Directive queries can run before turn preparation. Project a named default
+// against the selected row without choosing a profile for a pinned harness.
+export function prepareReplyThinkingProfile(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  provider: string;
+  model: string;
+  agentRuntime: string;
+  sessionEntry?: SessionEntry;
+  row?: ModelCatalogEntry;
+  previous?: PreparedCandidateModelProfile;
+}) {
+  if (!params.previous) {
+    const selection = resolveModelProfileSelection(params.cfg, params.agentId);
+    const id = selection?.agent ?? selection?.defaults;
+    if (!id || id === "auto") {
+      return undefined;
+    }
+  }
+  return prepareProvisionalModelProfile({
+    config: params.cfg,
+    agentId: params.agentId,
+    sessionEntry: params.sessionEntry,
+    provider: params.provider,
+    modelId: params.model,
+    runtime: params.agentRuntime,
+    wireModelId: params.row?.id,
+    selectedModel: params.row,
+    modelParams: params.row?.params,
+    previous: params.previous,
+    policy: params.previous?.policy,
+  });
 }
 
 export function isKnownModelSelectionProvider(params: {

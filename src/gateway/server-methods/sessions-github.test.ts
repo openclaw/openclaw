@@ -159,8 +159,16 @@ describe("sessions.github.publish", () => {
   afterEach(clearRuntimeConfigSnapshot);
 
   it("uses host-owned caller identity", async () => {
+    const assertToolAllowed = vi.fn();
+    mocks.caller.mockReturnValue({
+      agentId: "main",
+      sessionKey: callerSession,
+      operationalRunInstance: { runId: "run-1" },
+      assertToolAllowed,
+    });
     const respond = await invoke({ idempotencyKey: "tool-call-1", title: "Publish the fix" });
 
+    expect(assertToolAllowed).toHaveBeenCalledExactlyOnceWith("github_publish");
     expectPublication({ idempotencyKey: "tool-call-1", title: "Publish the fix" });
     expectReply(respond, acceptedPublication);
   });

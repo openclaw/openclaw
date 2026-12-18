@@ -219,7 +219,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
         let readingDataStore = browserSessionLease?.session == nil && !isolatesReadingTabs
             ? websiteDataStore : WKWebsiteDataStore.nonPersistent()
-        let dashboardPane = BrowserProfileImportBannerView.makeDashboardPane(webView: self.webView)
+        let dashboardPane = Self.makeDashboardPane(webView: self.webView)
         self.nativeBrowser = DashboardNativeBrowserHost(
             dashboardWebView: self.webView,
             container: dashboardPane,
@@ -703,6 +703,16 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         return self.webView
     }
 
+    static func makeDashboardPane(webView: NSView) -> NSView {
+        let container = NSView()
+        // WebKit resizes the inspected view directly when its inspector docks.
+        // Keep the dashboard frame flexible so layout preserves the docked split.
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+        return container
+    }
+
     private static func makeWindow(
         contentView: NSView,
         title: String,
@@ -718,6 +728,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         let container = DashboardWindowContentView(frame: NSRect(origin: .zero, size: DashboardWindowLayout.windowSize))
         contentView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(contentView)
+        // WebKit restores the web view superview's constraints after fullscreen exit, even after window reuse.
+        BrowserProfileImportBannerView.install(in: container)
         let topDragRegion = DashboardWindowDragRegionView()
         topDragRegion.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(topDragRegion)
@@ -855,11 +867,17 @@ extension DashboardWindowController {
         message: String,
         detail: String? = nil,
         present: Bool = true,
-        preservingPendingCommands: Bool = false)
+        preservingPendingCommands: Bool = false,
+        offersSignIn: Bool = false)
     {
         self.signedOut = nil
         self.showFailureHTML(
-            DashboardFailurePage.html(title: title, message: message, detail: detail, url: nil),
+            DashboardFailurePage.html(
+                title: title,
+                message: message,
+                detail: detail,
+                url: nil,
+                primaryButton: offersSignIn ? DashboardFailurePage.openClawIDSignInAgainButton : nil),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
     }

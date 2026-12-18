@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { expect, it } from "vitest";
 import { createSqliteSchemaAssetsPlugin } from "../../scripts/lib/sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
 import { createWorkerDeployBuildPlugin } from "../../scripts/lib/worker-deploy-build-plugin.mts";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const { createTempDir } = createScriptTestHarness();
 
@@ -30,8 +31,7 @@ export { retainUpdateRuntimeImports } from ${JSON.stringify(path.resolve("src/in
 `,
   );
   const outDir = path.join(root, "build");
-  const { bundles } = await build({
-    config: false,
+  const buildOptions: InlineConfig = {
     entry: workerChunks ? { "worker/worker": entry } : entry,
     outDir,
     platform: "node",
@@ -46,9 +46,8 @@ export { retainUpdateRuntimeImports } from ${JSON.stringify(path.resolve("src/in
       createSqliteSchemaAssetsPlugin(undefined, undefined, { workerChunks }),
       workerChunks ? createWorkerDeployBuildPlugin() : undefined,
     ],
-    logLevel: "silent",
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, async () => {
     const installed = path.join(root, "relocated");
     if (workerChunks) {
       expect(fs.readdirSync(outDir)).toEqual(["worker"]);
@@ -104,9 +103,5 @@ console.log(JSON.stringify(fingerprints.map((fingerprint, index) => ({
       expect(store.tables).toEqual(store.expected);
       expect(store.tables.length).toBeGreaterThan(0);
     }
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });

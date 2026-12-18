@@ -292,6 +292,7 @@ type OpenAIModeCompatInput = Omit<OpenAICompletionsCompat, "thinkingFormat"> & {
   thinkingFormat?: string;
   requiresStringContent?: boolean;
   strictMessageKeys?: boolean;
+  toolSchemaProfile?: string;
   unsupportedToolSchemaKeywords?: unknown;
   omitEmptyArrayItems?: unknown;
   visibleReasoningDetailTypes?: string[];

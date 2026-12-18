@@ -63,7 +63,7 @@ it.each(["muse-spark-1.3", "muse-wonder-1.0"])(
       catalog: [model],
       providerPolicySource: { providers: [{ provider }] },
     };
-    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+    for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) {
       const preparedModelProfile = prepareThinkingProfileFixture({
         ...route,
         modelId: id,

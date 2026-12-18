@@ -1,3 +1,3 @@
-export const CODEX_APP_SERVER_VERSION = "0.177.3";
+export const CODEX_APP_SERVER_VERSION = "0.178.0";
 export const MIN_SUPPORTED_CODEX_APP_SERVER_VERSION = "0.149.0";
 export const MANAGED_CODEX_APP_SERVER_PACKAGE = "@openai/codex";

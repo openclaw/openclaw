@@ -1,4 +1,4 @@
-import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, SessionEvent } from "@microsoft/copilot-sdk";
 import type { AgentHarness } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";

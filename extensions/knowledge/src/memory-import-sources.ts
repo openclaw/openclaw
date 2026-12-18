@@ -20,9 +20,14 @@ import {
 } from "./memory-import-progress-contract.js";
 import type { ClaimInput } from "./mutation-contract.js";
 import { memoryVersion, publicationRequestId } from "./publication-request-id.js";
-import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import {
+  RememberInput,
+  REMEMBER_EXCERPT_MAX_BYTES,
+  type RememberResult,
+} from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { StoreRuntime } from "./store-runtime.js";
+import { validSourceDate } from "./temporal.js";
 
 export function hasMemorySourceSelection(
   scope: unknown,
@@ -37,6 +42,215 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
     if (!source || (sources && !sources.includes(source))) {
       throw new Error("This source was not selected for the Memory import.");
     }
+  }
+}
+
+const dateLocales = ["en", "en-GB", "es", "fr", "de", "it", "pt", "ja", "zh"];
+
+function mentionsCalendarDate(text: string) {
+  if (!/\d/u.test(text)) {
+    return false;
+  }
+  if (/(?:19|20)\d{2}|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(text)) {
+    return true;
+  }
+  const words = new Set(text.toLowerCase().match(/\p{L}+/gu));
+  for (const locale of dateLocales) {
+    for (const month of ["long", "short"] as const) {
+      const format = new Intl.DateTimeFormat(locale, { month, timeZone: "UTC" });
+      for (let i = 0; i < 12; i++) {
+        const name = format.format(Date.UTC(2000, i)).toLowerCase().replace(/\.$/u, "");
+        if (words.has(name)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function statesNoteDay(text: string, day: string) {
+  const [year, month, date] = day.split("-");
+  const m = "0?" + Number(month);
+  const d = "0?" + Number(date);
+  const unambiguous = Number(date) > 12 || month === date;
+  const numeric = unambiguous
+    ? `${year}[-./]${m}[-./]${d}|${d}[-./]${m}[-./]${year}|${m}[-/]${d}[-/]${year}`
+    : `${year}[-./]${m}[-./]${d}|${d}\\.${m}\\.${year}`;
+  if (new RegExp(`(?<![\\p{L}\\d_/])(?:${numeric})(?![\\d_]|\\.md)`, "iu").test(text)) {
+    return true;
+  }
+  if (!year || !text.includes(year)) {
+    return false;
+  }
+  const instant = new Date(day);
+  if (!Number.isFinite(instant.getTime())) {
+    return false;
+  }
+  const normalize = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1")
+      .replace(/(\d), (?=\d{4}\b)/gu, "$1 ")
+      .replace(/[.\s-]+/gu, " ")
+      .trim();
+  const statement = normalize(text);
+  for (const locale of dateLocales) {
+    for (const dateStyle of ["long", "medium"] as const) {
+      const value = new Intl.DateTimeFormat(locale, { dateStyle, timeZone: "UTC" }).format(instant);
+      const needle = normalize(value);
+      const offset = statement.indexOf(needle);
+      if (
+        offset >= 0 &&
+        !/\d/u.test(statement[offset - 1] ?? "") &&
+        !/\d/u.test(statement[offset + needle.length] ?? "")
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function dailyNoteClaims(
+  sourcePath: string,
+  learning: Pick<RememberInput, "excerpt" | "items">,
+) {
+  if (memoryImportSourceForPath(sourcePath) !== "daily-notes") {
+    return learning;
+  }
+  const day = path.basename(sourcePath).slice(0, 10);
+  const excerpt = learning.excerpt.replace(/\s+/gu, " ");
+  const items = learning.items.filter((item) => {
+    const text = item.text.trim().replace(/\s+/gu, " ");
+    return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).every((field) => {
+      const value = item[field];
+      if (!value || value.slice(0, 10) !== day) {
+        return true;
+      }
+      if (excerpt.includes(text)) {
+        if (value.includes("T")) {
+          const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
+          if (instants) {
+            return instants.some((stamp) => {
+              const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
+              return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
+            });
+          }
+          const midnightBound =
+            (field === "valid_from" || field === "expires_at") &&
+            /T00:00:00(?:\.0+)?Z$/u.test(value);
+          if (!midnightBound && !text.includes(value.slice(11, 16))) {
+            return false;
+          }
+        }
+        if (statesNoteDay(text, day)) {
+          const entry = /^(.+?)(?::|[–—]|\s-)[*_]*\s+(.+)$/u.exec(text);
+          if (entry && statesNoteDay(entry[1]!, day) && mentionsCalendarDate(entry[2]!)) {
+            return statesNoteDay(entry[2]!, day);
+          }
+          return true;
+        }
+      }
+      return (
+        field === "occurred_at" &&
+        value === day &&
+        learning.excerpt.split(/\r?\n/u).some((line) => {
+          const entry = line.trim().replace(/\s+/gu, " ");
+          return (
+            entry.endsWith(text) &&
+            entry.slice(0, -text.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day &&
+            !mentionsCalendarDate(text)
+          );
+        })
+      );
+    });
+  });
+  return { ...learning, items };
+}
+
+type PendingDate = {
+  claim: string;
+  subject: string;
+  passage: string;
+  span?: [number, number];
+};
+
+export type PendingImportDates = {
+  sourceHash?: string;
+  pendingDates: PendingDate[];
+  settledClaims: string[];
+};
+
+export async function reconcileImportDates(
+  pending: PendingDate[],
+  learning: Pick<RememberInput, "excerpt" | "items">,
+  accepted: RememberInput["items"],
+  results: readonly RememberResult[],
+  settled: Set<string>,
+  resolveSubject: (query: string) => Promise<string>,
+  start?: number,
+) {
+  const passage = digest(learning.excerpt.trim());
+  const normalize = (text: string) =>
+    text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
+  const span: [number, number] | undefined =
+    start === undefined ? undefined : [start, start + Buffer.byteLength(learning.excerpt)];
+  const rejected = learning.items.filter((item) => !accepted.includes(item));
+  for (const [index, item] of [...accepted, ...rejected].entries()) {
+    const result = results[index];
+    if (result && settled.has(result.id)) {
+      continue;
+    }
+    const named = item.subject?.trim();
+    const page = named && (result ? (result.subjectId ?? named) : await resolveSubject(named));
+    const subject = digest(
+      JSON.stringify([item.kind, page, named ? undefined : item.about?.trim()]),
+    );
+    const text = normalize(item.text);
+    const claim = digest(text);
+    const phrase =
+      result && learning.excerpt.includes(item.text.trim()) ? digest(item.text.trim()) : undefined;
+    const matches = pending.filter((prior) => {
+      if (prior.subject !== subject) {
+        return false;
+      }
+      if (prior.passage === phrase) {
+        return true;
+      }
+      if (prior.passage === passage) {
+        return prior.claim === claim;
+      }
+      return (
+        prior.claim === claim &&
+        span &&
+        prior.span &&
+        ((prior.span[0] <= span[0] && span[1] <= prior.span[1]) ||
+          (span[0] <= prior.span[0] && prior.span[1] <= span[1]))
+      );
+    });
+    if (!result) {
+      if (!matches.length) {
+        const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(
+          learning.excerpt,
+        );
+        const quoted = Array.from(sentences, (part) => part.segment.trim()).filter((sentence) =>
+          normalize(sentence).includes(text),
+        );
+        const evidence = quoted.length === 1 ? digest(quoted[0]!) : passage;
+        pending.push({ claim, subject, passage: evidence, ...(span && { span }) });
+      }
+      continue;
+    }
+    const [match] = matches;
+    if (
+      match &&
+      matches.length === 1 &&
+      (result.status === "inserted" || match.passage === passage || match.passage === phrase)
+    ) {
+      pending.splice(pending.indexOf(match), 1);
+    }
+    settled.add(result.id);
   }
 }
 
@@ -106,7 +320,7 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-) {
+): Promise<{ path: string; sha256?: string; offset?: number } | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -121,7 +335,9 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
+  { window = tail $0 "\\n"; at = index(window, quote)
+    if (at) { print bytes - length(tail) + at - 1; found = 1; exit }
+    bytes += length($0) + 1
     tail = substr(window, length(window) - length(quote) + 2) }
   END { exit !found }' - "$1"`,
         "memory-import",
@@ -139,7 +355,12 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
+    const [sum, offset] = result.stdout.trim().split(/\r?\n/u);
+    return {
+      path: file.path,
+      sha256: sum?.split(/\s+/, 1)[0],
+      ...(offset && { offset: Number(offset) }),
+    };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -167,21 +388,26 @@ sha256sum < "$1"
   const hash = createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
-  let matched = !needle;
+  let offset: number | undefined;
+  let size = 0;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
-    if (needle && !matched) {
+    if (needle && offset === undefined) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      matched = window.includes(needle);
+      const at = window.indexOf(needle);
+      if (at >= 0) {
+        offset = size - tail.length + at;
+      }
+      size += bytes.length;
       tail = window.subarray(Math.max(0, window.length - needle.length + 1));
     }
   }
-  if (!matched) {
+  if (needle && offset === undefined) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex") };
+  return { path: file.path, sha256: hash.digest("hex"), ...(needle && { offset }) };
 }
 
 export async function verifyMemoryImportSource(
@@ -210,7 +436,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return;
+    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined };
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -220,6 +446,7 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
+  return found;
 }
 
 type SavedRow = Static<typeof LanceDbImportPage>["entries"][number];

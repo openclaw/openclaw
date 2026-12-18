@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
@@ -18,7 +19,12 @@ import {
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpHeaders,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -591,7 +597,8 @@ export async function buildTemplateAddPlan(params: {
     const existingServer = context.existingMcpServers?.[name];
     const exactExisting =
       existingServer !== undefined &&
-      digestTemplateMcpServer(existingServer) === digestTemplateMcpServer(server);
+      digestTemplateMcpServer(existingServer) ===
+        digestTemplateValue(templateMcpServerConfig(server, existingServer));
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
@@ -604,13 +611,24 @@ export async function buildTemplateAddPlan(params: {
         mcpServerName: name,
       });
     }
-    if ("env" in server) {
-      for (const value of Object.values(server.env ?? {})) {
-        readinessRequirements.push({
-          kind: "environment",
-          mcpServer: name,
-          name: value.slice(2, -1),
-        });
+    const inputs =
+      "command" in server ? [...Object.values(server.env ?? {}), ...(server.args ?? [])] : [];
+    const requiredNames = new Set(
+      inputs.flatMap((input) =>
+        scanEnvTemplateTokens(input)
+          .filter((token) => token.kind === "substitution" && token.defaultValue === undefined)
+          .map((token) => token.name),
+      ),
+    );
+    for (const requiredName of requiredNames) {
+      readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
+    }
+    if ("headerInputs" in server) {
+      const local = templateMcpHeaders(context.config?.mcp?.servers?.[name]?.headers);
+      for (const header of server.headerInputs ?? []) {
+        if (!exactExisting || !String(local.get(header.toLowerCase())?.[1] ?? "").trim()) {
+          readinessRequirements.push({ kind: "mcp-header", mcpServer: name, name: header });
+        }
       }
     }
     if ("auth" in server && server.auth === "oauth") {

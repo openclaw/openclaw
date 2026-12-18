@@ -32,6 +32,11 @@ type PublishedRuntimeToolInputSchema = {
   readonly json: string;
   readonly fingerprint: string;
   readonly canonicalFingerprint: string;
+  readonly compactHints: {
+    input?: string;
+    completeInput?: string | null;
+    output?: string | null;
+  };
 };
 
 const publishedSchemas = new WeakMap<object, PublishedRuntimeToolInputSchema>();
@@ -71,6 +76,7 @@ export function publishRuntimeToolInputSchema(
   Object.freeze(projection);
   let fingerprint: string | undefined;
   let canonicalFingerprint: string | undefined;
+  let compactHints: PublishedRuntimeToolInputSchema["compactHints"] | undefined;
   publishedSchemas.set(
     projection.schema,
     Object.freeze({
@@ -81,6 +87,9 @@ export function publishRuntimeToolInputSchema(
       },
       get canonicalFingerprint() {
         return (canonicalFingerprint ??= sha256Hex(stableStringify(projection.schema)));
+      },
+      get compactHints() {
+        return (compactHints ??= {});
       },
     }),
   );

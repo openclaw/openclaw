@@ -5,6 +5,7 @@ export type ChatSessionToolGrantRow = {
   grantedBy: string;
   grantedAt: number;
   revocable: boolean;
+  permanent: boolean;
 };
 
 export function projectChatSessionToolGrants(
@@ -24,6 +25,7 @@ export function projectChatSessionToolGrants(
       grantedBy: identities.get(grant.grantedBy)?.label ?? grant.grantedBy,
       grantedAt: grant.grantedAt,
       revocable: grant.actions.includes("revoke"),
+      permanent: grant.actions.includes("makePermanent"),
     });
     grants.set(grant.identityId, rows);
   }

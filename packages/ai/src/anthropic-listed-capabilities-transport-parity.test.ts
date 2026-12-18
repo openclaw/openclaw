@@ -18,6 +18,45 @@ function listedModel(id: string, claudeCapabilities: Record<string, boolean>) {
 describe("Anthropic listed capabilities transport parity", () => {
   registerParityHostLifecycle();
 
+  it.each([
+    { id: "claude-sonnet-5" },
+    { id: "claude-opus-5", provider: "opencode" },
+    { id: "claude-mythos-5" },
+    { id: "claude-next" },
+    { id: "deployment", params: { canonicalModelId: "claude-opus-5" }, reasoning: false },
+  ])("honors excluded default effort on $id", async (model) => {
+    for (const implementation of ["provider", "transport"] as const) {
+      for (const reasoning of [undefined, "high", "low"] as const) {
+        const { payload } = await captureAnthropicRequest(implementation, {
+          model: { ...model, thinkingLevelMap: { high: null, xhigh: null, max: null } },
+          reasoning,
+        });
+        expect(payload.thinking).toMatchObject({ type: "adaptive" });
+        expect(payload.output_config).toEqual({ effort: reasoning === "low" ? "low" : "medium" });
+      }
+    }
+  });
+
+  it.each(["claude-sonnet-5", "claude-opus-5"])(
+    "keeps the native default on %s unless mapped",
+    async (id) => {
+      for (const implementation of ["provider", "transport"] as const) {
+        const original = await captureAnthropicRequest(implementation, {
+          model: { id, reasoning: false },
+          reasoning: undefined,
+        });
+        expect(original.payload.output_config).toEqual({ effort: "high" });
+        for (const high of ["medium", null] as const) {
+          const mapped = await captureAnthropicRequest(implementation, {
+            model: { id, reasoning: false, thinkingLevelMap: { high, xhigh: null, max: null } },
+            reasoning: undefined,
+          });
+          expect(mapped.payload.output_config).toEqual({ effort: "medium" });
+        }
+      }
+    },
+  );
+
   it("shapes an unknown listed model from its advertised capabilities", async () => {
     const model = listedModel("claude-sonnet-9", {
       adaptiveThinking: true,

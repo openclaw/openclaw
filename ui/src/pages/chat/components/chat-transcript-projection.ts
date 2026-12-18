@@ -671,6 +671,7 @@ export function projectChatTranscript(
         presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
+        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

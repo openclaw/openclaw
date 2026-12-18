@@ -1,3 +1,4 @@
+import { voyageEmbeddingRequestFields } from "openclaw/plugin-sdk/embedding-native-runtime";
 import {
   buildBatchHeaders,
   buildEmbeddingBatchGroupOptions,
@@ -91,6 +92,7 @@ async function readVoyageBatchError(params: {
 export async function runVoyageEmbeddingBatches(
   params: {
     client: RemoteEmbeddingClient;
+    dimensions?: number;
     agentId: string;
     requests: VoyageBatchRequest[];
   } & EmbeddingBatchExecutionParams,
@@ -119,7 +121,7 @@ export async function runVoyageEmbeddingBatches(
           completion_window: VOYAGE_BATCH_COMPLETION_WINDOW,
           request_params: {
             model: client.model,
-            input_type: "document",
+            ...voyageEmbeddingRequestFields("document", params.dimensions),
           },
           metadata: {
             source: "clawdbot-memory",

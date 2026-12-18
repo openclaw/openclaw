@@ -41,13 +41,15 @@ openclaw exec-policy show
 
 | Mode        | security / ask          | Behavior                                                                      | Use when                                               |
 | ----------- | ----------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `deny`      | `deny` / `off`          | Block host exec entirely.                                                     | No host commands are allowed.                          |
+| `deny`      | `deny` / `off`          | Block OpenClaw host exec; ACP harnesses are separate (see below).             | The agent must not run host commands itself.           |
 | `allowlist` | `allowlist` / `off`     | Run only allowlisted commands; silently deny misses.                          | You have a known-safe command set.                     |
 | `ask`       | `allowlist` / `on-miss` | Run allowlist matches; ask a human on misses.                                 | A human should review every new command.               |
 | `auto`      | `allowlist` / `on-miss` | Run allowlist matches; review eligible misses with `allow`, `deny`, or `ask`. | Coding sessions need practical guarded access.         |
 | `full`      | `full` / `off`          | Run host exec without ordinary policy prompts.                                | This trusted host should skip ordinary policy prompts. |
 
 To cap exec for one provider or model only, set `tools.byProvider["provider/model"].exec.mode`; see [per-model exec ceiling](/gateway/config-tools/tool-policy#per-model-exec-ceiling).
+
+`tools.exec.mode` does not stop [ACP harnesses](/tools/acp-agents) started with `sessions_spawn`: each one runs as its own process on the Gateway host, under its own sandbox and approval settings. To block those too, deny `exec` by name with `tools.deny: ["exec"]` (`sessions_spawn` then refuses `runtime: "acp"`), or turn ACP off with `acp.enabled: false`.
 
 `ask` and `auto` share the same allowlist/ask settings; `auto` additionally enables the native auto-reviewer. An `allow` verdict permits one low- or medium-risk execution. A `deny` verdict returns a reason to the agent so it can choose a materially safer alternative or ask the user. An `ask` verdict requests human approval, as do review failures. Existing binding checks and explicit human-approval requirements still apply; see [Exec modes](/tools/exec#modes).
 
@@ -113,7 +115,8 @@ Use `approve-all` as the ACPX break-glass equivalent of a no-prompt harness sess
 
 | Goal                                          | Configure                                                                              |
 | --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Block host commands completely                | `tools.exec.mode: "deny"`                                                              |
+| Block the agent's own host commands           | `tools.exec.mode: "deny"`                                                              |
+| Also block ACP harness spawns                 | `tools.deny: ["exec"]`, or `acp.enabled: false`                                        |
 | Let known-safe commands run only              | `tools.exec.mode: "allowlist"`                                                         |
 | Ask a human for every new command shape       | `tools.exec.mode: "ask"`                                                               |
 | Use Codex/OpenClaw auto-review before humans  | `tools.exec.mode: "auto"`                                                              |

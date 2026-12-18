@@ -12,7 +12,8 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
 import { writeLauncher } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
+import { runCheckRelease } from "./release-commands.js";
+import { PREPARE_DEADLINE_MS } from "./run.js";
 import * as store from "./store.js";
 
 export async function publishAppRelease(

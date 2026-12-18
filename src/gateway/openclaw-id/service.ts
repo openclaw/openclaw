@@ -584,10 +584,10 @@ export function createOpenClawIdService(params: {
     return await check({ channel, request, config, signal, gatewayKey });
   };
 
-  const ownerLinkStatus = async (options?: { includeSandboxReadiness?: true }) => {
+  const ownerLinkStatus = async (options?: { includeRoleReadiness?: true }) => {
     const { readOwnerLinkStatus } = await import("./owner-link-view.js");
     return readOwnerLinkStatus({
-      includeSandboxReadiness: options?.includeSandboxReadiness,
+      includeRoleReadiness: options?.includeRoleReadiness,
       enabled: isOpenClawIdEnabled(params.getConfig()),
       getAuthority,
       getEffects,

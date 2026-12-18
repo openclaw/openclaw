@@ -247,6 +247,20 @@ describe("qwen provider plugin", () => {
     }
   });
 
+  it.each([
+    "qwen3.5-plus",
+    "qwen3.6-flash",
+    "qwen3.7-max",
+    "qwen3.8-max-preview",
+    "qwen4-max-preview",
+  ])("leaves %s outside Qwen Cloud's thinking profiles even with a supplied default", (modelId) => {
+    const resolve = getProvider("qwen").resolveThinkingProfile;
+    assert(resolve, "Missing Qwen thinking policy");
+    expect(
+      resolve({ provider: "qwen", modelId, modelProfileDefaultThinkingLevel: "high" }),
+    ).toBeUndefined();
+  });
+
   it("preserves thinking controls for catalog and uncataloged Token Plan refs", () => {
     const profile = (modelId: string, ownerId = TOKEN_PLAN) =>
       getProvider(ownerId).resolveThinkingProfile?.({ modelId } as never);

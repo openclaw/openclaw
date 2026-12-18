@@ -8,6 +8,7 @@ import { activityPersonFromPath, activityPersonLocation } from "../../app-route-
 import { formatUiError } from "../../lib/format-error.ts";
 import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
@@ -19,6 +20,7 @@ import {
   activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
+  withMissingActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -109,19 +111,22 @@ export function createSessionActivity(notify: () => void) {
   function applySummaryBatch(
     result: SessionsListResult,
     rows: readonly GatewaySessionRow[],
-    summaries: ReadonlyMap<string, GatewaySessionRow["activitySummary"]> | null,
+    summaries: ReadonlyMap<string, Pick<GatewaySessionRow, "activitySummary">> | null,
   ): void {
     currentResult = {
       ...result,
       sessions: result.sessions.map((row) => {
-        if (!rows.includes(row) || (summaries && !summaries.has(summaryRowKey(row)))) {
+        if (!rows.includes(row)) {
           return row;
         }
-        const activitySummary = summaries
-          ? summaries.get(summaryRowKey(row))
+        const update = summaries?.get(summaryRowKey(row));
+        if (summaries && !update) {
+          return row;
+        }
+        const activitySummary = update
+          ? update.activitySummary
           : { ...row.activitySummary, state: "unavailable" as const };
-        const next = historyRows.inheritRow({ ...row, activitySummary }, row);
-        return next;
+        return historyRows.inheritRow({ ...row, activitySummary }, row);
       }),
     };
   }
@@ -170,12 +175,18 @@ export function createSessionActivity(notify: () => void) {
   }
 
   function needsSummary(row: GatewaySessionRow): boolean {
+    if (row.activitySummary?.canEnsure !== true) {
+      return false;
+    }
+    const stale = row.activitySummary.state === "stale";
+    if (!stale && !summaryRetries.size) {
+      return false;
+    }
+    if (stale && !summaryAttempts.size) {
+      return true;
+    }
     const key = summaryRowKey(row);
-    return (
-      row.activitySummary?.canEnsure === true &&
-      (summaryRetries.has(key) || row.activitySummary.state === "stale") &&
-      summaryAttempts.get(key) !== summaryRevision(row)
-    );
+    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -188,18 +199,23 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
-    const visible = new Set(
-      currentResult.sessions
-        .filter((row) => row.activitySummary?.canEnsure === true)
-        .map(summaryRowKey),
-    );
-    for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-      if (!visible.has(key)) {
+    if (summaryAttempts.size || summaryRetries.size) {
+      // Any writable occurrence keeps a tracked key alive, even if its recap is current.
+      const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
+      for (const row of currentResult.sessions) {
+        if (row.activitySummary?.canEnsure === true) {
+          unseen.delete(summaryRowKey(row));
+          if (!unseen.size) {
+            break;
+          }
+        }
+      }
+      for (const key of unseen) {
         summaryAttempts.delete(key);
         summaryRetries.delete(key);
       }
     }
-    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
+    const candidates = currentResult.sessions.filter(needsSummary);
     if (candidates.length === 0) {
       return;
     }
@@ -213,15 +229,18 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const rows: GatewaySessionRow[] = batch.flatMap((candidate) => {
+          const row = latestRows.get(summaryRowKey(candidate));
+          return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
+        });
         if (rows.length === 0) {
           continue;
         }
@@ -246,9 +265,7 @@ export function createSessionActivity(notify: () => void) {
           if (!current() || !currentResult) {
             return;
           }
-          const summaries = new Map(
-            result.sessions.map((row) => [summaryRowKey(row), row.activitySummary]),
-          );
+          const summaries = new Map(result.sessions.map((row) => [summaryRowKey(row), row]));
           applySummaryBatch(currentResult, rows, summaries);
         } catch {
           if (!current() || !currentResult) {
@@ -391,12 +408,19 @@ export function createSessionActivity(notify: () => void) {
     runningLimit = active.hasMore
       ? { total: active.totalCount ?? active.sessions.length }
       : undefined;
-    const kept = currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)));
+    const kept = unconfirmed.size
+      ? currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)))
+      : currentResult.sessions;
     const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
-    const held = new Set(kept.map(activityRowIdentity));
-    runningExtras = new Set(
-      merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
-    );
+    if (merged.sessions === kept) {
+      runningExtras = new Set();
+    } else {
+      // withActiveSessions preserves row references until reconciliation.
+      const held = new Set(kept);
+      runningExtras = new Set(
+        merged.sessions.filter((row) => !held.has(row)).map(activityRowIdentity),
+      );
+    }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
   }
 
@@ -589,21 +613,25 @@ export function createSessionActivity(notify: () => void) {
         resolvedPersonId = result.involvingProfileId;
         historySettled = true;
         runningOnly = false;
-        const listed = new Set(result.sessions.map(activityRowIdentity));
+        let listed: Set<string> | undefined;
         // Accepted running rows outside the period stay until Running confirms they ended,
         // through a reconnect too; a sharing or identity change starts over.
         const carried =
           sameQuery && reason !== "authority"
-            ? (currentResult?.sessions ?? []).filter(
-                (row) => row.hasActiveRun === true && !listed.has(activityRowIdentity(row)),
-              )
+            ? (currentResult?.sessions ?? []).filter((row) => {
+                if (!isSessionWorking(row)) {
+                  return false;
+                }
+                listed ??= new Set(result.sessions.map(activityRowIdentity));
+                return !listed.has(activityRowIdentity(row));
+              })
             : [];
         if (reason !== "refresh") {
           runningLimit = undefined;
         }
         runningExtras = new Set(carried.map(activityRowIdentity));
         currentResult = reconcileSessionActivityRead(
-          withActiveSessions(result, { ...result, sessions: carried }),
+          withMissingActiveSessions(result, carried),
           currentResult,
           historyRows,
           readRevision,
@@ -655,7 +683,7 @@ export function createSessionActivity(notify: () => void) {
               return;
             }
             activeSettled = active;
-            const running = active.sessions.filter((row) => row.hasActiveRun === true);
+            const running = active.sessions.filter(isSessionWorking);
             if (historySettled || currentResult) {
               adoptActive(active, new Set(runningExtras), readRevision);
             } else if (running.length > 0 && !filters.personId) {

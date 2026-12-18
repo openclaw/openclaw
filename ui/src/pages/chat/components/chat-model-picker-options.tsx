@@ -100,11 +100,13 @@ registerEnglishCatalog(registerModelFavoritesEnglish);
 export function ChatModelProviderIcon(props: {
   provider: string;
   presentation?: ProviderPresentation;
+  family?: string;
 }) {
   return (
     <ProviderBrandIcon
       provider={props.provider}
       presentation={props.presentation}
+      family={props.family}
       class="chat-controls__provider-icon"
     />
   );
@@ -431,6 +433,7 @@ function ModelOptionButton(
         <ChatModelProviderIcon
           provider={props.entry.provider}
           presentation={props.entry.presentation}
+          family={props.entry.family}
         />
       </span>
       <span class="chat-controls__model-option-copy">

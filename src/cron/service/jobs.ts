@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
+import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
@@ -103,18 +105,17 @@ function normalizeJobSchedule(
     if (explicitStaggerMs !== undefined) {
       return { ...schedule, staggerMs: explicitStaggerMs };
     }
-    if (
+    const staggerMs =
       context.kind !== "create" &&
       context.previous.kind === "cron" &&
       context.previous.expr === schedule.expr
-    ) {
-      return { ...schedule, staggerMs: context.previous.staggerMs };
+        ? context.previous.staggerMs
+        : resolveDefaultCronStaggerMs(schedule.expr);
+    if (staggerMs !== undefined) {
+      return { ...schedule, staggerMs };
     }
-    const defaultStaggerMs = resolveDefaultCronStaggerMs(schedule.expr);
-    if (defaultStaggerMs !== undefined) {
-      return { ...schedule, staggerMs: defaultStaggerMs };
-    }
-    return context.kind === "declarative" ? { ...schedule } : schedule;
+    const { staggerMs: _staggerMs, ...withoutStagger } = schedule;
+    return withoutStagger;
   }
   const input = context.kind === "declarative" ? structuredClone(schedule) : schedule;
   return normalizeStreamScheduleBounds(input);
@@ -235,10 +236,11 @@ export function createJob(
   delete initialState.unreadNoticeThroughMs;
   delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
+  clearNoticeRefusal(initialState);
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
-  delete initialState.scriptOffer;
+  delete initialState.review;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
@@ -485,10 +487,11 @@ export function applyJobPatch(
     delete statePatch.unreadNoticeThroughMs;
     delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
+    clearNoticeRefusal(statePatch);
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
-    delete statePatch.scriptOffer;
+    delete statePatch.review;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -536,7 +539,11 @@ export function acceptsCronScriptPayload(
   opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
 ): boolean {
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
-  if ("error" in principal || principal.kind === "parent") {
+  if (
+    "error" in principal ||
+    principal.kind === "parent" ||
+    !isRuntimeToolAllowed("exec", job.payload.toolsAllow)
+  ) {
     return false;
   }
   const candidate = cloneCronJobForMutation(job);

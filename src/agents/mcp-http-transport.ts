@@ -25,6 +25,7 @@ import {
 } from "../infra/request-header-secrets.js";
 import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
+import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -162,6 +163,34 @@ function limitMcpHttpResponse(response: Response): Response {
 
 function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
   return async (input, init) => limitMcpHttpResponse(await fetchFn(input, init));
+}
+
+function throwMcpCatalogRateLimit(response: Response, init?: RequestInit): void {
+  if (init?.method !== "POST" || response.status !== 429 || typeof init.body !== "string") {
+    return;
+  }
+  const message: unknown = JSON.parse(init.body);
+  if (
+    message !== null &&
+    typeof message === "object" &&
+    "method" in message &&
+    message.method === "tools/list" &&
+    "id" in message
+  ) {
+    const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    void response.body?.cancel().catch(() => undefined);
+    throw new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      "Error POSTing to endpoint: MCP tool listing rate limited",
+      {
+        status: 429,
+        mcpMethod: "tools/list",
+        ...(retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterMs: monotonicDeadlineAfter(retryAfterSeconds * 1_000) }),
+      },
+    );
+  }
 }
 
 type EventSourceFetch = NonNullable<
@@ -396,6 +425,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       ...options,
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
+        throwMcpCatalogRateLimit(response, init);
         if (init?.method === "POST" && response.status === 404) {
           const text = await response.text().catch(() => null);
           throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
@@ -536,12 +566,13 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (post && (response.status === 401 || response.status === 403)) {
         this.postRefused = true;
       }
-      if (init?.method === "GET" && !response.ok) {
-        void response.body?.cancel().catch(() => undefined);
-      }
       if (init?.method === "POST" && !response.ok && this.transport.sessionId === undefined) {
         this.failedStartupSessionId =
           response.headers.get("mcp-session-id") || this.failedStartupSessionId;
+      }
+      throwMcpCatalogRateLimit(response, init);
+      if (init?.method === "GET" && !response.ok) {
+        void response.body?.cancel().catch(() => undefined);
       }
       if (init?.method === "GET" && response.status === 404 && this.sessionId !== undefined) {
         this.pendingExpiredNotificationGet = true;

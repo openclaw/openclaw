@@ -461,8 +461,10 @@ final class ControlChannel {
             return desc
         }
 
-        if let issue = GatewayCompatibilityIssue(error: error) {
-            return issue.message
+        if let message = GatewayCompatibilityIssue(error: error)?.message
+            ?? MacOpenClawIDConnectionIssue.current(error)?.message
+        {
+            return message
         }
 
         let mode = ConnectionModeResolver.resolve(root: configRoot).mode

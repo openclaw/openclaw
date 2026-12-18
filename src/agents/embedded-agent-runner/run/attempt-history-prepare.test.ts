@@ -1190,3 +1190,58 @@ it("keeps earlier history that fits beside the projected read on a compaction re
   });
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
 });
+
+it("scales default switch handoff by target context window and honors contextHandoff.maxBytes", async () => {
+  mocks.realReplay.on = true;
+  const runCase = async (
+    contextTokenBudget: number,
+    contextHandoff?: { maxBytes?: string | number; windowShare?: number },
+  ) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0);
+    for (let index = 0; index < 4; index++) {
+      fixture.messages.push(
+        { role: "user", content: `turn ${index} ` + "u".repeat(10_000), timestamp: index * 2 + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: `reply ${index} ` + "r".repeat(12_000) }],
+          timestamp: index * 2 + 2,
+        },
+      );
+    }
+    fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      contextTokenBudget,
+      config: {
+        ...fixture.input.attempt.config,
+        ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
+  };
+
+  const smallDefaultRun = await runCase(200_000);
+  expect(smallDefaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(smallDefaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+
+  const largeDefaultRun = await runCase(1_000_000);
+  expect(largeDefaultRun.handoffRecord).toBeUndefined();
+  expect(JSON.stringify(largeDefaultRun.sent)).not.toContain("[OpenClaw context handoff]");
+  expect(largeDefaultRun.sent.length).toBe(9);
+
+  const raisedSmallRun = await runCase(200_000, { maxBytes: "256kb" });
+  expect(raisedSmallRun.handoffRecord).toBeUndefined();
+  expect(JSON.stringify(raisedSmallRun.sent)).not.toContain("[OpenClaw context handoff]");
+  expect(raisedSmallRun.sent.length).toBe(9);
+});

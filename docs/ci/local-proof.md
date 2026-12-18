@@ -1,5 +1,5 @@
 ---
-summary: "Local command equivalents, shrink-only ratchets, and Crabbox remote proof"
+summary: "Local command equivalents, repository checks, and Crabbox remote proof"
 title: "Local checks and Testbox"
 read_when:
   - You want to reproduce a CI lane on your own machine
@@ -131,7 +131,7 @@ pnpm test:perf:groups --full-suite --allow-failures --output .artifacts/test-per
 pnpm test:perf:groups:compare .artifacts/test-perf/baseline-before.json .artifacts/test-perf/after-agent.json
 pnpm test:startup:memory
 pnpm test:extensions:memory -- --json .artifacts/openclaw-performance/source/mock-provider/extension-memory.json
-pnpm perf:kova:summary --report .artifacts/kova/reports/mock-provider/report.json --output .artifacts/kova/summary.md
+pnpm perf:qa --target-root . --output-dir .artifacts/qa-performance/local
 ```
 
 Native locale checks remain strict locally. With `CI=true` or `CI=1`, the native
@@ -276,8 +276,9 @@ user, system, or already-localized data.
 
 For staged checks, `pnpm check:changed --staged` compares the index with `HEAD`.
 Use `pnpm check:changed --staged --base <commit>` to compare the index with an
-explicit commit, including during a pending merge. Path selection, package
-classification, and the staged ratchets use that same base. Without `--staged`,
+explicit commit, including during a pending merge. Path selection and package classification use the same
+base. The lint disable, Control UI controller, database worker, and SQL
+portability checks inspect the index directly when selected. Without `--staged`,
 the default comparison base remains `origin/main`.
 
 Delegated staged checks carry the selected paths and comparison base to the
@@ -306,120 +307,72 @@ pre-commit run actionlint --all-files
 pre-commit run zizmor --all-files
 ```
 
-## Surface ratchets
+<a id="surface-ratchets" />
 
-Size, length, count, and measured performance limits are errors locally and
-warnings in GitHub Actions. `scripts/lib/check-limits.mts` owns this decision
-using GitHub's `GITHUB_ACTIONS=true` signal. `CI=1` alone does not soften checks:
-local test runners and delegated local checks also set it. Each CI violation
-emits a file-associated GitHub warning at column zero and a job-summary entry.
-Docker proof wrappers carry the signal and relay their summaries to the runner.
+## Repository checks
 
-SwiftLint reports native character-length, nesting, complexity, and count limits
-as CI warnings; semantic lint errors remain blocking.
+Performance checks using `scripts/lib/check-limits.mts` report warnings in
+GitHub Actions. Local runs remain strict unless an update is in progress.
 
-`pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
-ratchets in two managed child slots, retaining all results after ordinary
-failures.
-One slot runs the database-worker inventory, the database-dialect ratchet and
-the Plugin SDK surface budget in sequence, so their large TypeScript snapshots
-never overlap. The other slot runs smaller checks, including the Plugin SDK
-export check; both slots drain that queue once the large checks finish. Every PR
-runs both SDK checks: the SDK import closure reaches far outside
-`src/plugin-sdk`, so no changed-path rule can tell which changes move it.
-When current and historical source snapshots have identical paths and contents,
-the worker inventory reuses its fresh current analysis for comparison counts.
-Changed snapshots retain both full analyses and historical-cache validation.
-Frozen targets without the aggregate command retain their original commands.
+`pnpm check:repository-checks --base <commit> --no-merge-base` runs the CI
+checks in two parallel slots. Only `check:runtime-process-lifecycle` compares
+against the pinned commit. Both slots continue after ordinary check failures.
 
-`pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
-pins outside the session-store owner. Direct `null`/`undefined` presence checks
-do not compare identities and are excluded; adjacent comparisons between IDs
-and explicit pin names still count. Its per-file allowlist may only shrink.
-After removing counted sites, run the checker with `--prune` and verify again
-without pruning.
+One slot runs `check:database-workers`, `check:sql-portability`, and
+`plugin-sdk:surface:check` in sequence so their large TypeScript snapshots
+never overlap. The other runs the lint disable, process lifecycle, config docs,
+plugin inventory, and SDK export checks. Both slots take any remaining checks
+once the large checks finish. Changes outside `src/plugin-sdk` can affect the
+public SDK through its imports, so CI runs both SDK checks together.
 
-`pnpm check:provider-branching-ratchet` rejects growth in request and history
-branches keyed on a provider id, model id, API name or URL in `src/agents`,
-`packages/ai`, `packages/llm-core` and the provider replay helpers. Declare the
-behavior as model compat in the owning plugin instead. Its per-file allowlist
-may only shrink; after removing branches, run the checker with `--prune`.
+Keep session identity comparisons in the session store. Declare provider-specific
+request and history behavior as model compatibility settings in the owning plugin.
 
-The environment-variable budget counts distinct `OPENCLAW_*` names in authored
-production source under `src/`, `packages/`, and `extensions/`, excluding tests
-and QA Lab. If the count differs from `config/env-var-count-budget.txt`, the
-check fails both locally and in GitHub Actions. Update the budget in the same
-change that adds or removes a name. A repository maintainer can approve an
-increase; growth relative to the comparison base follows the severity policy above.
-
-`pnpm check:updater-size` counts physical production lines under
-`src/update`, including the generated launcher config and excluding tests, test
-support, fixtures and docs. It fails locally and in GitHub Actions when the
-count exceeds `config/updater-size-budget.txt`, when that budget exceeds 6000,
-or when it rises above the comparison base. Reductions pass without editing the
-budget. The output lists per-file changes, headroom and the overall production
-source delta, and flags correlated growth elsewhere when `src/update` shrinks.
-When it prints a recommended budget, lower the file in a follow-up once the
-reduction holds on `main`: 100-line steps with about 100 lines of headroom.
-
-The policy also covers numeric bundle, declaration, package, startup memory,
-CPU, timing, and test-root budgets. Measurements and thresholds are unchanged.
 The core test shard root budget is a shared cost signal that no single change
 owns, so it warns locally as well as in CI; rebalance the shard configurations
 in `test/tsconfig/` when it reports.
-When a file or artifact exceeds a cap, extract a coherent module or investigate
-the added cost. Do not trim coverage, disable rules, or raise thresholds just
-to silence a warning.
 
 Correctness checks stay blocking, including types, semantic lint, blanket lint
-disables, assertion safety, the test timeout race ratchet, missing or malformed
-evidence, failed commands, forbidden eager imports, and exactly-once ownership.
-Public SDK inventories and generated configuration-schema baselines remain
-contract guards. Runner matrix
-caps protect shared runner-registration capacity and remain blocking. Explicit
+disables, missing or malformed evidence, failed commands, forbidden eager imports,
+and exactly-once ownership. Public SDK inventories and the config schema hash
+remain contract guards. Runner matrix caps protect shared runner-registration
+capacity and remain blocking. Explicit
 benchmark qualification verdicts retain their requested acceptance criteria.
 
-The workflow file-size guard in `test/scripts/ci-workflow-guards.test.ts` also
-stays blocking. GitHub refuses any workflow file above 512,000 bytes (500 KiB)
-with a run that has no jobs, so every PR and main CI run stops without a failing
-check. The guard fails at 480,000 bytes, while CI can still report it. Shrink the
-file before raising the limit; for example, share byte-identical runner
-expressions, steps, and scripts through YAML anchors and aliases.
+GitHub rejects workflow files larger than 512,000 bytes before it starts any jobs.
 
 ## Local check gates and changed routing
 
 ### Assertion inventory reports
 
-`pnpm check:assertion-safety --report <commit-or-ref>` writes a consistently ordered JSON
-inventory to stdout without changing the assertion baseline. The ref selects the
-committed source and baseline, including files omitted by a sparse checkout.
-Ordinary ratchet checks still inspect worktree or staged content; their `--base`
-option selects comparison ancestry, not source bytes.
+`pnpm report:assertion-safety <commit-or-ref>` writes a JSON inventory to
+stdout. The ref selects committed source, including files omitted by a sparse
+checkout. The report doesn't enforce a limit.
 
-The report records source Git object IDs, SHA-256 hashes of the executing
-collector and policy files, and the installed parser and Node versions. It lists
-zero-count files, excluded declaration/test-support files, missing baseline paths,
-syntax diagnostics, and every parsed assertion's current policy exemption.
-Positions use one-based lines/columns and half-open source-text spans.
+The report records source Git object IDs, SHA-256 hashes of the collector and
+policy files, and the installed parser and Node versions. It lists zero-count
+files, excluded declaration and test-support files, syntax diagnostics, and
+policy exemptions for parsed assertions. Positions use one-based lines and
+columns and half-open source-text spans.
 
-Unused allowance means the baseline exceeds the observed policy count. It is
-accounting evidence, not proof of a repair: adding a SAFETY marker can reduce
-the count while retaining the assertion. Exemptions describe the existing guard's
-decision; they do not validate the stated invariant. Assertion fingerprints hash
-the exact assertion text, so repeated hashes are ambiguous and whitespace changes
-can change a hash. The report does not match sites between revisions or classify
+An exemption doesn't validate the stated invariant. Assertion fingerprints
+hash the exact text, so repeated hashes are ambiguous and whitespace changes
+can change a hash. The report doesn't match sites between revisions or classify
 assertions semantically.
 
-Exit zero means inventory coverage is complete, not that the ratchet passed or
-debt was repaired. Parse failures or caught collection errors produce incomplete
-coverage and a nonzero exit; unknown counts and unused allowances stay `null`.
-Successful file records remain available when other files fail. A killed process
-can produce no report; absent or truncated output is incomplete evidence. Qualify
-the reported source, tooling and dependency inputs before comparing separate runs.
+Exit zero means inventory coverage is complete. Parse failures or collection
+errors produce a nonzero exit. Successful file records remain available when
+other files fail. Treat missing or truncated output as incomplete evidence.
+Check the source, tooling, and dependencies before comparing runs.
 
-### Config baseline count ratchet
+<a id="config-baseline-count-ratchet" />
 
-`pnpm config:docs:check` rejects undocumented config-surface growth and corrupt or stale count snapshots. When a reviewed product change intentionally adds schema paths, run `pnpm config:docs:gen`, inspect the core/channel/plugin count deltas and generated SHA-256 files, and commit the conscious baseline bump with the schema, help, labels, migration, and tests. Do not hand-edit the counts file to bypass the ratchet.
+### Config schema hash
+
+`pnpm config:docs:check` compares the hash of the config schema and UI hints
+with the recorded SHA-256 hash. For an intentional schema change, run `pnpm config:docs:gen` and
+review the updated hash. Commit it with the schema, help, labels, migration,
+and tests.
 
 Config authors must also tier new leaves for Settings. Add `advanced: false` or
 `advanced: true` at the leaf, or place the key beneath an ancestor whose tier
@@ -459,7 +412,7 @@ hydration. The OpenClaw wrapper selects `class: fast` (8 vCPU / 16 GB) for new
 Boat leases unless sizing or an alternate `CRABBOX_CONFIG` is explicit. The
 repository keeps `class: standard`: native Crabbox uses 4 vCPU / 8 GB on Boat,
 and other providers retain their existing sizing. New AWS Linux builds require
-16 GiB by default ([remote proof](/reference/test/remote-proof)). Boat account environment secrets
+16 GiB by default ([remote proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md)). Boat account environment secrets
 are disabled with `asciiBox.noEnv`; `asciiBox.noSnapshots` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. The configured Crabbox
 environment allowlist still applies. Explicit Blacksmith Testbox workflows
@@ -492,7 +445,7 @@ Standard dispatched check leases request `blacksmith-4vcpu-ubuntu-2404` through
 hydration. The explicit `ci-check-high-memory-testbox.yml` workflow requests
 `blacksmith-8vcpu-ubuntu-2404` and retains 240 minutes for memory-heavy full-suite
 gates. Select it only for a justified memory need, not merely for more time; see
-[Testbox runner sizing](/reference/test/remote-proof#testbox-runner-sizing).
+[Testbox runner sizing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#testbox-runner-sizing).
 Workloads still admit work from observed resources; the runner label is not a
 capacity guarantee. PR hydration checks remain on `ubuntu-24.04`.
 
@@ -507,7 +460,7 @@ deadline override.
 Sanitized AWS runs set `CRABBOX_ENV_ALLOW=CI`, pass
 `--no-hydrate`, and use a fresh temporary remote `HOME`; this prevents the repo
 `OPENCLAW_*` allowlist and existing auth profiles from reaching untrusted code.
-Follow the [untrusted AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds)
+Follow the [untrusted AWS build warmup](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#untrusted-aws-builds)
 for a lease dedicated to that source, never a trusted or previously hydrated lease.
 Run the installed trusted Crabbox binary from clean `main` to fetch the remote PR with
 `--fresh-pr`; never execute the untrusted checkout's wrapper or config locally.
@@ -742,7 +695,7 @@ mismatched tree, or silently switch providers.
 Untrusted contributor/fork code must use
 `CRABBOX_ENV_ALLOW=CI`, `--provider aws --no-hydrate`, and a fresh
 temporary remote `HOME` for every command; install dependencies inside that
-sanitized command before testing. Follow the [AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds);
+sanitized command before testing. Follow the [AWS build warmup](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#untrusted-aws-builds);
 reuse only its dedicated lease for the same untrusted source. Never
 execute the untrusted checkout's wrapper or config locally: launch the installed
 trusted Crabbox binary from clean trusted `main` and pass `--fresh-pr` on every

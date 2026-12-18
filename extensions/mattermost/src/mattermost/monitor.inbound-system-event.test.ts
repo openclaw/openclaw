@@ -30,7 +30,7 @@ import { registerMattermostIngressDebounceTests } from "./monitor.ingress-deboun
 import { monitorMattermostProvider } from "./monitor.js";
 import { registerMattermostPreviewDeliveryTests } from "./monitor.preview-delivery.test-support.js";
 import { registerMattermostPreviewPolicyTests } from "./monitor.preview-policy.test-support.js";
-import type { OpenClawConfig, ReplyPayload } from "./runtime-api.js";
+import type { HistoryEntry, OpenClawConfig, ReplyPayload } from "./runtime-api.js";
 
 const mockState = vi.hoisted(() => ({
   abortController: undefined as AbortController | undefined,
@@ -1057,6 +1057,44 @@ describe("mattermost inbound user posts", () => {
   );
 
   const harness = { testConfig, createRuntimeCore: installRuntime, receivePost, mockState };
+
+  it("keeps live corrections to history selected by a waiting question", async () => {
+    const config = mattermostConfig({
+      chatmode: "oncall",
+      groupAllowFrom: ["user-1", "user-2"],
+      historyLimit: 1,
+    });
+    installRuntime(config);
+    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+    const provider = await openMonitor(config);
+    const until = new AbortController();
+    try {
+      const note = { id: "note", message: "Tuesday" };
+      await emitMattermostChannelPost(provider.socket, note);
+      await emitMattermostChannelPost(provider.socket, {
+        id: "question",
+        senderId: "user-2",
+        message: "@openclaw Which day?",
+      });
+      const { ctx, replyOptions } = mockState.dispatchInboundMessage.mock.calls[0]![0];
+      const rows: HistoryEntry[] = ctx.InboundHistory ?? [];
+      const read = replyOptions.pendingGroupHistory?.retainQueuedRows?.(() => rows, until.signal);
+      await emitMattermostChannelPost(provider.socket, { id: "later", message: "Saturday" });
+      const edit = (message: string, senderId = "user-1") =>
+        provider.socket.emitMessage({
+          ...mattermostPostEvent({ ...note, message, senderId }),
+          event: "post_edited",
+        });
+      await edit("Wednesday");
+      await edit("Friday", "user-2");
+      expect(rows.map((row) => read?.(row) ?? row.body)).toEqual(["Wednesday"]);
+      expect(ctx.BodyForAgent).toBe("Which day?");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce();
+    } finally {
+      until.abort();
+      await provider.stop();
+    }
+  });
 
   it("reads corrected pending DM text without accepting another source or attachment set", async () => {
     const original = {

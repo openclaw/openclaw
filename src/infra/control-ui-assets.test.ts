@@ -36,7 +36,7 @@ const terminatedBuild = (termination: "signal" | "no-output-timeout") => ({
   killed: true,
   termination,
 });
-const setUi = (content = "", dir = root) => setFile(uiIndex(dir), content);
+const setUi = (content = "") => setFile(uiIndex(root), content);
 const ensure = (options: Parameters<typeof ensureControlUiAssetsBuilt>[1] = {}) =>
   ensureControlUiAssetsBuilt(undefined, { root, ...options });
 

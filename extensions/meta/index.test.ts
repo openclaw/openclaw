@@ -285,6 +285,13 @@ describe("meta provider", () => {
       resolveProfile({ ...requested, compat: { supportedReasoningEfforts: ["high", "max"] } }),
     ).toEqual(fallback);
     expect(resolveProfile({ ...requested, reasoning: false })).toBeUndefined();
+
+    const off = { ...native, modelProfileDefaultThinkingLevel: "off" } as const;
+    expect(resolveProfile({ ...off, thinkingLevelMap: { off: null } })).toEqual(fallback);
+    expect(
+      resolveProfile({ ...off, compat: { supportedReasoningEfforts: ["high", "max"] } }),
+    ).toEqual(fallback);
+    expect(resolveProfile({ ...off, agentRuntime: "openclaw" })).toEqual(fallback);
   });
 
   it("respects an authored max-effort restriction", () => {

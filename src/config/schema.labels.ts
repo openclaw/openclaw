@@ -415,6 +415,9 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Agent Sandbox Docker Allow Container Namespace Join",
   "agents.entries.*.sandbox.docker.gpus": "Agent Sandbox Docker GPUs",
+  "agents.defaults.contextHandoff": "Context Handoff",
+  "agents.defaults.contextHandoff.maxBytes": "Context Handoff Max Bytes",
+  "agents.defaults.contextHandoff.windowShare": "Context Handoff Window Share",
   "agents.defaults.compaction": "Compaction",
   "agents.defaults.compaction.enabled": "Embedded Auto-Compaction",
   "agents.defaults.compaction.idle": "Idle Compaction",

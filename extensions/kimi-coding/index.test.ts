@@ -56,6 +56,38 @@ describe("kimi provider plugin", () => {
   );
 
   it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+    "keeps %s on when a profile request is inapplicable",
+    async (modelId) => {
+      const owner = await registerSingleProviderPlugin(plugin);
+      const resolve = owner.resolveThinkingProfile;
+      assert(resolve);
+      const request = {
+        provider: "kimi",
+        modelId,
+        api: "anthropic-messages",
+        agentRuntime: "openclaw",
+        modelProfileId: "openclaw/kimi-coding",
+        modelProfileDefaultThinkingLevel: "low",
+      } as const;
+      const native = { levels: [{ id: "low", label: "on" }], defaultLevel: "low" };
+      expect(resolve(request)).toStrictEqual({ ...native, requestedDefaultLevel: "low" });
+      for (const patch of [
+        { modelId: "kimi-code" },
+        { modelId: "k2p5" },
+        { modelId: modelId.toUpperCase() },
+        { provider: "moonshot" },
+        { agentRuntime: "other" },
+        { api: "openai-responses" },
+        { modelProfileId: "openclaw/base" },
+        { modelProfileDefaultThinkingLevel: "high" },
+        { thinkingLevelMap: { low: null } },
+      ] as const) {
+        expect(resolve({ ...request, ...patch })).toStrictEqual(native);
+      }
+    },
+  );
+
+  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
     "sends enabled thinking for default, stored off, and on requests to %s",
     async (modelId) => {
       const provider = await registerSingleProviderPlugin(plugin);

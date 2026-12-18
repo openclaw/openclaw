@@ -145,6 +145,9 @@ export function createChatSessionSharingMobileAdapter(
     get personActivity() {
       return source()?.personActivity;
     },
+    get onToolGrantsClear() {
+      return source()?.onToolGrantsClear;
+    },
     get toolGrantRevokeDisabledReason() {
       return unavailable() ?? source()?.toolGrantRevokeDisabledReason;
     },

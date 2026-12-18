@@ -63,8 +63,3 @@ export function resumeParkedChatQueueItem(
   }
   chatOutboxOwner(host).publish();
 }
-
-export function isChatQueuePaused(host: Host): boolean {
-  const parked = parkedChatQueueRows(host);
-  return Boolean(parked && host.chatQueue?.some((item) => parked.has(item.id)));
-}

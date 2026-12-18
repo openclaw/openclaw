@@ -534,7 +534,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await projection.prepareSelection();
     const prepared = prepareSessionRowSelection(projection, {}, { ordered: true });
     let visited = 0;
-    for (const { entries: partitionEntries } of prepared.partitions!) {
+    for (const { entries: partitionEntries } of prepared.readPartitions!()!) {
       const each = partitionEntries.forEach.bind(partitionEntries);
       vi.spyOn(partitionEntries, "forEach").mockImplementation((callback, receiver) =>
         each((value, key, map) => {

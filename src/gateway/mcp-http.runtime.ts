@@ -46,6 +46,7 @@ import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
@@ -371,7 +372,9 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
-    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
+    disablePluginTools:
+      toolsAllow?.length === 0 &&
+      (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow]).some((cap) => cap.length === 0),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
@@ -479,10 +482,12 @@ function resolveAllowedLoopbackHandles(
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
   if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
     return new Map(
-      filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeConcreteToolName(name)),
+      filterToolEntries(
+        entries,
+        toolOf,
+        withTool,
+        createExactToolMatcher(exactToolGrant(toolsAllow)),
       ),
     );
   }

@@ -107,6 +107,9 @@ Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
 The original topic keeps its session; future replies in the new topic use the
 copied session. The new topic has the same supergroup audience.
 
+A new fork of a group or channel session records that room; scheduled runs the
+fork owns use the room's tool policy.
+
 The new topic starts with a literal recap of the last three available visible
 text messages. This recap is not the context limit: the session fork inherits the
 existing conversation snapshot. Hidden reasoning and tool output are not posted.
@@ -486,7 +489,6 @@ list of requirements reaches the agent complete.
 
 | Command                                                                             | Description                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/dreaming [on\|off\|status\|help]`                                                 | Toggle memory dreaming (owner or Gateway admin). See [Dreaming](/concepts/dreaming)                                                                                                            |
 | `/pair [qr\|status\|pending\|approve\|cleanup\|notify]`                             | Manage device pairing. See [Pairing](/channels/pairing)                                                                                                                                        |
 | [`/voice`](/nodes/talk#choose-a-talk-voice-from-chat) `status\|list\|set <voiceId>` | Manage Talk voice config. Discord native name: `/talkvoice`                                                                                                                                    |
 | `/codex <action> ...`                                                               | Bind, steer, and inspect the Codex app-server harness (status, threads, resume, model, fast, permissions, compact, review, mcp, skills, and more). See [Codex harness](/plugins/codex-harness) |
@@ -500,6 +502,7 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 User-invocable skills are exposed as slash commands:
 
 - `/skill <name> [input]` always works as the generic entrypoint.
+- A [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) import slug also works with `/skill` when it matches one visible skill. Exact command and skill names take precedence.
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
@@ -787,7 +790,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
     How skill slash commands are registered and gated.
   </Card>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="/tools/skills#create-a-skill" icon="hammer">
     Build a skill that registers its own slash command.
   </Card>
   <Card title="BTW" href="/tools/btw" icon="comments">

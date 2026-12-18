@@ -504,6 +504,12 @@ async function pasteManualAuthCredential(
 }
 
 export async function modelsAuthAddCommand(opts: { agent?: string }, runtime: RuntimeEnv) {
+  if (!process.stdin.isTTY) {
+    throw new Error(
+      `models auth add requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} when token auth is available.`,
+    );
+  }
+
   const context = await resolveModelsAuthContext({ rawAgentId: opts.agent });
   const tokenProviders = listProvidersWithTokenMethods(context.providers);
 

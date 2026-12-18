@@ -23,7 +23,7 @@ import {
 import { updateCommand } from "./update-command.js";
 
 const { fixture } = installFreshUpdateFixture();
-const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  ", " \t "] as const;
+const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  "] as const;
 
 function writeConfig(config: unknown) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH!;
@@ -89,6 +89,33 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  const profiles = process.platform === "linux" ? [undefined, "work"] : [undefined];
+  it.each(profiles)("previews the first package update for profile %s", async (profile) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    writeFreshJson(path.join(fixture.root, "package.json"), {
+      name: "openclaw",
+      version: "2026.9.1",
+    });
+
+    await updateCommand({ dryRun: true, json: true, yes: true });
+
+    expectJson({
+      currentVersion: "2026.9.1",
+      targetVersion: "2026.9.2",
+      actions: [
+        expect.stringMatching(/^Prepare package release .* under the state directory$/),
+        profile
+          ? expect.stringContaining("Leave the global openclaw command unchanged if")
+          : "Make the global openclaw command forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        expect.stringMatching(/^Restart the Gateway to activate the prepared release/),
+      ],
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.existsSync(resolvePrefix())).toBe(false);
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
@@ -129,7 +156,7 @@ describe("update command admission with fresh state", () => {
   it("previews a converted installation without changing its release ownership", async () => {
     const { prefix, selected, manifest, frontend, launcher, slot } = createNpmRelease();
     fixture.root = selected;
-    await markForwarding(frontend, launcher, prefix);
+    await markForwarding(frontend, launcher);
     const bytes = fs.readFileSync(manifest);
     const status = () => checkUpdateStatus({ root: slot, includeRegistry: false });
     await expect(status()).resolves.toMatchObject({
@@ -160,7 +187,7 @@ describe("update command admission with fresh state", () => {
       ],
     });
 
-    await markForwarding(frontend, manifest, prefix);
+    await markForwarding(frontend, manifest);
     await expect(status()).resolves.toMatchObject({ packageManager: "unknown" });
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });

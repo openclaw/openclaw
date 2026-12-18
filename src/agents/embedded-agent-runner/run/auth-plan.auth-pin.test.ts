@@ -13,9 +13,10 @@ import { clearRuntimeAuthProfileStoreSnapshot, type OAuthCredential } from "../.
 import { clearAuthProfileMigrationDiagnostics } from "../../auth-profiles/legacy-source-diagnostic.js";
 import { writePersistedAuthProfileStoreRaw } from "../../auth-profiles/sqlite.js";
 import type { AgentHarness, AgentHarnessImplementation } from "../../harness/types.js";
+import * as modelAuth from "../../model-auth.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import * as modelRuntime from "../model.js";
-import { prepareEmbeddedRunAuthPlan } from "./auth-plan.js";
+import { loadRunAuthProfileStore, prepareEmbeddedRunAuthPlan } from "./auth-plan.js";
 
 const { testing: externalAuthTesting } =
   await import("../../auth-profiles/external-auth.test-support.js");
@@ -142,6 +143,37 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await state.cleanup();
 });
+
+it.each([
+  [undefined, undefined, 0],
+  ["openai:selected", "user", 0],
+  ["openai:selected", "auto", 1],
+] as const)(
+  "loads OpenAI profiles with preference %s from %s",
+  async (profileId, source, reads) => {
+    const credential = { type: "api_key", provider: "openai", key: "fixture-key" } as const;
+    await state.writeAuthProfiles({ version: 1, profiles: { "openai:selected": credential } });
+    const preliminary = vi.spyOn(modelAuth, "ensureAuthProfileStoreWithoutExternalProfilesAsync");
+    const scoped = vi.spyOn(modelAuth, "ensureAuthProfileStoreAsync");
+
+    const result = await loadRunAuthProfileStore({
+      provider: platformModel.provider,
+      modelId: platformModel.id,
+      modelApi: platformModel.api,
+      config: modelConfig(platformModel),
+      agentDir,
+      authProfileId: profileId,
+      authProfileIdSource: source,
+      pluginHarnessOwnsTransport: false,
+    });
+
+    expect(preliminary).toHaveBeenCalledTimes(reads);
+    expect(scoped).toHaveBeenCalledOnce();
+    expect(result.store.profiles["openai:selected"]).toMatchObject(credential);
+    expect(result.preferredProfileId).toBe(profileId);
+    expect(result.lockedProfileId).toBe(source === "user" ? profileId : undefined);
+  },
+);
 
 it("prepares a LiteLLM turn while Anthropic credentials await migration", async () => {
   await state.writeJson("agents/main/agent/auth-profiles.json", {

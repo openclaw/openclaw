@@ -57,20 +57,19 @@
   flex: 1 1 0;
   min-height: 0;
   padding: var(--chat-thread-padding-top) 0 var(--chat-thread-padding-bottom);
-}
 
-.chat-thread-viewport > .chat-thread {
-  position: absolute;
-  inset: 0 auto auto 0;
-  height: 100%;
-  width: 100%;
+  & > .chat-thread {
+    position: absolute;
+    inset: 0 auto auto 0;
+    height: 100%;
+    width: 100%;
+  }
 }
 
 .chat-thread {
   container: chat-transcript / size;
   flex: 1 1 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden auto;
   overflow-anchor: none;
   scrollbar-gutter: stable both-edges;
   padding: var(--chat-thread-padding-top) 0 var(--chat-thread-padding-bottom);
@@ -158,10 +157,10 @@ div.chat-thread:where(.chat-thread--annotations) {
 
 .creation-composer {
   max-height: var(--chat-footer-max-height, 60%);
-}
 
-.creation-composer > .callout {
-  margin-inline: var(--chat-composer-side-inset, 16px);
+  & > .callout {
+    margin-inline: var(--chat-composer-side-inset, 16px);
+  }
 }
 
 .creation-composer__loading {
@@ -294,13 +293,13 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-message-max-width,
     min(980px, calc(100% - var(--chat-avatar-gutter)))
   );
-}
 
-.chat-group.assistant .chat-bubble {
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
+  & .chat-bubble {
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 .chat-thread--direct :where(.chat-group:not(.chat-group--inter-session)) .chat-avatar,
@@ -338,11 +337,11 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-group-inset: 0px;
     --chat-avatar-column: 0px;
     --chat-avatar-gap: 0px;
-  }
 
-  .chat-group .chat-avatar,
-  .chat-group .chat-avatar-slot {
-    display: none;
+    & .chat-avatar,
+    & .chat-avatar-slot {
+      display: none;
+    }
   }
 }
 
@@ -1091,7 +1090,8 @@ openclaw-chat-sidebar-region,
   grid-template-rows: auto minmax(0, 1fr) auto auto minmax(0, 1fr);
 }
 
-.chat-pane-primary-column {
+.chat-pane-primary-column,
+.sidebar-region__failed-panel {
   flex-direction: column;
 }
 
@@ -1103,10 +1103,6 @@ openclaw-chat-sidebar-region,
 .side-panel__panel,
 .side-panel__empty-body {
   background: var(--bg);
-}
-
-.sidebar-region__failed-panel {
-  flex-direction: column;
 }
 
 .side-panel__empty-body {
@@ -1268,17 +1264,14 @@ openclaw-chat-sidebar-region,
       --desktop-divider-reserve
     ) minmax(0, 1fr);
   grid-template-areas: "side-header divider main-header" "side divider main";
-}
 
-.sidebar-region--desktop.sidebar-region--left.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
-  --desktop-panel-start: 0px;
-  grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
-      --desktop-divider-reserve
-    ) minmax(0, 1fr);
-  grid-template-areas: "side-header divider main-header" "side divider main";
+  &.sidebar-region--open:is(:not(.sidebar-region--expanded), .sidebar-region--expanded-side) {
+    --desktop-panel-start: 0px;
+    grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
+        --desktop-divider-reserve
+      ) minmax(0, 1fr);
+    grid-template-areas: "side-header divider main-header" "side divider main";
+  }
 }
 
 .sidebar-region--desktop.sidebar-region--bottom {
@@ -1294,19 +1287,16 @@ openclaw-chat-sidebar-region,
       --desktop-header-reserve
     ) minmax(0, var(--desktop-side-reserve));
   grid-template-areas: "main-header" "main" "divider" "side-header" "side";
-}
 
-.sidebar-region--desktop.sidebar-region--bottom.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
-  --desktop-side-reserve: min(var(--side-panel-height), var(--side-panel-max-height));
-  --desktop-panel-top: calc(100% - var(--desktop-panel-height) - var(--desktop-header-height));
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) var(--desktop-divider-reserve) var(
-      --desktop-header-reserve
-    ) minmax(0, var(--desktop-side-reserve));
-  grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+  &.sidebar-region--open:is(:not(.sidebar-region--expanded), .sidebar-region--expanded-side) {
+    --desktop-side-reserve: min(var(--side-panel-height), var(--side-panel-max-height));
+    --desktop-panel-top: calc(100% - var(--desktop-panel-height) - var(--desktop-header-height));
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) var(--desktop-divider-reserve) var(
+        --desktop-header-reserve
+      ) minmax(0, var(--desktop-side-reserve));
+    grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+  }
 }
 
 .sidebar-region--desktop [data-region="side"],

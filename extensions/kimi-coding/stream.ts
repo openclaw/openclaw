@@ -21,6 +21,7 @@ import {
 import {
   isKimiCodeEnabledOnlyModelId,
   isKimiK3ModelId,
+  KIMI_CODING_ON,
   KIMI_K3_THINKING_EFFORTS,
   resolveKimiK3AnthropicDefault,
 } from "./provider-policy-api.js";
@@ -231,7 +232,7 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       (!requestedLevel || requestedLevel === "off")
         ? k3
           ? "high"
-          : "low"
+          : KIMI_CODING_ON
         : requestedLevel;
     const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
     const enabledLevel =

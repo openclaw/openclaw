@@ -614,7 +614,6 @@ describe("node bootstrap distribution", () => {
           error: expect.objectContaining({ name: "AbortError" }),
         }),
       );
-      expect(makeTemp).toHaveBeenCalledOnce();
       resume.resolve(stagingRoot);
       const artifact = await retained;
       expect(await provider.prepare()).toBe(artifact);

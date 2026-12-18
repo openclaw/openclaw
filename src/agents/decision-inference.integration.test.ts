@@ -44,8 +44,6 @@ import { executePreparedDecision } from "./decision-inference.js";
 import * as harness from "./decision-inference.test-support.js";
 import * as modelAuth from "./model-auth-provider.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
-import { prepareOpenClawModelProfiles } from "./model-profile.js";
-import type { PreparedTaskModelProfile } from "./model-profile.types.js";
 import * as builtIn from "./model-profiles/built-in.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import {
@@ -71,50 +69,6 @@ const catalogTransport = {
   baseUrl: "https://catalog.fixture.invalid/v1",
 };
 const nativeModel = { id: "native", name: "Native fixture" };
-
-function decisionProfiles(
-  behavior: NonNullable<PreparedTaskModelProfile<"decision">["behavior"]>,
-  {
-    provider = "decision-prepared-fixture",
-    modelId = "native",
-    wireModelId,
-  }: { provider?: string; modelId?: string; wireModelId?: string } = {},
-) {
-  const base = {
-    apiVersion: "agentprofiles.io/v2",
-    kind: "AgentProfile",
-    metadata: { namespace: "openclaw", name: "base" },
-    spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
-  };
-  return prepareOpenClawModelProfiles(
-    {
-      schemaVersion: 2,
-      profiles: [
-        base,
-        {
-          ...base,
-          metadata: { namespace: "fixture", name: "defaults" },
-          extends: "openclaw/base",
-          spec: { common: { behavior: { decision: behavior } } },
-        },
-        {
-          ...base,
-          metadata: { namespace: "fixture", name: "decision" },
-          extends: "fixture/defaults",
-          appliesTo: {
-            providers: [provider],
-            ...(wireModelId ? { modelIds: [{ exact: wireModelId }] } : {}),
-            tasks: ["decision"],
-            runtimes: ["embedded"],
-          },
-          spec: {},
-        },
-      ],
-      bindings: [{ selector: { canonicalModelId: modelId }, profileId: "fixture/decision" }],
-    },
-    { fallbackProfileId: "openclaw/base" },
-  );
-}
 
 type Trace = {
   calls: number;
@@ -526,7 +480,7 @@ it.each([
       if (authScope === "exchange-local") {
         const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
         resolve.mockImplementationOnce(
-          decisionProfiles({ requirements: { route: { endpointClasses: ["custom"] } } }),
+          harness.decisionProfiles({ requirements: { route: { endpointClasses: ["custom"] } } }),
         );
         await expect(evaluateFixture()).rejects.toThrow(
           "does not satisfy model profile fixture/decision requirements",
@@ -535,7 +489,7 @@ it.each([
         expect(trace.calls).toBe(0);
         expect(usageEvents).toEqual([]);
         resolve.mockImplementationOnce(
-          decisionProfiles({ requirements: { route: { endpointClasses: ["local"] } } }),
+          harness.decisionProfiles({ requirements: { route: { endpointClasses: ["local"] } } }),
         );
         await expect(evaluateFixture()).resolves.toMatchObject({ status: "ok" });
         expect(trace.context?.model.baseUrl).toBe("https://entitlement.localhost/v1");
@@ -754,7 +708,7 @@ it.each([
         delete trace.resultOverride;
 
         const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile").mockImplementation(
-          decisionProfiles({
+          harness.decisionProfiles({
             reasoning: "off",
             requirements: {
               capabilities: ["decision"],
@@ -771,7 +725,7 @@ it.each([
         expect(trace.context?.reasoning).toBe("off");
         await expect(run("auto")).resolves.toMatchObject({ status: "ok" });
         expect(trace.context?.reasoning).toBe("auto");
-        resolve.mockImplementationOnce(decisionProfiles({ reasoning: "on" }));
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }));
         await expect(run("off")).resolves.toMatchObject({ status: "ok" });
         expect(trace.context?.reasoning).toBe("off");
         await expect(evaluateFixture()).resolves.toMatchObject({ status: "ok" });
@@ -780,7 +734,7 @@ it.each([
         const dispatchedCalls = trace.calls;
         const billed = usageEvents.length;
         await expect(run("on")).resolves.toEqual(harness.unavailable("unsupported-input"));
-        resolve.mockImplementationOnce(decisionProfiles({ reasoning: "on" }));
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }));
         const unsupportedDefault = run();
         await expect(unsupportedDefault).rejects.toThrow(
           'does not support model profile fixture/decision reasoning "on"',
@@ -793,7 +747,7 @@ it.each([
           { route: { credentialKinds: ["oauth"] } },
           { capabilities: ["tool-calls"] },
         ] as const) {
-          resolve.mockImplementationOnce(decisionProfiles({ requirements }));
+          resolve.mockImplementationOnce(harness.decisionProfiles({ requirements }));
           await expect(run("off")).rejects.toThrow(
             "does not satisfy model profile fixture/decision requirements",
           );
@@ -873,7 +827,7 @@ it("checks profiles for both callers without extending the V1 provider context",
   const target = { provider: "fixture", modelId: "fixture-v1" };
   const resolve = vi
     .spyOn(builtIn, "resolveBuiltInModelProfile")
-    .mockImplementation(decisionProfiles({ reasoning: "on" }, target));
+    .mockImplementation(harness.decisionProfiles({ reasoning: "on" }, target));
   const unsupported = runV2("main");
   await expect(unsupported).rejects.toThrow(
     'does not support model profile fixture/decision reasoning "on"',
@@ -881,7 +835,7 @@ it("checks profiles for both callers without extending the V1 provider context",
   await expect(unsupported).rejects.toSatisfy(isRecordedModelFallbackStop);
   await expect(runV2("main", "auto")).resolves.toMatchObject({ status: "ok" });
   resolve.mockImplementation(
-    decisionProfiles({ requirements: { route: { protocols: ["fixture"] } } }, target),
+    harness.decisionProfiles({ requirements: { route: { protocols: ["fixture"] } } }, target),
   );
   await expect(runV1("main")).rejects.toThrow(
     "does not satisfy model profile fixture/decision requirements",
@@ -905,6 +859,111 @@ it("checks profiles for both callers without extending the V1 provider context",
   expect(health).toMatchObject({ activeRequests: 0, successCount: 2 });
   expect(health.reasons).toEqual({});
 });
+
+it.each([
+  ["parallel", "decisions-fast"],
+  ["openrouter", "parallel/decisions-fast"],
+  ["openrouter", "parallel/decisions-fast:free"],
+] as const)(
+  "distinguishes admitted auto reasoning from wire omission for %s/%s",
+  async (provider, modelId) => {
+    const native = provider === "parallel";
+    const root = roots.make("parallel-decision-profiles-");
+    fs.mkdirSync(path.join(root, "bundled"));
+    const cfg = harness.decisionConfig(root, `${provider}/${modelId}`, {
+      load: { paths: [fileURLToPath(new URL(`../../extensions/${provider}`, import.meta.url))] },
+      entries: { [provider]: { enabled: true } },
+    });
+    cfg.diagnostics = { enabled: true };
+    const batch: DecisionBatchV2 = {
+      state: { type: "text", text: "synthetic evidence" },
+      questions: { q: { type: "boolean", instructions: "Is this supported?" } },
+    };
+    const endpoint = native
+      ? "https://api.parallel.ai/v1/decisions"
+      : "https://openrouter.ai/api/v1/systemone";
+    const env = harness.decisionEnv(root, {
+      OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION,
+      [native ? "PARALLEL_API_KEY" : "OPENROUTER_API_KEY"]: "synthetic-decision-key",
+    });
+    await harness.withDecisionServer(
+      () => ({
+        status: 200,
+        body: {
+          ...(native
+            ? { mode: "fast", decision_id: "decisions_fixture", citations: [] }
+            : { model: modelId, provider: "Parallel", annotations: [] }),
+          answers: { q: { type: "noul", noul: 0.75 } },
+          usage: { input_tokens: 3, output_tokens: 0 },
+        },
+      }),
+      async ({ requests, mockFetch }) => {
+        mockFetch(endpoint);
+        await withEnvAsync(env, async () => {
+          const registry = await harness.activateDecisionRegistry(cfg, { env });
+          const usage = harness.trackDecisionUsage();
+          const run = (reasoning?: DecisionProviderContextV2["reasoning"]) =>
+            evaluateDecisionV2(batch, harness.decisionOptions({ agentId: "main", reasoning }));
+          const success = async (reasoning?: "auto") => {
+            const count = requests.length;
+            const dispatched = run(reasoning);
+            await expect(dispatched).resolves.toMatchObject({
+              status: "ok",
+              result: { answers: { q: { type: "boolean", probabilityTrue: 0.75 } } },
+            });
+            expect(requests).toHaveLength(count + 1);
+            expect(usage).toHaveLength(count + 1);
+            expect(requests[count]?.url).toBe(endpoint);
+            expect(requests[count]?.body).toStrictEqual({
+              ...(native ? { mode: "fast" } : { model: modelId }),
+              state: "synthetic evidence",
+              questions: { q: { type: "noul", instructions: "Is this supported?" } },
+            });
+          };
+          await success();
+          const target = { provider, modelId };
+          const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+          const rejected = native ? (["auto", "on", "off"] as const) : (["on", "off"] as const);
+          for (const value of rejected) {
+            await expect(run(value)).resolves.toEqual(harness.unavailable("unsupported-input"));
+          }
+          expect(resolve).not.toHaveBeenCalled();
+          expect(requests).toHaveLength(1);
+          expect(usage).toHaveLength(1);
+          if (!native) {
+            await success("auto");
+            resolve.mockImplementation(harness.decisionProfiles({ reasoning: "auto" }, target));
+            await success();
+            expect(resolve.mock.results.at(-1)?.value).toMatchObject({
+              origins: {
+                "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
+              },
+            });
+          }
+          for (const value of rejected) {
+            resolve.mockImplementation(harness.decisionProfiles({ reasoning: value }, target));
+            const count = requests.length;
+            const pending = run();
+            await expect(pending).rejects.toThrow(
+              `does not support model profile fixture/decision reasoning "${value}"`,
+            );
+            await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
+            expect(requests).toHaveLength(count);
+            expect(usage).toHaveLength(count);
+            if (!native) {
+              await success("auto");
+            }
+          }
+          const host = registry.decisionProviders.find(
+            (entry) => entry.host.provider.id === provider,
+          );
+          expect(host?.host.inspect(cfg).activeRequests).toBe(0);
+        });
+      },
+      [],
+    );
+  },
+);
 
 it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID", async () => {
   const root = roots.make("decision-profiles-");
@@ -987,7 +1046,10 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     const resolve = vi
       .spyOn(builtIn, "resolveBuiltInModelProfile")
       .mockImplementation(
-        decisionProfiles({ reasoning: "on" }, { provider: "levanto", modelId: "levanto-sage" }),
+        harness.decisionProfiles(
+          { reasoning: "on" },
+          { provider: "levanto", modelId: "levanto-sage" },
+        ),
       );
     await expect(run("sage")).resolves.toMatchObject(abstention);
     expect(resolve.mock.results[0]?.value).toMatchObject({
@@ -1012,7 +1074,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     expect(requests).toStrictEqual(sageRequests);
 
     resolve.mockImplementation(
-      decisionProfiles(
+      harness.decisionProfiles(
         { reasoning: "on" },
         { provider: "clawrouter", modelId: routerModel, wireModelId: routerModel },
       ),
@@ -1208,7 +1270,7 @@ it.each([false, true])("runs uncatalogued TypeSafe decision_evaluate (key %s)", 
             preparedModelRuntime: prepared.snapshot,
           });
           vi.spyOn(builtIn, "resolveBuiltInModelProfile").mockImplementationOnce(
-            decisionProfiles(
+            harness.decisionProfiles(
               { requirements: { route: { credentialKinds: ["api-key"] } } },
               { provider: "typesafe", modelId: model },
             ),

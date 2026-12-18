@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
+import { ErrorDetails } from "../../../components/config-error.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -27,10 +28,12 @@ function recoveryLabel(action: ChatRunFailureAction) {
 }
 
 export function ChatRunFailureNotice(props: {
+  copySubmittedText?: (event: MouseEvent) => void;
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
   details?: string;
+  files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
@@ -65,10 +68,22 @@ export function ChatRunFailureNotice(props: {
               {props.description}
             </p>
           </Show>
+          <ErrorDetails error={props.files} label={props.title} />
           <Show when={props.details}>
             <p class="chat-run-failure__details" dir="auto">
               {props.details}
             </p>
+          </Show>
+          <Show when={props.copySubmittedText}>
+            {(copy) => (
+              <button
+                type="button"
+                class="btn btn--sm chat-run-failure__action"
+                onClick={(event) => copy()(event)}
+              >
+                {t("chat.messages.copyMessageText")}
+              </button>
+            )}
           </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">

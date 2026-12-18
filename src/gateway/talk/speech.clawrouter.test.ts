@@ -6,7 +6,9 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../conf
 import { invokeTalkSpeakDirect } from "./test-helpers.js";
 
 describe("Talk catalog-selected ClawRouter speech", () => {
-  it.each(["openai", "gradium"] as const)("Talk via %s refreshes grants", async (upstream) => {
+  it.each(["openai", "gradium", "inherit"])("Talk via %s refreshes grants", async (mode) => {
+    const inherited = mode === "inherit";
+    const upstream = inherited ? "gradium" : mode;
     const gradium = upstream === "gradium";
     await withTempHome(
       async () => {
@@ -100,11 +102,21 @@ describe("Talk catalog-selected ClawRouter speech", () => {
                   },
                 },
               },
+              tts: inherited
+                ? {
+                    providers: {
+                      clawrouter: { upstreamProvider: "gradium", voice: "inherited-voice" },
+                    },
+                  }
+                : undefined,
               talk: {
                 provider: "clawrouter",
                 providers: {
                   clawrouter: gradium
-                    ? { upstreamProvider: "gradium", speakerVoiceId: "synthetic-voice" }
+                    ? {
+                        upstreamProvider: inherited ? "  " : "gradium",
+                        speakerVoiceId: "synthetic-voice",
+                      }
                     : {
                         modelId: "openai/tts-1",
                         speakerVoiceId: "shimmer",

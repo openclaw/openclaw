@@ -183,9 +183,12 @@ describe("Doctor refused-migration maintenance outcome", () => {
         retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance,
       ).mockRejectedValueOnce(cleanupFailure);
       const runtime = createDoctorRuntime();
-      await runDoctorHealthFlow(runtime, repairOptions);
+      await runDoctorHealthFlow(runtime, { ...repairOptions, integrityCheck: "quick" });
       expect(runtime.error).toHaveBeenCalledWith(cleanupFailure.message);
-      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledOnce();
+      // The flow hands the caller's live integrity scope to maintenance unchanged.
+      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ integrityCheck: "quick" }),
+      );
       expect(mocks.runContributions).toHaveBeenCalledOnce();
       expect(maintenance.finish).toHaveBeenCalledOnce();
     });

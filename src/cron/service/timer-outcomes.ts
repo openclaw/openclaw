@@ -2,10 +2,12 @@ import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
+import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
 import type {
   CronRunEventPlan,
   CronRunFinalizationOutcome,
@@ -130,6 +132,7 @@ export function applyJobResult(
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
+  recordNoticeRefusal(job.state, result);
   job.state.lastRunStatus = result.status;
   job.state.lastStatus = result.status;
   job.state.lastDurationMs = Math.max(0, result.endedAt - result.startedAt);
@@ -237,7 +240,9 @@ export function applyJobResult(
       ? result.nextCheck
       : undefined;
   const restartRetryAtMs =
-    opts.scheduleMode !== "preserve" && result.interruptedByRestart
+    opts.scheduleMode !== "preserve" &&
+    result.interruptedByRestart &&
+    !result.hadPotentialSideEffects
       ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
       : undefined;
   const shouldDelete =
@@ -261,6 +266,9 @@ export function applyJobResult(
     !ownsSchedule ||
     preserveOneShotSchedule ||
     (opts.scheduleMode === "preserve" && !isOneShotSchedule);
+  if (!sameOccurrence && job.state.restartRetryConsumed) {
+    job.state.restartRetryConsumed = true;
+  }
   const finish = () => {
     if (!sameOccurrence) {
       delete job.state.restartRetryConsumed;
@@ -316,7 +324,7 @@ export function applyJobResult(
       if (job.enabled && job.state.nextRunAtMs !== undefined) {
         delete job.state.oneShotEnded;
       } else if (
-        previousScheduleState.enabled &&
+        (previousScheduleState.enabled || result.hadPotentialSideEffects === true) &&
         !preserveOneShotSchedule &&
         !job.enabled &&
         !job.state.autoDisabled &&
@@ -362,11 +370,13 @@ export function applyJobResult(
       }
       job.state.nextRunAtMs = restartRetryAtMs;
       job.state.startupCatchupAtMs = restartRetryAtMs;
-      job.state.restartRetryConsumed = true;
+      const sessionId = isDetachedCronSessionTarget(job.sessionTarget) && result.sessionId?.trim();
+      job.state.restartRetryConsumed = sessionId ? { sessionId } : true;
       sameOccurrence = true;
     } else if (
       opts.scheduleMode !== "preserve" &&
       result.interruptedByRestart &&
+      !result.hadPotentialSideEffects &&
       job.state.restartRetryConsumed &&
       isJobEnabled(job)
     ) {
@@ -391,6 +401,7 @@ export function applyJobResult(
           errorClassification: result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
+          hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
@@ -472,6 +483,7 @@ export function applyJobResult(
         errorClassification: result.errorClassification,
         lastErrorReason: job.state.lastErrorReason,
         executionStarted: result.executionStarted,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
         consecutiveErrors: job.state.consecutiveErrors,
       });
       const holdsForRetry =
@@ -485,9 +497,15 @@ export function applyJobResult(
         if (!normalNextComputed) {
           const paced = previousScheduleState.pacedNextRunAtMs;
           normalNext =
-            paced !== undefined && paced >= retryFloorMs
+            paced !== undefined &&
+            paced >= retryFloorMs &&
+            (!result.hadPotentialSideEffects || paced > result.startedAt)
               ? paced
-              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+              : computeNaturalNext(
+                  retryDecision.retryable ||
+                    result.hadPotentialSideEffects === true ||
+                    previousConsecutiveErrors > 0,
+                );
           normalNextComputed = true;
         }
         return normalNext;
@@ -780,7 +798,7 @@ export function applyOutcomeToAuthoritativeJob(
     if (job.schedule.kind === "stream") {
       job.state.nextRunAtMs = undefined;
     }
-  } else if (!result.interruptedByRestart) {
+  } else if (!result.interruptedByRestart || result.hadPotentialSideEffects) {
     job.state.startupCatchupAtMs = undefined;
   }
 

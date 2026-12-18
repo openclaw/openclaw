@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -184,7 +187,11 @@ function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   );
 }
 
-it.each([{}, { params: completion }])(
+it.each([
+  {},
+  { params: completion },
+  { params: { toolsAllow: intersectSessionEventToolsAllow(["*"], ["*", "read"]) } },
+])(
   "keeps the operator's managed native tools on ordinary and completion turns: %j",
   async (overrides) => {
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
@@ -196,6 +203,11 @@ it.each([{}, { params: completion }])(
 );
 
 it.each<[string, Overrides, Input]>([
+  [
+    "a wildcard narrowed by a second policy",
+    { params: { toolsAllow: attachToolAllowlistIntersection(["*"], [["*"], ["read"]]) } },
+    ordinary,
+  ],
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
   [
@@ -227,6 +239,17 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     withManagedNative({ params: { sessionEntry: { ...session, execHost: "node" } } }),
     undefined,
   );
+});
+
+it("offers a CLI run only the names of an exact cap", async () => {
+  const offered = async (toolsAllow: ToolGrant) =>
+    (
+      await resolveCliRuntimeToolPolicy(
+        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
+      )
+    ).params.cliToolAvailability?.openClaw;
+  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
+  expect(await offered(exactToolGrant(["write"]))).toEqual(["write"]);
 });
 
 const sandboxConfig: OpenClawConfig = {
@@ -267,7 +290,7 @@ it.each<[string, Overrides, string[], string?]>([
         },
       },
     },
-    [],
+    ["WebSearch"],
   ],
   [
     "required sandbox",

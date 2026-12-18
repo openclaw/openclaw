@@ -25,7 +25,6 @@ import {
 } from "./openclaw-agent-db-schema-helpers.js";
 import type { OpenClawAgentSchemaPreflightResult } from "./openclaw-database-preflight.types.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
-import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 export type AgentSchemaInspectionInput = {
   pathname: string;
@@ -38,8 +37,6 @@ export type AgentSchemaInspectionInput = {
   allowClosedWal?: boolean;
   snapshotAfterClosedWalFailure?: boolean;
   preserveSourceArtifacts?: boolean;
-  deferRuntimeIntegrity?: boolean;
-  startupIntegrityVerification?: { verifiedAt: number };
   inspectEmptyStore?: boolean;
 };
 
@@ -47,7 +44,6 @@ export type AgentSchemaInspection = {
   version: number;
   minReader?: number;
   readReady?: true;
-  integrityGateOutcome?: "cached" | "healthy";
   preparationPending?: true;
   writerAppVersion?: string;
   reason?: string;
@@ -73,7 +69,6 @@ function isEmptyAgentStore(
   ) {
     return false;
   }
-  assertSqliteIntegrity(database, input.pathname);
   assertOpenClawAgentSchemaContains(
     database,
     input.pathname,
@@ -161,24 +156,6 @@ export function inspectAgentDatabaseSchema(
         version < input.supportedVersion ||
         (version === input.supportedVersion &&
           hasPendingCurrentVersionAgentDatabaseMigration(database));
-      if (input.startupIntegrityVerification !== undefined && !migrationPending) {
-        inspection.integrityGateOutcome = "cached";
-      } else if (input.deferRuntimeIntegrity && !migrationPending) {
-        inspection.preparationPending = true;
-      } else {
-        assertSqliteIntegrity(
-          database,
-          input.pathname,
-          version < input.supportedVersion
-            ? resolveSchemaMigrationIntegrityCheck({
-                kind: "agent",
-                foundVersion: version,
-                supportedVersion: input.supportedVersion,
-              })
-            : undefined,
-        );
-        inspection.integrityGateOutcome = "healthy";
-      }
       if (migrationPending && version === input.supportedVersion) {
         inspection.preparationPending = true;
       }

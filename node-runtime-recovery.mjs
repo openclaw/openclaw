@@ -14,7 +14,11 @@ import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
 } from "./gateway-shutdown-budget.mjs";
-import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
@@ -531,7 +535,9 @@ function managedServiceNode(homeDir, env) {
       return null;
     }
     const filename = name.endsWith(".service") ? name : `${name}.service`;
-    const text = readSmallFile(path.join(homeDir, ".config", "systemd", "user", filename));
+    const text = readSmallFile(
+      path.join(resolveSystemdUserUnitDir(homeDir, env.XDG_CONFIG_HOME), filename),
+    );
     const service = text?.split(/^\s*\[Service\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
     const executable = service?.match(/^\s*ExecStart=\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/m);
     command = (executable?.[1] ?? executable?.[2])?.replace(/\\(.)/g, "$1");

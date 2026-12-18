@@ -374,9 +374,9 @@ vi.mock("../commands/doctor-auth.js", () => ({
   collectSharedAuthStoreFindings: mocks.collectSharedAuthStoreFindings,
 }));
 
-vi.mock("../commands/doctor-memory-recall.js", () => ({
+vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 // mock-isolation: Contribution fixtures own memory health results; isolate memory provider probes proved by their owner suite.
@@ -1702,7 +1702,7 @@ describe("doctor health contributions", () => {
     const ctx = createDoctorContext({
       cfg,
       shouldRepair: true,
-      options: { nonInteractive: true, repair: true },
+      options: { nonInteractive: true, repair: true, integrityCheck: "quick" },
       configPath: "/tmp/openclaw.json",
     });
 

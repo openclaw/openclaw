@@ -42,12 +42,13 @@ const XIAOMI_WIZARD_GROUP = {
   groupLabel: "Xiaomi",
   groupHint: "Pay-as-you-go / Token Plan",
 };
-const MIMO_PROFILE_MODEL_IDS = new Set(["mimo-v2.6-flash", "mimo-v2.6-pro"]);
+const MIMO_ULTRASPEED_MODEL_ID = "mimo-v2.6-pro-ultraspeed";
 const MIMO_REASONING_MODEL_IDS = new Set([
   "mimo-v2.5",
   "mimo-v2.5-pro",
-  ...MIMO_PROFILE_MODEL_IDS,
-  "mimo-v2.6-pro-ultraspeed",
+  "mimo-v2.6-flash",
+  "mimo-v2.6-pro",
+  MIMO_ULTRASPEED_MODEL_ID,
 ]);
 
 const MIMO_THINKING_PROFILE = {
@@ -76,13 +77,17 @@ const XIAOMI_PROVIDER_HOOKS = {
         isXiaomiProvider(model.provider) && MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase()),
     }),
   resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
-    if (!MIMO_REASONING_MODEL_IDS.has(ctx.modelId.toLowerCase())) {
+    const modelId = ctx.modelId.toLowerCase();
+    if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {
       return undefined;
     }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
     return requestedDefaultLevel !== undefined &&
-      MIMO_PROFILE_MODEL_IDS.has(ctx.modelId) &&
+      ctx.modelId === modelId &&
       isXiaomiProvider(ctx.provider) &&
+      // Only the pay-as-you-go catalog offers UltraSpeed. A custom Token Plan
+      // row still uses the existing wire policy without a profile preference.
+      (modelId !== MIMO_ULTRASPEED_MODEL_ID || ctx.provider === XIAOMI_PROVIDER_ID) &&
       ctx.agentRuntime === "openclaw" &&
       ctx.api === "openai-completions" &&
       (requestedDefaultLevel === "adaptive" ||

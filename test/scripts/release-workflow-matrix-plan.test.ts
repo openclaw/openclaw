@@ -90,7 +90,7 @@ function parseOutputs(text: string) {
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
   `runner_group package_sha256
 prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
-published_upgrade_survivor_baseline_scope prepare_only emit_candidate_evidence release_soak
+published_upgrade_survivor_baseline_scope prepare_only package_only emit_candidate_evidence release_soak
 package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
 package_artifact_digest package_artifact_run_id package_artifact_run_attempt package_file_name
 package_source_sha package_version enable_prepublish_plugin_registry
@@ -438,7 +438,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const { steps } = plannerJob;
     const setup = requiredStep(plannerJob.steps, "Setup admission Node.js");
     expect(setup.if).toBeUndefined();
-    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.22.1" });
+    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.24.0" });
     expect(setup.run).toContain("source .github/actions/setup-pnpm-store-cache/ensure-node.sh");
     expect(setup.run).toContain('openclaw_ensure_node "$REQUESTED_NODE_VERSION"');
     const planner = requiredStep(plannerJob.steps, "Plan shared live image plugins");

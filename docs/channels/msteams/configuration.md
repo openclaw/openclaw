@@ -80,6 +80,11 @@ These auth-related config keys can be set via environment variables instead of `
 
 ## History context
 
+If someone corrects a text message in a group chat or channel while a question is waiting,
+OpenClaw can use the correction in the history selected for that question. The edit must
+reach the running bot before it submits the question. An edit alone never starts a reply.
+This covers individual messages already in history, excluding combined posts and attachments.
+
 - `channels.msteams.historyLimit` controls how many recent channel/group messages are wrapped into the prompt. Falls back to `messages.groupChat.historyLimit`, then defaults to 50. Set `0` to disable.
 - Graph thread context adds the parent and up to the newest 50 replies alongside recent channel history. Graph returns replies oldest-first and caps each page at 50, so the plugin follows continuation links to reach the newest replies and then keeps the most recent window. If the reply pages cannot be retrieved in full, or their timestamps are incomplete, thread reply enrichment is omitted rather than replaced with an oldest-first prefix. It excludes the triggering message and keeps history separate from the sender's command text, so commands quoted in history do not execute. Long fetched messages retain their beginning and end within the prompt's per-message limit.
 - Thread and quoted attachment context follow `channels.msteams.contextVisibility`, falling back to `channels.defaults.contextVisibility`, then `all`. Use `allowlist` to filter both by sender allowlists (`allowFrom` / `groupAllowFrom`), or `allowlist_quote` to filter thread history while permitting quoted context.

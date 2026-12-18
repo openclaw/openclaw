@@ -69,7 +69,13 @@ async function healthyDoctorInstall() {
   });
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   const repair = async () => {
-    await doctorCommand(runtime, { repair: true, nonInteractive: true, json: true });
+    // `openclaw doctor --fix` always requests a check (quick by default).
+    await doctorCommand(runtime, {
+      repair: true,
+      nonInteractive: true,
+      json: true,
+      integrityCheck: "quick",
+    });
     await closeOpenClawStateDatabaseAsync();
     expect(
       runtime.exit.mock.calls.every(([code]) => code === 0),

@@ -29,9 +29,6 @@ export async function runCronEmbeddedAgent(
     provider: params.provider,
     model: params.model,
   });
-  if (sessionEntry.permissionMode === "read-only") {
-    params.permissionMode = "read-only";
-  }
   params.onCompactionAccounting = candidate.observe;
   params.joinObservation = captureReplyMessageJoinObservation({
     run: { ...params, sessionFile: params.sessionKey },

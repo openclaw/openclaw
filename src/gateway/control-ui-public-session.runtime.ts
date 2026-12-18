@@ -37,7 +37,7 @@ import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
+export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
 
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;

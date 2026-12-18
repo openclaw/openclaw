@@ -22,6 +22,7 @@ import {
   buildActiveSubagentRuntimeContext,
   SUBAGENT_SNAPSHOT_HEADINGS,
 } from "./subagents/registry/subagent-active-context.js";
+import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
 import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-directory.js";
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
@@ -43,6 +44,7 @@ const SNAPSHOTS: readonly Snapshot[] = [
     headings: [RUN_GRANTED_TOOLS_HEADING],
     absent: NO_RUN_GRANTED_TOOLS,
   },
+  { kind: "runtime-instruction", headings: [TURN_ENVIRONMENT_HEADING] },
 ];
 
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {

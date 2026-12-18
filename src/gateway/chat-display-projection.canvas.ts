@@ -4,11 +4,13 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
+import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
+  normalizeToolApprovalNote,
   normalizeToolApprovalReview,
 } from "../shared/tool-approval-reviews.js";
 import {
@@ -95,7 +97,7 @@ export function projectToolResultDetails(
   if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
     projected.sessionKey = record.sessionKey;
   }
-  for (const key of ["ok", "changed", "created"] as const) {
+  for (const key of ["ok", "changed", "created", "bridgeDispatchStarted"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }
@@ -104,6 +106,13 @@ export function projectToolResultDetails(
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;
     truncated ||= diff.truncated;
+  }
+  const note =
+    record.approvalNote && typeof name === "string" && isExecLikeToolName(name)
+      ? normalizeToolApprovalNote(record.approvalNote)
+      : undefined;
+  if (note) {
+    projected.approvalNote = note;
   }
   if (Array.isArray(record.approvalReviews)) {
     const reviews = record.approvalReviews

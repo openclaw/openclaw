@@ -6,9 +6,13 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
-import { formatPermissionApprovalDescription as formatPermissionApprovalDescriptionForTests } from "./native-hook-relay-approval-presentation.js";
+import {
+  formatNativeHookRelayApprovalPresentation as formatNativeHookRelayApprovalPresentationForTests,
+  formatPermissionApprovalDescription as formatPermissionApprovalDescriptionForTests,
+} from "./native-hook-relay-approval-presentation.js";
 import {
   clearNativeHookRelayBridgesForTests,
   handleNativeHookRelayBridgeRequest,
@@ -128,7 +132,9 @@ function scheduleNativeHookRelayExpiry(
       unregisterNativeHookRelay(relayId, registration);
       return;
     }
-    lifetime.expiryTimer = setTimeout(rearm, Math.min(remainingMs + 1, MAX_TIMER_TIMEOUT_MS));
+    lifetime.expiryTimer = runInDetachedAsyncContext(() =>
+      setTimeout(rearm, Math.min(remainingMs + 1, MAX_TIMER_TIMEOUT_MS)),
+    );
     lifetime.expiryTimer.unref();
   };
   rearm();
@@ -687,6 +693,7 @@ export const testing = {
     const record = await readNativeHookRelayBridgeRecordIfExists(relayId);
     return record ? { ...record } : undefined;
   },
+  formatNativeHookRelayApprovalPresentationForTests,
   formatPermissionApprovalDescriptionForTests,
   permissionRequestContentFingerprintForTests,
   setNativeHookRelayPermissionApprovalRequesterForTests,

@@ -34,7 +34,7 @@ the actual runner and bottleneck before applying provider-specific limits.
 - Routine OpenClaw Testboxes use the 4-class with a 60-minute total-job
   default, including hydration. Shorter deadlines are optional for known short jobs; never request four hours automatically or upsize for time. Select
   `.github/workflows/ci-check-high-memory-testbox.yml` explicitly only for a
-  named memory-heavy command; see `docs/reference/test/remote-proof.md`.
+  named memory-heavy command; see `contributing/reference/test/remote-proof.md`.
   That workflow has at most four concurrent leases inside the shared 32-slot
   Testbox pool. The high-memory profile uses 8 vCPUs; both profiles preserve
   their pre-November 3 physical CPU and RAM. All Testbox profiles cap idle time at 15 minutes.

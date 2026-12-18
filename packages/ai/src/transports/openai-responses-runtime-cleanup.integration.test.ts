@@ -144,7 +144,7 @@ class LoopbackHttpResponsesServer {
 }
 
 class LoopbackWebSocketResponsesServer {
-  readonly requests: Array<{ connectionId: number; body: Record<string, unknown> }> = [];
+  readonly requests: Array<{ connectionId: number }> = [];
   private readonly server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   private connections = 0;
 
@@ -158,8 +158,8 @@ class LoopbackWebSocketResponsesServer {
             ? Buffer.from(data)
             : data;
         const payload = bytes.toString("utf8");
-        const body = JSON.parse(payload) as Record<string, unknown>;
-        this.requests.push({ connectionId, body });
+        JSON.parse(payload);
+        this.requests.push({ connectionId });
         socket.send(completedFrame(`ws_${this.requests.length}`));
       });
     });

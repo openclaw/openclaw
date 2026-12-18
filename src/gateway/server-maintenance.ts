@@ -470,6 +470,7 @@ export function startGatewayMaintenanceTimers(params: {
         params.logHealth.info(message);
       }
     },
+    onPressureWait: (message) => params.logHealth.error(message),
     onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
   });
 

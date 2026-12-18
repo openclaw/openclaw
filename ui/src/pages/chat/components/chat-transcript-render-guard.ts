@@ -111,6 +111,12 @@ export function transcriptContextDependencies(
   loadedSources: ReadonlyMap<string, LoadedReplySource>,
   props: Pick<
     ChatThreadProps,
+    | "messages"
+    | "connected"
+    | "historyState"
+    | "selectedSession"
+    | "userId"
+    | "runActive"
     | "onRetryRun"
     | "retryTimer"
     | "onChooseRunFailureModel"
@@ -141,6 +147,19 @@ export function transcriptContextDependencies(
       props.onStartNewSession,
       item.runError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
+      ...(item.runError && item.runError.runId === props.failureActionsRunId
+        ? [
+            presented,
+            props.messages,
+            props.connected,
+            props.runActive,
+            props.userId,
+            props.historyState?.currentSessionId,
+            props.historyState?.sessionKey,
+            props.selectedSession?.sessionId,
+            props.sessionKey,
+          ]
+        : []),
       props.failureActionsRunId,
       item.runError && props.failureRetirement?.(item.runError.runId),
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,

@@ -167,6 +167,7 @@ export const uiE2eSerialTestFiles = [
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
     ...getUiE2eRealGatewayTestFiles(),
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/new-session-page.early-submit.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-reading-position.e2e.test.ts"),
     uiE2eRuntimeBudgetTestFile,

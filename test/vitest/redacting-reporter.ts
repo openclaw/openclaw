@@ -129,8 +129,26 @@ function redactLogText(text: string): string {
   return output + redactCredentialText(text.slice(consumed));
 }
 
+const postgresBackupReporter: Reporter = {
+  onTestRunEnd(modules) {
+    const counts = { passed: 0, failed: 0, skipped: 0, pending: 0 };
+    for (const module of modules) {
+      for (const test of module.children.allTests()) {
+        if (test.tags.includes("postgres-backup")) {
+          counts[test.result().state]++;
+        }
+      }
+    }
+    if (Object.values(counts).some(Boolean)) {
+      process.stderr.write(
+        `PostgreSQL backup: ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped, ${counts.pending} pending\n`,
+      );
+    }
+  },
+};
+
 export default class RedactingReporter implements Reporter {
-  private reporters: object[] = [];
+  private reporters: object[] = [postgresBackupReporter];
   private readonly consoleCapture = new AsyncLocalStorage<boolean>();
   private readonly references: ReporterReference[];
   private initialization = Promise.resolve<{ error?: Error }>({});

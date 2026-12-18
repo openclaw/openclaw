@@ -241,6 +241,27 @@
     },
     {
       "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": ".tools.codeMode.executor"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": "agents.entries."
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": "quickjs"
+    },
+    {
+      "count": 1,
       "kind": "html-attribute",
       "name": "aria-label",
       "path": "ui/src/pages/access/invite-form.tsx",
@@ -1078,20 +1099,6 @@
       "name": "label",
       "path": "ui/src/pages/activity/session-activity-view.test-harness.ts",
       "text": "Online person"
-    },
-    {
-      "count": 2,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view-scene.tsx",
-      "text": "z"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view-scene.tsx",
-      "text": "Z"
     },
     {
       "count": 1,

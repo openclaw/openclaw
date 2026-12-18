@@ -23,7 +23,6 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { describeStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
@@ -33,7 +32,6 @@ export type CheckReleaseResult = {
   reason?: string;
   surfaces: ReleaseSurface[];
   warnings?: { code: string; message: string }[];
-  stateDatabase?: ReturnType<typeof describeStateDatabaseCheck>;
 };
 
 export async function checkRelease(
@@ -126,7 +124,7 @@ export async function checkRelease(
       }
       config = projected;
     }
-    const { metadataRows, targets } = await preflightStateUpgrade(env, config);
+    const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -164,9 +162,7 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError
-          ? refuse(coreError.error!)
-          : { ok: true, surfaces, warnings, stateDatabase: describeStateDatabaseCheck(targets) };
+        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
       });
     });
   } catch (error) {

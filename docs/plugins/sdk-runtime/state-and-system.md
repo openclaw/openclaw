@@ -103,6 +103,16 @@ keep the existing synchronous fallback.
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
 
+    A channel event that runs in a group conversation should pass the facts a
+    message turn in that conversation carries: `groupSpace` (for example the
+    guild or workspace id), `groupParentId` (the parent channel of a thread) and
+    `groupChannel` (the channel name). Your `groups.resolveToolPolicy` adapter
+    receives them, so the event turn runs under the same group tool policy as a
+    message. Omit them for events outside a group conversation. Hosts released
+    before these fields ignore them, so the event runs without the group policy
+    there. If your event depends on that policy, set the compatibility floors
+    described below to the first host release that ships these fields.
+
     **Check host support before enqueueing.** Older hosts, including the
     `2026.12.10` release, can accept the call while ignoring `presentation`
     and `idempotencyKey`, making the event visible and allowing duplicate runs.

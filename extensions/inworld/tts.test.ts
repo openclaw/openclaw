@@ -208,12 +208,19 @@ it("sends Sarah through registered playback, voice notes and telephony by defaul
   }
 });
 
-it("uses the generated voice for direct requests and Talk unless overridden", async () => {
+function mockSpeechDefaults(overrides: { voice?: string; outputFormat?: "opus" }) {
   vi.resetModules();
-  vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
-    INWORLD_SPEECH_DEFAULTS: { voice: "fixture-voice" },
-  }));
+  vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+    const current = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+    return {
+      ...current,
+      INWORLD_SPEECH_DEFAULTS: { ...current.INWORLD_SPEECH_DEFAULTS, ...overrides },
+    };
+  });
+}
+
+it("uses the generated voice for direct requests and Talk unless overridden", async () => {
+  mockSpeechDefaults({ voice: "fixture-voice" });
   try {
     const transport = await import("./tts.js");
     expect(transport.DEFAULT_INWORLD_VOICE_ID).toBe("fixture-voice");
@@ -259,6 +266,50 @@ it("uses the generated voice for direct requests and Talk unless overridden", as
       });
       expect(release).toHaveBeenCalledOnce();
     }
+  } finally {
+    vi.doUnmock("./model-profiles/speech.generated.js");
+    vi.resetModules();
+  }
+});
+
+it("uses an alternate playback format without changing explicit audio, notes or calls", async () => {
+  mockSpeechDefaults({ outputFormat: "opus" });
+  try {
+    const transport = await import("./tts.js");
+    for (const audioEncoding of [undefined, "MP3"] as const) {
+      const { release } = queueResponse(audio("ok"));
+      await transport.inworldTTS({ text: "test", apiKey: "test-key", audioEncoding });
+      expect(requestBody().audioConfig).toEqual({ audioEncoding: audioEncoding ?? "OGG_OPUS" });
+      expect(release).toHaveBeenCalledOnce();
+    }
+    const { default: catalog } = await import("./capability-catalog.js");
+    const [provider] = catalog.speechProviders;
+    assert(provider);
+    const context = { cfg: {}, timeoutMs: 1_000 };
+    const providerConfig = provider.resolveTalkConfig?.({
+      ...context,
+      baseTtsConfig: {},
+      talkProviderConfig: { apiKey: "test-key" },
+    });
+    assert(providerConfig);
+    const request = { ...context, text: "test", providerConfig };
+    for (const target of ["audio-file", "voice-note"] as const) {
+      const { release } = queueResponse(audio("ok"));
+      expect(await provider.synthesize({ ...request, target })).toMatchObject({
+        outputFormat: "ogg_opus",
+        fileExtension: ".ogg",
+        voiceCompatible: target === "voice-note",
+      });
+      expect(requestBody().audioConfig).toEqual({ audioEncoding: "OGG_OPUS" });
+      expect(release).toHaveBeenCalledOnce();
+    }
+    const { release } = queueResponse(audio("call"));
+    expect(await provider.synthesizeTelephony?.(request)).toMatchObject({
+      outputFormat: "pcm",
+      sampleRate: 22_050,
+    });
+    expect(requestBody().audioConfig).toEqual({ audioEncoding: "PCM", sampleRateHertz: 22_050 });
+    expect(release).toHaveBeenCalledOnce();
   } finally {
     vi.doUnmock("./model-profiles/speech.generated.js");
     vi.resetModules();

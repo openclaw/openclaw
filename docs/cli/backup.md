@@ -30,6 +30,8 @@ Quoted archive paths and restore targets preserve leading and trailing whitespac
 directory names. Required paths must not be blank; `~/` expands from the effective
 OpenClaw home.
 
+`backup create --dry-run` reads shared-state metadata in place to build its plan.
+
 ```bash
 openclaw backup create
 openclaw backup create --output ~/Backups
@@ -457,7 +459,7 @@ The repository contains one directory per committed snapshot. Each snapshot dire
 
 Snapshot creation verifies the live database before reading it, uses SQLite's online backup API to capture committed WAL state without holding one long read transaction, closes the live database, compacts into a sibling file in the private staging directory with `VACUUM INTO`, verifies the generated database again, and publishes the completed directory without overwriting existing paths. Global snapshots remove every delivery queue row before compaction, including pending work, failed ownership fences, and completion receipts or records used to prevent duplicate sends, so neither payload detail nor ownership tombstones are published or retained in free pages. Restoring this sanitized, portable snapshot is therefore not an exactly-once delivery continuation boundary. This is an intentional privacy and no-replay portability tradeoff.
 
-Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
+Copy only completed snapshots. Live database files omit [trajectory logs](/tools/trajectory), which SQLite snapshots and Git backups include.
 
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking
@@ -486,7 +488,7 @@ When the Windows filesystem helper verifies that an ancestor is a local volume r
 
 Snapshot creation applies the same owner, ACL, ancestor, and path-identity checks to the repository before staging or publishing database bytes. Newly created directory edges and final publication metadata are synchronized through the shared `fs-safe` durability boundary before success is reported on supported filesystems.
 
-Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar and never performs an in-place replacement of a live OpenClaw database. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
+Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar, or `<target>.trajectories/` directory. It never replaces a live OpenClaw database in place. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
 
 Snapshot repositories are local directories. Scheduling, upload, retention, incremental WAL bundles, failover, and restore-on-boot behavior are intentionally outside this command.
 

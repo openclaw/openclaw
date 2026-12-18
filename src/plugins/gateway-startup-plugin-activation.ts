@@ -32,6 +32,7 @@ type PluginStartupActivationParams = {
 
 type GatewayStartupActivationParams = PluginStartupActivationParams & {
   manifest: PluginManifestRecord | undefined;
+  hasConfiguredChannels: boolean;
   requiredAgentHarnessRuntimes: ReadonlySet<string>;
   configuredWorkerProviderIds: ReadonlySet<string>;
   configuredStorageProviderIds: ReadonlySet<string>;
@@ -56,6 +57,7 @@ type StartupActivationPolicy =
   | "root"
   | "harness"
   | "hook"
+  | "channel-login"
   | "tool"
   | "web-search-auto"
   | "credentialed-auto";
@@ -254,6 +256,12 @@ function manifestOwnsConfiguredContractGroup(
 
 export function canStartGatewayStartupPlugin(params: GatewayStartupActivationParams): boolean {
   const { manifest, plugin, activationSource, config } = params;
+  const declaresHooks = manifest?.activation?.onCapabilities?.includes("hook") === true;
+  const needsChannelLoginHooks =
+    declaresHooks &&
+    params.hasConfiguredChannels &&
+    plugin.origin === "bundled" &&
+    manifest.providerAuthChoices?.some((choice) => choice.channelLogin);
   return (
     (manifestOwnsConfiguredContract(
       manifest,
@@ -307,11 +315,11 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       params.configuredMemoryEmbeddingProviderIds,
     ) &&
       passesPluginStartupPolicy(params, "implicit-external")) ||
-    ((manifest?.activation?.onCapabilities?.includes("hook") === true ||
+    ((declaresHooks ||
       hasExplicitHookPolicyConfig(
         activationSource.plugins.entries[normalizePluginPolicyId(plugin.pluginId)],
       )) &&
-      passesPluginStartupPolicy(params, "hook")) ||
+      passesPluginStartupPolicy(params, needsChannelLoginHooks ? "channel-login" : "hook")) ||
     (((manifest?.contracts?.tools?.length ?? 0) > 0 ||
       (manifest?.contracts?.agentToolResultMiddleware?.length ?? 0) > 0) &&
       passesPluginStartupPolicy(params, "tool")) ||
