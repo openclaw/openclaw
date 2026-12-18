@@ -252,6 +252,28 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+  "retains the failing final swap limit instead of the last successful sample",
+  async () => {
+    const f = fixture();
+    let samples = 0;
+    try {
+      assert.equal(
+        await monitorSdkWindow({
+          ...f.options,
+          read: () => ({ ...f.options.read(), swapMax: ++samples === 1 ? "0" : "max" }),
+        }),
+        125,
+      );
+      const report = JSON.parse(fs.readFileSync(f.paths.output, "utf8"));
+      assert.deepEqual(report.memorySwapMax, { before: "0", after: "max" });
+      assert.match(report.errors.join("\n"), /enabled swap limit: max/);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
   "report write failure rejects completion without replacing existing evidence",
   async () => {
     const f = fixture();

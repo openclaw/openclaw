@@ -456,9 +456,6 @@ export async function monitorSdkWindow(options) {
   });
   const sampleNow = () => {
     const snapshot = read();
-    if (snapshot.swapMax !== "0") {
-      throw new Error("SDK window observed an unknown or enabled swap limit");
-    }
     const current = snapshot.rows.find((row) => row.pid === root.pid);
     if (
       !current ||
@@ -469,6 +466,13 @@ export async function monitorSdkWindow(options) {
     }
     if (first && snapshot.bootId !== first.bootId) {
       throw new Error("SDK runner boot identity changed");
+    }
+    if (snapshot.swapMax !== "0") {
+      first ??= snapshot;
+      latest = snapshot;
+      throw new Error(
+        `SDK window observed an unknown or enabled swap limit: ${snapshot.swapMax ?? "unknown"}`,
+      );
     }
     const family = processFamily(snapshot.rows, root.pid);
     const at = performance.now();
