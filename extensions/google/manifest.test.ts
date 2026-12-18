@@ -132,7 +132,7 @@ describe("google manifest model catalog", () => {
       api: "google-generative-ai",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     });
-    expect(modelIds).toHaveLength(17);
+    expect(modelIds).toHaveLength(18);
     expect(modelIds.slice(0, 2)).toEqual(["gemini-4-argon", "gemini-4-hydrogen"]);
     expect(
       modelIds.slice(
@@ -234,6 +234,8 @@ describe("google manifest model catalog", () => {
     expect(providers?.google?.aliases?.["gemini-4"]).toBe("gemini-4-argon");
     expect(providers?.["google-vertex"]?.aliases?.["gemini-4"]).toBe("gemini-4-argon");
     expect(providers?.["google-gemini-cli"]?.aliases?.["gemini-4"]).toBeUndefined();
+    expect(providers?.google?.aliases?.["gemini-4-helium"]).toBe("gemini-helium");
+    expect(providers?.["google-vertex"]?.aliases?.["gemini-4-helium"]).toBe("gemini-helium");
   });
 });
 

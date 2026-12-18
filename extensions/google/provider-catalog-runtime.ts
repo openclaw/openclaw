@@ -59,10 +59,15 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   const staticModel = staticId ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(staticId) : undefined;
   return {
     id,
-    name: normalizeOptionalString(record.displayName) ?? id,
-    reasoning: record.thinking === true,
+    name:
+      (staticId === id ? staticModel?.name : undefined) ??
+      normalizeOptionalString(record.displayName) ??
+      id,
+    reasoning:
+      typeof record.thinking === "boolean" ? record.thinking : (staticModel?.reasoning ?? false),
     input: googleLiveModelInput(id),
-    cost: GOOGLE_GEMINI_COST,
+    cost:
+      staticId === "gemini-helium" ? (staticModel?.cost ?? GOOGLE_GEMINI_COST) : GOOGLE_GEMINI_COST,
     contextWindow,
     maxTokens,
     ...(staticModel?.compat ? { compat: staticModel.compat } : {}),

@@ -194,6 +194,14 @@ calling, structured outputs, and search grounding. It uses implicit context
 caching only: explicit `cachedContents` handles and the Live API are not
 supported. See [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon).
 
+## Gemini Helium
+
+`google/gemini-helium` (alias `google/gemini-4-helium`) supports a 1,048,576-token
+context and 65,536 output tokens, with implicit caching only. Per million tokens,
+input costs $1.50, output $7.50, and cached input $0.075. Google now displays
+Gemini Hydrogen, Neon, and Carbon without the generation number. Their existing
+model IDs do not change.
+
 ## Gemini 4 Hydrogen
 
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
@@ -315,15 +323,19 @@ Gemini web search reuses `models.providers.google.baseUrl`. See
 [Gemini search](/tools/gemini-search) for the provider-specific tool behavior.
 
 <Tip>
-Gemini 3 and Gemini 4 models use `thinkingLevel` rather than `thinkingBudget`.
+Gemini 3, Gemini 4, and Gemini Helium use `thinkingLevel` rather than `thinkingBudget`.
 OpenClaw maps these models and `gemini-*-latest` alias reasoning controls to
 `thinkingLevel` so default/low-latency runs do not send disabled
 `thinkingBudget` values.
 
 `/think adaptive` keeps Google's dynamic thinking semantics instead of choosing
-a fixed OpenClaw level. Gemini 3 and Gemini 4 omit a fixed `thinkingLevel` so
+a fixed OpenClaw level. Gemini 3, Gemini 4, and Gemini Helium omit a fixed `thinkingLevel` so
 Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 `thinkingBudget: -1`.
+
+Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
+and `xhigh`; `off` sends `minimal`. On GenerateContent and Vertex AI requests,
+`xhigh` sends `high`.
 
 Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
