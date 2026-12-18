@@ -12,13 +12,12 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
-  resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
@@ -78,7 +77,7 @@ export async function requestChatSend(
   );
   const request = chatOutboxOwner(state).admissions.beginRequest(
     state,
-    resolveUiConversationIdentity(state, sessionKey, selectedAgentId),
+    { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
   let payload: unknown;
@@ -135,6 +134,18 @@ export async function requestChatSend(
     state.reconnectResumeSessionId = null;
   }
   return normalizeChatSendAck(payload, params.runId);
+}
+
+// Stored scopes aggregate blockers only; live metadata repair keeps its exact row owner.
+export async function requestStoredChatSend(
+  state: ChatHost,
+  params: Parameters<typeof requestChatSend>[1],
+): Promise<ChatSendAck> {
+  const key = params.sessionKey ?? state.sessionKey;
+  if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
+    throw new Error(t("chat.providerReview.pausedBody"));
+  }
+  return requestChatSend(state, params);
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {
