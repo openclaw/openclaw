@@ -1,10 +1,10 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
-import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../../agents/delivery-evidence-values.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
+  hasVisibleNonFinalSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
@@ -193,16 +193,11 @@ export async function prepareReplyAgentPayloads(state: {
     messagingToolSentMediaUrls: runResult.messagingToolSentMediaUrls,
     messagingToolSentTargets: runResult.messagingToolSentTargets,
   });
-  // A committed substantive message-tool send (text/media) means the user already
-  // received answer content inside this turn. The empty final lane must then stay
-  // quiet instead of posting the missing-reply failure notice on top of a confirmed
-  // delivery (e.g. a refused sessions_yield already_pending told the turn to end
-  // normally after an earlier in-turn send). An explicit sourceReplyDeliveryState
-  // verdict still wins, mirroring canCompleteFromMessagingToolDuplicate.
-  const hasSubstantiveInTurnMessagingDelivery =
+  const deliveredNonFinalSourceReply =
+    successfulTerminal &&
     runResult.sourceReplyDeliveryState === undefined &&
-    (hasNonEmptyStringArray(runResult.messagingToolSentTexts) ||
-      hasNonEmptyStringArray(runResult.messagingToolSentMediaUrls));
+    followupRun.run.sourceReplyDeliveryMode !== "message_tool_only" &&
+    hasVisibleNonFinalSourceReplyDeliveryEvidence(runResult);
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
   const canCompleteFromMessagingToolDuplicate =
     runResult.sourceReplyDeliveryState === undefined &&
@@ -235,7 +230,7 @@ export async function prepareReplyAgentPayloads(state: {
             ? "silent"
             : pendingContinuation
               ? "pending"
-              : hasSubstantiveInTurnMessagingDelivery
+              : deliveredNonFinalSourceReply
                 ? "delivered"
                 : "empty",
   );

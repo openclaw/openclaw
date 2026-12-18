@@ -75,6 +75,19 @@ export function resolveExplicitFinalSourceReplyDeliveryEvidence(
   return final;
 }
 
+export function hasVisibleNonFinalSourceReplyDeliveryEvidence(
+  result: ExplicitFinalSourceReplyEvidence,
+): boolean {
+  const nonFinal = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((entry) => asOptionalRecord(entry)?.sourceReplyFinal === false)
+      : [];
+  return (
+    nonFinal(result.messagingToolSentTargets).some(hasVisibleMessagingToolTarget) ||
+    hasVisibleAgentPayload({ payloads: nonFinal(result.messagingToolSourceReplyPayloads) })
+  );
+}
+
 export function hasCompletedSourceReplyDeliveryEvidence(
   result: SourceReplyDeliveryEvidence & ExplicitFinalSourceReplyEvidence,
 ): boolean {
