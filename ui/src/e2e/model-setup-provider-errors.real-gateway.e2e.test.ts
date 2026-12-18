@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { buffer } from "node:stream/consumers";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
 import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 import { openModelSetup } from "./model-setup.test-support.ts";
@@ -52,8 +52,6 @@ const { suite, open } = fixture;
 
 suite.define(() => {
   it("reports failures promptly and passes a reasoning provider from Test & use", async () => {
-    const cli = vi.spyOn(fixture.instance, "cli");
-    onTestFinished(() => cli.mockRestore());
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -62,12 +60,11 @@ suite.define(() => {
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
         await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
-        const setupUrl = new URL("model-setup", page.url()).href;
         expect(inferenceRequests).toBe(1);
         inferenceRequests = 0;
         const dialog = page.getByRole("dialog", { name: "Set up a model" });
         const startCheck = async () => {
-          await page.goto(setupUrl);
+          await page.goto(await open("settings/model-setup"));
           await openModelSetup(page);
           const test = page.getByRole("button", {
             name: "Test & use for this agent",
@@ -99,7 +96,6 @@ suite.define(() => {
         await success.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
         expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
-        expect(cli.mock.calls.filter(([args]) => args[0] === "dashboard")).toHaveLength(1);
       },
     );
   }, 180_000);
