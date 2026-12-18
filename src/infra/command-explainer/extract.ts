@@ -243,6 +243,10 @@ const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
 
 function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+  // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
+  if (node.type === "string") {
+    return false;
+  }
   if (node.childCount === 0 || node.type === "heredoc_body") {
     return false;
   }
