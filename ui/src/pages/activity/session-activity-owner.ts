@@ -227,7 +227,6 @@ export function createSessionActivity(notify: () => void) {
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
         const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
-        // Raw keys narrow the scan. Agents can share a key, so the last full identity still wins.
         const batchKeys = new Set(batch.map((row) => row.key));
         const latestRows = new Map<string, GatewaySessionRow>();
         for (const row of currentResult.sessions) {
