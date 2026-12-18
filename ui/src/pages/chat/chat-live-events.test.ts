@@ -528,7 +528,7 @@ describe("terminal retirement commit", () => {
       const { state, send } = await harness("active-run");
       state.chatRunId = "active-run";
       state.chatError = "Existing warning";
-      const target = visible ? state.sessionKey : "agent:main:other";
+      const targetSessionKey = visible ? state.sessionKey : "agent:main:other";
       const key = storageTargetForComposer(state).key;
       const originalGet = sessionStorage.getItem.bind(sessionStorage);
       const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
@@ -545,7 +545,7 @@ describe("terminal retirement commit", () => {
       const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
       try {
         send("chat", {
-          sessionKey: target,
+          sessionKey: targetSessionKey,
           runId: "inject-note",
           seq: 0,
           state: "final",
@@ -554,7 +554,9 @@ describe("terminal retirement commit", () => {
         await vi.dynamicImportSettled();
         const messages = visible
           ? state.chatMessages
-          : readChatMessagesFromCache(state.chatMessagesBySession!, state, { sessionKey: target });
+          : readChatMessagesFromCache(state.chatMessagesBySession!, state, {
+              sessionKey: targetSessionKey,
+            });
         expect(JSON.stringify(messages)).toContain("Injected note");
         expect(state.chatRunId).toBe("active-run");
         expect(state.chatError).toBe("Existing warning");

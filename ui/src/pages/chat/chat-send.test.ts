@@ -2700,7 +2700,9 @@ describe("handleSendChat", () => {
     const originalSet = storage.setItem.bind(storage);
     let committed = false;
     const reader = vi.spyOn(storage, "getItem").mockImplementation((target) => {
-      if (target === key && committed) throw new Error("Storage readback unavailable");
+      if (target === key && committed) {
+        throw new Error("Storage readback unavailable");
+      }
       return originalGet(target);
     });
     vi.spyOn(storage, "setItem").mockImplementation((target, value) => {
@@ -2709,8 +2711,9 @@ describe("handleSendChat", () => {
         target === key &&
         value.includes('"queue":') &&
         value.includes("Keep the unverified admission")
-      )
+      ) {
         committed = true;
+      }
     });
     await handleSendChat(host);
     expect(committed).toBe(true);
