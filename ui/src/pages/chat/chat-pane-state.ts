@@ -15,10 +15,12 @@ import type {
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { chatGoalResumeBusy } from "./chat-goals.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -90,7 +92,7 @@ export function createChatPaneSendActions(
       options.canSend && !options.continueSession && !options.addSuggestion
         ? (message) => void state.handleSendChat(message)
         : undefined,
-    onSend: (followUpModeOverride, submissionAction, dictationAudio) => {
+    onSend: (followUpModeOverride, submissionAction) => {
       if (
         !options.canSend ||
         (options.modelRequiredReason &&
@@ -106,11 +108,7 @@ export function createChatPaneSendActions(
       }
       return state.handleSendChat(
         undefined,
-        dictationAudio
-          ? { dictationAudio, followUpMode: followUpModeOverride }
-          : followUpModeOverride
-            ? { followUpMode: followUpModeOverride }
-            : undefined,
+        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
         submissionAction,
       );
     },
@@ -225,11 +223,11 @@ export function chatSubmitState(
 }
 
 export function resolveChatPaneFollowUpMode(
-  state: Pick<ChatPageHost, "settings" | "chatEffectiveQueueMode" | "chatQueueModeOverride">,
+  state: ChatPageHost,
   session: GatewaySessionRow | undefined,
   runtimeConfig: ApplicationContext["runtimeConfig"]["state"],
 ) {
-  return resolveControlUiFollowUpMode(
+  const mode = resolveControlUiFollowUpMode(
     state.settings.chatFollowUpMode,
     resolveControlUiServerQueueMode(currentDisplayRuntimeConfig(runtimeConfig), {
       configNeedsApply: runtimeConfig.configNeedsApply,
@@ -238,4 +236,14 @@ export function resolveChatPaneFollowUpMode(
       sessionMode: state.chatQueueModeOverride,
     }),
   );
+  if (mode !== "steer" || state.settings.chatFollowUpMode) {
+    return mode;
+  }
+  if (isInitialChatHistoryUnavailable(state) && !hasDirectSessionRun(state)) {
+    return undefined;
+  }
+  return state.chatQueue.some((item) => item.sendState !== "failed") ||
+    getChatPendingInputs(state)?.queuedCount
+    ? "followup"
+    : mode;
 }

@@ -78,7 +78,6 @@ import { applyServerUiPrefs } from "./server-prefs-reconcile.ts";
 import { extractProfileUiPrefs, PROFILE_UI_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { createApplicationPlacementStartup } from "./session-placement-startup.ts";
 import {
-  loadDictationPreference,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -231,7 +230,6 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
-  Object.assign(settings, loadDictationPreference(settings.gatewayUrl));
   const theme = createApplicationTheme(settings, gateway);
   const agentSelection = createAgentSelectionCapability(
     gateway,

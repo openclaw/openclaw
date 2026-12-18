@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { worktreeRegistryPublication } from "../../agents/worktrees/registry-publication.js";
 import { insertRegistryWorktreeInDatabase } from "../../agents/worktrees/registry-run-end.worker.js";
 import {
@@ -617,8 +618,7 @@ describe("placement recovery session admission with persisted placements", () =>
   it("retains a restoring publication received while orphan resolution is in flight", async () => {
     const { root, ref: orphanRef, read } = await orphanWorkspace("inflight-orphan");
     await seedFailed(placements);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const target = {
       ...REQUEST,
       sessionKey: "agent:physical:canonical-orphan",
@@ -628,8 +628,7 @@ describe("placement recovery session admission with persisted placements", () =>
     let attempts = 0;
     const resolveWorkspace = vi.fn(async () => {
       if (++attempts === 1) {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         throw new WorkerPlacementWorkspaceUnavailableError("placement source changed", target);
       }
       return { kind: "local" as const, path: root };
@@ -640,14 +639,14 @@ describe("placement recovery session admission with persisted placements", () =>
     await coordinated.reconcile("startup");
     const sweep = coordinated.reconcileActive();
     try {
-      await entered.promise;
+      await gate.entered;
       sessionChanges.emit({
         sessionKey: target.sessionKey,
         agentId: target.agentId,
         storePath: target.storePath,
         scope: "session-entry",
       });
-      release.resolve();
+      gate.release();
       await sweep;
       expect(resolveWorkspace).toHaveBeenCalledTimes(1);
       expect(await read()).toBe(orphanRef);
@@ -655,7 +654,7 @@ describe("placement recovery session admission with persisted placements", () =>
       expect(resolveWorkspace).toHaveBeenCalledTimes(2);
       expect(await read()).toBe("");
     } finally {
-      release.resolve();
+      gate.release();
       await sweep;
       unsubscribe();
     }

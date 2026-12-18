@@ -51,7 +51,6 @@ import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
-import { isDictationWav } from "./chat-dictation-wav.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
@@ -64,7 +63,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type ChatSendRequestParams = Omit<
   Static<typeof ChatSendParamsSchema>,
-  "queueMode" | "systemInputProvenance" | "dictationAudio"
+  "queueMode" | "systemInputProvenance"
 > & {
   queueMode?: QueueMode;
   systemInputProvenance?: InputProvenance;
@@ -86,7 +85,6 @@ export function isChatSendTextCommand(
 export type NormalizedChatSendRequest = {
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
-  hasDictationAudio?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   goalStart?: Pick<SessionGoal, "objective"> & {
@@ -128,7 +126,7 @@ function shouldNormalizeTalkThinking(
 }
 
 type NormalizeChatSendRequestResult =
-  | { ok: true; value: NormalizedChatSendRequest; wavBase64?: string }
+  | { ok: true; value: NormalizedChatSendRequest }
   | { ok: false; error: string; reason?: string };
 
 export function applyChatSendParticipation(
@@ -195,8 +193,7 @@ export function normalizeChatSendRequest(params: {
     );
   }
 
-  const { dictationAudio, ...input } = controlUiReconnectResume.params;
-  const p = input as ChatSendRequestParams;
+  const p = controlUiReconnectResume.params as ChatSendRequestParams;
   const providerReview = params.providerReviewAcknowledgment
     ? readProviderReviewAcknowledgment(params.providerReviewAcknowledgment)
     : undefined;
@@ -382,29 +379,6 @@ export function normalizeChatSendRequest(params: {
       "Human mentions require a signed-in chat in the OpenClaw app. Remove the selected mentions to use this mode.",
     );
   }
-  if (
-    dictationAudio &&
-    (!ordinaryChat ||
-      commandInterpretationSuppressed ||
-      recoveredInput ||
-      params.trustedSystemInput ||
-      controlUiReconnectResume.resumeRequested ||
-      p.attachments?.length ||
-      p.queueMode ||
-      p.replyToId ||
-      p.appContext ||
-      p.workContext ||
-      p.toolBindings ||
-      p.useTalkSettings ||
-      p.deliver ||
-      p.mentions ||
-      systemInputProvenance ||
-      systemProvenanceReceipt ||
-      explicitOriginResult.value ||
-      !isDictationWav(dictationAudio.wavBase64))
-  ) {
-    return reject("Dictation audio requires a direct, unqueued recording. Send again as text.");
-  }
   const talkSettings = ordinaryChat && p.useTalkSettings ? params.talkSettings : undefined;
   const thinking = p.thinking ?? talkSettings?.consultThinkingLevel;
   const fastMode = p.fastMode ?? talkSettings?.consultFastMode;
@@ -426,7 +400,6 @@ export function normalizeChatSendRequest(params: {
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
-    ...(dictationAudio ? [{ dictationAudio: dictationAudio.wavBase64 }] : []),
     ...(params.activeSteer
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
@@ -444,7 +417,6 @@ export function normalizeChatSendRequest(params: {
   const value: NormalizedChatSendRequest = {
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
-    ...(dictationAudio ? { hasDictationAudio: true } : {}),
     clientInfo,
     supportsTaskSuggestions,
     p: {
@@ -506,10 +478,6 @@ export function normalizeChatSendRequest(params: {
     const request: NormalizedChatSendRequest = key
       ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
       : value;
-    return {
-      ok: true as const,
-      value: request,
-      ...(dictationAudio ? { wavBase64: dictationAudio.wavBase64 } : {}),
-    };
+    return { ok: true as const, value: request };
   });
 }

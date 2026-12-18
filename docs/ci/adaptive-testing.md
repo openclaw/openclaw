@@ -166,14 +166,20 @@ inputs never grants permission to omit tests.
 
 For sampled same-repository PRs and scheduled runs, preflight uses its existing
 read-only Actions permission to restore at most two observation archives from
-the five most recent completed scheduled main runs. Successful and failed
-workflows can contribute observations; cancelled runs cannot. An unrelated job
+the five most recent scheduled main runs created before the consumer. Running,
+successful, and failed workflows can contribute observations; cancelled runs cannot. An unrelated job
 failure does not erase complete file results, while missing, incomplete or
 failing file history still requires conservative selection. Restore verifies the exact
 run/attempt, source commit/tree, archive digest and paired launch/member hashes.
-The producer must have completed and published before the current run began.
-Restore has a shared ten-second deadline and does not retry requests. Missing
-history or unavailable APIs produce an empty bundle and preserve full execution.
+New archive names bind the producing GitHub job. Its upload step must have
+succeeded, and the job must have completed before the current run began. Other jobs may
+still be running. Older archive names retain the whole-workflow completion
+requirement. Incomplete file results remain unknown.
+Restore probes at most two candidate archives per run and downloads at most two
+archives overall. Rejected metadata does not consume a download attempt, and an
+incomplete artifact listing skips that run. Restore has a shared ten-second
+deadline and does not retry requests. Verified records survive later API failures;
+if no records qualify, restore returns an empty bundle. Full execution is preserved.
 
 Within an eligible run, restore prefers larger archives, breaking ties by
 publication time and artifact ID. Compressed size estimates coverage; it does not
@@ -388,6 +394,27 @@ they are not automatically causal regression labels or independent episodes.
 The evaluator rejects inconsistent source/inventory identities and recording
 times. The caller must independently verify source and prior artifact
 provenance. Summed file durations are not elapsed time, CPU time or savings.
+
+To compare dependency evidence between two captures, add `--baseline`:
+
+```bash
+node scripts/ci-adaptive-evaluate.mjs \
+  --input observations.json \
+  --baseline earlier-observations.json \
+  --output comparison.json
+```
+
+| Flag         | Type | Default | Meaning                                      |
+| ------------ | ---- | ------- | -------------------------------------------- |
+| `--baseline` | Path | Unset   | Reference capture to compare with the input. |
+
+The additional `graphComparison` reports context and graph-input hash matches,
+shared file identities, and changed or unavailable dependency graphs. Shared
+identities include repository, runtime, version, platform, architecture,
+dependency root, project, pool and path. Graphs must be complete on both sides;
+dependency order and duplicates do not affect equality. Agreement is `null`
+when no graphs can be compared, including disjoint inventories. Matching hashes
+or observed agreement does not establish complete coverage or safe test omission.
 
 ## Estimate cost and compute savings
 

@@ -156,10 +156,10 @@ CodeQL batches main security scans hourly. CI retains
 `security-fast` (committed private keys and changed-workflow security auditing)
 on its existing non-docs push scope. Pull-request, push, and scheduled CI skip
 production dependency auditing; only release dispatches run it, as a warning.
-Default main pushes also run the baseline-growth, assertion-safety, test timeout
-race, and new protocol-method metadata guards there against the exact push
-`before` SHA, so scheduled CI's main-against-itself comparison cannot lose these
-checks; Workflow Sanity checks tracked conflict markers on every admitted push.
+Default main pushes also check lint disables, database worker boundaries, and
+SQL portability. The protocol metadata check identifies new methods against
+the exact push `before` SHA. Workflow Sanity checks tracked conflict markers
+on every admitted push.
 Its workflow lint and security tools run only when workflow, action, or lint
 policy inputs change. The full CI aggregate job is
 skipped on default main pushes, **not** on runnable PRs or full manual runs.
