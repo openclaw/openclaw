@@ -504,7 +504,7 @@ export function capturePluginLifecycleAuthority(
         record.status === "loaded" &&
         ((options?.admittedRuntime === true &&
           owner.registry.plugins.includes(record) &&
-          owner.instance?.hasActiveCall === true) ||
+          owner.instance?.allowsAdmittedRuntimeCall() === true) ||
           isPluginRecordActive(registry, record) ||
           (isPluginRegistryPreparing(registry) && registry.plugins.includes(record)) ||
           (registration?.registry === registry &&

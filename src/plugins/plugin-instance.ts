@@ -17,6 +17,7 @@ import {
 import {
   pluginInstanceState,
   createPluginInstanceCallRefusal,
+  isAdmittedPluginToolCall,
   pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
@@ -190,7 +191,7 @@ export class PluginInstance {
     if (scoped) {
       return scoped.run(run);
     }
-    if (!this.accepting || this.owner?.revoked) {
+    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run);
@@ -205,10 +206,28 @@ export class PluginInstance {
     if (current) {
       return this.invoke(run, { token: current.token, release: () => undefined });
     }
-    if (!this.accepting || this.owner?.revoked) {
+    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run, this.lease({ registry, joinDisposal: options?.joinDisposal }));
+  }
+
+  private allowsClosedAdmissionCall(): boolean {
+    return (
+      isAdmittedPluginToolCall(this) &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this) === true
+    );
+  }
+
+  /**
+   * Single admission decision for work an active turn already holds.
+   * Registry guards delegate retained-call admission here instead of restating it.
+   */
+  allowsAdmittedRuntimeCall(): boolean {
+    return this.hasActiveCall || this.allowsClosedAdmissionCall();
   }
 
   adopt<T>(value: T): T {
@@ -446,9 +465,10 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
+    // Only an invocation that passed admission records custody; a refused lookup must not.
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {

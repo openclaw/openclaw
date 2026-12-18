@@ -1,19 +1,24 @@
 import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
 import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
+import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
+import type { PluginToolRegistration } from "../plugins/registry-types.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
+import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../plugins/types.js";
 import {
   markGatewayRestartDraining,
@@ -218,6 +223,89 @@ it("flushes failed candidate services before closing their shared resources", ()
   verifyCandidateResourceCleanup(createRecoveryFixture));
 
 registerPluginRetainedWorkReloadTests(createRecoveryFixture);
+
+it("serves a resolved tool through the default reload drain phase", async () => {
+  const controller = new AbortController();
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    waitForDrain: true,
+    drainSignal: controller.signal,
+  });
+  const instance = fixture.instance();
+  const record = fixture.previousRegistry.plugins.find((candidate) => candidate.id === "first");
+  assert(record);
+  // The turn holds the plugin between callbacks, exactly as a resolved tool turn does.
+  const scope = new PluginInvocationScope(fixture.previousRegistry, [instance], {
+    retained: true,
+  });
+  const raw: AnyAgentTool = {
+    name: "probe",
+    description: "probe",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: instance.wrap(() => "served")() }] }),
+  };
+  const entry: PluginToolRegistration = {
+    pluginId: record.id,
+    source: record.source,
+    names: ["probe"],
+    optional: false,
+    factory: () => raw,
+  };
+  const tool = bindPluginToolCallbacks(entry, fixture.previousRegistry, raw);
+  const turn = scope.run(() => AsyncLocalStorage.snapshot());
+  const trace = (line: string) => {
+    if (process.env.OW_PLUGIN_PROOF === "1") {
+      console.log(`[proof] ${line}`);
+    }
+  };
+  const reloading = fixture.reload().then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  try {
+    await vi.waitFor(() => expect(instance.acceptingCalls).toBe(false), { timeout: 10_000 });
+    const status = fixture.owner.getReloadStatus();
+    trace(
+      `phase=${status?.phase} reason=${status?.reason} accepting=${instance.acceptingCalls} disposing=${instance.disposing} revoked=${instance.owner?.revoked} aborted=${instance.lifecycle.signal.aborted}`,
+    );
+
+    // The reload has closed ordinary admission; the held tool call still resolves.
+    const held = await turn(() => tool.execute("call-2", {})).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    trace(
+      "during-drain=" +
+        ("value" in held
+          ? "served"
+          : `refused ${held.error instanceof Error ? held.error.stack : String(held.error)}`),
+    );
+    expect(held).toMatchObject({ value: { content: [{ type: "text", text: "served" }] } });
+    expect(instance.disposing).toBe(false);
+
+    controller.abort(new Error("operator cancelled after held call"));
+    const settlement = await reloading;
+    trace(
+      "rollback=" +
+        ("error" in settlement
+          ? `error ${settlement.error instanceof Error ? settlement.error.message : String(settlement.error)}`
+          : `outcome ${JSON.stringify(settlement.value)}`),
+    );
+    expect(await turn(() => tool.execute("call-3", {}))).toMatchObject({
+      content: [{ type: "text", text: "served" }],
+    });
+    trace(
+      `post-rollback=served accepting=${instance.acceptingCalls} disposing=${instance.disposing}`,
+    );
+    expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+    expect(instance.disposing).toBe(false);
+    expect(instance.acceptingCalls).toBe(true);
+  } finally {
+    controller.abort(new Error("proof cleanup"));
+    scope.release();
+    await reloading;
+  }
+});
 
 it("settles captured rollback custody but cancels before draining the live plugin", async () => {
   const controller = new AbortController();
