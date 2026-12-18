@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import { attachmentBlob, encodeAttachments } from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -479,7 +480,10 @@ export async function readDurableComposerDraft(
         ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-        attachments: current.attachments,
+        attachments: current.attachments.map(({ blob, ...metadata }) => ({
+          ...metadata,
+          blob: attachmentBlob(blob, metadata.mimeType),
+        })),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -535,6 +539,8 @@ export async function updatePendingComposerDictation(
   }, true);
 }
 
+const pendingDraftWrites = new Map<string, Promise<DurableComposerDraftWriteResult>>();
+
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
   draft: DurableComposerDraft,
@@ -546,15 +552,33 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
+  const key = recordKey(scope);
+  const previous = pendingDraftWrites.get(key);
+  if (!previous && !draft.attachments.length) {
+    return persistDraft(scope, draft, options);
+  }
+  const write = () => persistDraft(scope, draft, options);
+  const pending = previous ? previous.then(write, write) : write();
+  pendingDraftWrites.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pendingDraftWrites.get(key) === pending) {
+      pendingDraftWrites.delete(key);
+    }
+  }
+}
+
+async function persistDraft(
+  scope: DurableComposerDraftScope,
+  draft: DurableComposerDraft,
+  options: Parameters<typeof writeDurableComposerDraft>[2],
+): Promise<DurableComposerDraftWriteResult> {
   const payloadBytes = draft.attachments.reduce((total, attachment) => {
     return total + attachment.blob.size;
   }, 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
-    const fallbackResult = await writeDurableComposerDraft(
-      scope,
-      { ...draft, attachments: [] },
-      options,
-    );
+    const fallbackResult = await persistDraft(scope, { ...draft, attachments: [] }, options);
     return fallbackResult.status === "persisted"
       ? {
           status: "payload-too-large",
@@ -562,6 +586,12 @@ export async function writeDurableComposerDraft(
           writeId: fallbackResult.writeId,
         }
       : fallbackResult;
+  }
+  const attachments = draft.attachments.length
+    ? await encodeAttachments(draft.attachments).catch(() => null)
+    : [];
+  if (!attachments) {
+    return { status: "storage-failed" };
   }
   return withDraftStore(async (store) => {
     const key = recordKey(scope);
@@ -611,7 +641,7 @@ export async function writeDurableComposerDraft(
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-      attachments: draft.attachments,
+      attachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length
