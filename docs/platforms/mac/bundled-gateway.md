@@ -554,8 +554,10 @@ After an in-place app update, the app hands its new runtime to the
 Gateway itself. The new build checks the saved configuration without opening
 state, then the service restarts once into a trial. The new Gateway migrates its
 databases at boot; if it cannot start, the launcher restores the previous build
-and its pre-migration databases and the app reports the failure. Credentials are
-prepared only after the trial settles. Releases run on the stable
+and its pre-migration databases and the app reports the failure. If the Gateway
+already serves a newer release than the app's build, the app keeps it and
+starts no trial. Credentials are prepared only after the trial
+settles. Releases run on the stable
 `runtime/service/bun`, which follows the newest app, and keep the SQLite library
 the service was converted with; the app retains that build's library while the
 service uses it.
