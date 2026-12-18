@@ -94,7 +94,13 @@ describeTelegramDispatch("Forum topic labels", () => {
         RawBody: body,
       },
     });
-    await dispatchAndSettle({ context, bot, streamMode: "off", cfg, telegramCfg: cfg.channels.telegram });
+    await dispatchAndSettle({
+      context,
+      bot,
+      streamMode: "off",
+      cfg,
+      telegramCfg: cfg.channels.telegram,
+    });
     expect(generateTopicLabel).not.toHaveBeenCalled();
     expect(edit).not.toHaveBeenCalled();
   });

@@ -83,7 +83,13 @@ async function recordTopicRename(
     isDmTopic: !isGroup,
     topicAgentId: topicConfig?.agentId,
   });
-  const target = { ...peer, route, bindingMode, dmThreadId: isGroup ? undefined : id, botHasTopicsEnabled: true };
+  const target = {
+    ...peer,
+    route,
+    bindingMode,
+    dmThreadId: isGroup ? undefined : id,
+    botHasTopicsEnabled: true,
+  };
   // A bound session can serve other conversations. A Telegram rename may
   // refresh the native topic session only, without creating or touching a binding.
   if (isGroup ? bindingMode.kind !== "none" : !hasTelegramDmThreadSession(target)) {
