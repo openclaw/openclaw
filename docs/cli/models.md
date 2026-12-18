@@ -136,7 +136,7 @@ Check detail/reason codes to expect when a check never reaches a model call:
 - `refresh_failed`: an OAuth refresh failed in a way OpenClaw cannot safely retry. Sign in again (Control UI **Models** → **Sign in again** on the account, or `openclaw models auth login --provider <id>`).
 - `ineligible_profile`: profile is incompatible with provider config for another reason.
 - `no_model`: provider auth exists, but OpenClaw could not resolve a model candidate that can be tested for that provider.
-- `media_endpoint`: the profile is used only for media on another server, so no chat check is sent.
+- `media_endpoint`: the profile is bound to another server, not this check’s endpoint, so no chat check is sent.
 
 To confirm an agent has a usable `openai` OAuth profile for `openai/*` through the native Codex runtime, run `openclaw models status`, `openclaw models auth list --provider openai`, and `openclaw config get agents.defaults.model --json`. See [OpenAI provider setup](/providers/openai/setup#check-and-recover-codex-oauth-routing).
 

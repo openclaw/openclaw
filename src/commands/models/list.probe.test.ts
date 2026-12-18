@@ -100,7 +100,7 @@ function privateMediaConfig(provider = "openai"): OpenClawConfig {
   };
 }
 
-it.each(["provider", "named", "mixed", "section routes"])(
+it.each(["provider", "named", "mixed", "section routes", "disabled image"])(
   "keeps private media keys out of %s connection-check discovery",
   async (scope) => {
     clearLiveCatalogCacheForTests();
@@ -122,12 +122,15 @@ it.each(["provider", "named", "mixed", "section routes"])(
         : Response.json({ error: { message: "Invalid account key" } }, { status: 401 });
     });
     const cfg = privateMediaConfig();
-    if (scope === "section routes") {
+    if (scope === "section routes" || scope === "disabled image") {
       const media = cfg.tools!.media!;
       delete media.models![0]!.baseUrl;
       delete media.models![0]!.capabilities;
       media.audio = { baseUrl: "https://speech.example.test/v1" };
-      media.image = { baseUrl: "https://speech.example.test/v1" };
+      media.image =
+        scope === "disabled image"
+          ? { enabled: false }
+          : { baseUrl: "https://speech.example.test/v1" };
     }
     const input = probeInput(
       cfg,

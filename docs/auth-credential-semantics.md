@@ -39,17 +39,17 @@ usage or connection results, not sign-out instructions.
 
 Check results carry a `status` bucket (`ok`, `skipped`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
 
-| `reasonCode`             | Meaning                                                                             |
-| ------------------------ | ----------------------------------------------------------------------------------- |
-| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                      |
-| `missing_credential`     | No inline credential or SecretRef is configured.                                    |
-| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress. |
-| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                  |
-| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                |
-| `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
-| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
-| `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
-| `media_endpoint`         | Profile is used only for media on another server. No chat check is sent.            |
+| `reasonCode`             | Meaning                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                        |
+| `missing_credential`     | No inline credential or SecretRef is configured.                                      |
+| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress.   |
+| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                    |
+| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                  |
+| `unresolved_ref`         | Configured SecretRef could not be resolved.                                           |
+| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).          |
+| `no_model`               | Credentials exist but no model candidate that can be tested resolved.                 |
+| `media_endpoint`         | Profile is bound to another server, not this check’s endpoint. No chat check is sent. |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
@@ -277,7 +277,7 @@ they do not change profile rotation or session pins.
 - Check targets can come from auth profiles, environment credentials, or `models.json` (result `source`: `profile`, `env`, `models.json`).
 - If a provider has credentials but OpenClaw cannot resolve a model candidate that can be tested for it, `models status --probe` reports `status: no_model` with `reasonCode: no_model`.
 - A profile explicitly bound to media on a different server is not sent to this check's endpoint unless it is also configured to use that endpoint. CLI and Gateway checks report `status: skipped`. CLI output also includes `reasonCode: media_endpoint`. Models shows **Not checked** and "Used on another server." This does not verify the media endpoint or its credential.
-- An explicit `models.providers.<provider>.apiKey` profile binding or a configured chat profile pin for the selected agent keeps the profile eligible for chat checks. A media route sharing the checked endpoint also keeps its normal checks. Discovery and model checks use their own endpoints, including environment and per-model URL overrides; matching profile names on other agents do not establish sharing. A `preferredProfile` hint is not an exclusive binding: use `profile` to bind a key to a private media endpoint.
+- An explicit `models.providers.<provider>.apiKey` profile binding or a configured chat profile pin for the selected agent to the checked endpoint keeps the profile eligible for chat checks. A media route sharing the checked endpoint also keeps its normal checks. Discovery and model checks use their own endpoints, including environment and per-model URL overrides; matching profile names on other agents do not establish sharing. A `preferredProfile` hint is not an exclusive binding: use `profile` to bind a key to a private media endpoint.
 
 ## External CLI credential discovery
 

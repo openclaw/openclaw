@@ -154,6 +154,9 @@ export async function createMediaEndpointProfileResolver(params: {
             resolveMergedModelProviderEntry(cfg, entryProvider)?.providerConfig?.baseUrl,
           );
         const shared = !mediaUrl || endpoints.some((endpoint) => sameEndpoint(endpoint, mediaUrl));
+        if (shared && cfg.tools?.media?.[capability]?.enabled === false) {
+          continue;
+        }
         (shared ? here : elsewhere).add(profileId);
       }
     }
