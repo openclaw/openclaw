@@ -423,6 +423,7 @@ describe("Telegram durable ingress coalescing", () => {
 
   it.for([
     { kind: "single", edited: "Monday" },
+    { kind: "topic", edited: "Monday" },
     { kind: "batch", edited: "Monday" },
     { kind: "group", edited: "Monday" },
     { kind: "forward", edited: "/reset" },
@@ -445,6 +446,7 @@ describe("Telegram durable ingress coalescing", () => {
     "uses pre-flush edits without changing command handling: $kind",
     async (testCase, { signal, onTestFinished }) => {
       const group = testCase.kind.startsWith("group");
+      const topic = testCase.kind === "topic";
       const album = testCase.kind.includes("album");
       const replacement = testCase.kind === "group album replacement";
       const forward = testCase.kind === "forward";
@@ -583,6 +585,7 @@ describe("Telegram durable ingress coalescing", () => {
           ...update,
           message: {
             ...update.message,
+            ...(topic ? { message_thread_id: 77, is_topic_message: true } : {}),
             ...(group
               ? {
                   chat: {
@@ -654,6 +657,16 @@ describe("Telegram durable ingress coalescing", () => {
           ).toEqual({
             skills: { hiddenbuffer: false },
           });
+        }
+        if (topic) {
+          expect(telegramBotInfoForTest.has_topics_enabled).toBe(false);
+          expect(getTelegramRuntime().channel.commands.hasExecutableCommand).toHaveBeenCalledWith(
+            expect.any(Array),
+            expect.any(Object),
+            expect.objectContaining({
+              skillContext: expect.objectContaining({ sessionKey: turn.SessionKey }),
+            }),
+          );
         }
         const expected = testCase.keepOriginal
           ? originalText
