@@ -146,7 +146,7 @@ describe("worker deploy build plugin", () => {
       preparedDist = path.join(root, "dist");
       const entrySource = path.resolve("src/worker/worker-deploy-entry.ts");
       const highlightSource = fs.realpathSync(
-        path.resolve("node_modules/highlight.js/lib/index.js"),
+        path.resolve("src/agents/utils/syntax-highlight-languages.cjs"),
       );
       const activationSource = fs.realpathSync(
         path.resolve("src/plugin-sdk/facade-activation-check.runtime.ts"),
@@ -903,7 +903,8 @@ process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
 const { highlight, supportsLanguage, explainShellCommand, planShellAuthorization, rejectUnsafeExecControlShellCommand, createOwnedStdioProcess, closeOwnedStdioProcess } = await import(pathToFileURL(entry).href);
 const initializations = () => globalThis[Symbol.for("worker-highlight-initializations")] ?? 0;
 assert.equal(initializations(), 0, "headless worker bootstrap must not initialize syntax highlighting");
-assert.equal(supportsLanguage("abnf"), true);
+assert.equal(supportsLanguage("haskell"), true);
+assert.equal(supportsLanguage("abnf"), false);
 assert.equal(supportsLanguage("javascript"), true);
 assert.match(highlight("const answer = 42;", "javascript", {
   keyword: text => "[" + text + "]",
