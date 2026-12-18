@@ -178,85 +178,53 @@ describe("setup-pnpm-store-cache ensure-node", () => {
     },
   );
 
-  it.each([
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "24.99.99",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      toolcache: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "24.13.0",
-      toolcache: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      restored: "24.99.99",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "24.13.0",
-      restored: "24.99.99",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      restored: "24.13.0",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 1,
-      status: 0,
-    },
-    { local: "", restored: "24.13.0", downloaded: "24.13.0", restores: 1, downloads: 1, status: 1 },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      cacheMode: "off",
-    },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      runnerOs: "Windows",
-    },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      runnerEnvironment: "github-hosted",
-    },
+  const requestedNode = "24.99.99";
+  const stale = "24.13.0";
+  const localHit = {
+    local: requestedNode,
+    restored: "",
+    downloaded: "",
+    restores: 0,
+    downloads: 0,
+    status: 0,
+  };
+  const toolHit = {
+    local: "",
+    toolcache: requestedNode,
+    restored: "",
+    downloaded: "",
+    restores: 0,
+    downloads: 0,
+    status: 0,
+  };
+  const restoredHit = {
+    local: "",
+    restored: requestedNode,
+    downloaded: requestedNode,
+    restores: 1,
+    downloads: 0,
+    status: 0,
+  };
+  const staleRestore = { ...restoredHit, restored: stale, downloads: 1 };
+
+  it.each<
+    typeof localHit & {
+      toolcache?: string;
+      cacheMode?: "off";
+      runnerOs?: "Windows";
+      runnerEnvironment?: "github-hosted";
+    }
+  >([
+    { ...localHit, downloaded: requestedNode },
+    toolHit,
+    { ...toolHit, local: stale },
+    restoredHit,
+    { ...restoredHit, local: stale },
+    staleRestore,
+    { ...staleRestore, downloaded: stale, status: 1 },
+    { ...localHit, cacheMode: "off" },
+    { ...localHit, runnerOs: "Windows" },
+    { ...localHit, runnerEnvironment: "github-hosted" },
   ])("runs the shipped local/restore/download flow: %j", (scenario) => {
     const root = temps.make("openclaw-node-action-");
     const steps = (
