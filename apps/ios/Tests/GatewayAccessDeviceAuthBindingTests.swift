@@ -386,6 +386,14 @@ struct GatewayAccessDeviceAuthBindingTests {
                     model.backgroundGraceTimerFired()
                     #expect(!model.backgroundReconnectSuppressed)
                     #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
+                    let limit = try #require(GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+                        message: "Too many attempts", detailCode: "AUTH_RATE_LIMITED", canRetryWithDeviceToken: false)))
+                    model.resumeAfterUserAction(only: .operator)
+                    model.applyOperatorGatewayConnectionProblem(limit, route: nil)
+                    #expect(model.gatewayConnected)
+                    try await TestWait.observed("renewed lease expires while both retries are rate limited") {
+                        model.backgroundReconnectSuppressed && !model.gatewayConnected
+                    }
                 }
             } catch {
                 await disconnect()

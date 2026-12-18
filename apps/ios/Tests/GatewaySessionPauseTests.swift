@@ -371,9 +371,7 @@ import Testing
     @MainActor func `personal approval reconciles only an acknowledged or unknown current request`(
         _ reply: ApprovalReply) async throws
     {
-        var removePairing: (@MainActor () -> Void)?
-        defer { removePairing?() }
-        try await Self.withHeldNodeHeaders { server, model, headers in
+        try await Self.withHeldNodeHeaders(paired: reply == .refused) { server, model, headers in
             model.setScenePhase(.inactive)
             let approvals = Mutex(0)
             let received = AsyncTestGate()
@@ -472,11 +470,6 @@ import Testing
                             && !model.isApprovingPersonalNode
                     }
                     #expect(approvals.withLock { $0 } == 1)
-                    let config = try #require(model.activeGatewayConnectConfig)
-                    let authorization = try #require(config.ingressAuthorization)
-                    removePairing = try seedPairedIngressNode(
-                        for: config.nodeOptions.deviceAuthGatewayID ?? config.effectiveStableID,
-                        authorization: authorization)
                     server.connectFailuresByRole = [:]
                     try await TestWait.observed("external approval restores the node") { model.gatewayConnected }
                     #expect(approvals.withLock { $0 } == 1)
@@ -510,9 +503,12 @@ import Testing
     }
 
     @MainActor private static func withHeldNodeHeaders(
+        paired: Bool = false,
         _ body: (NativeGatewayWebSocketFixture, NodeAppModel, HeldNodeHeaders) async throws -> Void) async throws
     {
         let headers = HeldNodeHeaders()
+        var removePairing: (@MainActor () -> Void)?
+        defer { removePairing?() }
         try await self.withFixtureGateway(makeTLSConfig: { server, stableID in
             let origin = try CloudflareAccessOrigin(server.url())
             let issuer = try CloudflareAccessTestTokens.application()
@@ -520,7 +516,7 @@ import Testing
                 origin: origin, issuer: issuer.issuer, audience: issuer.audience)
             let session = try CloudflareAccessTestTokens().session(application: application)
             let fingerprint = try #require(server.fingerprint)
-            return try GatewayConnectConfig(
+            let config = try GatewayConnectConfig(
                 url: server.url(), stableID: stableID,
                 tls: .init(required: true, expectedFingerprint: fingerprint, allowTOFU: false, storeKey: nil),
                 token: nil, bootstrapToken: "fixture-bootstrap", password: nil,
@@ -533,6 +529,11 @@ import Testing
                     },
                     isCurrent: { true }, dashboardCookie: { _ in nil }, checkResponse: { _ in },
                     load: { request, operation in try await operation(request) }))
+            if paired {
+                let authorization = try #require(config.ingressAuthorization)
+                removePairing = try seedPairedIngressNode(for: stableID, authorization: authorization)
+            }
+            return config
         }) { server, model in
             defer { headers.release.open() }
             try await headers.entered.wait("initial signed node header request")

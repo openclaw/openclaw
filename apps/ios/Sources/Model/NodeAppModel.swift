@@ -4744,11 +4744,11 @@ extension NodeAppModel {
             self.resumeAfterUserAction(only: owner)
             return nil
         }
+        let source = owner == .node ? "node_loop" : "operator_loop"
+        if self.shouldPauseReconnectLoopInBackground(source: source) {
+            return .backgroundSuppression
+        }
         if eligible, !self.connection.isPaused(for: owner) {
-            let source = owner == .node ? "node_loop" : "operator_loop"
-            if self.shouldPauseReconnectLoopInBackground(source: source) {
-                return .backgroundSuppression
-            }
             guard self.isGatewayConnected(owner) else { return nil }
         }
         return !self.isBackgrounded && self.isGatewayConnected(owner) ? .foregroundConnection : .retry
