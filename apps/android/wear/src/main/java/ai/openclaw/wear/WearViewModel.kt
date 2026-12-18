@@ -835,7 +835,8 @@ internal class WearViewModel(
     if (draft.attempt?.idempotencyKey != runId) return
     val editor = state.value.copyEditor
     val keepCopy = editor?.target == target && editor.original === draft.attempt
-    setDraft(target, if (accepted && !draft.editedAfterSend && !keepCopy) null else WearComposerDraft(draft.text))
+    val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
+    setDraft(target, if (keepText) WearComposerDraft(draft.text) else null)
   }
 
   private fun confirmOriginalOfCopy(
@@ -1474,7 +1475,9 @@ internal class WearViewModel(
               val terminal = transcript.terminalFor(prior.runId)
               if (terminal != null || transcript.activeRunId == prior.runId) confirmOriginalOfCopy(attempt, prior.runId, terminal)
             }
-            if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
+            transcript.terminalFor(attempt.idempotencyKey)?.let { terminal ->
+              settleDraft(target, attempt.idempotencyKey, accepted = true, terminal = terminal)
+            }
           }
           if (transcript.sessionKey == session.key) {
             app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }

@@ -1176,6 +1176,66 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun reconnectKeepsAnUnacknowledgedFailedMessageAvailableToResend() {
+    for (terminal in listOf("completedRunId", "abortedRunId", "failedRunId")) {
+      withFlow { flow ->
+        flow.observeApp()
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.dropSendAck = true
+        flow.submitFromApp("Check my list")
+        val original = flow.runId
+        flow.changeReachablePhone(null)
+        flow.dropTerminal(terminal)
+        flow.historyMessages = """[{"role":"user","content":"Check my list","idempotencyKey":"$original:user"}]"""
+        flow.dropSendAck = false
+        flow.changeReachablePhone("phone-a")
+        flow.idle()
+
+        assertEquals(target, flow.state.draftTarget)
+        assertEquals("Reconnect must not send another message", listOf(original), flow.sentRunIds)
+        if (terminal == "failedRunId") {
+          assertEquals(
+            "Keep the failed message without retyping",
+            "Check my list",
+            flow.vm.drafts.value[target]
+              ?.text,
+          )
+          flow.clickAppAction("Send")
+          flow.idle()
+          assertEquals(listOf("Check my list", "Check my list"), flow.sentMessages)
+          assertEquals(listOf(target.sessionKey, target.sessionKey), flow.sentSessionKeys)
+          assertEquals(target.gatewayRoute, flow.sentGatewayRoute)
+          assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+        } else {
+          assertNull("Successful and stopped messages must not reappear as drafts", flow.vm.drafts.value[target])
+        }
+      }
+    }
+  }
+
+  @Test
+  fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
+    withFlow { flow ->
+      val target = checkNotNull(flow.state.draftTarget)
+      val acknowledgment = CompletableDeferred<Unit>()
+      flow.sendGate = acknowledgment
+      flow.send()
+      flow.emit("error")
+      acknowledgment.complete(Unit)
+      flow.idle()
+      assertEquals(
+        "Hello",
+        flow.vm.drafts.value[target]
+          ?.text,
+      )
+      assertNull(
+        flow.vm.drafts.value[target]
+          ?.attempt,
+      )
+    }
+
+  @Test
   fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
     val terminals =
       listOf(
