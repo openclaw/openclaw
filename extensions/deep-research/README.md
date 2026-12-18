@@ -37,8 +37,10 @@ and its reported aggregate tokens count toward the result. A native request may
 perform multiple provider search calls; the search budget does not bound those calls.
 Token totals are observational, not a hard token or dollar budget. The feature never chooses a fallback provider or account. The host may rotate
 its configured eligible auth profiles on other routes; native discovery retains
-the selected managed profile or the CLI's current native login. Use an authorized `model@profile` override
-to pin one credential owner. Retrieved source text is untrusted.
+the selected managed profile or the CLI's current native login. An authorized
+`model@profile` override pins the credential owner for planning, extraction and
+audit; it does not change native discovery's credential route. Retrieved source
+text is untrusted.
 
 Jobs, operation receipts, cancellation intent, and results are retained for seven days.
 Use `deep_research` to inspect, resume, cancel, and retrieve a job. Reuse the start
