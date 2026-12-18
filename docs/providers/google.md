@@ -137,9 +137,14 @@ models, allowance, and troubleshooting.
 
 ## Models
 
-<a id="gemini-4-argon"></a>
+Google names current models without the generation number, for example
+Gemini Carbon and Gemini Helium. Existing model ids such as
+`google/gemini-4-carbon` do not change.
 
-### Gemini 4 Carbon
+<a id="gemini-4-argon"></a>
+<a id="gemini-4-carbon"></a>
+
+### Gemini Carbon
 
 `google/gemini-4-carbon` is the default. API key setup, the `gemini` alias, and
 the `google/gemini-4` shorthand select it; on Vertex AI use
@@ -153,13 +158,14 @@ projects' Argon requests with Carbon at Carbon rates. If you pinned
 
 ### Other models
 
-| Model                                              | Notes                                                                                                                                                                          |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
-| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                          |
-| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                            |
-| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                      |
-| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                    |
+| Model                                              | Notes                                                                                                                                                                                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `google/gemini-helium`                             | Gemini Helium. 1,048,576-token context, 65,536 output tokens; thinking minimal/low/medium/high/xhigh; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens. `google/gemini-4-helium` selects it |
+| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens                                                |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                                                                         |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                                                                           |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                                                                     |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                                                                   |
 
 See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -191,11 +197,14 @@ position on later requests.
 
 ## Thinking
 
-- Gemini 3 and 4 (including `gemini-*-latest` aliases) use `thinkingLevel`;
-  Gemini 2.5 uses `thinkingBudget`.
-- `/think adaptive` lets Google choose: Gemini 3 and 4 omit `thinkingLevel`;
-  Gemini 2.5 sends `thinkingBudget: -1`.
-- Gemini 4 Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
+- Gemini 3, Gemini 4, and Gemini Helium (including `gemini-*-latest` aliases)
+  use `thinkingLevel`; Gemini 2.5 uses `thinkingBudget`.
+- `/think adaptive` lets Google choose: Gemini 3, Gemini 4, and Gemini Helium
+  omit `thinkingLevel`; Gemini 2.5 sends `thinkingBudget: -1`.
+- Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
+  and `xhigh`; `off` sends `minimal`. On GenerateContent and Vertex AI requests,
+  `xhigh` sends `high`.
+- Gemini Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
   to `low` because thinking cannot be disabled.
 - Gemma 4 models (for example `gemma-4-26b-a4b-it`) map budgets to a supported
   `thinkingLevel`; `off` keeps thinking disabled.
