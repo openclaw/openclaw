@@ -11,8 +11,9 @@ import {
   admitHostQueueItems,
   createQueuedLocalCommand,
 } from "./chat-outbox-recovery.test-support.ts";
-import { updateQueuedMessage } from "./chat-queue.ts";
+import * as chatQueue from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit } from "./queued-message-edit.ts";
 
@@ -243,9 +244,7 @@ it.each(["route", "client", "epoch", "gateway"] as const)(
       host.settings = settings;
       expect(confirm).toHaveBeenCalledTimes(change === "route" ? 1 : 0);
       expect(send).toHaveBeenCalledTimes(change === "route" ? 1 : 0);
-      expect(owner.locate(host, "command-0")?.item.sendState).toBe(
-        change === "client" || change === "epoch" ? "failed" : "waiting-idle",
-      );
+      expect(owner.locate(host, "command-0")?.item.sendState).toBe("waiting-idle");
       if (change === "route") {
         expect(owner.locate(host, "command-1")).toBeUndefined();
       } else {
@@ -258,6 +257,73 @@ it.each(["route", "client", "epoch", "gateway"] as const)(
     }
   },
 );
+
+it("wakes commands from one shared frame only after a deferred state is saved", async () => {
+  const started = createDeferred();
+  const ready = createDeferred<boolean>();
+  onTestFinished(() => ready.resolve(true));
+  const host = makeChatHost({
+    sessionKey: first,
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+    requestHandlers: {},
+    confirmConversationReset: async () => {
+      started.resolve();
+      return ready.promise;
+    },
+    chatQueue: [
+      {
+        ...createQueuedLocalCommand("deferred-clear", "/clear", { sessionKey: first }),
+        routingSessionKey: first,
+        sendState: "waiting-idle",
+      },
+      {
+        ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: second }),
+        routingSessionKey: second,
+        sendState: "waiting-idle",
+      },
+    ],
+  });
+  admitHostQueueItems(host);
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const peer = makeChatHost({
+    client: host.client,
+    sessionKey: second,
+    agentsList: host.agentsList,
+    confirmConversationReset: async () => true,
+  });
+  onTestFinished(owner.subscribe(peer));
+  const send = vi.fn(async () => "sent" as const);
+  const dependencies = { sendQueuedChatMessage: send };
+  const outbox = expectDefined(listStoredChatOutboxes(host)[0], "clear outbox");
+  const draining = scheduleStoredChatOutboxDrain(host, outbox, dependencies, "deferred-clear", {});
+  let joining: Promise<void> | undefined;
+  let restoreWrite: (() => void) | undefined;
+  try {
+    await awaitGateBeforeSettlement(started.promise, draining, "clear confirmation did not start");
+    expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
+    const update = chatQueue.updateQueuedMessage;
+    const refused = vi
+      .spyOn(chatQueue, "updateQueuedMessage")
+      .mockImplementation((current, id, mutate) =>
+        id === "deferred-clear" ? null : update(current, id, mutate),
+      );
+    restoreWrite = () => refused.mockRestore();
+    const frame = { type: "event" as const, event: "sessions.changed", payload: { key: second } };
+    joining = resumeStoredChatOutboxes(peer, dependencies, frame);
+    host.chatRunId = "became-busy";
+    ready.resolve(true);
+    await Promise.all([draining, joining]);
+    expect(send).not.toHaveBeenCalled();
+    expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
+    expect(owner.locate(host, "peer-command")?.item.sendState).toBe("waiting-idle");
+    expect(host.chatError).toBe(chatOfflineQueueStorageError());
+  } finally {
+    ready.resolve(true);
+    await Promise.allSettled([draining, joining]);
+    restoreWrite?.();
+  }
+});
 
 it.each([
   "current",
@@ -342,7 +408,7 @@ it.each([
         host.settings.gatewayUrl = "ws://replacement-command.test";
       } else if (scenario === "replacement") {
         expect(
-          updateQueuedMessage(host, item.id, (current) => ({
+          chatQueue.updateQueuedMessage(host, item.id, (current) => ({
             ...current,
             text: "/reset replacement",
           })),
@@ -368,7 +434,7 @@ it.each([
         ]);
       } else if (scenario === "edit") {
         expect(
-          updateQueuedMessage(host, item.id, (current) => ({
+          chatQueue.updateQueuedMessage(host, item.id, (current) => ({
             ...current,
             localCommandName: undefined,
             localCommandArgs: undefined,
