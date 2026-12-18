@@ -5,12 +5,74 @@ import {
 } from "openclaw/plugin-sdk/embedding-provider-adapter";
 import { OPENAI_DEFAULT_EMBEDDING_MODEL } from "./default-models.js";
 
+const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+const NATIVE_CHAT_ONLY_SUBSCRIPTION_URL = URL.parse("https://chatgpt.com/backend-api/codex")!;
+
+function isNativeOpenAiHost(baseUrl: string): boolean {
+  return URL.parse(baseUrl)?.hostname.toLowerCase().replace(/\.+$/, "") === "api.openai.com";
+}
+
+function isNativeChatOnlySubscriptionBaseUrl(
+  api: string | undefined,
+  baseUrl: string | undefined,
+): boolean {
+  if (api?.trim() !== "openai-chatgpt-responses" || !baseUrl) {
+    return false;
+  }
+  const parsed = URL.parse(baseUrl);
+  return Boolean(
+    parsed &&
+    parsed.protocol === NATIVE_CHAT_ONLY_SUBSCRIPTION_URL.protocol &&
+    parsed.hostname.toLowerCase().replace(/\.+$/, "") ===
+      NATIVE_CHAT_ONLY_SUBSCRIPTION_URL.hostname &&
+    parsed.port === NATIVE_CHAT_ONLY_SUBSCRIPTION_URL.port &&
+    parsed.pathname.replace(/\/+$/, "") === NATIVE_CHAT_ONLY_SUBSCRIPTION_URL.pathname,
+  );
+}
+
+function resolveOpenAiEmbeddingBaseUrl(
+  options: Parameters<NonNullable<MemoryEmbeddingProviderAdapter["resolveIndexIdentity"]>>[0],
+): string {
+  const remoteBaseUrl = options.remote?.baseUrl?.trim();
+  if (remoteBaseUrl) {
+    return remoteBaseUrl;
+  }
+  const providerId = options.provider ?? "openai";
+  const providerConfig = options.config.models?.providers?.[providerId];
+  const providerBaseUrl = providerConfig?.baseUrl?.trim();
+  if (
+    !providerBaseUrl ||
+    isNativeChatOnlySubscriptionBaseUrl(providerConfig?.api, providerBaseUrl)
+  ) {
+    return DEFAULT_OPENAI_BASE_URL;
+  }
+  return providerBaseUrl;
+}
+
+function resolveOpenAiIndexModel(
+  options: Parameters<NonNullable<MemoryEmbeddingProviderAdapter["resolveIndexIdentity"]>>[0],
+): string {
+  const trimmed = options.model.trim();
+  const normalized = !trimmed
+    ? OPENAI_DEFAULT_EMBEDDING_MODEL
+    : trimmed.startsWith("openai/")
+      ? trimmed.slice("openai/".length)
+      : trimmed;
+  if (
+    !isNativeOpenAiHost(resolveOpenAiEmbeddingBaseUrl(options)) &&
+    options.model.startsWith("openai/")
+  ) {
+    return `openai/${normalized}`;
+  }
+  return normalized;
+}
+
 function resolveEmbeddingCacheExcludedHeaders(providerId: string, baseUrl: string): string[] {
   const excludedHeaders = ["authorization", "x-api-key", "api-key"];
   if (providerId !== "openai") {
     return excludedHeaders;
   }
-  if (URL.parse(baseUrl)?.hostname.toLowerCase().replace(/\.+$/, "") === "api.openai.com") {
+  if (isNativeOpenAiHost(baseUrl)) {
     excludedHeaders.push("version", "user-agent");
   }
   return excludedHeaders;
@@ -22,6 +84,9 @@ export const openAiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "openai",
   autoSelectPriority: 20,
+  resolveIndexIdentity: (options) => ({
+    model: resolveOpenAiIndexModel(options),
+  }),
   create: async (options) => {
     const resolvedProvider = options.provider ?? "openai";
     const { createOpenAiEmbeddingProvider } = await import("./embedding-provider.js");
