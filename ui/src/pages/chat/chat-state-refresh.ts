@@ -1,9 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import type {
-  ChatMetadataResult,
-  ChatMetadataRefresh,
-} from "../../lib/chat/chat-metadata-cache.ts";
+import { chatMetadataCache, type ChatMetadataRefresh } from "../../lib/chat/chat-metadata-cache.ts";
 import {
   peekChatMetadata,
   beginChatMetadataPublication,
@@ -31,6 +28,7 @@ import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
 import { cacheChatComposerSnapshot } from "./chat-composer-snapshot.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { readStartupCommands, startupCommandScope } from "./chat-history-request.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
@@ -537,12 +535,23 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     void refreshChatMetadata(host, { startup: true });
   }
   const refreshOptions = { ...opts };
-  const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    if (!binding || !publication?.isCurrent()) {
+  const scope = binding && startupCommandScope(host);
+  const onStartupMetadata = async (history: ObservedChatHistoryResult | undefined) => {
+    if (!binding?.isCurrent() || !publication?.isCurrent() || scope !== startupCommandScope(host)) {
       return;
     }
-    if (metadata) {
-      publication.publish(metadata);
+    const metadata = history?.metadata;
+    const revision = history?.stateRevision?.commands;
+    const retained =
+      metadata && !metadata.commands && revision ? readStartupCommands(host) : undefined;
+    const commands =
+      metadata?.commands ?? (retained?.revision === revision ? retained?.commands : undefined);
+    if (metadata && commands) {
+      const cache = chatMetadataCache.get(binding.client);
+      if (cache) {
+        cache.startupCommands = scope && revision ? { scope, revision, commands } : undefined;
+      }
+      publication.publish({ ...metadata, commands });
     } else {
       const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
         kind: "metadata",
@@ -660,10 +669,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   });
   const startupMetadataRefresh =
     refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
+      ? historyLoad.then(onStartupMetadata, () => onStartupMetadata(undefined))
       : Promise.resolve();
   flushChatQueueAfterIdleSessionReconciliation(
     host,
