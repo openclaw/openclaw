@@ -46,7 +46,13 @@ export class CodexNativeSubagentCompletionDelivery {
       return Promise.resolve();
     }
     child.completionDelivery ??= registerAgentHarnessCompletion(registration);
-    return child.completionDelivery.complete(child.pendingCompletion);
+    return child.completionDelivery.complete(child.pendingCompletion).then(() => {
+      // Once the first handoff has finished, waiting for a sibling receipt
+      // needs delivery authority but must not delay Gateway drain.
+      if (this.waitingForReceipt.has(child)) {
+        registration.settleExecution();
+      }
+    });
   }
 
   async join(child: ChildState): Promise<void> {

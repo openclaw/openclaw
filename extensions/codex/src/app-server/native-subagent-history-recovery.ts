@@ -19,6 +19,7 @@ import type {
   RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
+import { isNoFinalCompletion } from "./native-subagent-notification.js";
 import type { CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
@@ -144,6 +145,7 @@ export class CodexNativeSubagentHistoryRecovery {
     let recovery = readTurnRecovery(undefined, childThreadId);
     let precedingTurnIds: Set<string> | undefined;
     let interruptedTurnIds: Set<string> | undefined;
+    let priorInterruptions: string[] | undefined;
     let fallbackCompletion: RecoveredCompletion | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
@@ -158,6 +160,12 @@ export class CodexNativeSubagentHistoryRecovery {
     } else if (turnId) {
       const turns = rawTurns.filter(isJsonObject);
       let index = turns.findIndex((turn) => readString(turn, "id") === turnId);
+      for (let i = index - 1; i >= 0 && readNativeTurnEnd(turns[i]) === "interrupted"; i--) {
+        const id = readString(turns[i], "id");
+        if (id) {
+          (priorInterruptions ??= []).push(id);
+        }
+      }
       while (
         options.resumeInterrupted &&
         index >= 0 &&
@@ -237,7 +245,10 @@ export class CodexNativeSubagentHistoryRecovery {
     }
     if (
       recordedCompletion &&
-      (!turnId || !recovery.completion || recovery.completion.status !== recordedCompletion.status)
+      (!turnId ||
+        !recovery.completion ||
+        isNoFinalCompletion(recovery.completion) ||
+        recovery.completion.status !== recordedCompletion.status)
     ) {
       recovery.completion = recordedCompletion;
       if (!turnId) {
@@ -258,6 +269,7 @@ export class CodexNativeSubagentHistoryRecovery {
       initialTurnId,
       forkedFromId,
       interruptedTurnIds,
+      priorInterruptions,
       completion: recovery.completion,
       fallbackCompletion,
       resumable: recovery.resumable,

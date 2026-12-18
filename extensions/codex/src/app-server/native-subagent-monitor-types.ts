@@ -279,6 +279,7 @@ export type ThreadRecovery = {
   initialTurnId?: string;
   forkedFromId?: string;
   interruptedTurnIds?: ReadonlySet<string>;
+  priorInterruptions?: readonly string[];
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;

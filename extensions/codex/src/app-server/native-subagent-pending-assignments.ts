@@ -8,7 +8,10 @@ import {
   codexNativeSubagentHistoryOwnerSchema,
   type CodexNativeSubagentHistoryOwner,
 } from "./native-subagent-history-owner.js";
-import { submissionSchema } from "./native-subagent-submission.js";
+import {
+  submissionSchema,
+  type CodexNativeSubagentSubmission,
+} from "./native-subagent-submission.js";
 
 const identifier = z.string().trim().min(1);
 const assignmentSchema = z
@@ -70,9 +73,21 @@ export type CodexNativeSubagentAssignmentStore = {
     assertCurrent: () => void,
     reason?:
       | { status: "succeeded" | "failed" | "cancelled" }
-      | { supersededBy: CodexNativeSubagentPendingAssignment },
+      | { supersededBy: CodexNativeSubagentPendingAssignment; interruptedTurnId: string },
   ): Promise<boolean>;
 };
+
+// A continuation keeps its original run ID even when its active turn changes.
+export function matchesNativeAssignmentReceipt(
+  assignment: CodexNativeSubagentPendingAssignment,
+  receipt: CodexNativeSubagentSubmission,
+): boolean {
+  return (
+    assignment.childThreadId === receipt.childThreadId &&
+    (assignment.nativeTurnId === receipt.submissionId ||
+      assignment.runId === codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId))
+  );
+}
 
 export function matchesNativeAssignmentLifecycle(
   saved: CodexNativeSubagentHistoryOwner,
@@ -170,6 +185,7 @@ export function mutateNativePendingAssignments(params: {
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
   supersededBy?: CodexNativeSubagentPendingAssignment;
+  interruptedTurnId?: string;
 }) {
   const current = normalizeNativePendingAssignments(params.current);
   let { assignment } = params;
@@ -201,7 +217,9 @@ export function mutateNativePendingAssignments(params: {
   if (
     successor &&
     (!params.consume ||
-      !assignment.nativeTurnId ||
+      !params.interruptedTurnId ||
+      (assignment.nativeTurnId !== undefined &&
+        assignment.nativeTurnId !== params.interruptedTurnId) ||
       !successor.nativeTurnId ||
       assignment.runId === successor.runId ||
       assignment.childThreadId !== successor.childThreadId ||
@@ -212,9 +230,10 @@ export function mutateNativePendingAssignments(params: {
       !assignments.some((entry) => isDeepStrictEqual(entry, successor)) ||
       assignments.some(
         (entry) =>
+          entry !== existing &&
           entry.childThreadId === assignment.childThreadId &&
-          !entry.nativeTurnId &&
-          !entry.recordedCompletion,
+          (entry.nativeTurnId === params.interruptedTurnId ||
+            (!entry.nativeTurnId && !entry.recordedCompletion)),
       ))
   ) {
     return { applied: false };

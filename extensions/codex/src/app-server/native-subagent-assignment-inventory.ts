@@ -24,12 +24,15 @@ type Pending = CodexNativeSubagentPendingAssignment;
 type Restoration = {
   turnOrder: Map<string, readonly Pending[]>;
   workerPaths: Map<string, Map<string, string>>;
+  retired: Map<string, Set<string>>;
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
   writeRevision: number;
   scan?: Promise<void>;
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
+  detachedRetries?: Set<string>;
+  resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
   timer?: NodeJS.Timeout;
 };
 
@@ -133,9 +136,10 @@ function savedSuccessor(
   assignment: Pending,
   recovery: ThreadRecovery | undefined,
   rows: readonly Pending[],
-): Pending | undefined {
-  const start = assignment.nativeTurnId;
+): { supersededBy: Pending; interruptedTurnId: string } | undefined {
+  const start = assignment.nativeTurnId ?? recovery?.initialTurnId;
   if (
+    assignment.recordedCompletion ||
     !start ||
     recovery?.parentThreadId !== assignment.nativeParentThreadId ||
     !recovery.interruptedTurnIds?.has(start) ||
@@ -152,7 +156,11 @@ function savedSuccessor(
     );
     if (next) {
       const current = rows.find((row) => row.runId === next.runId && sameWorker(row, assignment));
-      return current?.nativeTurnId && later.includes(current.nativeTurnId) ? current : next;
+      return {
+        supersededBy:
+          current?.nativeTurnId && later.includes(current.nativeTurnId) ? current : next,
+        interruptedTurnId: start,
+      };
     }
   }
   return undefined;
@@ -544,6 +552,7 @@ export class CodexNativeSubagentAssignmentInventory {
         refresh: true,
         turnOrder: this.verifiedTurns.get(state) ?? new Map(),
         workerPaths: new Map(),
+        retired: new Map(),
         writeRevision: 0,
       };
       this.verifiedTurns.set(state, batch.turnOrder);
@@ -552,8 +561,26 @@ export class CodexNativeSubagentAssignmentInventory {
     batch.refresh = true;
     clearTimeout(batch.timer);
     batch.timer = undefined;
-    batch.scan ??= this.restorePending(state, batch);
-    await batch.scan;
+    await this.scan(state, batch);
+  }
+
+  private scan(state: ParentState, batch: Restoration): Promise<void> {
+    // A closed admission gate can defer before the first read. Publish the scan
+    // before its finally block can clear it, or a refresh could miss its retry.
+    batch.scan ??= Promise.resolve().then(() => this.restorePending(state, batch));
+    return batch.scan;
+  }
+
+  private scheduleRetry(state: ParentState, batch: Restoration): void {
+    batch.timer = setTimeout(
+      () => {
+        batch.timer = undefined;
+        void this.scan(state, batch);
+      },
+      delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
+    );
+    batch.timer.unref();
+    this.dependencies.onRetryScheduled(state);
   }
 
   private canObserve(state: ParentState, childThreadId: string): boolean {
@@ -563,9 +590,15 @@ export class CodexNativeSubagentAssignmentInventory {
     );
   }
 
+  private canRetryWorker(state: ParentState, batch: Restoration, id: string): boolean {
+    return (
+      state.owners.size > 0 || Boolean(batch.detachedRetries?.has(id) && this.canObserve(state, id))
+    );
+  }
+
   private canRetry(state: ParentState, batch: Restoration): boolean {
     return Boolean(
-      batch.failed?.size && [...batch.failed.keys()].some((id) => this.canObserve(state, id)),
+      batch.failed && [...batch.failed.keys()].some((id) => this.canRetryWorker(state, batch, id)),
     );
   }
 
@@ -579,6 +612,20 @@ export class CodexNativeSubagentAssignmentInventory {
       custody.isCurrent() &&
       store === state.assignmentStore;
     try {
+      if (batch.resumeExecution) {
+        if (!active() || (!batch.refresh && !this.canRetry(state, batch))) {
+          return;
+        }
+        const result = batch.resumeExecution();
+        if (typeof result === "function") {
+          this.scheduleRetry(state, batch);
+          return;
+        }
+        if (!result) {
+          return;
+        }
+        batch.resumeExecution = undefined;
+      }
       do {
         const priorFailures = batch.failed;
         const retries = batch.refresh ? undefined : priorFailures;
@@ -612,19 +659,26 @@ export class CodexNativeSubagentAssignmentInventory {
           }
         }
         const queue = savedRows.filter(
-          (entry) =>
+          ({ childThreadId }) =>
             !retries ||
-            (retries.has(entry.childThreadId) && this.canObserve(state, entry.childThreadId)),
+            (retries.has(childThreadId) && this.canRetryWorker(state, batch, childThreadId)),
         );
         this.dependencies.order(state, savedRows);
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
         const blocked = new Set<string>();
-        const defer = (assignment: CodexNativeSubagentPendingAssignment, block = true) => {
+        const detachedRetries = new Set<string>();
+        const defer = (
+          assignment: CodexNativeSubagentPendingAssignment,
+          reason: "worker" | "row" | "fork" = "worker",
+        ) => {
           const { childThreadId } = assignment;
           const entries = failed.get(childThreadId) ?? [];
           entries.push(assignment);
           failed.set(childThreadId, entries);
-          if (block) {
+          if (reason !== "fork") {
+            detachedRetries.add(childThreadId);
+          }
+          if (reason === "worker") {
             blocked.add(childThreadId);
           }
         };
@@ -704,8 +758,9 @@ export class CodexNativeSubagentAssignmentInventory {
             batch.refresh = true;
             break;
           }
-          const successor = savedSuccessor(saved, recovery, [...pending, ...worker]);
-          if (successor) {
+          const retirement = savedSuccessor(saved, recovery, [...pending, ...worker]);
+          if (retirement) {
+            const successor = retirement.supersededBy;
             if (
               successor.submission &&
               !findCodexNativeSuccessorTurn(
@@ -734,19 +789,24 @@ export class CodexNativeSubagentAssignmentInventory {
                     throw new Error("Native assignment recovery changed during retirement.");
                   }
                 },
-                { supersededBy: successor },
+                retirement,
               );
             });
             if (!active()) {
               return;
             }
             if (!retired) {
-              defer(
-                saved,
-                pending.some((row) => row.runId === successor.runId),
-              );
+              defer(saved, pending.some((row) => row.runId === successor.runId) ? "worker" : "row");
               continue;
             }
+            const retiredTurns = new Set(batch.retired.get(saved.runId));
+            for (const id of recovery?.interruptedTurnIds ?? []) {
+              if (id === successor.nativeTurnId) {
+                break;
+              }
+              retiredTurns.add(id);
+            }
+            batch.retired.set(successor.runId, retiredTurns);
             this.dependencies.dropInterrupted(state, saved, successor);
             batch.refresh = true;
             break;
@@ -771,7 +831,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (recovery.awaitingTurn) {
-            defer(assignment, false);
+            defer(assignment, recovery.awaitingTurn === "fork" ? "fork" : "row");
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
@@ -793,7 +853,7 @@ export class CodexNativeSubagentAssignmentInventory {
               batch.turnOrder.get(childThreadId),
             );
           if (conflict) {
-            defer(assignment, conflict === "worker");
+            defer(assignment, conflict === "worker" ? "worker" : "row");
             if (conflict !== "order") {
               continue;
             }
@@ -826,10 +886,17 @@ export class CodexNativeSubagentAssignmentInventory {
             const agentPath = batch.workerPaths
               .get(surviving.nativeParentThreadId)
               ?.get(childThreadId);
+            const retired = batch.retired.get(surviving.runId);
             await this.dependencies.restore(
               state,
               surviving,
-              agentPath && !recovery.agentPath ? { ...recovery, agentPath } : recovery,
+              {
+                ...recovery,
+                agentPath: recovery.agentPath ?? agentPath,
+                priorInterruptions: retired
+                  ? [...retired, ...(recovery.priorInterruptions ?? [])]
+                  : recovery.priorInterruptions,
+              },
               custody,
               worker,
               registered.get(surviving.runId),
@@ -848,17 +915,14 @@ export class CodexNativeSubagentAssignmentInventory {
           failed.set(id, mergePositions(mergePositions(priorFailures?.get(id), reserved), rows));
         }
         batch.failed = failed;
+        batch.detachedRetries = detachedRetries;
       } while (batch.refresh && active());
       if (active() && this.canRetry(state, batch)) {
-        batch.timer = setTimeout(
-          () => {
-            batch.timer = undefined;
-            batch.scan = this.restorePending(state, batch);
-          },
-          delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
-        );
-        batch.timer.unref();
-        this.dependencies.onRetryScheduled(state);
+        batch.resumeExecution = custody.pauseExecution?.();
+        if (!active()) {
+          return;
+        }
+        this.scheduleRetry(state, batch);
       }
     } catch (error) {
       embeddedAgentLog.warn("Native pending assignments remain for reconciliation", {

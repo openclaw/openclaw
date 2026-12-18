@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import {
+  matchesNativeAssignmentReceipt,
   mutateNativePendingAssignments,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
@@ -31,6 +31,7 @@ export type CodexNativeSubagentBindingMutation =
       assignment: CodexNativeSubagentPendingAssignment;
       undelivered?: true;
       supersededBy?: CodexNativeSubagentPendingAssignment;
+      interruptedTurnId?: string;
     }
   | {
       kind: "record-native-subagent-submission";
@@ -71,10 +72,11 @@ export function mutateNativeSubagentBinding({
     return { result: false };
   }
   if (isAssignment) {
-    const supersededBy =
-      mutation.kind === "consume-native-subagent-assignment" ? mutation.supersededBy : undefined;
+    const { supersededBy, interruptedTurnId } =
+      mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
     const changed = mutateNativePendingAssignments({
       supersededBy,
+      interruptedTurnId,
       current: current.nativeSubagentAssignments,
       owner: mutation.owner,
       assignment: mutation.assignment,
@@ -115,7 +117,7 @@ export function mutateNativeSubagentBinding({
           submissions.receipts.some(
             (entry) =>
               entry.childThreadId === retired.childThreadId &&
-              (entry.submissionId === retired.nativeTurnId ||
+              (entry.submissionId === interruptedTurnId ||
                 (entry.submissionId === supersededBy.nativeTurnId &&
                   !isDeepStrictEqual(entry, supersededBy.submission))),
           ))
@@ -125,7 +127,7 @@ export function mutateNativeSubagentBinding({
     } else if (
       retired &&
       mutation.kind === "consume-native-subagent-assignment" &&
-      mutation.undelivered
+      (mutation.undelivered || retired.recordedCompletion)
     ) {
       let submissions: CodexNativeSubagentSubmissions | undefined;
       try {
@@ -135,12 +137,10 @@ export function mutateNativeSubagentBinding({
         submissions &&
         matchesCodexNativeSubagentSubmissionOwner(submissions.owner, mutation.owner)
       ) {
+        // Once the saved result is consumed, its receipt must not revive the
+        // same turn on restart. Retire both in this binding write.
         const receipts = submissions.receipts.filter(
-          (receipt) =>
-            receipt.childThreadId !== retired.childThreadId ||
-            (receipt.submissionId !== retired.nativeTurnId &&
-              codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId) !==
-                retired.runId),
+          (receipt) => !matchesNativeAssignmentReceipt(retired, receipt),
         );
         delete bindingOwner.nativeSubagentSubmissions;
         if (receipts.length) {

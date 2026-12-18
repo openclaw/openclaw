@@ -436,6 +436,14 @@ class Monitor {
           }
           const known = this.knownChildren.get(existing.childThreadId);
           if (
+            existing.nativeTurnId &&
+            recovery.nativeTurnId === existing.nativeTurnId &&
+            known?.parent === state &&
+            known.assignment.runId === existing.runId
+          ) {
+            this.recordRecoveredInterruptions(known, recovery);
+          }
+          if (
             recovery.nativeTurnState === "active" &&
             recovery.nativeTurnId &&
             recovery.nativeTurnId === existing.nativeTurnId &&
@@ -1597,6 +1605,19 @@ class Monitor {
     return undefined;
   }
 
+  private recordRecoveredInterruptions(known: KnownChild, recovery: ThreadRecovery): void {
+    if (recovery.priorInterruptions || recovery.interruptedTurnIds) {
+      const ended = new Set(recovery.priorInterruptions);
+      for (const id of recovery.interruptedTurnIds ?? []) {
+        ended.add(id);
+      }
+      for (const id of ended) {
+        known.observedTurns.set(id, { state: "interrupted" });
+      }
+      this.dropEndedTurns(known, ended);
+    }
+  }
+
   private recordRecoveredChildTurn(
     state: ParentState,
     child: ChildState,
@@ -1604,11 +1625,7 @@ class Monitor {
   ): void {
     const known = this.knownChildren.get(child.childThreadId);
     if (known?.parent === state) {
-      for (const id of recovery.interruptedTurnIds ?? []) {
-        if (!known.observedTurns.has(id)) {
-          known.observedTurns.set(id, { state: "interrupted" });
-        }
-      }
+      this.recordRecoveredInterruptions(known, recovery);
       for (const observed of recovery.observedPendingTurns) {
         const pending = known.pendingTurns.find(
           (candidate) => candidate.turnId === observed.turnId,
@@ -1809,6 +1826,22 @@ class Monitor {
     return false;
   }
 
+  private dropEndedTurns(known: KnownChild, ended: ReadonlySet<string>): void {
+    if (ended.size && known.pendingTurns.length) {
+      known.pendingTurns = known.pendingTurns.filter((turn) => {
+        if (!ended.has(turn.turnId)) {
+          return true;
+        }
+        releaseCompletionCustody(turn);
+        turn.modelSource?.release();
+        return false;
+      });
+      if (known.turnId && ended.has(known.turnId)) {
+        known.turnId = known.pendingTurns.at(-1)?.turnId ?? known.assignment.nativeTurnId;
+      }
+    }
+  }
+
   private reconcileRestoredAssignment(
     state: ParentState,
     registered: ReadonlyMap<string, ChildState>,
@@ -1836,19 +1869,7 @@ class Monitor {
         ended.add(turnId);
       }
     }
-    if (ended.size && known.pendingTurns.length) {
-      known.pendingTurns = known.pendingTurns.filter((turn) => {
-        if (!ended.has(turn.turnId)) {
-          return true;
-        }
-        releaseCompletionCustody(turn);
-        turn.modelSource?.release();
-        return false;
-      });
-      if (known.turnId && ended.has(known.turnId)) {
-        known.turnId = known.pendingTurns.at(-1)?.turnId ?? known.assignment.nativeTurnId;
-      }
-    }
+    this.dropEndedTurns(known, ended);
     if (known.assignment.runId !== (child?.runId ?? runId)) {
       if (
         !known.assignment.terminal ||

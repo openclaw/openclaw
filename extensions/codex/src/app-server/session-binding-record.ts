@@ -16,6 +16,7 @@ import {
 } from "./native-subagent-history-owner.js";
 import {
   matchesNativeAssignmentLifecycle,
+  matchesNativeAssignmentReceipt,
   readNativePendingAssignments,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
@@ -240,9 +241,15 @@ export async function readCurrentCodexNativeSubagentSubmissions(
     return [];
   }
   const submissions = readCodexNativeSubagentSubmissions(stored.nativeSubagentSubmissions);
-  return submissions && matchesCodexNativeSubagentSubmissionOwner(submissions.owner, owner)
-    ? submissions.receipts
-    : [];
+  if (!submissions || !matchesCodexNativeSubagentSubmissionOwner(submissions.owner, owner)) {
+    return [];
+  }
+  // Restore only receipts that still need observation. Starting a second
+  // history read could race a recorded cancellation and deliver the raw reply.
+  const recorded = currentAssignments(stored, owner).filter((entry) => entry.recordedCompletion);
+  return submissions.receipts.filter(
+    (receipt) => !recorded.some((entry) => matchesNativeAssignmentReceipt(entry, receipt)),
+  );
 }
 
 export async function readCurrentNativePendingAssignments(
@@ -250,7 +257,13 @@ export async function readCurrentNativePendingAssignments(
   identity: CodexAppServerBindingIdentity,
   owner: CodexNativeSubagentHistoryOwner,
 ): Promise<readonly CodexNativeSubagentPendingAssignment[]> {
-  const stored = await readCurrentNativeSubagentBinding(state, identity, owner);
+  return currentAssignments(await readCurrentNativeSubagentBinding(state, identity, owner), owner);
+}
+
+function currentAssignments(
+  stored: Extract<StoredCodexAppServerBinding, { state: "active" }> | undefined,
+  owner: CodexNativeSubagentHistoryOwner,
+) {
   return (
     readNativePendingAssignments(stored?.nativeSubagentAssignments)?.assignments ?? []
   ).filter((entry) => matchesNativeAssignmentLifecycle(entry.owner, owner));

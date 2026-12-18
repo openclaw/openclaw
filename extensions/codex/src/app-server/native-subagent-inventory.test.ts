@@ -13,6 +13,7 @@ import {
   completeInForeground,
   submitFollowup,
 } from "./native-subagent-inventory.test-support.js";
+import { defaultNativeSubagentMonitorRuntime } from "./native-subagent-monitor-runtime.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
   collabItem,
@@ -23,6 +24,7 @@ import {
   notifyChildStarted,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
+import { readCodexNativeSubagentSubmissions } from "./native-subagent-submission.js";
 import { setupRunAttemptTestHooks } from "./run-attempt-test-harness.js";
 import { bindingStoreKey } from "./session-binding-record.js";
 
@@ -61,6 +63,31 @@ function initialAndRecorded(f: Inventory) {
     },
   };
   return { first, second, recorded };
+}
+
+function storedReceipts(f: Inventory) {
+  const row = f.state.lookup(bindingStoreKey(f.identity));
+  assert(row?.state === "active");
+  return readCodexNativeSubagentSubmissions(row.nativeSubagentSubmissions)?.receipts ?? [];
+}
+
+function submittedReply(f: Inventory) {
+  const { first, second, recorded } = initialAndRecorded(f);
+  const submission = {
+    parentTurnId: "parent-turn",
+    callId: "send-input",
+    childThreadId: second.childThreadId,
+    submissionId: second.nativeTurnId,
+    predecessorRunId: first.runId,
+    predecessorNativeTurnId: "first-turn",
+  };
+  const save = (receipt = submission) =>
+    f.store.mutate(
+      f.identity,
+      { kind: "record-native-subagent-submission", owner: f.historyOwner(), receipt },
+      () => {},
+    );
+  return { second, recorded, submission, save };
 }
 
 type Inventory = Awaited<ReturnType<typeof fixture>>;
@@ -2430,6 +2457,13 @@ describe("native pending assignment inventory through registered monitor admissi
         "child-thread",
         start === "retry" ? active(second.nativeTurnId) : current,
       );
+      const sinks = vi.spyOn(
+        defaultNativeSubagentMonitorRuntime,
+        "createAgentHarnessCompletionEventSink",
+      );
+      onTestFinished(() => {
+        sinks.mockRestore();
+      });
       const parent = await f.register(client);
       onTestFinished(() => closeAssignment(parent, client));
       await parent.ready;
@@ -2455,7 +2489,16 @@ describe("native pending assignment inventory through registered monitor admissi
         .toContainEqual({ ...second, nativeTurnId: "resumed-turn" });
       const read = vi.fn(() => emptyHistory());
       client.setThreadReadFactory("child-thread", read);
+      const index = sinks.mock.calls.findLastIndex(([input]) => input.runId === second.runId);
+      const sink = sinks.mock.results[index];
+      assert(sink?.type === "return");
+      const progress = () => sink.value({ stream: "assistant", data: { text: "Resuming" } });
+      expect(progress).not.toThrow();
       await completeChild(client, "Resumed", "resumed-turn");
+      if (wait !== "none") {
+        expect(sinks.mock.calls[index]?.[0].completionCustody.isCurrent()).toBe(true);
+        expect(progress).toThrow(/settled/);
+      }
       expect(read).not.toHaveBeenCalled();
       const delivered = () =>
         f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result]);
@@ -2697,7 +2740,13 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(f.deliver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["same parent", "rotated parent", "second submission", "conflicting receipt"])(
+  it.each([
+    "same parent",
+    "rotated parent",
+    "second submission",
+    "delayed reads",
+    "conflicting receipt",
+  ])(
     "retires an interrupted submission with its own receipt before an independent result (%s)",
     async (scenario) => {
       const { f, client, parent } = await startAssignment();
@@ -2710,7 +2759,8 @@ describe("native pending assignment inventory through registered monitor admissi
       assert(pending?.submission);
       const { second } = initialAndRecorded(f);
       const conflict = scenario === "conflicting receipt";
-      const submitted = scenario === "second submission";
+      const delay = scenario === "delayed reads";
+      const submitted = scenario === "second submission" || delay;
       const receipt = {
         ...pending.submission,
         callId: "another",
@@ -2743,9 +2793,21 @@ describe("native pending assignment inventory through registered monitor admissi
       );
       for (let attempt = 0; attempt < 2; attempt++) {
         const next = createClient();
-        next.setThreadRead("child-thread", full);
+        const pendingReads = createDeferred<History>();
+        let reads = 0;
+        const hold = delay && attempt === 0;
+        next.setThreadReadFactory("child-thread", ({ includeTurns }) =>
+          hold && includeTurns !== false && ++reads <= receipts.length
+            ? pendingReads.promise
+            : full,
+        );
         try {
           await f.settle(next, owner);
+          if (hold) {
+            expect(reads).toBeGreaterThan(receipts.length);
+            pendingReads.resolve(full);
+            await vi.advanceTimersByTimeAsync(0);
+          }
           if (conflict) {
             expect(f.deliver).not.toHaveBeenCalled();
             expect(await f.assignments(owner)).toEqual([pending, newer]);
@@ -2758,6 +2820,7 @@ describe("native pending assignment inventory through registered monitor admissi
           expect(await f.assignments(owner)).toEqual([]);
           expect(await f.submissions(owner)).toEqual([]);
         } finally {
+          pendingReads.resolve(full);
           next.close();
         }
       }
@@ -3021,6 +3084,117 @@ describe("native pending assignment inventory through registered monitor admissi
       });
     },
   );
+
+  it.each([
+    "initial first",
+    "initial last",
+    "named first",
+    "named last",
+    "successor alone",
+    "shorter refresh",
+    "later interruption",
+    "matching wait",
+    "different wait",
+    "competing binding",
+  ])("remembers a retired interruption without reassigning the reply (%s)", async (scenario) => {
+    const f = await fixture();
+    const { first, second } = initialAndRecorded(f);
+    const current = {
+      ...first,
+      nativeTurnId: "first-turn",
+      runId: first.runId + ":turn:first-turn",
+    };
+    const earlier = scenario.startsWith("named") ? current : first;
+    const rows =
+      scenario === "successor alone" || scenario === "later interruption"
+        ? [second]
+        : [earlier, second];
+    for (const row of scenario.endsWith("last") ? rows.toReversed() : rows) {
+      await f.record(row);
+    }
+    const client = createClient();
+    const done = finalHistory(second.nativeTurnId, "For second");
+    const history = prependHistory(
+      finalHistory(second.nativeTurnId, "For second"),
+      threadRead({ turnId: current.nativeTurnId, status: "interrupted" }),
+    );
+    const waited = scenario.endsWith("wait");
+    let partial = waited;
+    let reads = 0;
+    client.setThreadReadFactory("child-thread", () => {
+      if (partial) {
+        return emptyHistory();
+      }
+      reads++;
+      return (reads > 1 && scenario === "shorter refresh") ||
+        (reads === 1 && scenario === "later interruption")
+        ? done
+        : history;
+    });
+    const store = f.newBindingStore();
+    let inserted = false;
+    if (scenario === "competing binding") {
+      interceptMutation({ ...f, store }, async (mutation, commit) => {
+        if (
+          !inserted &&
+          mutation.kind === "consume-native-subagent-assignment" &&
+          mutation.supersededBy
+        ) {
+          inserted = true;
+          await f.record(current);
+        }
+        return commit();
+      });
+    }
+    const parent = await f.register(client, f.historyOwner(), undefined, undefined, {
+      bindingStore: store,
+    });
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    if (scenario === "competing binding") {
+      expect(inserted).toBe(true);
+      await parent.unregister();
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(await f.assignments()).toEqual([...rows, current]);
+      return;
+    }
+    if (waited) {
+      await observeWait(client, "early", {
+        status: "completed",
+        message: scenario === "matching wait" ? "For second" : "Other",
+      });
+      partial = false;
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    if (scenario === "later interruption") {
+      const again = await parent.registerAgain();
+      await again.ready;
+      await again.unregister();
+    }
+    if (scenario === "shorter refresh" || scenario === "later interruption") {
+      expect(reads).toBeGreaterThan(1);
+    }
+    if (!waited) {
+      expect(await f.assignments()).toEqual([second]);
+      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
+      await client.startTurn(current.nativeTurnId);
+      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
+      await client.completeTurn({ turnId: current.nativeTurnId, status: "interrupted" });
+    }
+    await parent.unregister();
+    const expected = scenario === "matching wait" ? [] : [[second.runId, "For second"]];
+    const delivered = () =>
+      f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result]);
+    expect(delivered()).toEqual(expected);
+    expect(await f.assignments()).toEqual([]);
+    client.close();
+    const restart = createClient();
+    onTestFinished(() => restart.close());
+    restart.setThreadRead("child-thread", history);
+    await f.settle(restart);
+    expect(delivered()).toEqual(expected);
+  });
 
   it("ignores delayed starts from the interrupted history of a resumed worker", async () => {
     const { f, client, parent: first } = await startAssignment(false);
@@ -3299,6 +3473,82 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each([
+    ["import", "empty"],
+    ["separate", "empty"],
+    ["separate", "cancelled"],
+    ["attached", "empty"],
+    ["attached", "cancelled"],
+  ] as const)("uses a recorded reply before history (%s, %s)", async (source, outcome) => {
+    const f = await fixture({ sqlite: true });
+    const { second, recorded, submission, save } = submittedReply(f);
+    const saved =
+      outcome === "empty"
+        ? recorded.recordedCompletion
+        : {
+            ...recorded.recordedCompletion,
+            status: "cancelled" as const,
+            result: "Cancelled by the requester.",
+          };
+    if (source !== "import") {
+      expect(await save()).toBe(true);
+    }
+    expect(
+      await f.record({
+        ...second,
+        ...(source === "attached" ? { submission } : {}),
+        recordedCompletion: saved,
+      }),
+    ).toBe(true);
+    expect(storedReceipts(f)).toEqual(source === "import" ? [] : [submission]);
+    expect(await f.submissions()).toEqual([]);
+    const turn =
+      outcome === "empty"
+        ? threadRead({ turnId: second.nativeTurnId, status: "completed" })
+        : finalHistory(second.nativeTurnId, "Raw worker output");
+    const history = prependHistory(turn, finalHistory("first-turn", "Previous"));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const client = createClient();
+      client.setThreadRead(second.childThreadId, history);
+      const parent = await f.settle(client);
+      try {
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: second.runId, result: saved.result }),
+        );
+        expect(await f.assignments()).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+      } finally {
+        parent.closeCaller();
+        client.close();
+      }
+    }
+  });
+
+  it("observes only the follow-up without a recorded reply on the same worker", async () => {
+    const f = await fixture({ sqlite: true });
+    const { second, recorded, submission, save } = submittedReply(f);
+    const other = { ...submission, callId: "other", submissionId: "third-turn" };
+    for (const receipt of [submission, other]) {
+      expect(await save(receipt)).toBe(true);
+    }
+    expect(await f.record(recorded)).toBe(true);
+    expect(storedReceipts(f)).toEqual([submission, other]);
+    expect(await f.submissions()).toEqual([other]);
+    expect(
+      await f.store.mutate(
+        f.identity,
+        {
+          kind: "consume-native-subagent-assignment",
+          owner: f.historyOwner(),
+          assignment: second,
+        },
+        () => {},
+      ),
+    ).toBe(true);
+    expect(storedReceipts(f)).toEqual([other]);
+    expect(await f.submissions()).toEqual([other]);
+  });
+
   it.each(["initial first", "recorded first", "foreign parent"])(
     "delivers only the recorded result with empty history (%s)",
     async (order) => {
@@ -3396,6 +3646,36 @@ describe("native pending assignment inventory through registered monitor admissi
       }
     },
   );
+
+  it("parks an unbound fork until a later registration names its worker turn", async () => {
+    const f = await fixture();
+    const { first } = initialAndRecorded(f);
+    await f.record(first);
+    const client = createClient();
+    const history = prependHistory(
+      finalHistory("child-turn", "Child"),
+      finalHistory("copied", "Parent"),
+    );
+    history.thread.forkedFromId = "parent-thread";
+    const read = vi.fn(() => history);
+    client.setThreadReadFactory("child-thread", read);
+    const parent = await f.register(client);
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    await parent.unregister();
+    const reads = read.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read).toHaveBeenCalledTimes(reads);
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(await f.assignments()).toEqual([first]);
+    await f.record({ ...first, nativeTurnId: "child-turn" });
+    await f.settle(client);
+    expect(f.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result: "Child" }));
+    expect(await f.assignments()).toEqual([]);
+  });
 
   it.each([
     "delayed alias",
