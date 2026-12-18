@@ -249,8 +249,9 @@ OpenClaw keeps these notices out of the chat. After a temporary failure (HTTP
 sends `continue` once in the same Antigravity conversation, which still holds
 the earlier tool results. If the retry also fails,
 or the failure is not temporary, the turn fails with the provider error, and a
-configured fallback model can answer instead. A `⚠ Verification Required`
-notice fails the turn with steps to verify the Google account.
+configured fallback model can answer instead. A standalone subscription quota
+notice before any tool runs goes straight to fallback without `continue`. A
+`⚠ Verification Required` notice fails the turn with steps to verify the Google account.
 
 To use an installed agent for new chats, choose one of its `acp-…` models under
 **Models → Defaults**. You do not need to select the runtime again in each chat.

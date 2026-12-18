@@ -242,13 +242,19 @@ agent()
       }
       return { stopReason: "end_turn" };
     }
+    if (process.argv.includes("--tool-call")) {
+      const update = { sessionUpdate: "tool_call", toolCallId: "t", title: "Write" };
+      await client.notify(methods.client.session.update, { sessionId, update });
+    }
+    const reply = process.argv.find((arg) => arg.startsWith("--reply="))?.slice("--reply=".length);
     await client.notify(methods.client.session.update, {
       sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text:
+            reply ?? (holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state })),
         },
       },
     });
