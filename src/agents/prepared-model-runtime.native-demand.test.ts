@@ -35,8 +35,14 @@ import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-model-catalog.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
+import {
+  loadPreparedModelCatalogSnapshot as loadCatalog,
+  loadProviderScopedThinkingCatalog,
+} from "./prepared-model-catalog.js";
+import {
+  scopePreparedModelRuntimeLease,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -62,7 +68,12 @@ beforeEach(() => {
 
 function installHarnesses(
   ...harnesses: (Pick<AgentHarness, "id" | "loadModelCatalog"> &
-    Partial<Pick<AgentHarness, "label" | "authBootstrap" | "readModelCatalogReadiness">>)[]
+    Partial<
+      Pick<
+        AgentHarness,
+        "label" | "authBootstrap" | "readModelCatalogReadiness" | "modelCatalogProviderIds"
+      >
+    >)[]
 ) {
   mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
     const registry = createEmptyPluginRegistry();
@@ -116,7 +127,7 @@ async function prepareOwner(
 ) {
   await publish(config);
   const owner = readSnapshot(fixture.agentInput("pro", config))!;
-  await owner.loadFullModelCatalog!(options);
+  await owner.loadFullModelCatalog!({ ...options, wait: true });
   return owner;
 }
 
@@ -157,8 +168,10 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
-    expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
-    expect(catalog.authoritative).not.toBe(false);
+    const completed = await owner.loadNativeModelCatalog!();
+    expect(completed).not.toBe(catalog);
+    expect(completed.authoritative).not.toBe(false);
+    expect(catalog.authoritative).toBe(false);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
     const completion = service.beginCompletion(target, entry);
     expect(completion).toBeDefined();
@@ -317,7 +330,7 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(2);
 });
 
-it("defers native discovery until agent catalog demand and reacquires retired observations", async () => {
+it("keeps reads passive and reacquires retired native observations on explicit demand", async () => {
   const agentIds = ["default", "pro", "unused"];
   mocks.configuredAgentIds = agentIds;
   const config = nativeConfig(
@@ -351,6 +364,7 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   }
   expect(loadNative).not.toHaveBeenCalled();
   const read = () => loadCatalog({ agentId: "pro", config });
+  const acquire = () => readSnapshot(fixture.agentInput("pro", config))!.loadNativeModelCatalog!();
   const requestPicker = createPicker(config);
   const pick = async () => {
     expectModels(await requestPicker(), [{ provider: native.provider, id: native.id }]);
@@ -364,17 +378,21 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   expect(observed).toEqual(new Set([fixture.state.agentDir("pro")]));
   observed.clear();
   expect((await read()).entries).toContainEqual(expect.objectContaining(native));
+  expect(loadNative).toHaveBeenCalledOnce();
+  await acquire();
   expect(loadNative).toHaveBeenCalledTimes(2);
   observed.clear();
   loadNative.mockResolvedValueOnce({
     entries: [native],
     outcomes: [{ provider: "demo", status: "unavailable" }],
   });
+  await acquire();
   await read();
   await read();
   expect(loadNative).toHaveBeenCalledTimes(3);
   await publish(config);
   expect(loadNative).toHaveBeenCalledTimes(3);
+  await acquire();
   expect((await read()).entries).toContainEqual(expect.objectContaining(native));
   expect(loadNative).toHaveBeenCalledTimes(4);
 });
@@ -433,8 +451,27 @@ it.each(["discovery failure", "superseded owner"])(
         runtime: "native-test",
       }),
     ).rejects.toBe(failure);
-    await expect(pick(true)).rejects.toBe(failure);
-    expect(loadNative).toHaveBeenCalledTimes(3);
+    const releaseRefresh = createDeferredCore();
+    loadNative.mockImplementationOnce(async () => {
+      await releaseRefresh.promise;
+      throw failure;
+    });
+    let failedRefresh: Promise<void> | undefined;
+    try {
+      expectModels(await pick(true), [saved]);
+      failedRefresh = expect(
+        loadCatalog({ agentId: "pro", config, refreshFullCatalog: "wait" }),
+      ).rejects.toBe(failure);
+      releaseRefresh.resolve();
+      await failedRefresh;
+      const failed = await pick();
+      expectModels(failed, [saved], { refreshFailed: true });
+      expect(failed.mock.calls[0]?.[1]).not.toHaveProperty("pendingProviders");
+      expect(loadNative).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseRefresh.resolve();
+      await failedRefresh;
+    }
   },
 );
 
@@ -578,9 +615,13 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   try {
     const served = owner.loadNativeModelCatalog!();
     await started.promise;
+    await vi.waitFor(() => {
+      for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
+        expect(plugin.retainedWorkCount).toBe(0);
+        expect(plugin.ordinaryCallCount).toBe(0);
+      }
+    });
     for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
-      expect(plugin.retainedWorkCount).toBe(0);
-      expect(plugin.ordinaryCallCount).toBe(0);
       const releaseReservation = plugin.reserveReplacement();
       await plugin.waitForIdle(new AbortController().signal);
       releaseReservation();
@@ -866,4 +907,249 @@ describe("native selection authority", () => {
     expect(owner.isCurrent()).toBe(false);
     expect(loadB).toHaveBeenCalledTimes(calls);
   });
+});
+
+it("keeps refresh responses passive while native discovery completes", async ({ signal }) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const initial = nativeModel("acp-vibe", "native-model", "acp-vibe", "Initial model");
+  const refreshed = { ...initial, name: "Refreshed model" };
+  const started = createDeferredCore();
+  const publishUpdate = createDeferredCore();
+  const published = createDeferredCore();
+  const release = createDeferredCore();
+  const loadNative = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => [initial]);
+  installHarnesses({
+    id: "acp-vibe",
+    authBootstrap: "harness",
+    modelCatalogProviderIds: ["acp-vibe", "mistral"],
+    loadModelCatalog: loadNative,
+  });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config, { refresh: true, wait: true });
+  const pick = createPicker(config, { provider: initial.provider });
+  await pick();
+  loadNative.mockImplementationOnce(async ({ onSnapshot }) => {
+    started.resolve();
+    await publishUpdate.promise;
+    await onSnapshot?.([refreshed]);
+    published.resolve();
+    await release.promise;
+    return [refreshed];
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let responseFinished = false;
+  const response = pick(true).then((result) => {
+    responseFinished = true;
+    return result;
+  });
+  const calls: Promise<unknown>[] = [response];
+  try {
+    await withinTest(started.promise, signal);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(responseFinished, "refresh blocked the already-published inventory").toBe(true);
+    expectModels(
+      await withinTest(response, signal),
+      [{ provider: initial.provider, id: initial.id, name: initial.name }],
+      { pendingProviders: expect.arrayContaining([initial.provider]) },
+    );
+    publishUpdate.resolve();
+    await withinTest(published.promise, signal);
+    const coalesced = pick(true);
+    calls.push(coalesced);
+    expectModels(
+      await withinTest(coalesced, signal),
+      [{ provider: refreshed.provider, id: refreshed.id, name: refreshed.name }],
+      { pendingProviders: expect.arrayContaining([initial.provider]) },
+    );
+    const completed = loadCatalog({
+      agentId: "pro",
+      config,
+      refreshFullCatalog: "wait",
+      providerDiscoveryProviderIds: [initial.provider],
+    });
+    calls.push(completed);
+    const settled = vi.fn();
+    void completed.then(settled);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(settled).not.toHaveBeenCalled();
+    release.resolve();
+    await withinTest(completed, signal);
+    expect(owner.readFullModelCatalog!()?.pendingProviders ?? []).not.toContain(initial.provider);
+    expect(owner.readFullModelCatalog!()?.entries).toContainEqual(
+      expect.objectContaining(refreshed),
+    );
+  } finally {
+    publishUpdate.resolve();
+    release.resolve();
+    vi.useRealTimers();
+    await Promise.allSettled(calls);
+  }
+});
+
+it("starts uncovered runtimes when a full catalog queues behind scoped Vibe", async ({
+  signal,
+}) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const initial = nativeModel("acp-vibe", "initial", "acp-vibe");
+  const later = nativeModel("acp-vibe", "later", "acp-vibe");
+  const other = nativeModel("other", "ready", "native-other");
+  const observed =
+    createDeferredCore<
+      NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>
+    >();
+  const release = createDeferredCore();
+  const loadVibe = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async ({ onSnapshot }) => {
+    await onSnapshot!([initial]);
+    observed.resolve(onSnapshot!);
+    await release.promise;
+    return [initial, later];
+  });
+  const otherStarted = createDeferredCore();
+  const otherRelease = createDeferredCore();
+  const loadOther = vi.fn(async () => {
+    otherStarted.resolve();
+    await otherRelease.promise;
+    return [other];
+  });
+  installHarnesses(
+    { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
+    {
+      id: "native-other",
+      modelCatalogProviderIds: ["other"],
+      loadModelCatalog: loadOther,
+    },
+  );
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config);
+  await using lease = scopePreparedModelRuntimeLease(
+    await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)),
+  );
+  const select = (row: ModelCatalogEntry) =>
+    loadProviderScopedThinkingCatalog({
+      config,
+      agentId: "pro",
+      provider: row.provider,
+      model: row.id,
+      agentRuntime: row.nativeRuntime,
+    });
+  const initialSelection = select(initial);
+  const calls: Promise<unknown>[] = [initialSelection];
+  const absent = { ...initial, id: "absent" };
+  try {
+    const emit = await withinTest(observed.promise, signal);
+    const first = await withinTest(initialSelection, signal);
+    expect(first).toContainEqual(expect.objectContaining(initial));
+    const full = owner.loadNativeModelCatalog!();
+    const disjoint = lease.run(() => select(other));
+    calls.push(full, disjoint);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(loadOther).toHaveBeenCalledOnce();
+    await withinTest(otherStarted.promise, signal);
+    expect(loadVibe).toHaveBeenCalledOnce();
+    otherRelease.resolve();
+    expect(await withinTest(disjoint, signal)).toContainEqual(expect.objectContaining(other));
+    expect(loadOther).toHaveBeenCalledOnce();
+    const waiting = lease.run(() => select(later));
+    const missing = select(absent);
+    calls.push(waiting, missing);
+    const settled = vi.fn();
+    const missingSettled = vi.fn();
+    void waiting.then(settled);
+    void missing.then(missingSettled);
+    expect(settled).not.toHaveBeenCalled();
+    await emit([initial, later]);
+    expect(await withinTest(waiting, signal)).toContainEqual(expect.objectContaining(later));
+    expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
+    expect(owner.readFullModelCatalog!()!.authoritative).toBe(false);
+    expect(missingSettled).not.toHaveBeenCalled();
+    const read = await loadCatalog({ agentId: "pro", config });
+    expect(read.entries).toContainEqual(expect.objectContaining(later));
+    expect(loadVibe).toHaveBeenCalledOnce();
+    release.resolve();
+    expect(await withinTest(missing, signal)).not.toContainEqual(expect.objectContaining(absent));
+  } finally {
+    release.resolve();
+    otherRelease.resolve();
+    await Promise.allSettled(calls);
+    await owner.loadFullModelCatalog!({ wait: true });
+  }
+});
+
+it("live owner continues discovery after the selecting lease closes", async ({ signal }) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const firstRow = nativeModel("acp-vibe", "first", "acp-vibe");
+  const lateRow = nativeModel("acp-vibe", "late", "acp-vibe");
+  const later = createDeferredCore();
+  const accepted = createDeferredCore<boolean>();
+  const release = createDeferredCore();
+  const load = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async ({ onSnapshot }) => {
+    await onSnapshot!([firstRow]);
+    await later.promise;
+    accepted.resolve(
+      await onSnapshot!([firstRow, lateRow]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    await release.promise;
+    return [firstRow, lateRow];
+  });
+  installHarnesses({
+    id: "acp-vibe",
+    modelCatalogProviderIds: ["acp-vibe"],
+    loadModelCatalog: load,
+  });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config, { includeNative: false, refresh: true, wait: true });
+  const lease = scopePreparedModelRuntimeLease(
+    await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)),
+  );
+  expect(lease.snapshot.loadNativeModelCatalog).toBe(owner.loadNativeModelCatalog);
+  const select = (entry: typeof firstRow) =>
+    lease.run(() =>
+      lease.snapshot.loadNativeModelCatalog!({
+        provider: entry.provider,
+        modelId: entry.id,
+        runtime: "acp-vibe",
+      }),
+    );
+  const first = select(firstRow);
+  const calls: Promise<unknown>[] = [first];
+  try {
+    expect((await withinTest(first, signal)).entries).toContainEqual(
+      expect.objectContaining(firstRow),
+    );
+    const waiting = select(lateRow);
+    const closedWait = waiting.then(
+      () => true,
+      () => false,
+    );
+    calls.push(waiting, closedWait);
+    await lease[Symbol.asyncDispose]();
+    expect(owner.isCurrent()).toBe(true);
+    later.resolve();
+    expect(
+      await withinTest(accepted.promise, signal),
+      "live owner lost late publication after caller disposal",
+    ).toBe(true);
+    expect(
+      await withinTest(closedWait, signal),
+      "closed caller must not receive a later selection",
+    ).toBe(false);
+    expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(lateRow));
+  } finally {
+    later.resolve();
+    release.resolve();
+    await lease[Symbol.asyncDispose]();
+    await Promise.allSettled(calls);
+    if (owner.isCurrent()) {
+      await owner.loadFullModelCatalog!({ wait: true });
+    }
+  }
 });

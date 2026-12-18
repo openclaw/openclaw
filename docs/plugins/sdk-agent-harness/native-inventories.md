@@ -26,6 +26,17 @@ When `params.providerIds` is present, restrict discovery to those providers befo
 resolving credentials or contacting native services. An omitted scope requests the
 full picker inventory; `configuredModelRefs` is context, not a discovery filter.
 
+A loader can await optional `params.onSnapshot(snapshot)` to publish inventories
+before its load promise settles. Snapshots replace that runtime's requested
+provider scope, including empty inventories. Await callbacks in order; do not
+mutate handed-off values. Retained callbacks reject after the load settles or its
+observation retires. Optional `params.signal` carries existing-owner cancellation,
+not new authority. Exact-model acquisition can use observed rows immediately;
+absence remains unknown until that runtime's observation settles.
+Configured Gateway refresh responses return the current published inventory while
+acquisition remains pending. Updates arrive through normal publication events;
+explicitly awaited refreshes still join full settlement.
+
 Return `{ entries, outcomes }` to report secret-free discovery outcomes alongside
 the rows. Outcomes use the provider catalog statuses `ready`, `auth-rejected`,
 and `unavailable`; a catalog-only auth rejection sets `rejectionScope: "catalog"`.

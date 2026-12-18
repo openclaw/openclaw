@@ -2,6 +2,7 @@ import type {
   AgentHarnessCompactParams,
   AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
@@ -407,7 +408,10 @@ export function createAcpAgentHarness(params: {
       return { supported: true, priority: 100 };
     },
     async loadModelCatalog(input) {
-      generation.signal.throwIfAborted();
+      const signal = input.signal
+        ? AbortSignal.any([generation.signal, input.signal])
+        : generation.signal;
+      signal.throwIfAborted();
       if (!params.isEnabled()) {
         return { entries: [] };
       }
@@ -416,25 +420,29 @@ export function createAcpAgentHarness(params: {
         return { entries: [] };
       }
       const providers = sharedProvider ? [id, sharedProvider] : [id];
+      const project = (entries: ModelCatalogEntry[]) => ({
+        entries: [
+          ...entries,
+          ...(sharedProvider ? projectVibeMistralModels(entries, input.configuredModelRefs) : []),
+        ],
+        outcomes: providers.map((provider) => ({ provider, status: "ready" as const })),
+      });
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
         const entries = await inspectModels(
-          modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
+          modelInspectionOptions(inspection.launch.argv, signal, input.workspaceDir),
           async (options) =>
-            await inspectNativeModelCatalog(params.agent, options, (value) =>
-              params.api.runtime.agent.normalizeThinkingLevel(value),
+            await inspectNativeModelCatalog(
+              params.agent,
+              options,
+              (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
+              input.onSnapshot ? async (rows) => await input.onSnapshot!(project(rows)) : undefined,
             ),
         );
-        generation.signal.throwIfAborted();
-        return {
-          entries: [
-            ...entries,
-            ...(sharedProvider ? projectVibeMistralModels(entries, input.configuredModelRefs) : []),
-          ],
-          outcomes: providers.map((provider) => ({ provider, status: "ready" as const })),
-        };
+        signal.throwIfAborted();
+        return project(entries);
       } catch (error) {
-        generation.signal.throwIfAborted();
+        signal.throwIfAborted();
         const authRequired = isAuthRequiredError(error);
         return {
           entries: [],

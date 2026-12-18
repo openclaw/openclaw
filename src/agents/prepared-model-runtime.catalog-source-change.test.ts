@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { handleDirectiveOnly } from "../auto-reply/reply/directive-handling.impl.js";
@@ -219,6 +220,7 @@ describe("catalog source change on a running Gateway", () => {
       const releaseBlocker = createDeferred();
       const releaseOld = createDeferred();
       const releaseNew = createDeferred();
+      const replacementScope = new AsyncLocalStorage<boolean>();
       let replacing = false;
       const discover = vi.fn(async () => {
         if (!replacing) {
@@ -226,6 +228,7 @@ describe("catalog source change on a running Gateway", () => {
           await releaseOld.promise;
           return [stale];
         }
+        expect(replacementScope.getStore()).toBe(true);
         await releaseNew.promise;
         return [next];
       });
@@ -237,19 +240,18 @@ describe("catalog source change on a running Gateway", () => {
       const unrelated = vi.fn(async () => []);
       mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
         const registry = createEmptyPluginRegistry();
-        for (const [id, loadModelCatalog, declared] of [
-          [blockerProvider, blocker, true],
-          [provider, discover, true],
-          ["acp-unrelated", unrelated, false],
-        ] as const) {
-          registry.agentHarnesses.push(
-            ...harnessRegistry(id, {
-              id,
-              ...(declared ? { modelCatalogProviderIds: [id] } : {}),
-              loadModelCatalog,
-            }).agentHarnesses,
-          );
-        }
+        registry.agentHarnesses.push(
+          ...harnessRegistry(provider, {
+            id: provider,
+            modelCatalogProviderIds: [provider, blockerProvider],
+            loadModelCatalog: (params) =>
+              params.providerIds?.includes(blockerProvider) ? blocker() : discover(),
+          }).agentHarnesses,
+          ...harnessRegistry("acp-unrelated", {
+            id: "acp-unrelated",
+            loadModelCatalog: async () => (replacementScope.getStore() ? unrelated() : []),
+          }).agentHarnesses,
+        );
         return registry;
       });
       await startGateway();
@@ -260,7 +262,7 @@ describe("catalog source change on a running Gateway", () => {
           ? original.loadNativeModelCatalog!({
               provider: blockerProvider,
               modelId: "held",
-              runtime: blockerProvider,
+              runtime: provider,
             }).catch((error: unknown) => error)
           : undefined;
       let retired: Promise<unknown> | undefined;
@@ -281,7 +283,9 @@ describe("catalog source change on a running Gateway", () => {
         }
         replacing = true;
         stored.mockReturnValue(bundle(300));
-        expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+        expect(
+          await replacementScope.run(true, () => applyRemoteModelCatalogUpdate(() => config)),
+        ).toBe("published");
         const replacement = getPreparedModelRuntimeSnapshot(input)!;
         expect(replacement).not.toBe(original);
         expect(replacement.readFullModelCatalog!()?.pendingProviders).toEqual([provider]);
@@ -305,6 +309,7 @@ describe("catalog source change on a running Gateway", () => {
         releaseNew.resolve();
         releaseBlocker.resolve();
         await Promise.all([retired, held]);
+        replacementScope.disable();
       }
     },
   );

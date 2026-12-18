@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { enrichHarnessRows } from "../model-catalog-entry.js";
 import { harnessRegistry } from "../model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../model-catalog.types.js";
@@ -502,6 +503,8 @@ describe("agent harness model catalog", () => {
         { provider: "openai", model: "gpt-5.6-sol" },
         { provider: "openai", model: "gpt-5.6-sol" },
       ],
+      signal: undefined,
+      onSnapshot: expect.any(Function),
     });
   });
 });
@@ -567,5 +570,98 @@ it("checks resident native readiness with linear catalog work and observes revoc
         selection: { provider: "fixture", modelId, runtime },
       }),
     ).toBe(expected);
+  }
+});
+
+it("keeps progressive values immutable and closes retained callbacks", async () => {
+  const first = row("progressive", { nativeRuntime: "codex", name: "Initial" });
+  const next = { ...first, name: "Updated" };
+  const emitted =
+    createDeferredCore<
+      NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>
+    >();
+  const release = createDeferredCore();
+  const snapshots: ModelCatalogSnapshot[] = [];
+  const controller = new AbortController();
+  const loading = augmentModelCatalogWithAgentHarness({
+    signal: controller.signal,
+    ...modelInput,
+    defaultProvider: "fixture",
+    snapshot: catalog([]),
+    pluginRegistry: catalogRegistry({
+      codex: async ({ onSnapshot }) => {
+        await onSnapshot!([first]);
+        emitted.resolve(onSnapshot!);
+        await release.promise;
+        return [next];
+      },
+    }),
+    onSnapshot: async (observed) => {
+      snapshots.push(observed);
+    },
+  });
+  const emit = await emitted.promise;
+  await emit([next]);
+  expect(snapshots[0]!.entries).toEqual([first]);
+  expect(snapshots.at(-1)!.entries).toEqual([next]);
+  release.resolve();
+  await loading;
+  await expect(emit([])).rejects.toThrow("settled");
+  controller.abort(new Error("retired"));
+  await expect(emit([])).rejects.toThrow("retired");
+  expect(snapshots.at(-1)!.entries).toEqual([next]);
+});
+
+it("cancellation waits for every launched observation cleanup", async () => {
+  const aborted = createDeferredCore();
+  const fastStarted = createDeferredCore();
+  const slowStarted = createDeferredCore();
+  const cleanup = createDeferredCore();
+  const controller = new AbortController();
+  const cancelled = new Error("catalog observation cancelled");
+  const registry = catalogRegistry({
+    "native-one": async () => {
+      fastStarted.resolve();
+      await aborted.promise;
+      throw cancelled;
+    },
+    "native-two": async () => {
+      slowStarted.resolve();
+      await aborted.promise;
+      await cleanup.promise;
+      throw cancelled;
+    },
+  });
+  let settled = false;
+  const outcome = augmentPreparedModelCatalogWithAgentHarness({
+    input: pickerInput(pickerConfig("native-one")),
+    snapshot: catalog([]),
+    pluginRegistry: registry,
+    signal: controller.signal,
+  }).then(
+    (value) => {
+      settled = true;
+      return { value };
+    },
+    (error: unknown) => {
+      settled = true;
+      return { error };
+    },
+  );
+  try {
+    await Promise.all([fastStarted.promise, slowStarted.promise]);
+    controller.abort(cancelled);
+    aborted.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(settled, "cancelled acquisition settled before its slow cleanup").toBe(false);
+    cleanup.resolve();
+    expect(await outcome).toEqual({ error: cancelled });
+  } finally {
+    controller.abort(cancelled);
+    aborted.resolve();
+    cleanup.resolve();
+    await outcome;
   }
 });
