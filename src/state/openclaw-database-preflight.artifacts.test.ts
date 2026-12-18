@@ -139,7 +139,7 @@ it("unions native locators and aliases without dropping distinct stores", async 
   fs.mkdirSync(path.dirname(lexicalPath), { recursive: true });
   fs.copyFileSync(fixture.main.path, lexicalPath, fs.constants.COPYFILE_EXCL);
   expect(fs.realpathSync.native(locator)).toBe(fs.realpathSync.native(fixture.worker.path));
-  expect(fs.realpathSync(locator)).toBe(fs.realpathSync.native(lexicalPath));
+  expect(fs.realpathSync.native(locator)).not.toBe(fs.realpathSync.native(lexicalPath));
   const caller = databaseFixture(tempDirs.make("openclaw-preflight-caller-"));
   const callerStatePath = caller.state().path;
   closeOpenClawStateDatabaseForTest();

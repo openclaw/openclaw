@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 
 type CronChannelTransform = {
@@ -104,10 +105,15 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
+/** Heads the first text payload with `[job name]` when `cron.labelResults` is on. */
 export function labelCronDeliveryPayloads(
   payloads: ReplyPayload[],
   job: { id: string; name?: string },
+  cfg: Pick<OpenClawConfig, "cron"> | undefined,
 ): ReplyPayload[] {
+  if (cfg?.cron?.labelResults !== true) {
+    return payloads;
+  }
   const index = payloads.findIndex(
     (payload) =>
       Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&

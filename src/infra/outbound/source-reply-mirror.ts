@@ -409,15 +409,31 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
   return Boolean(repliedToMessageId && currentMessageId && repliedToMessageId === currentMessageId);
 }
 
+function isEligibleSourceReplyTranscriptMirror(
+  params: SourceReplyTranscriptMirrorParams,
+  deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
+): params is MirrorableSourceReplyTranscriptParams {
+  return (
+    !(deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) &&
+    matchesDeliveredSourceTargets(params, deliveryFact) &&
+    isCurrentSourceConversation(params, params.sourceReplyFinal === true)
+  );
+}
+
+export function shouldMirrorDeliveredSourceReplyToTranscript(
+  params: SourceReplyTranscriptMirrorParams,
+): boolean {
+  return isEligibleSourceReplyTranscriptMirror(
+    params,
+    projectPluginMessageDeliveryFact(params.deliveredPayload),
+  );
+}
+
 export async function mirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
   const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
-  if (
-    (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
-    !matchesDeliveredSourceTargets(params, deliveryFact) ||
-    !isCurrentSourceConversation(params, params.sourceReplyFinal === true)
-  ) {
+  if (!isEligibleSourceReplyTranscriptMirror(params, deliveryFact)) {
     return false;
   }
 
@@ -441,6 +457,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
         location: normalizeOutboundLocation(params.actionParams.location),
       },
     ],
+    { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
   if (!mirror.text && mirror.mediaUrls.length === 0) {

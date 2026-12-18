@@ -2,6 +2,7 @@ import type { GatewayMessageUpdateDispatchData } from "discord-api-types/v10";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { type Client, Message } from "../internal/discord.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 
 type Edit = GatewayMessageUpdateDispatchData & { revision: bigint };
 type EditListener = (edit: Edit) => void;
@@ -84,57 +85,53 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       }
     };
   }
+  function track(
+    message: Message,
+    initial: { historyBody: string; quoteBody: string; historyWithoutCaption: string },
+    render: (message: Message) => { historyBody: string; quoteBody: string },
+  ) {
+    let current = message.rawData;
+    let revision =
+      parseDiscordRevision(current.edited_timestamp) ?? parseDiscordRevision(current.timestamp);
+    let body = initial.historyBody;
+    let quote = initial.quoteBody;
+    const read = () => body;
+    rows.set(message.id, {
+      authorId: current.author.id,
+      read,
+      readNewerCaption: (reference) =>
+        revision !== undefined && revision > reference
+          ? { body: quote, historyWithoutCaption: initial.historyWithoutCaption }
+          : undefined,
+      apply(edit) {
+        if (revision !== undefined && edit.revision <= revision) {
+          return;
+        }
+        current = {
+          ...current,
+          content: edit.content ?? current.content,
+          mentions: edit.mentions ?? current.mentions,
+          embeds: edit.embeds ?? current.embeds,
+          components: edit.components ?? current.components,
+        };
+        const { historyBody, quoteBody } = render(new Message(client, current));
+        body = historyBody;
+        quote = quoteBody;
+        revision = edit.revision;
+      },
+    });
+    return read;
+  }
   return {
     subscribe,
-    track(
-      message: Message,
-      initial: { historyBody: string; quoteBody: string; historyWithoutCaption: string },
-      render: (message: Message) => { historyBody: string; quoteBody: string },
-    ) {
-      let current = message.rawData;
-      let revision =
-        parseDiscordRevision(current.edited_timestamp) ?? parseDiscordRevision(current.timestamp);
-      let body = initial.historyBody;
-      let quote = initial.quoteBody;
-      const read = () => body;
-      rows.set(message.id, {
-        authorId: current.author.id,
-        read,
-        readNewerCaption: (reference) =>
-          revision !== undefined && revision > reference
-            ? { body: quote, historyWithoutCaption: initial.historyWithoutCaption }
-            : undefined,
-        apply(edit) {
-          if (revision !== undefined && edit.revision <= revision) {
-            return;
-          }
-          current = {
-            ...current,
-            content: edit.content ?? current.content,
-            mentions: edit.mentions ?? current.mentions,
-            embeds: edit.embeds ?? current.embeds,
-            components: edit.components ?? current.components,
-          };
-          const { historyBody, quoteBody } = render(new Message(client, current));
-          body = historyBody;
-          quote = quoteBody;
-          revision = edit.revision;
-        },
-      });
-      return read;
-    },
+    track,
     replyOptions(
       ctx: { InboundHistory?: HistoryEntry[] },
       limit: number,
-      replyTarget?: {
-        id: string;
-        authorId: string;
-        editedTimestamp: string | null;
-        timestamp: string;
-      },
+      replyTarget?: Message,
     ): GetReplyOptions["pendingGroupHistory"] {
-      const entries = ctx.InboundHistory;
-      if (!entries?.length) {
+      const entries = ctx.InboundHistory ?? [];
+      if (!entries.length && !replyTarget) {
         return undefined;
       }
       const sources = new WeakMap<HistoryEntry, () => string>();
@@ -142,8 +139,8 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       const selected = new Set<string>();
       const referenceRevision =
         replyTarget &&
-        (parseDiscordRevision(replyTarget.editedTimestamp) ??
-          parseDiscordRevision(replyTarget.timestamp));
+        (parseDiscordRevision(replyTarget.rawData.edited_timestamp) ??
+          parseDiscordRevision(replyTarget.rawData.timestamp));
       let editableReplyTarget: NonNullable<GetReplyOptions["pendingGroupHistory"]>["replyTarget"];
       for (const entry of entries) {
         const id = entry.messageId;
@@ -152,23 +149,50 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
           return undefined;
         }
         selected.add(id);
-        if (
-          referenceRevision !== undefined &&
-          replyTarget?.id === id &&
-          replyTarget.authorId === row.authorId
-        ) {
+        sources.set(entry, row.read);
+        senders.set(entry, [row.authorId]);
+      }
+      if (replyTarget?.author && referenceRevision !== undefined) {
+        const id = replyTarget.id;
+        if (!rows.has(id)) {
+          const render = (message: Message) => {
+            const quoteBody = resolveDiscordMessageText(message, { includeForwarded: true });
+            return {
+              quoteBody,
+              historyBody: formatDiscordMessageHistoryText(message, quoteBody),
+            };
+          };
+          track(
+            replyTarget,
+            {
+              ...render(replyTarget),
+              historyWithoutCaption: formatDiscordMessageHistoryText(replyTarget, ""),
+            },
+            render,
+          );
+        }
+        const row = rows.get(id);
+        if (row?.authorId === replyTarget.author.id) {
+          const entry = entries.find((candidate) => candidate.messageId === id) ?? {
+            messageId: id,
+            sender: replyTarget.author.username,
+            body: row.read(),
+          };
+          selected.add(id);
+          sources.set(entry, row.read);
           editableReplyTarget = {
             entry,
             readNewerCaption: () => row.readNewerCaption(referenceRevision),
           };
         }
-        sources.set(entry, row.read);
-        senders.set(entry, [row.authorId]);
       }
       for (const id of rows.keys()) {
         if (!selected.has(id)) {
           rows.delete(id);
         }
+      }
+      if (!entries.length && !editableReplyTarget) {
+        return undefined;
       }
       return {
         owner: Symbol("discord-native-history-selection"),

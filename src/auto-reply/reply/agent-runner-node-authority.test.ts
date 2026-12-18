@@ -265,7 +265,7 @@ describe("webchat admission to plugin node duplex authority", () => {
                   sessionId: params.sessionId,
                   sessionKey: params.sessionKey,
                   sessionTarget,
-                  permissionMode: params.permissionMode,
+                  permissionMode: admittedRunContext.executionGrant?.permissionMode,
                   abortSignal: params.abortSignal,
                   config: params.config,
                   workspaceDir: params.workspaceDir,

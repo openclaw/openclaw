@@ -151,7 +151,6 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     refreshShellView(shell);
     await vi.dynamicImportSettled();
     expect(container.querySelector(".shell-chrome-controls__home")).toBeNull();
-    expect(container.querySelector(".shell-chrome-controls__custodian")).toBeNull();
     if (rail) {
       expect(
         container.querySelector(".shell--navigation-rail openclaw-app-sidebar"),

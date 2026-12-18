@@ -94,6 +94,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
@@ -155,6 +156,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private seq = 0;
   private readonly pendingLifecycleErrors = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly scheduler = new GatewayScheduler();
+  private readonly costWork = new AsyncWorkScope();
   private readonly emitBrokerEvent = (event: { event: string; payload: unknown }) => {
     if (!this.scheduler.signal.aborted) {
       this.emit(event.event, event.payload);
@@ -213,6 +215,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async stop() {
     this.scheduler.beginClose();
+    this.costWork.beginClose();
     clearEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
     clearEmbeddedQuestionBroker(this.questionBroker);
     const maintenancePromises: Promise<void>[] = [];
@@ -238,6 +241,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       }
     }
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
+    await this.costWork.drain();
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
     const projection = this.sessionProjection;
@@ -669,8 +673,21 @@ export class EmbeddedTuiBackend implements TuiBackend {
       throw new Error(resolvedModel ? BTW_NO_CONTEXT_MESSAGE : NO_MODEL_CONFIGURED_MESSAGE);
     }
     const timeoutSeconds = timeoutSecondsFromMs(params.timeoutMs);
-    const { runBtwSideQuestion } = await import("../agents/btw.js");
-    const reply = await runBtwSideQuestion({
+    const [{ runSessionSideFork }, { listReadOnlyCoreToolIds }] = await Promise.all([
+      import("../agents/session-side-fork.js"),
+      import("../agents/core-tool-facts.js"),
+    ]);
+    const reply = await runSessionSideFork({
+      owner: "btw",
+      concurrentOwner: true,
+      prompt: { sideQuestion: params.question },
+      tools: [],
+      optionalTools: listReadOnlyCoreToolIds(),
+      requester: {
+        messageChannel: INTERNAL_MESSAGE_CHANNEL,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        senderId: this.localSenderId,
+      },
       cfg,
       agentId: sessionAgentId,
       agentDir: resolveAgentDir(cfg, sessionAgentId),
@@ -693,15 +710,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
       currentChannelId: INTERNAL_MESSAGE_CHANNEL,
       senderId: this.localSenderId,
     });
-    const text = reply?.text?.trim() ?? "";
+    const text = reply.text.trim();
     if (!text) {
       throw new Error("/btw produced no answer.");
     }
-    return {
-      sessionKey: canonicalKey,
-      text,
-      isError: reply?.isError === true,
-    };
+    return { sessionKey: canonicalKey, text };
   }
 
   async getGatewayStatus() {
@@ -780,9 +793,17 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
     await this.ready;
+    this.scheduler.signal.throwIfAborted();
+    return this.costWork.track(() => this.readUsageCostCommand(opts));
+  }
+
+  private async readUsageCostCommand(
+    opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0],
+  ) {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
+        signal: this.costWork.signal,
         key: opts.sessionKey,
         ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
@@ -1139,7 +1160,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
           agentId: run.agentId,
           question: run.question,
           text: result.text,
-          ...(result.isError ? { isError: true } : {}),
         });
         this.emitChatTerminal(runId, run, "final");
         return;

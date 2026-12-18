@@ -42,6 +42,7 @@ export async function classifyStandaloneSourcePlugins(config) {
         pluginFields.has(key) ||
         sourceHooks.has(key) ||
         (key === "buildStart" && startupPlugins.has(plugin.name)) ||
+        (key === "buildEnd" && plugin.name === "openclaw:worker-startup-chunks") ||
         (key === "moduleParsed" && plugin.name === "openclaw:runtime-build-inputs")
       ) {
         continue;

@@ -213,8 +213,7 @@ describe("worktree GC inventories", () => {
     expect(result.issues.filter((issue) => issue.reason === "run lease is active")).toHaveLength(
       count,
     );
-    expect(result.issues).toHaveLength(count + 2);
-    expect(result.issues.at(-2)?.stage).toBe("orphans");
+    expect(result.issues).toHaveLength(count + 1);
     expect(result.issues.at(-1)?.stage).toBe("git-maintenance");
   });
 

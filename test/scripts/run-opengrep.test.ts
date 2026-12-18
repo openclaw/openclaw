@@ -119,7 +119,7 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
   expect(steps[1]).toEqual({
     name: "Setup supported Node runtime",
     uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-    with: { "node-version": "24.22.1", "package-manager-cache": false },
+    with: { "node-version": "24.24.0", "package-manager-cache": false },
   });
   expect(ensureIndex).toBeGreaterThan(1);
   for (const step of steps.slice(2, ensureIndex + 1)) {

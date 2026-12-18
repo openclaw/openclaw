@@ -435,6 +435,60 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
+it("excludes automation and subagent sessions before counting and paging Activity chats", () =>
+  withListReader("activity-origin", async ({ context, client }) => {
+    const id = client.authenticatedUserProfile!.profileId;
+    for (const [name, createdVia, updatedAt] of [
+      ["daily", "cron", 5],
+      ["cron:weekly", undefined, 4],
+      ["subagent:review", "spawn", 3],
+      ["discussion", "operator", 2],
+      ["dashboard:followup", "spawn", 1],
+    ] as const) {
+      writeListEntry(`agent:main:${name}`, {
+        sessionId: name,
+        updatedAt,
+        label: "Automation report",
+        createdActor: profileActor(id),
+        createdVia,
+        visibility: "shared",
+      });
+    }
+    using _ = retainList(context);
+    for (const involvingProfileId of [undefined, id]) {
+      const request = {
+        source: "activity",
+        sortBy: "activity",
+        involvingProfileId,
+        includePeople: true,
+        excludeSubagents: true,
+        excludeCron: true,
+        limit: 1,
+      } as const;
+      const first = await readList(context, client, request);
+      expect(first).toMatchObject({
+        totalCount: 2,
+        peopleSessionCount: 2,
+        people: [{ sessionCount: 2 }],
+        hasMore: true,
+        sessions: [{ sessionId: "discussion" }],
+      });
+      const next = await readList(context, client, { ...request, offset: 1, search: "report" });
+      expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
+    }
+    expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
+    const sidebar = await readList(context, client, {
+      source: "sidebar",
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    expect(sidebar.sessions.map((row) => row.sessionId)).toEqual([
+      "daily",
+      "discussion",
+      "dashboard:followup",
+    ]);
+  }));
+
 it("resolves archived-only profile references before filtering active sessions", () =>
   withListReader("archive-profile-reader", async ({ context, client }) => {
     const visible = ensureProfileForEmail("archive-profile-visible@example.test").id;
@@ -490,7 +544,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await projection.prepareSelection();
     const prepared = prepareSessionRowSelection(projection, {}, { ordered: true });
     let visited = 0;
-    for (const { entries: partitionEntries } of prepared.partitions!) {
+    for (const { entries: partitionEntries } of prepared.readPartitions!()!) {
       const each = partitionEntries.forEach.bind(partitionEntries);
       vi.spyOn(partitionEntries, "forEach").mockImplementation((callback, receiver) =>
         each((value, key, map) => {
@@ -690,7 +744,7 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         createdAt: start,
         updatedAt: start,
         tokenStart: 0,
-        tokensUsed: 0,
+        tokensUsed: 20,
         tokenBudget: 10,
         continuationTurns: 0,
       },

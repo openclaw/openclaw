@@ -4,7 +4,7 @@ import type { Model, PreparedSystemPrompt } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
-import type { AnthropicContextManagementOptions } from "../provider-options.js";
+import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import { isAnthropicOAuthApiKey } from "../providers/anthropic-auth-headers.js";
 import {
   ANTHROPIC_CLAUDE_CODE_VERSION,
@@ -17,6 +17,10 @@ import {
   ANTHROPIC_SERVER_SIDE_FALLBACKS,
 } from "../providers/anthropic-server-fallback.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
+import {
+  matchesGoogleVertexHost,
+  resolveGoogleVertexOrigin,
+} from "../providers/google-vertex-endpoint.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
   splitSystemPromptCacheBoundaryForWire,
@@ -25,6 +29,11 @@ import {
   stripSystemPromptCacheBoundary,
   stripSystemPromptRelocatableBoundary,
 } from "../utils/system-prompt-cache-boundary.js";
+import {
+  DEFAULT_ANTHROPIC_BASE_URL,
+  resolveAnthropicBaseUrl,
+  resolveAnthropicMessagesUrl,
+} from "./anthropic-endpoint.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -50,6 +59,12 @@ type AnthropicPayloadPolicyInput = {
 
 const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
 
+const ANTHROPIC_PUBLIC = {
+  provider: "anthropic",
+  endpointClass: "anthropic-public",
+  hostname: new URL(DEFAULT_ANTHROPIC_BASE_URL).hostname,
+};
+const ANTHROPIC_VERTEX = { provider: "anthropic-vertex", endpointClass: "google-vertex" };
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
@@ -61,10 +76,10 @@ export function isDirectAnthropicModel(
   const endpointModel = baseUrl === model.baseUrl ? model : { ...model, baseUrl };
   const endpointClass = resolveProviderEndpoint(endpointModel).endpointClass;
   return (
-    normalizeOptionalLowercaseString(model.provider) === "anthropic" &&
-    (endpointClass === "anthropic-public" ||
+    normalizeOptionalLowercaseString(model.provider) === ANTHROPIC_PUBLIC.provider &&
+    (endpointClass === ANTHROPIC_PUBLIC.endpointClass ||
       (endpointClass === "default" &&
-        (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
+        (!baseUrl || URL.parse(baseUrl)?.hostname === ANTHROPIC_PUBLIC.hostname)))
   );
 }
 
@@ -91,19 +106,9 @@ export function isAnthropicServerToolClearingEnabled(
 }
 
 function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
-  if (typeof baseUrl !== "string") {
-    return false;
-  }
-  const hostname = URL.parse(baseUrl)?.hostname;
-  if (!hostname) {
-    return false;
-  }
-  return (
-    hostname === "api.anthropic.com" ||
-    hostname === "aiplatform.googleapis.com" ||
-    hostname === "aiplatform.us.rep.googleapis.com" ||
-    hostname === "aiplatform.eu.rep.googleapis.com" ||
-    hostname.endsWith("-aiplatform.googleapis.com")
+  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
+  return Boolean(
+    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
   );
 }
 
@@ -126,17 +131,83 @@ export function resolveAnthropicCacheOptions(
   model: Model<"anthropic-messages">,
   cacheRetention?: "short" | "long" | "none",
 ) {
-  const supportsLongCacheRetention =
-    model.compat?.supportsLongCacheRetention ?? model.provider !== "fireworks";
-  const baseUrl =
-    model.baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com";
+  const isFireworks = model.provider === "fireworks";
+  const supportsLongCacheRetention = model.compat?.supportsLongCacheRetention ?? !isFireworks;
+  const baseUrl = resolveAnthropicBaseUrl(model.baseUrl);
   const cacheControl = resolveAnthropicEphemeralCacheControl(baseUrl, cacheRetention);
   return {
     cacheControl:
       cacheControl && !supportsLongCacheRetention ? { type: "ephemeral" as const } : cacheControl,
-    supportsCacheControlOnTools:
-      model.compat?.supportsCacheControlOnTools ?? model.provider !== "fireworks",
+    supportsCacheControlOnTools: model.compat?.supportsCacheControlOnTools ?? !isFireworks,
   };
+}
+
+function sdkRequestRoot(baseUrl: string): string | undefined {
+  return URL.parse(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/")?.href;
+}
+
+function supportsProfileCacheRetention(
+  model: Model,
+  client: AnthropicOptions["client"],
+  profile: "provider" | "transport",
+): boolean {
+  const managed = profile === "transport";
+  if (
+    model.api !== "anthropic-messages" &&
+    !(managed && model.api === "openclaw-anthropic-messages-transport")
+  ) {
+    return false;
+  }
+  const { endpointClass } = resolveProviderEndpoint(model);
+  if (model.provider === ANTHROPIC_PUBLIC.provider) {
+    if (endpointClass !== "default" && endpointClass !== ANTHROPIC_PUBLIC.endpointClass) {
+      return false;
+    }
+    if (managed) {
+      return (
+        URL.parse(resolveAnthropicMessagesUrl(model.baseUrl))?.href ===
+        DEFAULT_ANTHROPIC_BASE_URL + "/v1/messages"
+      );
+    }
+    const baseUrl = model.baseUrl ?? process.env.ANTHROPIC_BASE_URL?.trim();
+    const root = DEFAULT_ANTHROPIC_BASE_URL + "/";
+    return (
+      sdkRequestRoot(baseUrl || DEFAULT_ANTHROPIC_BASE_URL) === root &&
+      (!client ||
+        ((client.apiKey != null || client.authToken != null) &&
+          sdkRequestRoot(client.baseURL) === root))
+    );
+  }
+  if (
+    managed ||
+    model.provider !== ANTHROPIC_VERTEX.provider ||
+    (endpointClass !== "default" && endpointClass !== ANTHROPIC_VERTEX.endpointClass) ||
+    !client ||
+    !("region" in client) ||
+    typeof client.region !== "string" ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?$/.test(client.region)
+  ) {
+    return false;
+  }
+  const origin = resolveGoogleVertexOrigin(client.region);
+  const modelUrl = URL.parse(model.baseUrl)?.href.replace(/\/+$/, "");
+  const target = sdkRequestRoot(client.baseURL);
+  return (modelUrl === origin || modelUrl === origin + "/v1") && target === origin + "/v1/";
+}
+
+export function resolveAnthropicRequestCache(
+  model: Model<"anthropic-messages">,
+  options: AnthropicOptions | undefined,
+  profile: "provider" | "transport",
+) {
+  const fallback = options?.cacheRetentionDefault;
+  const retention =
+    options?.cacheRetention === undefined &&
+    fallback !== undefined &&
+    supportsProfileCacheRetention(model, options?.client, profile)
+      ? resolveCacheRetention(undefined, fallback)
+      : options?.cacheRetention;
+  return resolveAnthropicCacheOptions(model, retention);
 }
 
 const normalizedSystemBlocks = new WeakMap<PreparedSystemPrompt, Map<string, TextBlockParam[]>>();

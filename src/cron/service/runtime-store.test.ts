@@ -454,4 +454,30 @@ describe("cron runtime row publication", () => {
     expect(onDefinitionChange).toHaveBeenCalledTimes(2);
     expect(onDefinitionChange).toHaveBeenLastCalledWith(imported, undefined);
   });
+
+  it("invalidates the inventory when a review lands, not on ordinary runtime updates", () => {
+    const now = Date.parse("2026-08-13T18:00:00.000Z");
+    const job = createDueIsolatedJob({ id: "reviewed-job", nowMs: now, nextRunAtMs: now });
+    const onDefinitionChange = vi.fn();
+    const state = createCronRegressionState({
+      onDefinitionChange,
+      storePath: "/tmp/runtime-store-review.json",
+      nowMs: () => now,
+      runIsolatedAgentJob: vi.fn(),
+    });
+    state.store = { version: 1, jobs: [job] };
+    applyCronRuntimeRowsToState(state, [{ ...job }]);
+    onDefinitionChange.mockClear();
+    const review = {
+      reviewedAtMs: now,
+      configRevision: "reviewed",
+      offer: { kind: "prompt" as const, message: "Check once.", reason: "Fewer reads." },
+    };
+    applyCronRuntimeRowsToState(state, [{ ...job, state: { ...job.state, review } }]);
+    expect(onDefinitionChange).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+    applyCronRuntimeRowsToState(state, [
+      { ...job, state: { ...job.state, review: { ...review }, lastRunAtMs: now + 1 } },
+    ]);
+    expect(onDefinitionChange).toHaveBeenCalledTimes(1);
+  });
 });

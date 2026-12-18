@@ -51,6 +51,7 @@ const reviewPermissions = {
   contents: "read",
   "pull-requests": "write",
   actions: "read",
+  checks: "read",
   issues: "write",
   statuses: "write",
 };
@@ -221,7 +222,7 @@ describe("security review workflow trust boundaries", () => {
                 name: "Setup supported Node runtime",
                 "timeout-minutes": 3,
                 uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-                with: { "node-version": "24.22.1", "package-manager-cache": false },
+                with: { "node-version": "24.24.0", "package-manager-cache": false },
               },
             ]
           : [],
@@ -635,6 +636,24 @@ describe("security review workflow trust boundaries", () => {
       "${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}",
     );
     expect(commands[2]?.env).not.toHaveProperty("OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN");
+    const handoff = commands[2]?.env?.OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS;
+    expect(handoff).toBeDefined();
+    const snapshot = JSON.stringify({ head: "a".repeat(40), runs: [] });
+    for (const [outcome, ciObservations, expected] of [
+      ["failure", undefined, "unavailable"],
+      ["failure", "", "unavailable"],
+      ["success", undefined, "unavailable"],
+      ["success", snapshot, snapshot],
+      ["failure", snapshot, snapshot],
+      ["skipped", undefined, ""],
+      ["skipped", snapshot, ""],
+    ] as const) {
+      expect(
+        runInNewContext(handoff!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          steps: { detect: { outcome, outputs: { ci_observations: ciObservations } } },
+        }),
+      ).toBe(expected);
+    }
     for (const completed of ["true", "false", ""]) {
       const command = commands[2]!.run!.replace("${{ steps.detect.outputs.completed }}", completed);
       const result = spawnSync("bash", ["-e", "-c", `node() { echo enforced; }\n${command}`], {
@@ -652,7 +671,7 @@ describe("security review workflow trust boundaries", () => {
     const setup = runtimeAction.runs.steps.filter((step) => step.uses);
     expect(setup).toHaveLength(1);
     expect(setup[0]?.uses).toMatch(/^actions\/setup-node@[a-f0-9]{40}$/u);
-    expect(setup[0]?.with).toEqual({ "node-version": "24.22.1", "package-manager-cache": false });
+    expect(setup[0]?.with).toEqual({ "node-version": "24.24.0", "package-manager-cache": false });
     for (const step of runtimeAction.runs.steps) {
       expect(step.env).toBeUndefined();
       expect(JSON.stringify(step)).not.toMatch(/github\.token|secrets\.|github\.event/u);
@@ -823,6 +842,7 @@ describe("security review ownership", () => {
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/pnpm-lockfile-documents.mjs",
       "scripts/lib/release-version.mjs",
     ].map((path) => ({ path, owners: ["@openclaw/openclaw-secops"] })),
     ...[
@@ -835,7 +855,7 @@ describe("security review ownership", () => {
     ].map((path) => ({ path, owners: [] })),
     ...[
       ".github/workflows/openclaw-npm-release.yml",
-      "docs/reference/RELEASING.md",
+      "contributing/reference/RELEASING.md",
       "scripts/openclaw-npm-publish.sh",
       "scripts/openclaw-npm-release-check.ts",
       "scripts/release-check.ts",

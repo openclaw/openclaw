@@ -14,6 +14,7 @@ import {
   storageTargetForGateway,
   subscribeStoredChatOutboxChanges as subscribeOutbox,
 } from "../../lib/chat/outbox-store.ts";
+import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
@@ -97,6 +98,25 @@ function admittedSubmission(options = { inline: true, isCurrent: () => true }) {
   expect(submission).toBeDefined();
   return { host, stored, owner, submission: submission! };
 }
+
+it("releases an unrelated pane during a pending submission", async () => {
+  const { host, owner, stored, submission } = admittedSubmission();
+  try {
+    const detached = (() => {
+      const pane = { ...state, sessionKey: "agent:default:other", chatQueue: [] };
+      const unsubscribe = owner.subscribe(pane);
+      unsubscribe();
+      return new WeakRef(pane);
+    })();
+    const control = new WeakRef({});
+    await collectGarbageForTest();
+    expect(control.deref()).toBeUndefined();
+    expect(readQueued(host, stored.id)?.sendState).toBe("submitting");
+    expect(detached.deref()).toBeUndefined();
+  } finally {
+    submission.release();
+  }
+});
 
 it("holds foreground rows only while the owner is current", () => {
   let current = true;

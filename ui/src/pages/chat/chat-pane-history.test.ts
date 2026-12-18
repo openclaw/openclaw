@@ -750,7 +750,9 @@ it("reuses a staged page after an incremental refresh", async () => {
   const tail = loadChatHistory(state, { deferBranches: true });
   pane.evaluateHistoryEdge();
   await tail;
-  await pane.loadOlderMessages();
+  const applying = pane.loadOlderMessages();
+  expect(pane.history.loadingOlder).toBe(false);
+  await applying;
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   expect(request).toHaveBeenCalledTimes(3);
 });
@@ -772,6 +774,7 @@ it.each([false, true])(
     await pane.loadOlderMessages();
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     const joined = pane.loadOlderMessages();
+    expect(pane.history.loadingOlder).toBe(true);
     if (refresh) {
       await loadChatHistory(state);
       await expect(pane.loadOlderMessages()).resolves.toBe(true);

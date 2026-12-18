@@ -188,18 +188,6 @@ export function projectSidebarAgentSessionRows({
       visibleRowsByKey.set(row.key, row);
     }
   }
-  if (grouped || host.sessionInvolvingMeFilterActive) {
-    for (const [key, row] of visibleRowsByKey) {
-      const childSessions = row.childSessions?.filter(
-        (childKey) =>
-          visibleRowsByKey.has(childKey) ||
-          (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(childKey)),
-      );
-      if (childSessions && childSessions.length !== row.childSessions?.length) {
-        visibleRowsByKey.set(key, { ...row, childSessions });
-      }
-    }
-  }
   const reachableKeys = grouped
     ? new Set(
         [
@@ -214,6 +202,18 @@ export function projectSidebarAgentSessionRows({
       )
     : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
+  if (grouped || host.sessionInvolvingMeFilterActive) {
+    for (const [key, children] of childKeysByParent) {
+      const visible = children.filter(
+        (child) =>
+          visibleRowsByKey.has(child) ||
+          (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(child)),
+      );
+      if (visible.length !== children.length) {
+        childKeysByParent.set(key, visible);
+      }
+    }
+  }
   if (reachableKeys) {
     for (const key of reachableKeys) {
       for (const child of childKeysByParent.get(key) ?? []) {
@@ -255,6 +255,7 @@ export function projectSidebarAgentSessionRows({
       ? scopedRootRows.toSorted(compareSessions)
       : scopedRootRows;
   const projected = projectSessionTree({
+    pendingLineage: grouped ? undefined : host.sessionData.sidebarContinuation?.pendingLineage,
     previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
     grouping: host.effectiveSessionsGrouping(),
@@ -299,27 +300,49 @@ function prepareReferenceScope(
   result: SessionsListResult | null,
   involvingMe: boolean,
   mainSessionKeys: ReadonlySet<string>,
-  involvedChildren?: readonly GatewaySessionRow[],
 ) {
   const sourceRows = result?.sessions ?? [];
   const now = Date.now();
   const visibility = projectSidebarAgentVisibility(
     host,
     agentId,
-    involvingMe
-      ? [...sourceRows, ...(involvedChildren ?? [])].filter((row) => !row.hiddenFromInvolvingMe)
-      : sourceRows,
+    involvingMe ? sourceRows.filter((row) => !row.hiddenFromInvolvingMe) : sourceRows,
   );
-  const involvedKeys = involvingMe ? new Set(visibility.rows.map((row) => row.key)) : null;
+  // Under Involving me, membership comes only from the roster and the owner's
+  // accepted filtered child results; lineage rows in the shared map stay out.
+  const involved = involvingMe ? host.sessionData.involvedChildRowsByParent : {};
+  const rosterKeys = involvingMe
+    ? new Set(visibility.rows.filter((row) => !row.hiddenFromInvolvingMe).map((row) => row.key))
+    : null;
+  const involvedKeys = rosterKeys
+    ? new Set([
+        ...rosterKeys,
+        ...Object.values(involved)
+          .flat()
+          .filter((row) => !row.hiddenFromInvolvingMe)
+          .map((row) => row.key),
+      ])
+    : null;
+  // Accepted rows outlive a filter reset, so they also back the tree's rows.
+  const childRowsByParent = { ...visibility.childSessionRowsByParent };
+  for (const [parentKey, rows] of Object.entries(involved)) {
+    const current = childRowsByParent[parentKey] ?? [];
+    const currentKeys = new Set(current.map((row) => row.key));
+    const retained = rows.filter((row) => !currentKeys.has(row.key));
+    if (retained.length) {
+      childRowsByParent[parentKey] = [...current, ...retained];
+    }
+  }
   const rowsByKey = collectSidebarSessionRowsByKey({
     rows: visibility.rows,
-    childRowsByParent: visibility.childSessionRowsByParent,
+    childRowsByParent,
   });
   let until = Infinity;
+  // Retained Involving me rows can outlive the shared map, so their deadlines count too.
   for (const rows of [
     sourceRows,
-    involvedChildren ?? [],
     ...Object.values(host.sessionData.childSessionRowsByParent),
+    ...Object.values(involved),
   ]) {
     for (const row of rows) {
       for (const deadline of [row.snoozedUntil, row.agentStatus?.expiresAt]) {
@@ -333,6 +356,7 @@ function prepareReferenceScope(
   return {
     until,
     visibility,
+    rosterKeys,
     involvedKeys,
     rowsByKey,
     childKeys: () =>
@@ -341,6 +365,8 @@ function prepareReferenceScope(
 }
 
 export type SidebarReferenceMemo = SidebarProjectionMemo<ReturnType<typeof prepareReferenceScope>>;
+/** Reference scopes for one sidebar rows generation, keyed by agent id. */
+export type SidebarReferenceMemos = Map<string, SidebarReferenceMemo>;
 
 export function sidebarReferenceScope(
   host: ReferenceHost,
@@ -348,16 +374,20 @@ export function sidebarReferenceScope(
   result: SessionsListResult | null | undefined,
   referenceMemo?: SidebarReferenceMemo,
   involvingMe = false,
-  involvedChildren?: readonly GatewaySessionRow[],
   mainSessionKeys: ReadonlySet<string> = new Set([host.selectedAgentMainSessionKey(agentId)]),
 ) {
   const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
-  const children = involvedChildren?.length ? involvedChildren : undefined;
-  const prepare = () =>
-    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
+  const prepare = () => prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys);
   return referenceMemo
     ? referenceMemo.read(
-        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
+        () => [
+          agentId,
+          roster,
+          involvingMe,
+          host.sessionData.childSessionRowsByParent,
+          involvingMe && host.sessionData.involvedChildRowsByParent,
+          ...mainSessionKeys,
+        ],
         prepare,
         undefined,
         (cached) => Date.now() < cached.until,
@@ -374,7 +404,6 @@ export function projectSidebarSessionReference({
   resolveAttention,
   mainSessionKeys = new Set([host.selectedAgentMainSessionKey(agentId)]),
   involvingMe = false,
-  involvedChildren,
   referenceMemo,
   ownerId,
 }: {
@@ -386,7 +415,6 @@ export function projectSidebarSessionReference({
   resolveAttention: Parameters<typeof projectSessionTree>[0]["resolveAttention"];
   mainSessionKeys?: ReadonlySet<string>;
   involvingMe?: boolean;
-  involvedChildren?: readonly GatewaySessionRow[];
   referenceMemo?: SidebarReferenceMemo;
   ownerId?: string | null;
 }) {
@@ -396,21 +424,23 @@ export function projectSidebarSessionReference({
     result,
     referenceMemo,
     involvingMe,
-    involvedChildren,
     mainSessionKeys,
   );
-  const { visibility, involvedKeys } = scope;
+  const { visibility, rosterKeys, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
-  const own = navigationState.toSidebarSession(scopedRow);
-  const listedChildren = scope.rowsByKey.get(row.key)?.childSessions;
+  const own = navigationState.toSidebarSession({ ...row, agentId });
+  const listed = scope.rowsByKey.get(row.key);
+  const listedChildren = listed?.childSessions;
   const sharedLinks =
     row.archived === true ||
-    listedChildren === row.childSessions ||
-    ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
-      (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
+    (listed?.sidebarMoves === row.sidebarMoves &&
+      (listedChildren === row.childSessions ||
+        ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
+          (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]))));
   const rowsByKey = sharedLinks
     ? scope.rowsByKey
     : new Map(scope.rowsByKey).set(row.key, scopedRow);
+  const involvementParentKeys = new Set<string>();
   const projected = projectSessionTree({
     roots: [scopedRow],
     grouping: host.effectiveSessionsGrouping(),
@@ -418,21 +448,46 @@ export function projectSidebarSessionReference({
     rowsByKey,
     childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
     loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
-    isChildSessionVisible: (parent, key, child) =>
-      key !== row.key &&
-      (!involvedKeys || involvedKeys.has(key)) &&
-      visibility.isChildSessionVisible(parent, key, child),
+    isChildSessionVisible: (parent, key, child) => {
+      if (key === row.key) {
+        return false;
+      }
+      if (rosterKeys && !rosterKeys.has(key)) {
+        // Membership outside the roster comes from the parent's filtered child
+        // query, so the parent stays observed even while collapsed.
+        involvementParentKeys.add(parent);
+      }
+      // A link stays uncounted until the Gateway admits it.
+      return (
+        (!involvedKeys || involvedKeys.has(key)) &&
+        visibility.isChildSessionVisible(parent, key, child)
+      );
+    },
     resolveAttention,
     toSidebarSession: (session, isChild) =>
       isChild ? navigationState.toSidebarSession(session, true) : own,
   })[0]!;
+  const data = host.sessionData;
+  const tree = involvementParentKeys.size
+    ? {
+        ...projected,
+        involvementParentKeys: [...involvementParentKeys],
+        // The branch is settled only once every observed parent has a filtered read.
+        loadingChildren:
+          projected.loadingChildren ||
+          [...involvementParentKeys].some(
+            (key) =>
+              !data.loadedChildSessionKeys.has(key) && !data.childSessionErrorsByParent.has(key),
+          ),
+      }
+    : projected;
   const session = ownerId
     ? applySidebarSessionOwnerFilter({
-        projected: [projected],
+        projected: [tree],
         ownerFacet: [],
         selectedOwnerId: ownerId,
       }).rows[0]!
-    : projected;
+    : tree;
   return {
     session,
     own,

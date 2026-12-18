@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { selectedMemoryFilePage } from "./memory-import-sources.js";
+import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -19,6 +19,25 @@ import {
 import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it.each(["We", "May"])(
+  "keeps quoted relative dates but rejects filename-only dates: %s",
+  (subject) => {
+    const quote = `${subject} shipped parcel #204812 and box #2048 today.`;
+    const preference = "The team prefers concise handoffs.";
+    const relative = {
+      kind: "event" as const,
+      text: `${subject} shipped parcel #204812 and box #2048.`,
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote, expression: "today" } },
+    };
+    const result = dailyNoteClaims("memory/2026-11-09.md", {
+      excerpt: `${quote} ${preference}`,
+      items: [relative, { kind: "preference", text: preference, occurred_at: "2026-11-09" }],
+    });
+    expect(result.items).toEqual([relative]);
+  },
+);
 
 it("accepts reset-note filenames for checks and checkpoints", () => {
   const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
@@ -354,13 +373,14 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await mkdir(path.join(workspace, "memory"));
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = new Map<string, string>();
+  const checkpoints = new Map<string, unknown>();
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
       lookup: checkpoints.get.bind(checkpoints),
       lookupMany: async (keys: string[]) =>
         keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
       register: checkpoints.set.bind(checkpoints),
+      delete: checkpoints.delete.bind(checkpoints),
     }),
   });
   Object.assign(f.tool.tool, {
@@ -407,10 +427,15 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
   ).resolves.toMatchObject({ completed: [], saved: 1 });
-  expect(checkpoints.size).toBe(0);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
   const verified = { ...complete, result, readReceipt: "read" };
   await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
     completed: [file.path],
+    saved: 0,
+    alreadyKnown: 1,
   });
   expect(await facts()).toHaveLength(1);
   await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({

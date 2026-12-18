@@ -23,6 +23,10 @@ PID when available. A missing `activeRun` then means progress is unknown, not th
 the update finished. Status still identifies the selected resident release. Leave
 maintenance running and retry after it finishes to see available update commands.
 
+If local update history requires a frozen SQLite snapshot, status skips that
+snapshot when the database and its journals exceed 64 MiB. To read update
+history from the running Gateway, use `openclaw gateway call update.status`.
+
 A failed or interrupted attempt becomes history only when its saved observation
 of a running Gateway differs in version or build ID from the live serving
 Gateway. Text status then shows a past-failure note without recovery advice.
@@ -63,8 +67,9 @@ admission does not replace earlier history.
 
 On an installation that keeps releases behind a linked package path, status
 lists the active release and each retained release with its version and build,
-and marks releases a running Gateway still uses. JSON reports them as
-`packageReleases`. See
+and marks releases a running Gateway still uses. When the resident launcher row
+already shows the active release, the selected directory is listed as
+`Release directory` instead. JSON reports them as `packageReleases`. See
 [release directories](/cli/update/how-updates-run#release-directories-on-openclaw-owned-prefixes).
 
 When a package publication journal no longer matches its installation, status
@@ -284,6 +289,13 @@ keep a finished campaign busy or clear a different active campaign.
 
 Retained dry-run previews remain available through history queries but do not
 replace `lastRun`, so a preview cannot hide the last real update failure.
+Requests that end before the update starts without a failure also stay in
+history but do not replace `lastRun`: a request refused because another update
+is already running (`update-running`), and a request skipped before it started,
+such as a refused preview, a cancelled confirmation or an installation that
+must be updated another way. The update that actually ran remains the last
+recorded result. Failures before the update starts, such as a missing tool or an
+unreachable registry, still replace it.
 If history cannot be read or classified, status still shows update availability
 and runtime findings. Human output explains that run status is unavailable;
 JSON includes `runStatusError` and omits the run fields. This does not mean

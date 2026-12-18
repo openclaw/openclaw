@@ -31,6 +31,7 @@ import {
   retainPreparedSessionSharingFacts,
   retainSessionEntryWorkerPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
+import * as sharingFacts from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -121,11 +122,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("publishes full replacement snapshots without returning unused historical rows", async () => {
+it("publishes full replacement snapshots without copying sharing facts or returning historical rows", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { scope, write, read } = setup("replacement-reply-payload");
     const skillsSnapshot = { prompt: "synthetic saved instructions ".repeat(1024), skills: [] };
     write(makeEntry("replacement-reply-payload", { label: "before", skillsSnapshot }));
+    using projections = vi.spyOn(sharingFacts, "projectSessionSharingEntry");
     const replies: unknown[] = [];
     const publications: Array<ReturnType<typeof readPreparedSessionEntryChange>> = [];
     const stop = sessionChanges.subscribeFacts((change) => {
@@ -148,6 +150,7 @@ it("publishes full replacement snapshots without returning unused historical row
         }),
       });
       expect(result).toBe("replacement result");
+      expect(projections).not.toHaveBeenCalled();
       expect(read()).toMatchObject({ label: "after", skillsSnapshot });
       expect(publications).toEqual([
         expect.objectContaining({

@@ -175,6 +175,12 @@ struct ApprovalReviewSheet: View {
                         .font(OpenClawType.subhead)
                         .foregroundStyle(.secondary)
                 }
+                if let detail = self.prompt.detailText, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(OpenClawType.mono)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .accessibilityIdentifier("approval-review-arguments")
+                }
             }
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)

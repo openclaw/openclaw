@@ -168,11 +168,29 @@ describe("complete CI failure reporting", () => {
         dist_build_cache: { outputs: {} },
       },
     };
-    expectAdmission(check.if, admitted, [
-      {
-        ...admitted,
-        steps: { ...admitted.steps, dist_build: { outputs: {}, outcome: "failure" } },
+    const withInlineReadiness = (context: WorkflowContext) => ({
+      ...context,
+      steps: {
+        ...context.steps,
+        built_verification_ready: {
+          outputs: {},
+          outcome: evaluateWorkflowExpression(
+            ciStep("build-artifacts", "Select in-job built artifact checks").if,
+            context,
+          )
+            ? ("success" as const)
+            : ("skipped" as const),
+        },
       },
+    });
+    expectAdmission(check.if, withInlineReadiness(admitted), [
+      withInlineReadiness({
+        ...admitted,
+        steps: {
+          ...admitted.steps,
+          dist_build: { outputs: {}, outcome: "failure" },
+        },
+      }),
     ]);
   });
 
@@ -222,7 +240,12 @@ describe("complete CI failure reporting", () => {
 });
 
 function runChecks(job: string, name: string, env: Record<string, string> = {}) {
-  const script = ciStep(job, name).run!.replaceAll(
+  const command = ciStep(job, name).run!;
+  const source =
+    command === "bash .ci-harness/scripts/ci-check-shard.sh"
+      ? readFileSync(new URL("../../scripts/ci-check-shard.sh", import.meta.url), "utf8")
+      : command;
+  const script = source.replaceAll(
     "source .ci-harness/scripts/ci-collect-checks.sh",
     `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
   );
@@ -243,13 +266,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
       "$@"
     }
     node() {
-      if [ "$1" = '--input-type=module' ]; then
-        return 1
-      elif [ "$1" = '-e' ]; then
-        if [ "$#" -ge 3 ] && [ "$3" = 'check:baseline-ratchets' ]; then
-          [ "$HAS_BASELINE_RATCHETS" = 'true' ]
-          return
-        fi
+      if [ "$1" = '-e' ]; then
         if [ "$FAIL_SCRIPT" != '' ] && [[ "$2" == *"$FAIL_SCRIPT"* ]]; then return 1; fi
       else
         printf 'CHECK node %s\n' "$*"
@@ -271,9 +288,8 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:env-var-count",
+        FAIL_COMMAND: "check:lint-disables",
         FAIL_SCRIPT: "",
-        HAS_BASELINE_RATCHETS: "false",
         ...env,
       },
     },
@@ -370,27 +386,15 @@ describe("CI check failure collection", () => {
     }
   });
 
-  it("finishes every frozen baseline ratchet after the first failure", () => {
-    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
-      RATCHET_BASE_REF: "base",
-      RATCHET_PR_HEAD_SHA: "",
-    });
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
-    expect(result.stdout).toContain("CHECK check:lint-disables");
-    expect(result.stdout).toContain("CHECK plugins:inventory:check");
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
-  });
-  it("preserves the combined baseline runner's failure", () => {
-    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
-      RATCHET_BASE_REF: "base",
-      RATCHET_PR_HEAD_SHA: "",
-      HAS_BASELINE_RATCHETS: "true",
-      FAIL_COMMAND: "check:baseline-ratchets",
+  it("preserves the repository check runner's failure", () => {
+    const result = runChecks("checks-repository-checks", "Run repository checks", {
+      CHECK_BASE_REF: "base",
+      CHECK_PR_HEAD_SHA: "",
+      FAIL_COMMAND: "check:repository-checks",
     });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
-      "CHECK check:baseline-ratchets --base base",
+      "CHECK check:repository-checks --base base --no-merge-base",
     ]);
   });
   it("runs protocol checks after bundled tests fail", () => {
@@ -404,13 +408,17 @@ describe("CI check failure collection", () => {
     expect(result.stdout).toContain("CHECK test:bundled");
     expect(result.stdout).toContain("CHECK protocol:check");
   });
-  it("finishes main-push security ratchets and protocol checks after a failure", () => {
-    const result = runChecks("security-fast", "Check main push ratchets and protocol additions", {
-      BASE_SHA: "base",
+  it("finishes main-push repository and protocol checks after a failure", () => {
+    const result = runChecks("security-fast", "Check main push repository and protocol checks", {
+      PROTOCOL_SINCE_BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:database-workers",
+      "CHECK check:sql-portability",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(
@@ -524,6 +532,52 @@ ${ciStep("macos-swift-packages", "Clean OpenClawKit build scratch").run}
         },
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    { mode: "parallel", cpus: "4", width: "4" },
+    { mode: "parallel", cpus: "24", width: "12" },
+    { mode: "serial", cpus: "invalid", width: undefined },
+  ])("bounds OpenClawKit test concurrency for %j", ({ mode, cpus, width }) => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '%s\\n' '${cpus}'; }
+swift() { printf '%s\\n' "$@" > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: mode },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
+    expect(args).not.toContain("--parallel");
+    expect(args).not.toContain("--filter");
+    if (width === undefined) {
+      expect(args).toContain("--no-parallel");
+      expect(args).not.toContain("--experimental-maximum-parallelization-width");
+    } else {
+      expect(args).not.toContain("--no-parallel");
+      expect(args[args.indexOf("--experimental-maximum-parallelization-width") + 1]).toBe(width);
+    }
+  });
+
+  it("rejects an invalid OpenClawKit CPU count before starting Swift", () => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '0\\n'; }
+swift() { printf 'unexpected Swift invocation\\n' > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: "parallel" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Invalid macOS logical CPU count");
+    expect(existsSync(path.join(root, "trace"))).toBe(false);
   });
 
   it.each([0, 7])("retains complete OpenClawKit output and exit code %i", (exitCode) => {
@@ -646,7 +700,6 @@ ${check.run}
       "1234",
       ...(row.extended ? ["--extended"] : []),
     ]);
-    expect(args.includes("--foundation-admission-only")).toBe(false);
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
@@ -1069,7 +1122,7 @@ describe("PR failure reporting", () => {
           headRepository,
           runAttempt,
           preflightResult,
-          jobResults: { "checks-baseline-ratchets": workloadResult },
+          jobResults: { "checks-repository-checks": workloadResult },
           preflightOutputs: { run_checks_node_core_nondist: "false" },
         }),
       ).toBe(admitted);
@@ -1081,7 +1134,7 @@ describe("PR failure reporting", () => {
     ]) {
       expect(
         evaluateWorkflowExpression(report.if, {
-          jobResults: { "checks-baseline-ratchets": "failure" },
+          jobResults: { "checks-repository-checks": "failure" },
           ...overrides,
         }),
       ).toBe(false);
@@ -1148,7 +1201,11 @@ describe("PR failure reporting", () => {
       const hosted = workflow.jobs["check-test-types-hosted-core-shard"].steps.find(
         (step: WorkflowStep) => step.name === "Run hosted core test-types stripe",
       );
-      const root = checkFixture("ci-type-groups-", ["ci-static-step.sh", "ci-collect-checks.sh"]);
+      const root = checkFixture("ci-type-groups-", [
+        "ci-static-step.sh",
+        "ci-collect-checks.sh",
+        "ci-check-shard.sh",
+      ]);
       const calls = path.join(root, "calls");
       mkdirSync(path.join(root, "scripts"));
       writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "// --extension-stripe\n");
@@ -1282,7 +1339,7 @@ describe("PR failure reporting", () => {
         for (const failureReportResult of ["success", "failure", "skipped"]) {
           const context = {
             runAttempt,
-            jobResults: { "checks-baseline-ratchets": "failure" },
+            jobResults: { "checks-repository-checks": "failure" },
             failureReportResult,
             preflightOutputs: { run_checks_node_core_nondist: String(nodeSelected) },
             failureReportOutputs: { known_main_red_attempt: String(runAttempt) },

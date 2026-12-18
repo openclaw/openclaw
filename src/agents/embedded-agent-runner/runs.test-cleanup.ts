@@ -3,7 +3,6 @@ import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../sessions/session-cont
 import {
   ABANDONED_EMBEDDED_RUNS,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
-  ACTIVE_EMBEDDED_RUN_SNAPSHOTS,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
@@ -71,7 +70,6 @@ export function createEmbeddedRunsTestApi(clearActiveEmbeddedRun: ClearActiveEmb
         claim.settleRegistration(undefined);
       }
       EMBEDDED_RUN_COMPLETION_CLAIMS.clear();
-      ACTIVE_EMBEDDED_RUN_SNAPSHOTS.clear();
       ACTIVE_EMBEDDED_RUNS_BY_FILE.clear();
       ABANDONED_EMBEDDED_RUNS.clear();
     },

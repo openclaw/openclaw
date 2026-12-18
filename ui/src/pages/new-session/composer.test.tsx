@@ -519,7 +519,6 @@ describe("new-session composer start control", () => {
     const { composer } = renderComposer();
 
     expect(composer.querySelectorAll(".chat-send-btn")).toHaveLength(1);
-    expect(composer.querySelector(".new-session-page__start-split")).toBeNull();
     expect(composer.querySelector("button[aria-label='Start in terminal']")).toBeNull();
   });
 

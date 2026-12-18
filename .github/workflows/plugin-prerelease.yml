@@ -188,7 +188,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Checkout target
@@ -254,13 +254,13 @@ jobs:
       - name: Setup manifest TypeScript runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Setup manifest pnpm
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: restore
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Install manifest dependencies
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
@@ -316,9 +316,10 @@ jobs:
             process.env.GITHUB_EVENT_NAME === "schedule" &&
             process.env.GITHUB_RUN_ATTEMPT === "1" &&
             process.env.OPENCLAW_CI_RUNNER_BACKEND === "boat";
+          const hourlyBoatJobLimit = 2;
           const allowance = Number(process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT);
           let boatJobsRemaining = hourlyBoat && Number.isSafeInteger(allowance) && allowance > 0
-            ? Math.min(2, allowance) : 0;
+            ? Math.min(hourlyBoatJobLimit, allowance) : 0;
           const boatRunners = {
             "blacksmith-2vcpu-ubuntu-2404": "boat",
             "blacksmith-4vcpu-ubuntu-2404": "boat-large",
@@ -524,7 +525,12 @@ jobs:
                     testFiles.slice(index * knowledgeJobFileLimit, (index + 1) * knowledgeJobFileLimit),
                   )
                 : planner.splitExtensionTestJobTargets(group.config, testFiles);
-              for (const includePatterns of chunks) {
+              const hourlyChunks = hourly && typeof planner.groupScheduledExtensionRuntimeTargets === "function"
+                ? planner.groupScheduledExtensionRuntimeTargets(
+                    chunks, Math.max(0, hourlyBoatJobLimit - fileShardCount),
+                  )
+                : chunks;
+              for (const includePatterns of hourlyChunks) {
                 if (includePatterns.length === 0) {
                   continue;
                 }

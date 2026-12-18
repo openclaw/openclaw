@@ -139,23 +139,30 @@ describe("web-provider-runtime-shared", () => {
     mocks.buildPluginRuntimeLoadOptions.mockClear();
   });
 
-  it.each([undefined, ["external-search"]])(
-    "answers from the turn's generation with candidates %j and never loads plugins",
-    (candidates) => {
+  it.each<[string[] | undefined, string[], string[]]>([
+    [undefined, [], []],
+    [["external-search"], [], []],
+    [["external-search"], ["brave", "external-search"], ["external-search:external-search"]],
+  ])(
+    "answers from the turn's generation with candidates %j and registered providers %j without loading plugins",
+    (candidates, registered, expected) => {
       const registry = createEmptyPluginRegistry();
       const requestRegistry = createEmptyPluginRegistry();
-      const mapRegistryProviders = vi.fn(() => []);
-
+      registry.webSearchProviders.push(...registered.map((id) => searchEntry(id)));
+      const mapRegistryProviders = vi.fn(listEntries);
+      const providers = resolution({
+        resolveCandidatePluginIds: () => candidates,
+        mapRegistryProviders,
+      });
+      const activation = vi.spyOn(providers, "resolveBundledResolutionConfig");
       const result = withPluginRuntimeRegistryScope(requestRegistry, () =>
         withPluginRuntimeGenerationRegistryScope(registry, () =>
-          resolvePluginWebProviders(
-            { config: {} },
-            resolution({ resolveCandidatePluginIds: () => candidates, mapRegistryProviders }),
-          ),
+          resolvePluginWebProviders({ config: {} }, providers),
         ),
       );
 
-      expect(result).toEqual([]);
+      expect(activation).not.toHaveBeenCalled();
+      expect(result).toEqual(expected);
       expect(mapRegistryProviders).toHaveBeenCalledExactlyOnceWith({
         registry,
         onlyPluginIds: candidates,
@@ -1160,7 +1167,6 @@ describe("web-provider-runtime-shared", () => {
         env: { BRAVE_API_KEY: "key" },
         onlyPluginIds: ["brave", "firecrawl"],
         origin: "bundled",
-        sandboxed: true,
         workspaceDir: "/workspace",
         manifestRecords,
       },
@@ -1183,7 +1189,6 @@ describe("web-provider-runtime-shared", () => {
       env: { BRAVE_API_KEY: "key" },
       onlyPluginIds: ["brave", "firecrawl"],
       origin: "bundled",
-      sandboxed: true,
       manifestRecords,
     });
     const loadOptions = requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]);

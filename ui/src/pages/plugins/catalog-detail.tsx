@@ -118,6 +118,7 @@ function CatalogDetailContent(props: {
       tools: (detail.contracts?.tools ?? []).map((name) => ({ name })),
       mcpServers: detail.mcpServers,
       mcpServerDetails: detail.mcpServerDetails,
+      plugin: { name: catalog().name, description: catalog().summary, iconUrl: artwork(iconUrl()) },
       onOpenMcpServer: props.state.onOpenMcpServer,
     });
   };

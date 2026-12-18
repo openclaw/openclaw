@@ -281,7 +281,7 @@ For a chosen cover image, supply a `poster` containing an embedded `data:` image
 Widgets do not generate thumbnails automatically, and HTTPS poster images are
 blocked by the image policy. With `preload="none"` and no poster, browsers may
 show a black player until playback starts. YouTube page URLs are not direct video
-files, and YouTube iframes remain blocked inside widgets. In the Control UI, use a
+files, and YouTube iframes remain blocked inside widgets. In the Control UI and on iOS, use a
 dedicated [YouTube card](/web/control-ui/chat#youtube-videos) instead:
 
 ```text
@@ -489,7 +489,7 @@ The Control UI's widget content iframe always omits `allow-same-origin`, even wh
 
 The iframe also follows [`gateway.controlUi.embedSandbox`](/web/control-ui/chat#hosted-embeds). The default `scripts` tier supports interactive widgets while preserving origin isolation.
 
-The accepted WebRTC data-channel egress residual is documented in [Dashboard Architecture](/web/dashboard-architecture#modeled-residual-webrtc-data-channels).
+The accepted WebRTC data-channel egress residual is documented in [Dashboard Architecture](https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md#modeled-residual-webrtc-data-channels).
 
 Canvas retains at most 32 widgets per session (or per agent when no session is available). Creating another widget removes the oldest document in that scope.
 

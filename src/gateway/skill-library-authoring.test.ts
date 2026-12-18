@@ -6,6 +6,11 @@ import { createToolSurfacePresentationForTest } from "../agents/tool-surface-pla
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSkillLibrary, readSkillLibrary, saveSkillLibrary } from "../skills/library/service.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -36,6 +41,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
       release();
     }
     await closeStateDatabaseForTest();
+    clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
     cleanup();
   }),
@@ -85,6 +91,7 @@ const prepareTurn = (owner: SkillLibraryRequestOwner, prepare = async () => {}) 
 async function admitted(
   capability: NonNullable<Awaited<ReturnType<typeof prepareGatewaySkillAuthoring>>>,
   runId = "ordinary-turn",
+  readOnly = false,
 ) {
   const admission = prepareSystemAgentRunAdmission({}, runId, "main", "test");
   const context = await admission.admit("embedded");
@@ -94,6 +101,7 @@ async function admitted(
       {
         agentId: "main",
         sessionKey,
+        readOnly,
         operationalRunInstance: context.operationalRunInstance,
         receiptAuthority: () => true,
       },
@@ -111,6 +119,104 @@ async function admitted(
 }
 
 describe("human personal namespace authority", () => {
+  it("refuses read-only content mutations while preserving reads and direct operator authoring", async () => {
+    const { alice, request } = await setup();
+    const owner = request(alice.id);
+    const direct = libraryAuthority(owner);
+    const saved = await saveSkillLibrary(direct, {
+      slug: "ordinary",
+      content,
+      expectedRevision: null,
+    });
+    using run = await admitted(await authoring(owner), "read-only-turn", true);
+    const before = await readSkillLibrary(direct, saved.entry.skillId);
+    await expect(run.invoke({ action: "list" })).resolves.toMatchObject({
+      entries: [expect.objectContaining({ skillId: saved.entry.skillId })],
+    });
+    await expect(run.invoke({ action: "read", skillId: saved.entry.skillId })).resolves.toEqual(
+      before,
+    );
+    for (const action of [
+      "create",
+      "update",
+      "share",
+      "unshare",
+      "transfer",
+      "remove",
+      "rollback",
+    ] as const) {
+      await expect(
+        run.invoke({
+          action,
+          skillId: saved.entry.skillId,
+          expectedRevision: saved.entry.revision,
+          revision: saved.entry.revision,
+          slug: "blocked",
+          content: content + "Changed.\n",
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("read-only") });
+    }
+    expect(await readSkillLibrary(direct, saved.entry.skillId)).toEqual(before);
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(1);
+    await saveSkillLibrary(direct, {
+      slug: "operator-created",
+      content,
+      expectedRevision: null,
+    });
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(2);
+  });
+
+  it("activates only an accessible existing revision without changing read-only authority", async () => {
+    const { alice, bob, request } = await setup();
+    const owner = request(alice.id);
+    const direct = libraryAuthority(owner);
+    const saved = await saveSkillLibrary(direct, {
+      slug: "ordinary",
+      content,
+      expectedRevision: null,
+    });
+    const privateSkill = await saveSkillLibrary(libraryAuthority(request(bob.id)), {
+      slug: "private",
+      content,
+      expectedRevision: null,
+    });
+    setRuntimeConfigSnapshot({});
+    const scope = { agentId: "main", sessionKey };
+    await upsertSessionEntryCore(scope, {
+      sessionId: "read-only-selection",
+      updatedAt: 1,
+      permissionMode: "read-only",
+      visibility: "draft",
+      createdActor: { type: "human", source: "profile", id: alice.id },
+      skillLibrarySelections: [],
+    });
+    using run = await admitted(await authoring(owner), "read-only-activation", true);
+    await expect(
+      run.invoke({ action: "activate", skillId: privateSkill.entry.skillId }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      run.invoke({ action: "activate", skillId: saved.entry.skillId, revision: "missing" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      run.invoke({
+        action: "activate",
+        skillId: saved.entry.skillId,
+        revision: saved.entry.revision,
+      }),
+    ).resolves.toMatchObject({
+      sessionActivation: "next-turn",
+      selections: [{ skillId: saved.entry.skillId, revision: saved.entry.revision }],
+    });
+    expect(loadSessionEntry(scope)).toMatchObject({
+      permissionMode: "read-only",
+      skillLibrarySelections: [{ skillId: saved.entry.skillId, revision: saved.entry.revision }],
+    });
+    await expect(
+      run.invoke({ action: "create", slug: "still-blocked", content }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("read-only") });
+    expect(await readSkillLibrary(direct, saved.entry.skillId)).toMatchObject({ content });
+  });
+
   it("decides shared-skill authoring from the turn grant, not the profile count", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);

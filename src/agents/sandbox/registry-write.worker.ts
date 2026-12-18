@@ -3,6 +3,10 @@ import { requestSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker
 import type { WorkerWriteOperationContext } from "../../state/worker-operation-registry.js";
 import { readSandboxPersistentExecsInDatabase } from "./persistent-exec-store.kernel.js";
 import { importSandboxRegistryRow } from "./registry-import.worker.js";
+import {
+  acquireSandboxRegistryLockInDatabase,
+  releaseSandboxRegistryLockInDatabase,
+} from "./registry-lock.kernel.js";
 import { withSandboxRegistryWorkerReceipt } from "./registry-publication.js";
 import {
   beginSandboxRegistryRemovalInDatabase,
@@ -12,6 +16,7 @@ import {
   writeSharedWorkspaceMigrationInDatabase,
   type SandboxRegistryCleanupOperations,
   type SandboxRegistryInsert,
+  type SandboxRegistryLock,
   type SandboxRegistryOperations,
 } from "./registry.kernel.js";
 import {
@@ -70,6 +75,20 @@ export const sandboxRegistryOperations = {
       (db) => writeSharedWorkspaceMigrationInDatabase(db, input),
       stateOwnerPath,
     ),
+  "sandboxRegistry.acquireLock": (
+    input: SandboxRegistryLock,
+    { writeAdmitted }: WorkerWriteOperationContext,
+  ) =>
+    writeAdmitted(({ db }) => acquireSandboxRegistryLockInDatabase(db, input), {
+      operationLabel: "sandboxRegistry.acquireLock",
+    }),
+  "sandboxRegistry.releaseLock": (
+    input: SandboxRegistryLock,
+    { writeAdmitted }: WorkerWriteOperationContext,
+  ) =>
+    writeAdmitted(({ db }) => releaseSandboxRegistryLockInDatabase(db, input), {
+      operationLabel: "sandboxRegistry.releaseLock",
+    }),
   "sandboxRegistry.write": (
     { stateOwnerPath, ...input }: SandboxRegistryOperations["sandboxRegistry.write"]["input"],
     context: WorkerWriteOperationContext,

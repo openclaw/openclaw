@@ -7,7 +7,12 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsRewindResult } from "../../api/types.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -122,11 +127,7 @@ it.each([100, 101, 107])(
     const entries = (start: number, end: number) =>
       Array.from({ length: end - start + 1 }, (_, index) => {
         const seq = start + index;
-        return message("assistant", `History entry ${seq}`, {
-          id: `history-${seq}`,
-          seq,
-          transcriptPosition: { source: "history", rawSeq: seq },
-        });
+        return historyMessage("assistant", `history-${seq}`, seq, `History entry ${seq}`);
       });
     const end = openingStart + 23;
     const row = {
@@ -209,6 +210,12 @@ it("requests the configured default agent for the global workspace alias", async
   );
 });
 
+it("restores an inline video above the image ceiling", () => {
+  const data = "AAAA".repeat(2 * 1024 * 1024);
+  const result = restoreChatEditorDraft({ editorAttachments: [{ mimeType: "video/mp4", data }] });
+  expect(result.attachments[0]?.dataUrl).toBe("data:video/mp4;base64," + data);
+});
+
 it("rewinds cached history and restores only valid composer attachments", async () => {
   const kept = message("assistant", "kept prefix");
   const result = {
@@ -287,7 +294,7 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   expect(state.handleChatDraftChange).not.toHaveBeenCalled();
 });
 
-it("retries branch metadata after a reconnect read fails", async () => {
+it("keeps a reconnect branch error visible until explicit Retry", async () => {
   const state = withSessions(
     { messages: [] },
     {
@@ -299,13 +306,17 @@ it("retries branch metadata after a reconnect read fails", async () => {
         ]),
     },
   );
-  state.chatBranchesSessionKey = state.sessionKey;
-  state.chatBranchesConnectionEpoch = state.connectionEpoch - 1;
+  await loadChatBranches(state);
+  expect(getChatBranchesQueryState(state).status).toBe("error");
   await loadChatHistory(state);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
-  await loadChatHistory(state);
-  expect(state.chatBranchesSessionKey).toBe(state.sessionKey);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch);
+  expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+  expect(getChatBranchesQueryState(state)).toEqual({
+    status: "error",
+    message: "gateway hiccup",
+  });
+  await loadChatBranches(state, { retry: true });
+  expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+  expect(getChatBranchesQueryState(state).status).toBe("ready");
   expect(state.chatBranches).toHaveLength(1);
 });
 
@@ -406,8 +417,12 @@ it.each([
 
 const historySession = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
 
-function historyPosition(id: string, seq: number) {
-  return { id, seq, transcriptPosition: { source: "history", rawSeq: seq } };
+function historyPosition(id: string, seq: number, source = "history") {
+  return { id, seq, transcriptPosition: { source, rawSeq: seq } };
+}
+
+function historyMessage(role: "user" | "assistant", id: string, seq: number, text: string) {
+  return message(role, text, historyPosition(id, seq));
 }
 
 function compaction(seq: number) {
@@ -437,17 +452,14 @@ async function loadAfterCursorReset(
 }
 
 it("keeps an overlapping loaded history window when compaction advances its leaf", async () => {
-  const prompt = message(
-    "user",
-    "Keep the verified discussion visible.",
-    historyPosition("prompt", 100),
-  );
-  const answer = message(
+  const prompt = historyMessage("user", "prompt", 100, "Keep the verified discussion visible.");
+  const answer = historyMessage(
     "assistant",
+    "answer",
+    101,
     "The earlier verification is complete.",
-    historyPosition("answer", 101),
   );
-  const tool = message("assistant", "Inspecting the next check.", historyPosition("tool", 102));
+  const tool = historyMessage("assistant", "tool", 102, "Inspecting the next check.");
   const compact = compaction(103);
   const row = {
     ...historySession,
@@ -487,8 +499,8 @@ it("keeps an overlapping loaded history window when compaction advances its leaf
 });
 
 it("recovers a paged held window when the compaction tail starts at an unheld tool result", async () => {
-  const prompt = message("user", "Keep the deployment context", historyPosition("prompt", 2000));
-  const call = message("assistant", "Running the check", historyPosition("call", 2001));
+  const prompt = historyMessage("user", "prompt", 2000, "Keep the deployment context");
+  const call = historyMessage("assistant", "call", 2001, "Running the check");
   const result = {
     role: "toolResult",
     content: "Check passed",
@@ -541,7 +553,7 @@ it.each(["relocated branch activity", "rewrite generation"])(
   "replaces stale physical history after %s",
   async (change) => {
     const positioned = (id: string, rawSeq: number, source = "before") =>
-      message("assistant", id, { id, seq: rawSeq, transcriptPosition: { source, rawSeq } });
+      message("assistant", id, historyPosition(id, rawSeq, source));
     const anchor = positioned("B", 2);
     const activity = {
       role: "toolResult",

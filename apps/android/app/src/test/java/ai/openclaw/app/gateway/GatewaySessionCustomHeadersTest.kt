@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -185,6 +186,7 @@ class GatewaySessionCustomHeadersTest {
             assertEquals(scenario, expected, error?.code)
             assertEquals(scenario, expected != null, paused)
             if (expected == "PROXY_TLS_FAILURE") {
+              assertEquals("Could not verify this destination’s secure connection. Check its certificate and address.", error?.message)
               assertEquals(0, server.requestCount)
             } else {
               assertEquals("Basic YWxpY2U6c2VjcmV0".takeUnless { scenario == "missing" }, server.takeRequest().getHeader("Authorization"))
@@ -1725,18 +1727,54 @@ class GatewaySessionCustomHeadersTest {
       }
     }
 
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun pinMismatchNamesTheSetupCodeOnlyForSetupCodePins() =
+    runBlocking {
+      val served = sourceFaviconTls()
+      FixtureGatewayTls.defaultTrust = served.third
+      for (fromSetupCode in listOf(true, false)) {
+        val server = startCapturingGatewayServer(tls = served.first) {}
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val errors = Channel<String>(Channel.UNLIMITED)
+        val session =
+          ingressSession(
+            scope,
+            null,
+            onDisconnected = { if (it.startsWith("Gateway error")) errors.trySend(it) },
+            socketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+          )
+        try {
+          val tls = GatewayTlsParams("00".repeat(32), expectedFromSetupCode = fromSetupCode)
+          connectIngressSession(session, endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true), tls = tls)
+          val message =
+            withTimeout(TEST_TIMEOUT_MS) {
+              errors.receive()
+              errors.receive()
+            }
+          assertEquals(message, fromSetupCode, message.contains("doesn’t match the setup code"))
+          assertEquals(0, server.requestCount)
+        } finally {
+          session.disconnectAndJoin()
+          scope.cancel()
+          server.shutdown()
+        }
+      }
+    }
+
   private fun ingressSession(
     scope: CoroutineScope,
     authorization: GatewayIngressAuthorization?,
     onFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
     onConnected: (GatewayHelloSummary) -> Unit = {},
+    onDisconnected: (String) -> Unit = {},
     socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
   ) = GatewaySession(
     scope = scope,
     identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
     deviceAuthStore = NoopDeviceAuthStore(),
     onConnected = onConnected,
-    onDisconnected = {},
+    onDisconnected = onDisconnected,
     onEvent = { _, _ -> },
     onConnectFailure = onFailure,
     ingressAuthorizationProvider = { authorization },

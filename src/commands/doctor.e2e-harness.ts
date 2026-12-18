@@ -43,7 +43,6 @@ const listPluginDoctorLegacyConfigRules = vi.fn(() => []);
 const runDoctorHealthContributions = vi.fn(defaultRunDoctorHealthContributions);
 const maybeRepairMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
 const noteMemorySearchHealth = vi.fn().mockResolvedValue(undefined);
-const noteMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
 const migrateLegacyConfig = vi.fn((raw: unknown) => ({
   config: raw as Record<string, unknown>,
   changes: ["Moved routing.allowFrom → channels.whatsapp.allowFrom."],
@@ -427,9 +426,9 @@ vi.mock("./doctor-browser.js", () => ({
   collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock("./doctor-memory-recall.js", () => ({
+vi.mock("./doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth,
-  noteMemoryRecallHealth,
 }));
 
 vi.mock("./doctor-memory-search.js", () => ({
@@ -606,7 +605,6 @@ beforeEach(() => {
   runDoctorHealthContributions.mockReset().mockImplementation(defaultRunDoctorHealthContributions);
   maybeRepairMemoryRecallHealth.mockReset().mockResolvedValue(undefined);
   noteMemorySearchHealth.mockReset().mockResolvedValue(undefined);
-  noteMemoryRecallHealth.mockReset().mockResolvedValue(undefined);
   legacyReadConfigFileSnapshot.mockReset().mockResolvedValue(createLegacyConfigSnapshot());
   createConfigIO.mockReset().mockImplementation(() => ({
     configPath: "/tmp/openclaw.json",

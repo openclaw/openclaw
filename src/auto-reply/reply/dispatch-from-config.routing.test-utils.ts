@@ -37,6 +37,7 @@ beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   const createWhatsAppGroupCtx = () =>
     buildTestCtx({
@@ -46,8 +47,6 @@ describe("dispatchReplyFromConfig", () => {
     });
 
   it("honors sendPolicy deny for recovered exec-event delivery channel", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "telegram" });
     sessionStoreMocks.currentEntry = {
       delivery: normalizeSessionDeliveryState({
@@ -107,8 +106,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("uses Slack DM TransportThreadId when ReplyToId is the current message", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "slack" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -134,8 +131,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not resurrect a cleared route thread from origin metadata", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "mattermost" });
     sessionStoreMocks.currentEntry = {
       deliveryContext: {
@@ -171,8 +166,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forces suppressTyping when routing to a different originating channel", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "telegram" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -200,7 +193,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forces suppressTyping for internal webchat turns", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "webchat",
@@ -231,8 +223,6 @@ describe("dispatchReplyFromConfig", () => {
     ],
   ] as const) {
     it(name, async () => {
-      setNoAbort();
-      mocks.routeReply.mockClear();
       installThreadingTestPlugin({ id: channel });
       const dispatcher = createDispatcher();
       const ctx = buildTestCtx({
@@ -253,8 +243,6 @@ describe("dispatchReplyFromConfig", () => {
   }
 
   it("does not route when provider already matches originating channel", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "telegram",
@@ -273,8 +261,6 @@ describe("dispatchReplyFromConfig", () => {
   registerDurableBlockRoutingTests();
 
   it("routes media-only tool results when summaries are suppressed", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "telegram" });
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -307,8 +293,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("provides onToolResult in DM sessions", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     const cfg = withVerboseDefault(emptyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -328,7 +312,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers ask_user prompts when verbose tool progress is disabled", async () => {
-    setNoAbort();
     const payload = {
       text: "Question for you: Where should this deploy?",
       channelData: { askUser: { questionId: "question-owned-by-agent-runtime" } },
@@ -410,7 +393,6 @@ describe("dispatchReplyFromConfig", () => {
   );
 
   it("rejects ask_user prompts not delivered to the originating channel", async () => {
-    setNoAbort();
     installThreadingTestPlugin({ id: "telegram" });
     mocks.routeReply.mockResolvedValue({ ok: false, delivered: false, error: "not delivered" });
     const payload = {
@@ -435,7 +417,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("rejects ask_user prompts declined by the dispatcher", async () => {
-    setNoAbort();
     const payload = {
       text: "Question for you: Where should this deploy?",
       channelData: { askUser: { questionId: "question-not-admitted" } },
@@ -454,7 +435,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("drops ask_user prompts that terminalize before dispatcher delivery", async () => {
-    setNoAbort();
     askUserMocks.isAskUserPromptPending.mockResolvedValue(false);
     const payload = {
       text: "Question for you: Where should this deploy?",
@@ -476,7 +456,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not synthesize hidden text-only tool summaries into TTS media", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeToolAudio = true;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -500,7 +479,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses late text-only tool results after final delivery starts", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -523,7 +501,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses group tool summaries but still forwards tool media", async () => {
-    setNoAbort();
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -557,7 +534,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps group tool summaries suppressed when the channel omits the quiet-default flag", async () => {
-    setNoAbort();
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = createWhatsAppGroupCtx();
@@ -575,7 +551,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows group tool summaries when session verbose is enabled without a channel quiet-default flag", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -595,7 +570,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows group tool summaries when the agent verbose default is enabled", async () => {
-    setNoAbort();
     const cfg = withVerboseDefault(automaticGroupReplyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -619,7 +593,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps group tool summaries suppressed when session verbose is disabled", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = withVerboseDefault(automaticGroupReplyConfig);
     const dispatcher = createDispatcher();
@@ -648,7 +621,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows group tool summaries when verbose is enabled during the run", async () => {
-    setNoAbort();
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const sessionKey = "agent:main:whatsapp:group:789@g.us";
@@ -680,7 +652,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("hides failed tool progress when verbose is disabled during the run", async () => {
-    setNoAbort();
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const sessionKey = "agent:main:whatsapp:group:789@g.us";
@@ -710,7 +681,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards channel-owned group progress callbacks while verbose is off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -795,7 +765,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards only opted-in tool lifecycle feedback while verbose is off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -842,7 +811,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not forward compaction lifecycle feedback while verbose is off by default", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -876,7 +844,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose inter-tool commentary as standalone progress messages before the tool summary", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -910,7 +877,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("starts a preamble item before a later partial callback", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
     const callbackOrder: string[] = [];
@@ -948,7 +914,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("flushes trailing verbose commentary before the final reply", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -978,7 +943,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("collapses snapshot updates for one commentary item into a single message", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -1004,7 +968,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("deduplicates identical commentary when producer item ids change", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -1041,7 +1004,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("flushes the previous commentary block when a new item starts", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -1066,7 +1028,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("drops retracted commentary that has not been delivered", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -1085,7 +1046,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps commentary out of standalone progress while verbose is off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();

@@ -105,7 +105,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
               await removeSandboxRegistryGeneration("browser", runtime.entry, assertCurrent);
             }
           },
-          context.admission.databasePath,
+          context,
         );
       }
     },
@@ -430,7 +430,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
               await remove(runtime);
               await complete(runtime);
             },
-            database.path,
+            context,
           );
         }
       },

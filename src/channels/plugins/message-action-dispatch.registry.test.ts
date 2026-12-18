@@ -94,6 +94,28 @@ describe("agent-authored controls", () => {
       buttons("::::pick:a"),
     ]);
   });
+
+  it("sanitizes thread-reply captions on direct plugin dispatch without mutating caller params", async () => {
+    const { dispatch, handleRootAction } = scopedReader(false);
+    const fenced = 'Example:\n```text\n[tool:read] {"path":"sample.txt"}\n```';
+    const citation = {
+      to: "recipient",
+      caption: "v2026.5.20 note \ue200cite\ue202turn2view0\ue201",
+    };
+    const toolOnly = { to: "recipient", caption: '[tool:read] {"path":"sample.txt"}' };
+    const mixedCode = { to: "recipient", caption: `${fenced}\n[tool:read] {"path":"drop.txt"}` };
+    await dispatch({ action: "thread-reply", params: citation });
+    await dispatch({ action: "thread-reply", params: toolOnly });
+    await dispatch({ action: "thread-reply", params: mixedCode });
+    expect(handleRootAction.mock.calls.map(([ctx]) => ctx.params.caption)).toEqual([
+      "v2026.5.20 note",
+      "",
+      `${fenced}\n`,
+    ]);
+    expect(citation.caption).toContain("turn2view0");
+    expect(toolOnly.caption).toContain("[tool:read]");
+    expect(mixedCode.caption).toContain("drop.txt");
+  });
 });
 
 describe("message action registration ownership", () => {
@@ -462,7 +484,7 @@ describe("scheduled message write declaration", () => {
       },
     };
     await expect(dispatchChannelMessageAction(fixture.context)).rejects.toThrow(
-      "I did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+      "OpenClaw did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
     );
     expect(fixture.handleAction).not.toHaveBeenCalled();
   });
