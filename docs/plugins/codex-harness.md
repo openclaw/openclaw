@@ -33,10 +33,10 @@ through the existing thread lifecycle and logs a warning. A binding with recorde
 conversation history is preserved when its native thread cannot be found;
 OpenClaw reports the error instead of silently starting over.
 
-If active work still claims a native thread, OpenClaw rejects configuration
-changes that would release it without trying fallback models. Wait for that work
-to finish or stop it before retrying. The original thread and its configuration
-remain available.
+Active native work blocks configuration changes without model fallback. Running
+turns retain bounded retries; retained background commands fail promptly. Wait or send
+`/stop`, then resend. `/stop` ends authorized session work, including background
+services and child tasks; nothing stops automatically.
 
 When a changed runtime identity, tool catalog, MCP, web search, network proxy,
 plugin app or context-engine configuration requires a new native thread, the

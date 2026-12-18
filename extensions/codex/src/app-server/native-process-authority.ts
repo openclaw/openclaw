@@ -43,6 +43,13 @@ export function cancelRetainedCodexNativeThreadCommands(
   );
 }
 
+export function hasRetainedCodexNativeThreadCommands(
+  client: CodexAppServerClient,
+  threadId: string,
+): boolean {
+  return clients.get(client)?.hasRetainedThreadCommands(threadId) ?? false;
+}
+
 export function getCodexNativeProcessClient(
   client: CodexAppServerClient,
 ): CodexNativeProcessClient {
@@ -262,6 +269,14 @@ export class CodexNativeProcessClient {
       [...(this.threads.get(threadId)?.values() ?? [])].filter(
         (command) => command.turnId === turnId,
       ),
+    );
+  }
+
+  hasRetainedThreadCommands(threadId: string): boolean {
+    return [...(this.threads.get(threadId)?.values() ?? [])].some(
+      (command) =>
+        !command.accepting &&
+        (command.processes.size > 0 || command.background?.confirmed === true),
     );
   }
 

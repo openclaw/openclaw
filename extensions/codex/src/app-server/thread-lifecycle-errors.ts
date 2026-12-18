@@ -25,6 +25,16 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
+export class CodexThreadBackgroundCommandError extends AgentHarnessPreflightError {
+  constructor(message: string) {
+    super(message, {
+      userMessage:
+        "Your message did not run because a background command is still running. Wait for it to finish, or send /stop, then resend your message. /stop stops the session work you can control, including background services and child tasks.",
+      summaryAsTitle: true,
+    });
+  }
+}
+
 const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
 
 export class CodexThreadBusyError extends AgentHarnessPreflightError {
