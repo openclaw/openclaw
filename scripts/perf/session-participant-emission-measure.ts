@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -126,9 +126,7 @@ try {
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + bytes(child), 0);
-    allocatedBytes = bytes(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   assert.deepEqual(
     scopes.map((scope) => loadSessionEntry(scope)),

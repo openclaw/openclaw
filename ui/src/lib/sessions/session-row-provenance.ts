@@ -160,6 +160,11 @@ export function createSessionRowProvenance() {
           } else {
             delete next.childSessions;
           }
+          if (links.sidebarMoves) {
+            next.sidebarMoves = links.sidebarMoves;
+          } else {
+            delete next.sidebarMoves;
+          }
           observation = {
             ...(newer === offered ? incoming : held),
             archived: held.archived,

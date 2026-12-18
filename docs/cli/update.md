@@ -167,7 +167,7 @@ Cleanup warnings never fail or roll back the successful update. Manual
 `openclaw update cleanup` remains available for inspection and retry; see
 [recovery retirement](/cli/update/repair-and-recovery#update-cleanup).
 
-Compatible Node 24.16.0+ on 24.x and 26.1.0+ remain accepted. If the updater or selected service Node is below the recommended security patches (24.22.1/26.12.1), update prints a prominent warning and continues; this recommendation alone does not reject the update. SQLite capability and target-package compatibility checks still apply. Run `openclaw security audit` to review the local Node security-patch warning.
+Compatible Node 24.16.0+ on 24.x and 26.1.0+ remain accepted. If the updater or selected service Node is below the recommended security patches (24.24.0/26.15.1), update prints a prominent warning and continues; this recommendation alone does not reject the update. SQLite capability and target-package compatibility checks still apply. Run `openclaw security audit` to review the local Node security-patch warning.
 
 ## Usage
 
@@ -646,7 +646,7 @@ private recovered copy and acquires current ownership before allowing SQLite to
 repair the source. Ordinary update and status reads do not perform that repair.
 Repairing preparation-only metadata never enables activation.
 
-The [immutable update design](/reference/team-immutable-update-design#three-proposed-prs)
+The [immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#three-proposed-prs)
 records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
@@ -891,7 +891,7 @@ run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
 Doctor does not recheck migrations the switch completed or scan an already-current
 database. On other prepared updates, run Doctor separately if you need full
 checks during Doctor migrations, then update without the flag. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
