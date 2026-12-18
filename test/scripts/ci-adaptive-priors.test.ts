@@ -154,7 +154,11 @@ function fixture(
         check_run_url: `https://api.github.com/repos/${repository}/check-runs/${id}`,
         status: "completed",
         conclusion: "success",
+        started_at: earlier,
         completed_at: earlier,
+        steps: [
+          { name: "Upload adaptive CI observations", status: "completed", conclusion: "success" },
+        ],
         ...options.producerJob,
       };
     } else if (endpoint === `actions/runs/${prior.id}/artifacts`) {
@@ -270,6 +274,8 @@ describe("adaptive CI prior restore", () => {
   });
 
   it.each([
+    { started_at: later },
+    { completed_at: "2026-11-02T00:00:00Z" },
     { completed_at: cutoff },
     { completed_at: later },
     { run_attempt: 2 },
@@ -277,6 +283,11 @@ describe("adaptive CI prior restore", () => {
     { check_run_url: `https://api.github.com/repos/${repository}/check-runs/999` },
     { status: "in_progress", conclusion: null },
     { conclusion: "cancelled" },
+    {
+      steps: [
+        { name: "Upload adaptive CI observations", status: "completed", conclusion: "failure" },
+      ],
+    },
   ])("rejects an unavailable or mismatched producer before download: %j", async (producerJob) => {
     const f = fixture({
       status: "in_progress",
@@ -287,6 +298,47 @@ describe("adaptive CI prior restore", () => {
     expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual([]);
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
+
+  it.each([false, true])(
+    "continues to older evidence after ineligible producers (incomplete list=%s)",
+    async (incomplete) => {
+      const older = fixture();
+      const newer = fixture({
+        artifacts: 3,
+        prior: { id: 21, revision, artifactId: 200 },
+        status: "in_progress",
+        conclusion: null,
+        producerJobId: 1000,
+        producerJob: { completed_at: later },
+      });
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
+          return Response.json({ workflow_runs: [newer.run, older.run] });
+        }
+        if (incomplete && url.pathname.endsWith("/actions/runs/21/artifacts")) {
+          return Response.json({
+            artifacts: Array(100).fill(newer.artifacts[0]),
+            total_count: 101,
+          });
+        }
+        return /\/actions\/(?:runs\/21\/|artifacts\/20[0-2](?:\/|$)|jobs\/100[0-2]$)/u.test(
+          url.pathname,
+        )
+          ? newer.fetchImpl(input, init)
+          : older.fetchImpl(input, init);
+      };
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+      expect(bundle.candidates).toHaveLength(2);
+      expect(bundle.candidates.every((candidate) => candidate.runId === 20)).toBe(true);
+      expect(bundle.restoreFailure).toBeNull();
+      expect(newer.requests.filter((request) => request.includes("/actions/jobs/"))).toHaveLength(
+        incomplete ? 0 : 2,
+      );
+      expect(newer.requests.some((request) => request.endsWith("/zip"))).toBe(false);
+      expect(older.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(1);
+    },
+  );
 
   it("retains the workflow-completion cutoff for legacy artifact names", async () => {
     for (const state of [

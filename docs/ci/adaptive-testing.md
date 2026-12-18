@@ -171,11 +171,14 @@ successful, and failed workflows can contribute observations; cancelled runs can
 failure does not erase complete file results, while missing, incomplete or
 failing file history still requires conservative selection. Restore verifies the exact
 run/attempt, source commit/tree, archive digest and paired launch/member hashes.
-New archive names bind the producing GitHub job, which must have completed
-before the current run began. Other jobs may
+New archive names bind the producing GitHub job. Its upload step must have
+succeeded, and the job must have completed before the current run began. Other jobs may
 still be running. Older archive names retain the whole-workflow completion
 requirement. Incomplete file results remain unknown.
-Restore has a shared ten-second deadline and does not retry requests. Missing
+Restore probes at most two candidate archives per run and downloads at most two
+archives overall. Rejected metadata does not consume a download attempt, and an
+incomplete artifact listing skips that run. Restore has a shared ten-second
+deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
 Within an eligible run, restore prefers larger archives, breaking ties by

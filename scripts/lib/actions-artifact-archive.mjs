@@ -729,10 +729,10 @@ function requireExpectedBinding(params) {
       ? assertTrimmedString(expected.producerJobName, "producer job name")
       : undefined;
   const producerStepName =
-    expected.producerStepName === undefined
+    expected.producerStepName === undefined && runStatePolicy !== "completed-producer-before-cutoff"
       ? undefined
       : assertTrimmedString(expected.producerStepName, "producer step name");
-  if (producerStepName && !producerJobName) {
+  if (producerStepName && !producerJobName && !producerJobId) {
     throw new Error("Producer step binding requires a producer-success policy.");
   }
   if (consumerRunAttempt !== undefined && runAttempt > consumerRunAttempt) {
@@ -892,13 +892,20 @@ export function validateActionsArtifactProducerJob(params) {
     throw new Error("Actions artifact producer job did not complete successfully.");
   }
   if (observation) {
+    const startedAt = Date.parse(producerJob.started_at);
     const completedAt = Date.parse(producerJob.completed_at);
+    const createdAt = Date.parse(params.artifactMetadata?.created_at);
     if (
       producerJob.check_run_url !==
         `https://api.github.com/repos/${expected.repository}/check-runs/${expected.producerJobId}` ||
       !["success", "failure"].includes(producerJob.conclusion) ||
+      typeof producerJob.started_at !== "string" ||
       typeof producerJob.completed_at !== "string" ||
+      !Number.isFinite(startedAt) ||
       !Number.isFinite(completedAt) ||
+      !Number.isFinite(createdAt) ||
+      startedAt > createdAt ||
+      createdAt > completedAt ||
       completedAt >= Date.parse(expected.publishedBefore)
     ) {
       throw new Error("Actions artifact producer did not finish before the consumer starts.");
@@ -1345,7 +1352,7 @@ export async function downloadActionsArtifactArchive(params) {
       "GitHub Actions artifact producer job",
     );
     workflowJobs = { total_count: 1, jobs: [job] };
-    validateActionsArtifactProducerJob({ expected, workflowJobs });
+    validateActionsArtifactProducerJob({ expected, workflowJobs, artifactMetadata });
   } else if (
     expected.runStatePolicy === "same-run-producer-success" ||
     expected.runStatePolicy === "completed-producer-success"

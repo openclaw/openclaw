@@ -970,6 +970,7 @@ describe("plugin publication artifact", () => {
       ...fixture.expected,
       runStatePolicy: "completed-producer-before-cutoff",
       producerJobId: 1000,
+      producerStepName: "Upload adaptive CI observations",
     };
     await expect(downloadFixture(fixture, { expected })).rejects.toThrow("publication cutoff");
     fixture.bodies.set("/actions/jobs/1000", {
@@ -980,7 +981,11 @@ describe("plugin publication artifact", () => {
       check_run_url: `https://api.github.com/repos/${REPOSITORY}/check-runs/1000`,
       status: "completed",
       conclusion: "failure",
+      started_at: "2026-01-01T00:00:00Z",
       completed_at: "2026-01-01T00:01:02Z",
+      steps: [
+        { name: "Upload adaptive CI observations", status: "completed", conclusion: "success" },
+      ],
     });
     const result = await downloadFixture(fixture, {
       expected: { ...expected, publishedBefore: "2026-01-01T00:02:00Z" },

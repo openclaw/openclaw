@@ -13,6 +13,7 @@ import { isObservationPath } from "./lib/ci-test-observations.mjs";
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const MAX_MEMBER_BYTES = 8 * 1024 * 1024;
 const MAX_TREE_BYTES = 32 * 1024 * 1024;
+const MAX_ARCHIVES = 2;
 const SHA = /^[a-f0-9]{40}$/u;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const MEMBER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\/(?:observations|launch)\.json$/u;
@@ -245,7 +246,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     requirePrior(Array.isArray(listing.workflow_runs), "run-list-unavailable");
     let downloads = 0;
     for (const run of listing.workflow_runs.slice(0, 5)) {
-      if (downloads === 2) {
+      if (downloads === MAX_ARCHIVES) {
         break;
       }
       if (
@@ -268,10 +269,17 @@ export async function restoreCiAdaptivePriors(options = {}) {
       }
       stage = "prior-artifact-list";
       const artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
-      requirePrior(
-        Array.isArray(artifacts.artifacts) && artifacts.total_count === artifacts.artifacts.length,
-        "artifact-list-incomplete",
-      );
+      if (
+        !Array.isArray(artifacts.artifacts) ||
+        artifacts.total_count !== artifacts.artifacts.length
+      ) {
+        bundle.fallbackReasons.push("prior-artifact-unavailable");
+        firstArtifactFailure ??= describeRestoreFailure(
+          "prior-artifact-list",
+          new PriorRestoreError("artifact-list-incomplete"),
+        );
+        continue;
+      }
       const matches = artifacts.artifacts.filter(
         (artifact) =>
           new RegExp(
@@ -295,17 +303,26 @@ export async function restoreCiAdaptivePriors(options = {}) {
           Date.parse(right.created_at) - Date.parse(left.created_at) ||
           right.id - left.id,
       );
-      for (const artifact of matches) {
-        if (downloads === 2) {
+      for (const artifact of matches.slice(0, MAX_ARCHIVES)) {
+        if (downloads === MAX_ARCHIVES) {
           break;
         }
-        downloads++;
         try {
           const producerJobId = artifact.name.match(/-job-([0-9]+)$/u)?.[1];
           const { archiveBytes, artifactMetadata, workflowRun } =
             await downloadActionsArtifactArchive({
               token,
-              fetchImpl,
+              fetchImpl: (input, init) => {
+                const url = input instanceof Request ? input.url : String(input);
+                if (
+                  url ===
+                  `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`
+                ) {
+                  requirePrior(downloads < MAX_ARCHIVES, "archive-budget-exhausted");
+                  downloads++;
+                }
+                return fetchImpl(input, init);
+              },
               deadlineMs: deadline,
               timeoutMs: 10_000,
               retryAttempts: 1,
@@ -328,6 +345,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
                 ...(producerJobId
                   ? {
                       producerJobId: Number(producerJobId),
+                      producerStepName: "Upload adaptive CI observations",
                       publishedBefore: current.created_at,
                     }
                   : {}),
