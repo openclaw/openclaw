@@ -903,7 +903,10 @@ const invalidQueueCases = [
   { label: "agent mismatch", routingSessionKey: invalidSiblingRoute, agentId: "other" },
 ];
 
-function invalidQueueFixture(metadata: { routingSessionKey: unknown; agentId: string }) {
+function invalidQueueFixture(
+  metadata: { routingSessionKey: unknown; agentId: string },
+  awaitingDefaults = false,
+) {
   const host = makeChatHost({
     settings: { gatewayUrl: "ws://invalid-queue.test" },
     sessionKey: invalidSiblingRoute,
@@ -929,6 +932,7 @@ function invalidQueueFixture(metadata: { routingSessionKey: unknown; agentId: st
       sessions: {
         [storedChatOutboxScopeKey({ sessionKey: bucket, agentId: "main" })]: {
           updatedAt: 1,
+          ...(awaitingDefaults ? { awaitingDefaults: true } : {}),
           queue: [
             {
               ...fields,
@@ -961,16 +965,21 @@ function invalidQueueFixture(metadata: { routingSessionKey: unknown; agentId: st
 
 it.each(
   invalidQueueCases.flatMap((metadata) =>
-    ["reconnect", "fresh"].map((mode) => Object.assign({}, metadata, { mode })),
+    [false, true].flatMap((awaitingDefaults) =>
+      ["reconnect", "fresh"].map((mode) => Object.assign({}, metadata, { mode, awaitingDefaults })),
+    ),
   ),
 )(
-  "drains a valid sibling after an invalid $label row through $mode selection",
-  async ({ mode, ...metadata }) => {
-    const { host, outbox, invalid } = invalidQueueFixture(metadata);
+  "drains a valid sibling after an invalid $label row through $mode selection (pending defaults: $awaitingDefaults)",
+  async ({ mode, awaitingDefaults, ...metadata }) => {
+    const { host, outbox, invalid } = invalidQueueFixture(metadata, awaitingDefaults);
     expect(invalid).toMatchObject({
       id: "invalid-first",
       sendState: "held",
       sendError: expect.any(String),
+      agentId: metadata.agentId,
+      routingSessionKey:
+        typeof metadata.routingSessionKey === "string" ? metadata.routingSessionKey : "",
     });
     if (mode === "fresh") {
       await scheduleStoredChatOutboxDrain(host, outbox, chatOutboxDrainDependencies, invalid.id, {
@@ -997,6 +1006,38 @@ it.each(
     expect(listStoredChatOutboxes(host)[0]?.queue).toEqual([invalid]);
   },
 );
+
+it("keeps conflicting agent provenance through defaults, reload, Retry and removal", async () => {
+  const { host, invalid } = invalidQueueFixture(invalidQueueCases[3]!, true);
+  await flushChatQueueForEvent(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+    message: "Valid sibling proceeds",
+  });
+  expect(listStoredChatOutboxes(host)[0]?.queue).toEqual([invalid]);
+
+  const storage = createStorageMock();
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const key = sessionStorage.key(index)!;
+    storage.setItem(key, sessionStorage.getItem(key)!);
+  }
+  vi.stubGlobal("sessionStorage", storage);
+  const reopened = makeChatHost({
+    sessionKey: invalidSiblingRoute,
+    settings: { gatewayUrl: "ws://invalid-queue.test" },
+    requestHandlers: {
+      "chat.history": idleChatHistory(invalidSiblingRoute),
+      "chat.send": ack("ok"),
+    },
+  });
+  onTestFinished(chatOutboxOwner(reopened).subscribe(reopened));
+  expect(reopened.chatQueue).toEqual([invalid]);
+  await retryQueuedChatMessage(reopened, invalid.id, { source: "user" });
+  expect(requestCalls(reopened.request, "chat.send")).toEqual([]);
+  expect(listStoredChatOutboxes(reopened)[0]?.queue).toEqual([invalid]);
+  expect(removeQueuedMessage(reopened, invalid.id, { discard: true })).toBe("removed");
+  expect(listStoredChatOutboxes(reopened)).toEqual([]);
+});
 
 it("does not rewrite an already-normalized invalid hold", async () => {
   const { host, invalid } = invalidQueueFixture(invalidQueueCases[1]!);
