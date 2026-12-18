@@ -262,7 +262,7 @@ it("defers scratch for state volume reservations without blocking template maint
   vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(reservations);
   await using fixture = maintenanceFixture();
   const admitted = vi.fn();
-  vi.mocked(managedWorktrees.gc).mockImplementation(async (params = {}) => {
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
     await params.beforeTemplateRemoval!();
     admitted();
     return completedResult();
