@@ -461,7 +461,12 @@ it.each([
     queueMicrotask(() => stream.end());
     return stream;
   };
-  const wrapped = createDeepSeekV4ThinkingWrapper(streamFn as never, thinkingLevel as never);
+  const wrapped = createDeepSeekV4ThinkingWrapper({
+    provider: model.provider,
+    modelId: model.id,
+    streamFn: streamFn as never,
+    thinkingLevel: thinkingLevel as never,
+  });
   await expectDefined(wrapped, "DeepSeek thinking wrapper")(model, context, {});
 });
 
@@ -518,6 +523,78 @@ it("publishes configured DeepSeek models through plugin-owned catalog augmentati
   ]);
 });
 
+it("uses the generated Pro default only for an omitted native Pro request", async () => {
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const id = "deepseek-v4-pro";
+  const row = expectDefined(
+    DEEPSEEK_MODEL_CATALOG.find((entry) => entry.id === id),
+    id,
+  );
+  const compat = expectDefined(row.compat, id);
+  const native = {
+    ...row,
+    api: "openai-completions",
+    input: ["text"],
+    compat: undefined,
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+  } satisfies Model<"openai-completions">;
+
+  async function request(
+    modelId = id,
+    model: Model<"openai-completions"> = native,
+    thinkingLevel?: "low" | "off",
+    reasoning?: "max" | "off",
+    logicalProvider = provider.id,
+  ) {
+    const payload: Record<string, unknown> = {};
+    const wrapped = expectDefined(
+      provider.wrapStreamFn?.({
+        provider: logicalProvider,
+        modelId,
+        thinkingLevel,
+        streamFn: (target, _context, options) => {
+          options?.onPayload?.(payload, target);
+          const stream = createAssistantMessageEventStream();
+          stream.end();
+          return stream;
+        },
+      }),
+      "DeepSeek request wrapper",
+    );
+    await wrapped(model, { messages: [] }, { reasoning });
+    return payload;
+  }
+
+  const standard = { thinking: { type: "enabled" }, reasoning_effort: "high" };
+  expect(await request()).toEqual(standard);
+  const original = compat.defaultThinkingLevel;
+  try {
+    compat.defaultThinkingLevel = "low";
+    expect(await request()).toEqual({ thinking: { type: "enabled" }, reasoning_effort: "low" });
+    for (const sibling of ["deepseek-v4-flash", "deepseek-v4-pro-preview"]) {
+      expect(await request(sibling)).toEqual(standard);
+      expect(await request(id, { ...native, id: sibling })).toEqual(standard);
+    }
+    expect(await request(id, { ...native, baseUrl: "https://proxy.example/v1" })).toEqual(standard);
+    expect(await request(id, { ...native, provider: "proxy" })).toEqual({});
+    expect(await request(id, native, undefined, undefined, "proxy")).toEqual(standard);
+    expect(await request(id, { ...native, reasoning: false })).toEqual({});
+    compat.defaultThinkingLevel = "off";
+    expect(await request()).toEqual({ thinking: { type: "disabled" } });
+    expect(await request(id, native, "low")).toEqual({
+      thinking: { type: "enabled" },
+      reasoning_effort: "low",
+    });
+    expect(await request(id, native, "off", "max")).toEqual({
+      thinking: { type: "enabled" },
+      reasoning_effort: "max",
+    });
+  } finally {
+    compat.defaultThinkingLevel = original;
+  }
+});
+
 it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does not name", async () => {
   const seen: Array<Record<string, unknown>> = [];
   const streamFn: StreamFunction<"openai-completions"> = (streamModel, _context, options) => {
@@ -529,7 +606,12 @@ it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does
     return stream;
   };
   const wrapped = expectDefined(
-    createDeepSeekV4ThinkingWrapper(streamFn as never, "high" as never),
+    createDeepSeekV4ThinkingWrapper({
+      provider: "deepseek",
+      modelId: "deepseek-v5-preview",
+      streamFn: streamFn as never,
+      thinkingLevel: "high",
+    }),
     "DeepSeek thinking wrapper",
   );
   const base = {
