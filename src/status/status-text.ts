@@ -7,7 +7,6 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveSessionAgentId,
-  resolveAgentModelFallbacksOverride,
 } from "../agents/agent-scope.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
@@ -20,7 +19,7 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
-import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
+import { resolveFallbackCandidatesUncached } from "../agents/model-fallback-routes.js";
 import {
   resolveModelProfileSelection,
   prepareCandidateModelProfile,
@@ -49,7 +48,6 @@ import {
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
-import { toAgentModelListLike } from "../config/model-input.js";
 import { resolveFreshSessionTotalTokens } from "../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../config/sessions/lifecycle-read.js";
@@ -66,9 +64,11 @@ import {
 import { formatMissingCostEntries } from "../infra/session-cost-usage-totals.js";
 import { loadSessionCostSummariesFromCache } from "../infra/session-cost-usage.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
+import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
@@ -524,7 +524,6 @@ export async function buildStatusReplyParts(
       agentId: statusAgentId,
       sessionEntry,
     }).mode;
-  const agentFallbacksOverride = resolveAgentModelFallbacksOverride(cfg, statusAgentId);
   const configuredDefaultRef = resolveDefaultModelForAgent({
     cfg,
     agentId: statusAgentId,
@@ -755,7 +754,10 @@ export async function buildStatusReplyParts(
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
   const isChatCli =
+    params.preparedFallbackSelection === undefined &&
     params.modelSelectionContext === "chat" &&
+    (sessionEntry?.modelOverrideSource === "user" ||
+      sessionEntry?.agentRuntimeOverrideSource === "user") &&
     resolveRunEntryCliRuntime({
       config: cfg,
       provider: selectedLookupProvider,
@@ -792,9 +794,7 @@ export async function buildStatusReplyParts(
     agent: {
       ...agentDefaults,
       model: {
-        ...toAgentModelListLike(agentDefaults.model),
         primary: params.primaryModelLabelOverride ?? `${provider}/${model}`,
-        ...(agentFallbacksOverride === undefined ? {} : { fallbacks: agentFallbacksOverride }),
       },
       thinkingDefault: configuredThinkingDefault,
       verboseDefault: agentConfig?.verboseDefault ?? agentDefaults.verboseDefault,
@@ -803,12 +803,19 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
-    preparedFallbacks: resolveModelCandidateChain({
+    preparedFallbacks: resolveFallbackCandidatesUncached({
       cfg,
       agentId: statusAgentId,
       ...preparedFallbackSelection.model,
       requestedRouteResolution: "resolved",
       allowPluginNormalization: false,
+      manifestPlugins: owner?.isCurrent()
+        ? owner.metadataSnapshot
+        : getCurrentPluginMetadataSnapshot({
+            config: cfg,
+            workspaceDir: getActivePluginRegistryWorkspaceDirFromState(),
+            allowWorkspaceScopedSnapshot: true,
+          }),
       fallbacksOverride: modelFallbackOverrideFromAvailability(
         preparedFallbackSelection.availability,
       ),

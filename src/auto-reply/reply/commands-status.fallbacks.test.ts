@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -12,6 +12,9 @@ import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-acc
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveDirectStatusReplyForSession } from "../../plugin-sdk/command-status-runtime.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import * as pluginControlPlane from "../../plugins/plugin-control-plane-context.js";
+import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -99,6 +102,11 @@ it.each([false, true])(
 
 it("shows chat backups for a direct human pin without relaxing host or tool status", async () => {
   const cfg = config(true);
+  cfg.agents!.defaults!.models = { "backup/rescue": { alias: "rescue-route" } };
+  cfg.agents!.entries!.main!.model = {
+    primary: "origin/default",
+    fallbacks: ["rescue-route"],
+  };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   const sessionKey = "agent:main:status-human";
@@ -125,7 +133,21 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
       activeModelAuthOverride: "api-key",
       includeTranscriptUsage: false,
     });
-  const human = await render(false);
+  await render(false);
+  const metadata = resolvePluginMetadataSnapshot({ config: cfg, workspaceDir: state.workspaceDir });
+  const human = await withPluginMetadataSnapshotScope(
+    metadata,
+    async () => {
+      using cacheFingerprints = vi.spyOn(
+        pluginControlPlane,
+        "resolvePluginControlPlaneFingerprint",
+      );
+      const reply = await render(false);
+      expect(cacheFingerprints.mock.calls.length).toBe(0);
+      return reply;
+    },
+    { config: cfg, trustConfigIdentity: true },
+  );
   expect(human?.text).toContain("Model: child/chosen");
   expect(human?.text).toContain("Fallback chain: backup/rescue");
   const host = await render(true);
