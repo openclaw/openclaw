@@ -122,6 +122,7 @@ async function openQuestionPage(
       "chat.abort",
       "chat.metadata",
       "chat.startup",
+      "chat.steerNow",
       "question.get",
       "question.list",
       "question.resolve",
