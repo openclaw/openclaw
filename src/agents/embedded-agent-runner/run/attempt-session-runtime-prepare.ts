@@ -68,6 +68,7 @@ import type { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.j
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import type { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
+import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
@@ -95,8 +96,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   toolCatalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>;
   bundleTools: Awaited<ReturnType<typeof prepareEmbeddedAttemptBundleTools>>;
   prepareSystemPrompt: (
-    getUsageRanking: () => ToolUsageRankingSnapshot | undefined,
-    readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
+    promptInputs: Pick<
+      Parameters<typeof prepareEmbeddedAttemptSystemPrompt>[0],
+      "getUsageRanking" | "supportsTurnInstructionReferences" | "toolUsageRankingReady"
+    >,
   ) => Promise<Awaited<ReturnType<typeof prepareEmbeddedAttemptSystemPrompt>>>;
   sessionLock: Awaited<ReturnType<typeof prepareEmbeddedAttemptTranscriptLifecycle>>;
   runAbortSignal: AbortSignal;
@@ -133,6 +136,17 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     toolSearchProfileDefaults,
     toolSearchRuntimeConfig,
   } = toolBase;
+  const transcriptPolicy = resolveAttemptTranscriptPolicy({
+    runtimePlan: attempt.runtimePlan,
+    runtimePlanModelContext: {
+      workspaceDir: effectiveWorkspace,
+      modelApi: attempt.model.api,
+      model: attempt.model,
+    },
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    config: attempt.config,
+  });
   const sessionPreparation = {
     attempt,
     assertCurrent: () => {
@@ -232,6 +246,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       prepareEmbeddedAttemptSessionManager({
         ...sessionPreparation,
+        transcriptPolicy,
         sessionTarget: sessionLock.ownedTranscriptWriteContext.sessionTarget,
         runAbortSignal,
         onSessionManagerCreated: (manager) => {
@@ -259,13 +274,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const [{ prepared: preparedSessionManager, sessionPromptState }, systemPrompt] =
     await settleCurrentReadPreparations([
       history,
-      input.prepareSystemPrompt(
-        () => usageRanking,
-        async () => (await history).prepared.transcriptPolicy.supportsTurnInstructionReferences,
-      ),
+      input.prepareSystemPrompt({
+        getUsageRanking: () => usageRanking,
+        supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
+        toolUsageRankingReady: usesSystemPromptSeries ? history : undefined,
+      }),
     ] as const);
-  const { isOpenAIResponsesApi, preparedUserTurnMessage, sessionManager, transcriptPolicy } =
-    preparedSessionManager;
+  const { isOpenAIResponsesApi, preparedUserTurnMessage, sessionManager } = preparedSessionManager;
   const { systemPromptReport } = systemPrompt;
   let systemPromptText = systemPrompt.systemPromptText;
   const retireSystemPromptUpdates = () =>

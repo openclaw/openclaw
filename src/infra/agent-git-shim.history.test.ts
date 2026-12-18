@@ -168,11 +168,11 @@ async function historyFixture(
 }
 
 const historyLock = process.platform === "darwin" ? "lockf" : "flock";
-
-it.skipIf(
+const skipHistoryLock =
   (process.platform !== "linux" && process.platform !== "darwin") ||
-    spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined,
-)("paces bundle verification and unbounded all-ref log walks in the same shared clone", () =>
+  spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined;
+
+it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs per clone", () =>
   withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
     const bundle = path.join(base, "-incremental bundle");
@@ -202,6 +202,51 @@ it.skipIf(
       },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
+      {
+        args: ["--all", "-n-1"],
+        locked: true,
+        checkSibling: ["for-each-ref", "--sort=-committerdate"],
+      },
+      {
+        args: ["--all", "-1", "--max-count=-1"],
+        locked: true,
+        checkSibling: ["fetch", "--filter=blob:none", "origin", "main"],
+      },
+      { args: ["--all", "-n", "-1"], locked: true },
+      { args: ["--all", "--max-count=-1", "-1"], locked: false },
+      { args: ["--all", "-n", "1", "--grep=history"], locked: true },
+      { args: ["--grep", "history", "-2", "--all"], locked: true },
+      { args: ["--all", "--max-count=2", "--", "folder/history file.txt"], locked: true },
+      { args: ["--all", "--author=Fixture", "-n1"], locked: true },
+      { args: ["--all", "-1", "--merges"], locked: true },
+      { args: ["--all", "-1", "--min-parents=2"], locked: true },
+      { args: ["--all", "-1", "-pShistory"], locked: true },
+      { args: ["--all", "-1", "-wShistory"], locked: true },
+      { args: ["--all", "-1", "-uShistory"], locked: true },
+      { args: ["--all", "-1", "-zShistory"], locked: true },
+      { args: ["--all", "-1", "--min-parents=+0"], locked: false },
+      { args: ["--all", "-1", "--grep=history", "--skip-to", "-0"], locked: true },
+      { args: ["--all", "-1", "--until=2001-01-01"], locked: true },
+      { args: ["--all", "-1", "--since-as-filter=2024-01-01"], locked: true },
+      { args: ["--all", "-1", "--grep=history", "--ignore-matching-lines", "-0"], locked: true },
+      { args: ["--all", "-1", "--max-parents=-2"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-min-parents"], locked: false },
+      { args: ["--all", "-1", "--no-merges", "--no-max-parents"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-max-parents"], locked: true },
+      { args: ["--all", "--grep=history", "--decorate-refs-exclude", "-0"], locked: true },
+      { args: ["--all", "-1", "--decorate-refs", "--merges"], locked: false },
+      { args: ["--all", "--no-merges", "-n", "2"], locked: true },
+      { args: ["--all", "-1", "--"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=0"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=+0"], locked: false },
+      { args: ["--all", "-n-0", "--", "folder/history file.txt"], locked: false },
+      { args: ["--all", "-n1", "-0", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "-n", "0", "--grep=history"], locked: false },
+      { args: ["--all", "-n0", "--max-count", "1", "--grep=history"], locked: true },
+      { args: ["--all", "-n1", "--grep=history", "--stdin"], locked: false },
+      { args: ["--all", "-1", "--no-walk", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "--grep", "--stdin"], locked: true },
+      { args: ["--grep=history", "-1"], locked: false },
       { args: ["--no-walk", "--all"], locked: false },
       { args: ["--all", "--no-walk=unsorted"], locked: false },
       { args: ["--all", "--no-walk=sorted", "--do-walk"], locked: true },
@@ -253,6 +298,123 @@ it.skipIf(
       }
       expect(await probe()).toBe(0);
     }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
+  withHistoryFixture(async ({ root, reader, git, env, shim }) => {
+    const { linked } = await reader();
+    const tip = git(linked, ["rev-parse", "HEAD"]).trim();
+    const sorted = ["for-each-ref", "--format=%(refname)", "--sort=-committerdate"];
+    const fetch = [
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--filter=blob:none",
+    ];
+    const supportsRefStdin =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
+    const supportsRefExclude =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--exclude=refs/tags/*", "--no-exclude"], {
+        env,
+        input: "",
+      }).status === 0;
+    const cases = [
+      { args: sorted, paced: true },
+      ...(supportsRefExclude
+        ? [
+            { args: [...sorted, "--exclude=refs/tags/*"], paced: false },
+            {
+              args: [
+                ...sorted,
+                "--exclude",
+                "refs/tags/*",
+                "--exclude=refs/remotes/*",
+                "--no-exclude",
+                "--count=1",
+              ],
+              paced: true,
+            },
+            { args: [...sorted, "--no-exclude", "--exclude=refs/heads/*"], paced: false },
+          ]
+        : []),
+      { args: ["for-each-ref", "--sort=-version:committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=v:*committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=version:refname"], paced: false },
+      { args: [...sorted, "--form=%(refname)", "--coun=1"], paced: true },
+      {
+        args: ["for-each-ref", "--fo", "%(refname)", "--cou", "1", "--sort=taggerdate"],
+        paced: true,
+      },
+      { args: [...sorted, "--", "refs/heads/"], paced: false },
+      { args: ["for-each-ref", "--sor=-committerdate", "--count=1"], paced: true },
+      { args: ["for-each-ref", "--so", "creatordate"], paced: true },
+      { args: ["for-each-ref", "--sort=-*committerdate", "--color=never", "--"], paced: true },
+      { args: [...sorted, "--no-sort"], paced: false },
+      { args: [...sorted, "--stdin", "--no-stdin"], paced: true },
+      { args: ["for-each-ref", "--sort", "authordate:unix", "--count=1"], paced: true },
+      { args: [...sorted, "refs/heads/"], paced: false },
+      { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
+      { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: [...fetch, "--negotiation-tip=" + tip, "origin", "refs/heads/main"], paced: true },
+      { args: [...fetch, "--stdin", "--no-stdin", "origin", "main"], paced: true },
+      { args: [...fetch, "--stdin", "origin"], input: "refs/heads/main\n", paced: false },
+      { args: ["fetch", "--no-tags", "origin", "main"], paced: false },
+    ];
+    for (const [index, { args, input, paced }] of cases.entries()) {
+      if (!supportsRefStdin && args[0] === "for-each-ref" && args.includes("--stdin")) {
+        continue;
+      }
+      const trace = path.join(root, `ref-walk-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, ...args], {
+        input: input ?? "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args[0] === "for-each-ref") {
+        expect(result.stdout).toBe(git(linked, args, input));
+      }
+    }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces detached moves, skipping quiet and attached checkouts", () =>
+  withHistoryFixture(async ({ root, reader, git }) => {
+    const { base, linked, invoke } = await reader();
+    const hooks = path.join(root, "checkout-hooks");
+    const output = path.join(root, "checkout-lock");
+    const probe = process.platform === "darwin" ? "lockf -s -t 0 3" : "flock -xn 3";
+    await fs.mkdir(hooks);
+    await fs.writeFile(
+      path.join(hooks, "post-checkout"),
+      `#!/bin/sh
+if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo held; fi >${quoteCliArg(output)}
+`,
+      { mode: 0o755 },
+    );
+    git(base, ["config", "core.hooksPath", hooks]);
+    const head = git(linked, ["rev-parse", "HEAD"]).trim();
+    const parent = git(linked, ["rev-parse", "HEAD^"]).trim();
+    const check = async (args: string[], expected: string) => {
+      await fs.rm(output, { force: true });
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect((await fs.readFile(output, "utf8")).trim()).toBe(expected);
+    };
+    await check(["checkout", "--detach", parent], "held");
+    await check(["switch", "--detach", head], "held");
+    await check(["switch", "-d", head], "free");
+    await check(["checkout", "--detach", head.toUpperCase()], "free");
+    await check(["checkout", "-q", "--detach", parent], "free");
+    git(linked, ["switch", "-c", "attached"]);
+    await check(["switch", "--detach", head], "free");
   }),
 );
 
@@ -469,6 +631,20 @@ it.skipIf(process.platform === "win32")(
       expect(await requests()).toHaveLength(6);
       expect(await invoke(["merge-tree", ...refs])).toMatchObject({ code: 0, stdout: expected });
       expect(await requests()).toHaveLength(6);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "skips blob discovery for a pickaxe search with a final count of zero",
+  () =>
+    withHistoryFixture(async ({ origin, file, git, reader }) => {
+      const args = ["log", "--all", "-1", "--max-count=0", "-Shistory", "--", file];
+      const { invoke, requests, newPacks } = await reader();
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe(git(origin, args));
+      expect(await requests()).toEqual([]);
+      expect(await newPacks()).toEqual([]);
     }),
 );
 

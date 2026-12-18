@@ -19,6 +19,7 @@ import {
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
   sessionListReadNeedsEventRefresh,
+  negotiatedSessionList,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
   type ObservedSessionList,
@@ -370,13 +371,14 @@ export function createSessionManagedListRefresh(
       consumer?.completion.resolve(null);
       return null;
     }
-    const params = consumer
+    const query = consumer
       ? buildSessionListParams(consumer.options)
       : {
           ...entry.query,
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    const params = negotiatedSessionList(query, host.snapshot());
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>

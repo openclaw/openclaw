@@ -31,6 +31,9 @@ const backendError = process.argv
   ?.slice("--backend-error=".length)
   .split(":");
 let backendFailures = Number(backendError?.[0] ?? 0);
+const backendErrorOncePerSession = process.argv
+  .slice(3)
+  .includes("--backend-error-once-per-session");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -206,24 +209,27 @@ agent()
           availableCommands: [{ name: "compact", description: "Compact the conversation" }],
         },
       });
-      await client.notify(methods.client.session.update, {
-        sessionId,
-        update: {
-          sessionUpdate: "usage_update",
-          used: 90_000,
-          size: 100_000,
-          _meta: {
-            usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
-          },
+      const usage = {
+        sessionUpdate: "usage_update",
+        used: 90_000,
+        size: 100_000,
+        _meta: {
+          usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
         },
-      });
+      };
+      await client.notify(methods.client.session.update, { sessionId, update: usage });
+      if (backendErrorOncePerSession) {
+        state.reportedUsage = usage;
+        await save(sessionId);
+      }
     }
     if (modelControls) {
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
-    if (backendFailures > 0) {
+    // Persisted history keeps this opt-in failure spent across a process restart and session/load.
+    if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
       backendFailures -= 1;
       for (const text of [
         "Checking.",

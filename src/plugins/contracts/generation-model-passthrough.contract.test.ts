@@ -30,7 +30,12 @@ it.each(fixtures)("$dir video generation sends an unlisted model id", async ({ d
   const requests: string[] = [];
   const record = (...args: unknown[]) => {
     requests.push(
-      JSON.stringify(args, (_key, value) => (value instanceof URL ? value.href : value)),
+      JSON.stringify(args, (_key, value) => {
+        if (value instanceof ArrayBuffer) {
+          return new TextDecoder().decode(value);
+        }
+        return value instanceof URL ? value.href : value;
+      }),
     );
     throw sentinel;
   };
