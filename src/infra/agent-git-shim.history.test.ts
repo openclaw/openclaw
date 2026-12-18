@@ -464,13 +464,13 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     await check(["switch", "-d", head], "free");
     await check(["checkout", "--detach", head.toUpperCase()], "free");
     await check(["checkout", "-q", "--detach", parent], "free");
-    await check(["switch", "-c", "from-oid", head], "held");
+    await check(["switch", "-c", "from+oid", head], "held");
     expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(head);
     await check(["checkout", "-b", "attached", parent], "free");
     await check(["switch", "--detach", head], "free");
-    await check(["switch", "-c", "same-tip", "from-oid"], "free");
+    await check(["switch", "-c", "same-tip", "from+oid"], "free");
     git(linked, ["switch", "--detach", parent]);
-    await check(["checkout", "-b", "from-ref", "from-oid"], "held");
+    await check(["checkout", "-b", "from-ref", "from+oid"], "held");
     git(linked, ["switch", "--detach", parent]);
     await check(["switch", "-q", "-c", "quiet", head], "free");
     git(linked, ["switch", "--detach", parent]);

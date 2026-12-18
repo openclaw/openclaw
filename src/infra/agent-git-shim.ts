@@ -1109,7 +1109,8 @@ branch_start() {
     *) return 1 ;;
   esac
   case $3 in ''|-*) return 1 ;; esac
-  case $4 in ''|-*|HEAD|@|*..*|*[!a-zA-Z0-9_./-]*) return 1 ;; esac
+  case $4 in ''|-*|HEAD|@) return 1 ;; esac
+  "$git" check-ref-format --allow-onelevel "$4" >/dev/null 2>&1 || return 1
   revision=$4^{commit}
 }
 prepare_checkout_blobs() {
