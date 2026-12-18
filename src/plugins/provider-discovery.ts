@@ -158,6 +158,7 @@ export function normalizePluginDiscoveryResult(params: {
 export async function runProviderCatalog(params: {
   provider: ProviderPlugin;
   providerIds?: readonly string[];
+  selectedProfileId?: string;
   normalizeProviderForScope?: (provider: string) => string;
   config: OpenClawConfig;
   agentDir?: string;
@@ -180,6 +181,7 @@ export async function runProviderCatalog(params: {
     workspaceDir: params.workspaceDir,
     env: params.env,
     ...(params.providerIds !== undefined ? { providerIds: params.providerIds } : {}),
+    ...(params.selectedProfileId ? { selectedProfileId: params.selectedProfileId } : {}),
     resolveProviderApiKey: params.resolveProviderApiKey,
     resolveProviderAuth: params.resolveProviderAuth,
   });

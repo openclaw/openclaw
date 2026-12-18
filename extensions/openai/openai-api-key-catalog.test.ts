@@ -331,7 +331,10 @@ it.each([
 
 const whisper = "https://whisper.example.invalid/v1";
 const audio = { provider: "openai", profile: "openai:audio" };
-type MediaSetup = NonNullable<OpenClawConfig["tools"]>["media"] & { apiKey?: string };
+type MediaSetup = NonNullable<OpenClawConfig["tools"]>["media"] & {
+  apiKey?: string;
+  agents?: OpenClawConfig["agents"];
+};
 it.each<[string, MediaSetup, string]>([
   [
     "an audio profile pinned to its own server",
@@ -363,6 +366,28 @@ it.each<[string, MediaSetup, string]>([
     { models: [{ ...audio, baseUrl: whisper }], apiKey: "openai:audio" },
     "sk-audio",
   ],
+  [
+    "an audio profile the default chat model selects",
+    {
+      models: [{ ...audio, baseUrl: whisper }],
+      agents: { defaults: { model: "openai/gpt-5.5@openai:audio" } },
+    },
+    "sk-audio",
+  ],
+  [
+    "an audio profile an agent's fallback utility model selects",
+    {
+      models: [{ ...audio, baseUrl: whisper }],
+      agents: {
+        entries: {
+          ops: {
+            utilityModel: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4@openai:audio"] },
+          },
+        },
+      },
+    },
+    "sk-audio",
+  ],
 ])("sends discovery the OpenAI key for %s", async (_label, setup, key) => {
   using fetch = vi
     .spyOn(globalThis, "fetch")
@@ -371,9 +396,10 @@ it.each<[string, MediaSetup, string]>([
     ["openai:audio", "sk-audio"],
     ["openai:main", "sk-main"],
   ] as const;
-  const { models = [], apiKey: boundKey, ...sections } = setup;
+  const { models = [], apiKey: boundKey, agents, ...sections } = setup;
   await discoveryProvider.catalog?.run({
     config: {
+      ...(agents ? { agents } : {}),
       ...(boundKey
         ? {
             models: {

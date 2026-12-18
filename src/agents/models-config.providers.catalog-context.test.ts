@@ -15,6 +15,7 @@ import {
   getCachedLiveCatalogValue,
 } from "../plugins/provider-live-catalog-cache.js";
 import type { ProviderPlugin } from "../plugins/types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { registerResolvedAgentDir, unregisterResolvedAgentDir } from "./agent-dir-registry.js";
 import {
   createApiKeyCredential,
@@ -171,6 +172,43 @@ it.each(["api_key", "oauth"] as const)(
     expect(result).toEqual([{ provider: "openai", profileId, status: "ready" }]);
   },
 );
+
+it("lists a selected OpenAI account that media sends to another server", async () => {
+  clearLiveCatalogCacheForTests();
+  const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+    buildOpenAIProvider: () => ProviderPlugin;
+  }>({ pluginId: "openai", artifactBasename: "api.js" });
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      Response.json({ data: [{ id: "gpt-5.5", object: "model", owned_by: "openai" }] }),
+    );
+  const profileId = "openai:audio";
+  const result = await loadSelectedProviderAccountCatalog({
+    provider: buildOpenAIProvider(),
+    providerId: "openai",
+    profileId,
+    authStore: createAuthProfileStoreFixture({
+      [profileId]: createApiKeyCredential("openai", "sk-audio"),
+    }),
+    config: {
+      tools: {
+        media: {
+          models: [{ provider: "openai", profile: profileId, baseUrl: "https://whisper.test/v1" }],
+        },
+      },
+    },
+    agentDir: tempDirs.make("selected-catalog-media-profile-"),
+    workspaceDir: "/fixture/workspace",
+    refresh: true,
+    isCurrent: () => true,
+    assertCurrent: () => {},
+  });
+  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe(
+    "Bearer sk-audio",
+  );
+  expect(result).toMatchObject([{ provider: "openai", profileId, status: "ready" }]);
+});
 
 it("bypasses a selected account's HTTP cache on explicit refresh", async () => {
   clearLiveCatalogCacheForTests();

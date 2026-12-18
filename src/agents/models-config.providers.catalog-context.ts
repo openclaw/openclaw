@@ -326,6 +326,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
     },
     preparationAuthority: authority,
     providerIds: [providerId],
+    selectedProfileId: profileId,
     config: params.config,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,

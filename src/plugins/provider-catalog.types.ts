@@ -25,6 +25,7 @@ export type ProviderCatalogContext = {
   workspaceDir?: string;
   env: NodeJS.ProcessEnv;
   providerIds?: readonly string[];
+  selectedProfileId?: string;
   resolveProviderApiKey: (providerId?: string) => {
     apiKey: string | undefined;
     discoveryApiKey?: string;
