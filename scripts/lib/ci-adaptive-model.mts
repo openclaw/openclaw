@@ -221,10 +221,15 @@ export function captureAdaptiveModelRanking(options: {
       if (used.has(1)) {
         const target = tokens(input.file);
         for (const parts of changedTokens) {
+          let intersection = 0;
+          for (const part of target) {
+            if (parts.has(part)) {
+              intersection++;
+            }
+          }
           overlap = Math.max(
             overlap,
-            [...target].filter((part) => parts.has(part)).length /
-              Math.max(1, new Set([...target, ...parts]).size),
+            intersection / Math.max(1, target.size + parts.size - intersection),
           );
         }
       }

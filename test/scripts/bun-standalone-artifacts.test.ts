@@ -93,7 +93,7 @@ describe.each(parsers)("standalone artifact syntax contract: $name", ({ parse, t
       "Bundled plugin code changed; restart the Gateway before using state operations",
     );
     captured.length = 0;
-    expect(prepare({ ...params, preparedArtifact: artifact })).toBeDefined();
+    expect(prepare({ ...params, preparedArtifact: { artifact } })).toBeDefined();
     expect(captured).toEqual([]);
   });
 

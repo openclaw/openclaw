@@ -1,10 +1,19 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { Server } from "node:http";
 import nodePath from "node:path";
-import { buildControlUiPublicSessionSharePath } from "@openclaw/session-url-contract/public-share";
+import {
+  buildPublicSessionPlayerAssetPath,
+  buildControlUiPublicSessionSharePath,
+} from "@openclaw/session-url-contract/public-share";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -34,6 +43,7 @@ vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) =>
 // mock-isolation: Keep persisted session state outside this HTTP transport fixture.
 vi.mock("./control-ui-public-session-read.js", () => ({
   isPublicSessionShareActive: shareActive,
+  readPublicSessionShareTitle: () => PUBLIC_SESSION.title,
   readPublicSessionShare: reader,
 }));
 // mock-isolation: The transport fixture supplies exact token outcomes without installation identity.
@@ -303,6 +313,162 @@ describe("anonymous public session HTTP boundary", () => {
       expect(responseHeader(revoked, "Cache-Control")).toBe("no-store");
     },
   );
+
+  it("recovers a static preview after the provider's bounded lookup expires", async () => {
+    const server = createPublicGateway();
+    let finish!: () => void;
+    const delayed = new Promise<void>((done) => {
+      finish = done;
+    });
+    const handler = vi.fn().mockReturnValueOnce(delayed).mockReturnValueOnce({ width: -1 });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "public_session_card_media", handler }]),
+    );
+    const now = vi.spyOn(Date, "now");
+    try {
+      const response = await send(server);
+      expectText(response.getBody(), 'name="twitter:card" content="summary_large_image"');
+      expect(handler).toHaveBeenCalledOnce();
+      finish();
+      now.mockReturnValue(Date.now() + 1_001);
+      await send(server);
+      expect(handler).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(Date.now() + 1_001);
+      await send(server);
+      expect(handler).toHaveBeenCalledTimes(3);
+      const missed = await send(server, { path: cardPath() });
+      const cached = await send(server, { path: cardPath() });
+      expect(responseHeader(missed, "Cache-Control")).toBe("public, max-age=1");
+      expect(responseHeader(cached, "Cache-Control")).toBe("public, max-age=1");
+      expect(handler).toHaveBeenCalledTimes(4);
+    } finally {
+      finish();
+      now.mockRestore();
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("pins player media across range requests and checks revocation before every response", async () => {
+    const server = createPublicGateway("/control");
+    const video = Buffer.from("000000146674797069736f6d0000000069736f6d", "hex");
+    const poster = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const revision = createHash("sha256").update(video).digest("hex");
+    const media = {
+      revision,
+      video,
+      poster,
+      width: 1,
+      height: 1,
+      title: "Sample pull request",
+      site: "@example",
+    };
+    const handler = vi.fn(() => media);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "public_session_card_media", handler }]),
+    );
+    const asset = (name: "clip.mp4" | "poster.png" | "player.html", version = revision) =>
+      buildPublicSessionPlayerAssetPath({
+        basePath: "/control",
+        asset: name,
+        revision: version,
+        token: `v1.${LOCATOR.shareId}AA`,
+      });
+    try {
+      const document = await send(server, { path: requestPath("/control") });
+      expectText(
+        document.getBody(),
+        'name="twitter:card" content="player"',
+        'name="twitter:title" content="Sample pull request"',
+        'name="twitter:site" content="@example"',
+        'property="og:video"',
+        'name="twitter:player:stream"',
+        "/control/share/session/poster.png",
+        revision,
+      );
+      expect(handler).toHaveBeenCalledWith(
+        { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: PUBLIC_SESSION.title },
+        { agentId: LOCATOR.agentId },
+      );
+      const updatedVideo = Buffer.concat([video, Buffer.from([0])]);
+      const updatedRevision = createHash("sha256").update(updatedVideo).digest("hex");
+      handler.mockReturnValue({ ...media, video: updatedVideo, revision: updatedRevision });
+      const player = await send(server, { path: asset("player.html") });
+      expectText(player.getBody(), updatedRevision);
+      expectText(
+        player.getBody(),
+        "<video controls",
+        "Sample pull request",
+        "/control/share/session/clip.mp4",
+      );
+      expect(player.getBody()).not.toContain("<script");
+      expect(responseHeader(player, "Content-Security-Policy")).toContain(
+        "frame-ancestors https://x.com",
+      );
+      expect(responseHeader(document, "Content-Security-Policy")).toContain(
+        "frame-ancestors 'none'",
+      );
+      const staticImage = await send(server, { path: cardPath("/control") });
+      expect(staticImage.end).toHaveBeenCalledWith(poster);
+      const posterResponse = await send(server, { path: asset("poster.png") });
+      expect(posterResponse.end).toHaveBeenCalledWith(poster);
+      const range = await send(server, {
+        path: asset("clip.mp4"),
+        headers: { range: "bytes=4-7" },
+      });
+      expect(range.res.statusCode).toBe(206);
+      expect(responseHeader(range, "Content-Range")).toBe(`bytes 4-7/${video.length}`);
+      expect(range.end).toHaveBeenCalledWith(video.subarray(4, 8));
+      const etag = responseHeader(range, "ETag");
+      expect(etag).toBeTruthy();
+      const unchanged = await send(server, {
+        path: asset("clip.mp4"),
+        headers: { "if-none-match": etag! },
+      });
+      expect(unchanged.res.statusCode).toBe(304);
+      const matching = await send(server, {
+        path: asset("clip.mp4"),
+        headers: { range: "bytes=4-7", "if-range": etag! },
+      });
+      expect(matching.res.statusCode).toBe(206);
+      const changed = await send(server, {
+        path: asset("clip.mp4"),
+        headers: { range: "bytes=4-7", "if-range": '"old"' },
+      });
+      expect(changed.res.statusCode).toBe(200);
+      const head = await send(server, { path: asset("clip.mp4"), method: "HEAD" });
+      expect(responseHeader(head, "Content-Length")).toBe(String(video.length));
+      expect(head.getBody()).toBe("");
+      expect((await send(server, { path: asset("clip.mp4", "0".repeat(64)) })).res.statusCode).toBe(
+        404,
+      );
+      handler.mockReturnValue(media);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_001);
+      try {
+        const refreshed = await send(server, { path: asset("player.html") });
+        expectText(refreshed.getBody(), revision);
+        expect(refreshed.getBody()).not.toContain(updatedRevision);
+        const retained = await send(server, {
+          path: asset("clip.mp4"),
+          headers: { range: "bytes=-1" },
+        });
+        expect(retained.end).toHaveBeenCalledWith(video.subarray(-1));
+      } finally {
+        clock.mockRestore();
+      }
+      shareActive.mockReturnValue(false);
+      for (const name of ["player.html", "poster.png", "clip.mp4"] as const) {
+        expect(
+          (await send(server, { path: asset(name), headers: { "if-none-match": etag! } })).res
+            .statusCode,
+        ).toBe(404);
+      }
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
 
   it("returns the same static PNG for unknown, unpublished, renderer failures and insecure ingress", async () => {
     const server = createPublicGateway();

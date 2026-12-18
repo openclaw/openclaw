@@ -107,6 +107,19 @@ is_probe() {
         projection_fetch=1
         case $fetch_remote in https://github.com/*|git@github.com:*|ssh://git@github.com/*) filter_fetch=1 ;; esac
         return 1 ;;
+      bundle)
+        [ "$#" -ge 3 ] && [ "$2" = verify ] || return 1
+        shift 2
+        bundle_separator=
+        for arg do
+          case $bundle_separator:$arg in
+            *:-|*:/dev/stdin|*:/dev/fd/*|*:/proc/self/fd/*) command=; return 1 ;;
+            :--) bundle_separator=1 ;;
+            :-*) ;;
+            *) command=bundle ;;
+          esac
+        done
+        return 1 ;;
       commit) command=$1; return 1 ;;
       cat-file)
         prepare_history=1
@@ -181,6 +194,19 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
+    detached_move)
+      # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
+      current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $checkout_target in
+        *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
+      esac
+      case $current in
+        "$checkout_target
+HEAD") return 1 ;;
+        *'
+HEAD') return 0 ;;
+        *) return 1 ;;
+      esac ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -545,6 +571,25 @@ $1
   [ "$blob_verb" != grep ] || [ -n "$blob_args" ] || return 1
   return 0
 }
+prepare_content_search() {
+  prepare_blobs "$@"
+  [ "$?" != 42 ] || run_history_with_miss_handler "$@"
+  if [ "$prepared_blobs" = 1 ]; then
+    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
+    finish_content_search "$?"
+  fi
+}
+run_shared_walk() {
+  log_wait=30
+  if command -p -v flock >/dev/null 2>&1; then
+    command -p flock -x -w "$log_wait" 9 2>/dev/null || return 1
+  else
+    command -p lockf -s -t "$log_wait" 9 2>/dev/null || return 1
+  fi
+  export OPENCLAW_GIT_LOG_ACTIVE=1
+  if [ "$command" = log ]; then prepare_content_search "$@"; fi
+  exec "$git" "$@"
+}
 shared_blobless_repository() {
   case $log_repository in shared) return 0 ;; other) return 1 ;; esac
   query_repository blobless "$@" && query_repository shared "$@"
@@ -720,6 +765,24 @@ is_lazy_blob_fetch() {
     *) return 1 ;;
   esac
 }
+filter_local_prefetch() {
+  [ "\${#chunk}" -le 131072 ] || return 1
+  ids=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
+    NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
+    { print }
+  ') || return 1
+  # A hook or another linked checkout can supply a packed blob while Git is running.
+  checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
+  printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
+    !checking && !NF { checking = 1; next }
+    !checking { ids[++n] = $0; next }
+    { oid = ids[++i] }
+    $0 == oid " blob" { next }
+    $0 != oid " missing" { exit 1 }
+    { print oid }
+    END { if (n != i) exit 1 }
+  '
+}
 handle_prefetch_git() {
   objects=$GIT_EXEC_PATH/.objects-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
@@ -734,17 +797,10 @@ handle_prefetch_git() {
       printf .
     ) || exit 1
     chunk=\${chunk%.}
-    first=\${chunk%%'
-'*}
-    if [ "\${#chunk}" -le 131072 ] &&
-      [ -f "$objects/\${first%"\${first#??}"}/\${first#??}" ] &&
-      expected=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
-        NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
-        { print $0, "blob" }
-      ') && [ -n "$expected" ] &&
-      local_objects=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) &&
-      [ "$expected" = "$local_objects" ]; then
-      exit 0
+    if missing=$(filter_local_prefetch); then
+      [ -n "$missing" ] || exit 0
+      printf '%s\\n' "$missing" | "$git" "$@"
+      exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
     exit $?
@@ -809,7 +865,13 @@ revision_roots() {
   while [ "$#" -gt 0 ]; do
     arg=$1; shift
     case $verb:$arg in
-      checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|log:-n|show:-n|rev-list:-n)
+      log:--source) continue ;;
+      log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
+      log:--do-walk) log_tips=; continue ;;
+      log:--all) wide_walk=1; continue ;;
+      log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
+      log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
+      checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
         [ "$#" -gt 0 ] && shift; continue ;;
       cat-file:blob|cat-file:tree|cat-file:commit|cat-file:tag) continue ;;
       rev-parse:--sq-quote|rev-parse:--parseopt|diff:--no-index|archive:--remote|archive:--remote=*) revisions=; return ;;
@@ -873,9 +935,10 @@ EOF
 prepare_commits() {
   revision_marker=
   unresolved_revision=
+  [ "$log_repository" != shared ] || revision_roots "$@"
   [ "$no_lazy_fetch" != 1 ] || return 0
   case \${GIT_NO_LAZY_FETCH:-} in 1|true|yes|on) return 0 ;; esac
-  revision_roots "$@"
+  [ "$log_repository" = shared ] || revision_roots "$@"
   if [ "$verb" = grep ] && blob_arguments "$@"; then
     while IFS= read -r arg; do append_revision_roots "$arg"; done <<EOF
 $blob_args
@@ -898,15 +961,16 @@ EOF
 $expressions
 EOF
 }
+detached_target() {
+  shift "$global_count"
+  [ "$#" = 3 ] || return 1
+  case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
+  case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
+  case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
-  checkout_target=$(
-    shift "$global_count"
-    [ "$#" = 3 ] || exit 1
-    case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) exit 1 ;; esac
-    [ "$3" = "$missing" ] || exit 1
-    printf '%s\\n' "$missing"
-  ) || return 0
+  detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
   missing=$(query_repository checkout_blobs "$@") || return 0
   [ -n "$missing" ] || return 0
   missing=$(query_repository missing_blobs "$@") || return 0
@@ -981,9 +1045,13 @@ case $0 in
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
 esac
 if ! is_probe "$@"; then
-  if [ "$prepare_history" = 1 ]; then
+  if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
     log_repository=
-    if [ "$command" = log ]; then
+    wide_walk=
+    log_direct=
+    log_tips=
+    if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         case $remote_settings in *'
@@ -998,16 +1066,17 @@ core.packedgitlimit '*) ;;
         log_repository=other
       fi
     fi
-    prepare_commits "$@" || exit 2
-    case $verb in
-      log|blame|show|diff|merge-tree|grep)
-        prepare_blobs "$@"
-        [ "$?" != 42 ] || run_history_with_miss_handler "$@" ;;
-    esac
-    if [ "$prepared_blobs" = 1 ]; then
-      GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
-      finish_content_search "$?"
+    if [ "$command" = bundle ]; then
+      verb=bundle
+      wide_walk=1
+    else
+      prepare_commits "$@" || exit 2
     fi
+    if [ "$log_repository" = shared ] && [ "$wide_walk" = 1 ] &&
+        [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then
+      run_shared_walk "$@" 9<"$common"
+    fi
+    case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
   case $command in commit|rebase) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi

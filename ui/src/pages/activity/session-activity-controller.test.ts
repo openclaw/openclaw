@@ -76,6 +76,26 @@ it("keeps only the resolved person across superseded period reads", async () => 
   expect(controller.resolvedPersonId).toBeUndefined();
 });
 
+it("reads the time filter once per load while the same route is pending or settled", async () => {
+  let reads = 0;
+  const filters = () => ({
+    personId: null,
+    query: "",
+    get time() {
+      reads += 1;
+      return "7d" as const;
+    },
+  });
+  const route = filters();
+  const pending = controller.load(client, route);
+  expect(controller.load(client, route)).toBe(pending);
+  await pending;
+  await controller.load(client, filters());
+
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(3);
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -302,6 +322,52 @@ describe("Activity recap generation", () => {
     await waitForSummary(1, "updating");
     expectEnsure(returning);
     expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("reuses the requested recap key and preserves omitted rows", async () => {
+    const first = row();
+    const omitted = row("agent:main:omitted");
+    const response = updating(first);
+    await startBackfill([first, omitted]);
+
+    const published = controller.result!.sessions[0]!;
+    const untouched = controller.result!.sessions[1]!;
+    const { agentId } = published;
+    const readAgent = vi.fn(() => agentId);
+    Object.defineProperty(published, "agentId", { get: readAgent });
+    held.resolve(response);
+    await waitForSummary(0, "updating");
+
+    expect(readAgent.mock.calls.length).toBe(1);
+    expect(controller.result!.sessions[1]).toBe(untouched);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const target = row("shared");
+    const other = row("shared", {
+      agentId: "work",
+      sessionId: "other",
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    const unrelated = row("agent:main:other", { activitySummary: other.activitySummary });
+    await startBackfill([...first, target, other, unrelated]);
+
+    const { agentId } = unrelated;
+    const readAgent = vi.fn(() => agentId);
+    Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    let readsAtDispatch = -1;
+    request.mockImplementationOnce(async () => {
+      readsAtDispatch = readAgent.mock.calls.length;
+      return updating(target);
+    });
+    held.resolve({ sessions: [] });
+    await waitForSummary(20, "updating");
+
+    expect(readsAtDispatch).toBe(0);
+    expectEnsure(target);
+    expect(controller.result!.sessions[21]).toEqual(other);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {

@@ -110,20 +110,24 @@ export function createSessionActivity(notify: () => void) {
 
   function applySummaryBatch(
     result: SessionsListResult,
-    rows: readonly GatewaySessionRow[],
-    summaries: ReadonlyMap<string, GatewaySessionRow["activitySummary"]> | null,
+    requestedKeys: ReadonlyMap<GatewaySessionRow, string>,
+    summaries: ReadonlyMap<string, Pick<GatewaySessionRow, "activitySummary">> | null,
   ): void {
     currentResult = {
       ...result,
       sessions: result.sessions.map((row) => {
-        if (!rows.includes(row) || (summaries && !summaries.has(summaryRowKey(row)))) {
+        const key = requestedKeys.get(row);
+        if (key === undefined) {
           return row;
         }
-        const activitySummary = summaries
-          ? summaries.get(summaryRowKey(row))
+        const update = summaries?.get(key);
+        if (summaries && !update) {
+          return row;
+        }
+        const activitySummary = update
+          ? update.activitySummary
           : { ...row.activitySummary, state: "unavailable" as const };
-        const next = historyRows.inheritRow({ ...row, activitySummary }, row);
-        return next;
+        return historyRows.inheritRow({ ...row, activitySummary }, row);
       }),
     };
   }
@@ -226,48 +230,45 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
-        if (rows.length === 0) {
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const sessions: Pick<GatewaySessionRow, "key" | "agentId">[] = [];
+        const requestedKeys = new Map<GatewaySessionRow, string>();
+        for (const candidate of batch) {
+          const key = summaryRowKey(candidate);
+          const row = latestRows.get(key);
+          if (row && row.sessionId === candidate.sessionId && needsSummary(row)) {
+            sessions.push({ key: row.key, ...(row.agentId ? { agentId: row.agentId } : {}) });
+            requestedKeys.set(row, key);
+          }
+        }
+        if (!sessions.length) {
           continue;
         }
-        for (const row of rows) {
-          const key = summaryRowKey(row);
+        for (const [row, key] of requestedKeys) {
           summaryAttempts.set(key, summaryRevision(row));
           summaryRetries.delete(key);
         }
         try {
           const result = await client.request<{
             sessions: Array<Pick<GatewaySessionRow, "key" | "agentId" | "activitySummary">>;
-          }>(
-            ACTIVITY_SUMMARY_ENSURE_METHOD,
-            {
-              sessions: rows.map((row) => ({
-                key: row.key,
-                ...(row.agentId ? { agentId: row.agentId } : {}),
-              })),
-            },
-            { signal: pending.signal },
-          );
+          }>(ACTIVITY_SUMMARY_ENSURE_METHOD, { sessions }, { signal: pending.signal });
           if (!current() || !currentResult) {
             return;
           }
-          const summaries = new Map(
-            result.sessions.map((row) => [summaryRowKey(row), row.activitySummary]),
-          );
-          applySummaryBatch(currentResult, rows, summaries);
+          const summaries = new Map(result.sessions.map((row) => [summaryRowKey(row), row]));
+          applySummaryBatch(currentResult, requestedKeys, summaries);
         } catch {
           if (!current() || !currentResult) {
             return;
           }
-          applySummaryBatch(currentResult, rows, null);
+          applySummaryBatch(currentResult, requestedKeys, null);
         }
         notify();
       }
@@ -520,8 +521,11 @@ export function createSessionActivity(notify: () => void) {
     } as const;
     const queryKey = JSON.stringify(request);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
+    const needsFilterComparison = !available || !pageActive || forbidden || !sameQuery;
     const sameFilters =
-      currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
+      needsFilterComparison &&
+      currentClient === client &&
+      JSON.stringify(currentFilters) === JSON.stringify(filters);
     const deferRead =
       available &&
       !pageActive &&

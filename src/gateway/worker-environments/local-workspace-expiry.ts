@@ -66,6 +66,7 @@ export async function checkLocalWorkspaceExpiry(
     directories: readonly string[],
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
     inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
+    checkDiscoveredCount?: (count: number) => void,
   ) => {
     await assertLocalWorkspaceDirectory(row.projection_path);
     return readActualWorkspaceManifestImpl(
@@ -75,6 +76,7 @@ export async function checkLocalWorkspaceExpiry(
         preserveDirectories: new Set(directories),
         buildCacheInputs: new Set(retained),
         gitIgnore,
+        checkDiscoveredCount,
       },
       inspectFile,
     );
@@ -112,6 +114,7 @@ export async function checkLocalWorkspaceExpiry(
         }
         return undefined;
       },
+      (count) => assertUnchanged(count >= entries.length),
     );
     assertUnchanged(actual.rawManifest === rawManifest);
     return { kind: "expire" };
@@ -125,6 +128,7 @@ export async function checkLocalWorkspaceExpiry(
   let accepted = baseline;
   let manifest: WorkerWorkspaceManifest | undefined;
   let inspectReceiptFile: Parameters<typeof readActualWorkspaceManifestImpl>[1];
+  let checkReceiptCount: ((count: number) => void) | undefined;
   if (action.checkReceipt && row.pending_ref) {
     const receipt = await loadStagedWorkerWorkspace(
       action.worktree.repoRoot,
@@ -155,6 +159,15 @@ export async function checkLocalWorkspaceExpiry(
     manifest = receipt.current;
     if (action.worktree.removedAt !== undefined) {
       const { currentNodes } = receipt.nodes;
+      checkReceiptCount = (count) => {
+        // A stored receipt can include derived paths. Both accepted forms must
+        // be too large before a short inventory proves an edit.
+        if (count < currentNodes.size) {
+          assertUnchanged(
+            count >= serializeWorkerWorkspaceManifestDocument(receipt.current).entries.length,
+          );
+        }
+      };
       inspectReceiptFile = (path, stats) => {
         const entry = currentNodes.get(path);
         if (!entry) {
@@ -186,7 +199,7 @@ export async function checkLocalWorkspaceExpiry(
             }),
           )
         : undefined;
-    const actual = await capture(directories, gitIgnore, inspectReceiptFile);
+    const actual = await capture(directories, gitIgnore, inspectReceiptFile, checkReceiptCount);
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),
