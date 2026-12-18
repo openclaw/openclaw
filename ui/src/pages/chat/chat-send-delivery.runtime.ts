@@ -244,10 +244,7 @@ export async function sendPreparedChatQueueItem(
           },
           "complete",
         );
-      const finishSending = beginChatSending(host, {
-        sessionKey: route,
-        agentId: prepared.agentId,
-      });
+      const finishSending = beginChatSending(host, isVisible, scope);
       if (isVisible()) {
         if (!host.chatRunId) {
           resetToolStream(host);

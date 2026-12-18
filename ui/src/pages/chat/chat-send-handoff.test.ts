@@ -375,6 +375,47 @@ it.each(["started", "ok", "error", "rejection"] as const)(
   },
 );
 
+it("keeps legacy Retry busy state on its requesting conversation", async () => {
+  const requested = "agent:main:main:thread:$Ab";
+  const stored = "agent:main:main:thread:$ab";
+  const ack = createDeferred<{ status: string; runId: string; messageSeq?: number }>();
+  const host = chat.makeChatHost({
+    sessionKey: requested,
+    currentSessionId: "legacy-session",
+    requestHandlers: { "chat.send": () => ack.promise },
+  });
+  const item = queued("legacy-input", "Legacy input", 1, "waiting-reconnect", {
+    sessionKey: stored,
+    agentId: "main",
+    sendAttempts: 1,
+    sendRunId: "legacy-run",
+  });
+  const admission = captureChatOutboxAdmission(host, stored, "main");
+  expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
+  const sending = sendQueuedChatMessage(host, item.id, {
+    routingSessionKey: requested,
+    allowActiveRunSend: true,
+  });
+  onTestFinished(async () => {
+    ack.resolve({ status: "ok", runId: "legacy-run", messageSeq: 1 });
+    await sending;
+  });
+  await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+  expect(chat.findChatSendPayload(host).sessionKey).toBe(stored);
+  expect(readQueuedMessageById(host, item.id)?.routingSessionKey).toBeUndefined();
+  expect(host.chatSending).toBe(true);
+  const { syncChatSending } = await import("./chat-send-state.ts");
+  host.sessionKey = stored;
+  syncChatSending(host);
+  expect(host.chatSending).toBe(false);
+  host.sessionKey = requested;
+  syncChatSending(host);
+  expect(host.chatSending).toBe(true);
+  ack.resolve({ status: "ok", runId: "legacy-run", messageSeq: 1 });
+  await sending;
+  expect(host.chatSending).toBe(false);
+});
+
 async function overlappingSends(second: string) {
   const first = "agent:main:main:thread:$Ab";
   const firstAck = createDeferred<{ status: string; runId: string }>();

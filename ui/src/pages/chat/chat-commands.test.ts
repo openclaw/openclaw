@@ -15,6 +15,7 @@ import {
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   gatewayHelloForMethods,
@@ -36,7 +37,12 @@ it("keeps a newer send busy when a delayed redirect is acknowledged", async () =
       expect.anything(),
     ),
   );
-  const finishSending = beginChatSending(host, { sessionKey: host.sessionKey });
+  const sendingSessionKey = host.sessionKey;
+  const finishSending = beginChatSending(
+    host,
+    () => visibleSessionMatches(host, sendingSessionKey, undefined),
+    { sessionKey: sendingSessionKey },
+  );
   onTestFinished(finishSending);
   ack.resolve({ status: "started", runId: "redirect-run" });
   expect(await redirect).toBe("completed");

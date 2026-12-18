@@ -12,7 +12,10 @@ import {
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import {
+  scopedAgentParamsForSession,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { resolveSessionCreateParams } from "../../lib/sessions/session-create-params.ts";
 import {
   isSubagentSessionKey,
@@ -70,7 +73,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       this.catalogLoadGeneration === sourceCatalogGeneration &&
       state.sessionKey === sourceSessionKey &&
       resolveChatAgentId(state) === sourceAgentId;
-    const finishSending = beginChatSending(state);
+    const finishSending = beginChatSending(state, () =>
+      visibleSessionMatches(state, sourceSessionKey, sourceAgentId),
+    );
     try {
       const { continueCapturedCatalogSession } = await retryControlUiImport(
         () => import("./chat-pane-catalog-continuation.runtime.ts"),

@@ -18,6 +18,7 @@ import {
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import {
   createGatewayBrowserClientFixture,
@@ -645,7 +646,12 @@ describe("chat pane catalog", () => {
     state.sessionKey = "agent:main:different-conversation";
     pane.sessionKey = state.sessionKey;
     pane.catalogLoadGeneration += 1;
-    const finishSending = beginChatSending(state, { sessionKey: state.sessionKey });
+    const sendingSessionKey = state.sessionKey;
+    const finishSending = beginChatSending(
+      state,
+      () => visibleSessionMatches(state, sendingSessionKey, undefined),
+      { sessionKey: sendingSessionKey },
+    );
     const sendingScope = state.chatSendingScopeKey;
     continued.resolve({ sessionKey: "agent:main:stale-continuation" });
     await pending;
