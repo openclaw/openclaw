@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { measureSdkPhase } from "./ci-sdk-phase-measure.mjs";
 import { readSdkOutputIdentity } from "./ci-sdk-run-report.mjs";
 
@@ -35,7 +35,6 @@ const RESOURCE_KEYS = [
   "cpus",
   "memoryBytes",
   "memoryCapacityBytes",
-  "memoryLimitBytes",
   "memoryUnresolved",
   "cpuQuotas",
   "memoryLimits",
@@ -59,6 +58,57 @@ function hostCpuTicks() {
     .slice(1)
     .map(Number);
   return [0, 1, 2, 5, 6].reduce((sum, index) => sum + values[index], 0);
+}
+
+function hostOomKills() {
+  const value = /^oom_kill\s+(\d+)$/mu.exec(fs.readFileSync("/proc/vmstat", "utf8"));
+  requireFact(value, "Missing host OOM counter");
+  return Number(value[1]);
+}
+
+/** @param {{directory:string,counters:Record<string,string|null>}[] | null} snapshot */
+export function rootResourceSnapshot(snapshot) {
+  requireFact(snapshot?.length, "Missing complete cgroup hierarchy");
+  return snapshot.map(({ directory, counters }, index) => {
+    // The full hierarchy includes the host root, which has no parent quota.
+    const hostRoot = index === snapshot.length - 1;
+    const cpu = counters["cpu.max"]?.trim();
+    const quota = cpu ? /^(max|\d+)\s+([1-9]\d*)$/u.exec(cpu) : null;
+    requireFact(quota || (hostRoot && cpu === undefined), "Unreadable CPU quota");
+    if (quota && quota[1] !== "max") {
+      requireFact(Number(quota[1]) >= 4 * Number(quota[2]), "CPU quota is below four CPUs");
+    }
+    const memory = counters["memory.max"]?.trim();
+    requireFact(
+      (memory && /^(max|\d+)$/u.test(memory)) || (hostRoot && memory === undefined),
+      "Unreadable memory limit",
+    );
+    const raw = counters["memory.events"];
+    requireFact(typeof raw === "string" || hostRoot, "Unreadable OOM counters");
+    const events = {};
+    for (const name of ["oom", "oom_kill", "oom_group_kill"]) {
+      const value = raw?.match(new RegExp(`^${name} (\\d+)$`, "mu"));
+      requireFact(
+        value || name === "oom_group_kill" || (hostRoot && raw == null),
+        "Missing OOM counter",
+      );
+      events[name] = value ? Number(value[1]) : null;
+    }
+    return { directory, cpu: cpu ?? null, memory: memory ?? null, events };
+  });
+}
+
+export function compareRootResources(before, after) {
+  requireFact(before.length === after.length, "Cgroup hierarchy changed");
+  for (let index = 0; index < before.length; index++) {
+    const a = before[index];
+    const b = after[index];
+    requireFact(
+      a.directory === b.directory && a.cpu === b.cpu && a.memory === b.memory,
+      "Cgroup limits changed",
+    );
+    requireFact(JSON.stringify(a.events) === JSON.stringify(b.events), "OOM counters changed");
+  }
 }
 
 /** @param {Record<string, unknown>} value */
@@ -123,7 +173,12 @@ export function summarizeRootPairs(pairs) {
   const allMetricsHold = Object.values(summary).every((metrics) =>
     Object.values(metrics).every((metric) => metric.holds),
   );
-  return { completePairs: pairs.length, qualified: pairs.length === 5 && allMetricsHold, summary };
+  return {
+    completePairs: pairs.length,
+    metricsHold: pairs.length === 5 && allMetricsHold,
+    qualified: false,
+    summary,
+  };
 }
 
 function clearOwnedSdk(root) {
@@ -158,8 +213,8 @@ function clearOwnedSdk(root) {
 export async function runRootPairs(harnessSha) {
   requireFact(/^[a-f0-9]{40}$/u.test(harnessSha), "Missing committed harness identity");
   requireFact(
-    process.platform === "linux" && process.version === "v24.24.0",
-    "Expected Linux Node 24.24.0",
+    process.platform === "linux" && process.arch === "x64" && process.version === "v24.24.0",
+    "Expected Linux x64 Node 24.24.0",
   );
   requireFact(os.availableParallelism() === 4, "Expected four available CPUs");
   const root = fs.realpathSync.native(process.cwd());
@@ -187,7 +242,7 @@ export async function runRootPairs(harnessSha) {
       .digest("hex") === LOCK,
     "Baseline lockfile mismatch",
   );
-  const { readProcessMemoryCapacity } = await import(
+  const { readProcessMemoryCapacity, readProcessCgroupV2Snapshot } = await import(
     pathToFileURL(path.join(root, "scripts/lib/process-memory.mts")).href
   );
   const capacity = readProcessMemoryCapacity({});
@@ -195,6 +250,11 @@ export async function runRootPairs(harnessSha) {
     capacity.capacityBytes >= 7 * 1024 ** 3 && !capacity.unresolved,
     "Insufficient or unresolved memory",
   );
+  const readResources = () =>
+    rootResourceSnapshot(
+      readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true, requireFullHierarchy: true }),
+    );
+  const admittedResources = readResources();
   for (const file of [
     "packages/plugin-sdk/dist",
     ".artifacts/extension-package-boundary/plugin-sdk.json",
@@ -209,12 +269,41 @@ export async function runRootPairs(harnessSha) {
     "Swap must be disabled",
   );
   const output = path.join(root, ".artifacts/ci-sdk-root-pairs");
+  const parent = path.dirname(output);
+  if (!fs.existsSync(parent)) fs.mkdirSync(parent, { mode: 0o700 });
+  requireFact(
+    fs.lstatSync(parent).isDirectory() && !fs.lstatSync(parent).isSymbolicLink(),
+    "Invalid artifact parent",
+  );
   fs.mkdirSync(output, { mode: 0o700 });
+  const harnessFiles = [
+    "ci-sdk-root-pairs.mjs",
+    "ci-sdk-phase-measure.mjs",
+    "ci-sdk-window-measure.mjs",
+    "ci-sdk-run-report.mjs",
+    "../lib/ci-static-check-evidence.mjs",
+  ];
+  const harnessHashes = Object.fromEntries(
+    harnessFiles.map((name) => [
+      name,
+      createHash("sha256")
+        .update(fs.readFileSync(fileURLToPath(new URL(name, import.meta.url))))
+        .digest("hex"),
+    ]),
+  );
+  const { ensureKyselyTypes } = await import(
+    pathToFileURL(path.join(root, "scripts/generate-kysely-types.mts")).href
+  );
+  await ensureKyselyTypes(root);
+  const { runManagedCommand } = await import(
+    pathToFileURL(path.join(root, "scripts/lib/managed-child-process.mts")).href
+  );
   const report = {
     base: BASE,
     candidate: CANDIDATE,
     carrier,
-    harnessSha,
+    declaredHarnessSha: harnessSha,
+    harnessHashes,
     cacheScope: "SDK artifacts; OS page cache is uncontrolled",
     pairs: [],
     qualified: false,
@@ -229,7 +318,9 @@ export async function runRootPairs(harnessSha) {
   requireFact(Number.isSafeInteger(clockTicks) && clockTicks > 0, "Invalid clock tick frequency");
   try {
     for (let pair = 1; pair <= 5; pair++) {
-      const measurements = {};
+      const measurements = { pair, complete: false };
+      report.pairs.push(measurements);
+      save();
       for (const [variant, revision] of [
         ["baseline", BASE],
         ["candidate", carrier],
@@ -241,25 +332,44 @@ export async function runRootPairs(harnessSha) {
         );
         if (ownedSdk) clearOwnedSdk(root);
         const samples = {};
+        measurements[variant] = samples;
         for (const cohort of ["cold", "warm"]) {
           requireFact(
             Date.now() - budgetStart < 35 * 60_000,
             "Whole benchmark work budget exhausted",
           );
           const sample = `sdk-root-${pair}-${variant}-${cohort}`;
+          const before = readResources();
+          compareRootResources(admittedResources, before);
+          const oomBefore = hostOomKills();
+          samples[cohort] = { status: "running", before, oomBefore };
+          save();
           const cpuBefore = hostCpuTicks();
           const status = await measureSdkPhase(["prepare", "1", sample], {
             deadline: budgetStart + 35 * 60_000,
           });
           const hostActiveCpuSeconds = (hostCpuTicks() - cpuBefore) / clockTicks;
-          requireFact(status === 0, `Failed sample ${sample}`);
-          ownedSdk = true;
+          const after = readResources();
+          const oomAfter = hostOomKills();
           const metrics = JSON.parse(
             fs.readFileSync(
               path.join(root, ".artifacts/ci-sdk-benchmark", sample, "prepare.json"),
               "utf8",
             ),
           );
+          samples[cohort] = {
+            ...metrics,
+            hostActiveCpuSeconds,
+            before,
+            after,
+            oomBefore,
+            oomAfter,
+          };
+          save();
+          compareRootResources(before, after);
+          requireFact(oomBefore === oomAfter, "Host OOM counter changed");
+          requireFact(status === 0, `Failed sample ${sample}`);
+          ownedSdk = true;
           requireFact(
             metrics.captureComplete && metrics.sourceSha === revision,
             "Incomplete or wrong-source capture",
@@ -279,10 +389,18 @@ export async function runRootPairs(harnessSha) {
             metrics.sdkFreshChecks === (cohort === "warm" ? 1 : 0),
             "Unexpected SDK freshness count",
           );
-          execFileSync(process.execPath, ["scripts/ci-sdk-declarations.mts", "validate"], {
-            stdio: "pipe",
-            maxBuffer: 1024 * 1024,
+          const remaining = budgetStart + 35 * 60_000 - Date.now();
+          requireFact(remaining > 0, "Whole benchmark work budget exhausted");
+          const validation = await runManagedCommand({
+            bin: process.execPath,
+            args: ["scripts/ci-sdk-declarations.mts", "validate"],
+            cwd: root,
+            env: process.env,
+            stdio: "inherit",
+            requireProcessTreeExit: true,
+            timeoutMs: remaining,
           });
+          requireFact(validation === 0, "SDK output validation failed");
           const sdk = await readSdkOutputIdentity(root);
           const serialized = JSON.stringify(sdk);
           if (identities.has(variant))
@@ -291,19 +409,19 @@ export async function runRootPairs(harnessSha) {
               "SDK output changed between samples",
             );
           else identities.set(variant, serialized);
-          samples[cohort] = { ...metrics, hostActiveCpuSeconds, sdk };
+          samples[cohort].sdk = sdk;
           save();
         }
-        measurements[variant] = samples;
       }
-      const deltas = compareRootPair(measurements.baseline, measurements.candidate);
+      measurements.deltas = compareRootPair(measurements.baseline, measurements.candidate);
       requireFact(
         measurements.baseline.cold.sdk.files - measurements.candidate.cold.sdk.files === 569,
         "Unexpected declaration count change",
       );
-      report.pairs.push({ pair, ...measurements, deltas });
+      measurements.complete = true;
       save();
     }
+    requireFact(Date.now() - budgetStart < 35 * 60_000, "Whole benchmark work budget exhausted");
     Object.assign(report, summarizeRootPairs(report.pairs));
   } catch (error) {
     report.error = error instanceof Error ? error.message : String(error);
