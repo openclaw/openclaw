@@ -57,6 +57,13 @@ samples the live process family every 50 ms; that estimate can miss short peaks
 or descendants that reparent. Compare both fields and retain the sampling count.
 Unknown resource limits remain unknown in the output.
 
+Host CPU and cgroup snapshots have separate `resourceInterval` timestamps.
+That interval includes native admission and the counter reads; it is not the
+GNU time interval. `resourceCaptureComplete` requires readable CPU and OOM
+counters at both ends. Missing cgroup visibility does not prevent standalone
+phase execution, but cannot support a qualified resource comparison. The
+comparison must also check hierarchy coverage, stable limits and counter deltas.
+
 This mode measures one native phase. It does not restore or publish an Actions
 cache itself, create checkouts, or qualify a complete CI workflow. A complete
 comparison must include the producer, every affected consumer, cache transfer

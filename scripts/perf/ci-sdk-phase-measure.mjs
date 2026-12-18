@@ -140,8 +140,8 @@ export function createSdkLogCapture(write) {
   };
 }
 
-/** @param {string[]} args @param {{deadline?:number}} [options] */
-export async function measureSdkPhase(args, options = {}) {
+/** @param {string[]} args */
+export async function measureSdkPhase(args) {
   const [phase, stripeText, sample] = args;
   const stripe = Number(stripeText);
   const command = sdkPhaseCommand(phase ?? "", stripe);
@@ -211,6 +211,8 @@ export async function measureSdkPhase(args, options = {}) {
   let cgroupsBefore;
   let cgroupsAfter;
   let clockTicks;
+  let resourceStartedAt;
+  let resourceFinishedAt;
   // A large stdout receipt can span pipe chunks while stderr emits telemetry.
   // Preserve each stream's complete lines rather than splicing those chunks.
   const capture = createSdkLogCapture((chunk) => {
@@ -223,17 +225,7 @@ export async function measureSdkPhase(args, options = {}) {
   });
   try {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
-    const jobDeadline = sdkWorkDeadline(root, sample);
-    if (
-      options.deadline !== undefined &&
-      (!Number.isSafeInteger(options.deadline) || options.deadline <= 0)
-    ) {
-      throw new Error("Invalid SDK phase deadline");
-    }
-    const deadline =
-      options.deadline === undefined
-        ? jobDeadline
-        : Math.min(options.deadline, jobDeadline ?? Infinity);
+    const deadline = sdkWorkDeadline(root, sample);
     let remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
@@ -247,14 +239,9 @@ export async function measureSdkPhase(args, options = {}) {
     if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
       throw new Error("Invalid host clock ticks");
     }
+    resourceStartedAt = new Date().toISOString();
     hostBefore = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
-    cgroupsBefore = readProcessCgroupV2Snapshot(
-      {},
-      { includeMemoryDetails: true, requireFullHierarchy: true },
-    );
-    if (!cgroupsBefore?.length) {
-      throw new Error("Missing SDK cgroup baseline");
-    }
+    cgroupsBefore = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true });
     remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
@@ -280,13 +267,8 @@ export async function measureSdkPhase(args, options = {}) {
           finishedAt = new Date().toISOString();
           try {
             hostAfter = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
-            cgroupsAfter = readProcessCgroupV2Snapshot(
-              {},
-              { includeMemoryDetails: true, requireFullHierarchy: true },
-            );
-            if (!cgroupsAfter?.length) {
-              throw new Error("Missing SDK cgroup completion");
-            }
+            cgroupsAfter = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true });
+            resourceFinishedAt = new Date().toISOString();
           } catch (error) {
             monitorError = error;
           }
@@ -346,6 +328,14 @@ export async function measureSdkPhase(args, options = {}) {
   const receiptValid = phase !== "restore" || operations.sdkRestores === 1;
   const captureError = monitorError ?? executionError;
   const captureComplete = !captureError && Boolean(startedAt && finishedAt && timing);
+  const hasLeafCounters = (snapshot) => {
+    const leaf = snapshot?.[0]?.counters;
+    return (
+      /^usage_usec \d+$/mu.test(leaf?.["cpu.stat"] ?? "") &&
+      /^oom \d+$/mu.test(leaf?.["memory.events"] ?? "") &&
+      /^oom_kill \d+$/mu.test(leaf?.["memory.events"] ?? "")
+    );
+  };
   const exitStatus =
     status >= 124 ? status : !captureComplete ? 125 : status !== 0 ? status : !receiptValid ? 1 : 0;
   const metrics = {
@@ -361,6 +351,8 @@ export async function measureSdkPhase(args, options = {}) {
     timeBytes,
     timeSha256,
     captureComplete,
+    resourceCaptureComplete:
+      captureComplete && hasLeafCounters(cgroupsBefore) && hasLeafCounters(cgroupsAfter),
     failure: captureError
       ? captureError instanceof Error
         ? captureError.message
@@ -391,6 +383,10 @@ export async function measureSdkPhase(args, options = {}) {
     sampleIntervalMs: 50,
     hostCpu: { clockTicks, before: hostBefore, after: hostAfter },
     cgroups: { before: cgroupsBefore, after: cgroupsAfter },
+    resourceInterval: {
+      startedAt: resourceStartedAt ?? null,
+      finishedAt: resourceFinishedAt ?? null,
+    },
     ...operations,
   };
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });

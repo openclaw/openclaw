@@ -103,7 +103,7 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["expired-consumer", "extensions", 124, null],
         ["killed", "restore", 137, 137],
         ["diagnostic", "core", 125, 1],
-        ["missing-cgroup", "core", 125, null],
+        ["missing-cgroup", "core", 137, 137],
         ["large-receipt", "core", 137, 137],
       ] as const) {
         const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
@@ -159,6 +159,7 @@ process.exitCode = status;
         );
         expect(report.status).toBe(status);
         expect(report.captureComplete).toBe(false);
+        expect(report.resourceCaptureComplete).toBe(false);
         expect(report.wallSeconds).toBeNull();
         expect(report.startedAt).toBeNull();
         expect(report.nativeStatus).toBe(nativeStatus);
