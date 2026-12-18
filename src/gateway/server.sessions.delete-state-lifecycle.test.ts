@@ -561,12 +561,10 @@ async function createCompanion(runModel?: () => Promise<string>) {
     await resetPreparedModelRuntimeSnapshotsForTest();
   });
   runLoop.mockReset().mockImplementation(async () => ({
-    meta: {
-      durationMs: 1,
-      finalAssistantVisibleText: await (
-        runModel ?? (async () => "Synthetic answer from the selected session.")
-      )(),
-    },
+    payloads: [
+      { text: await (runModel ?? (async () => "Synthetic answer from the selected session."))() },
+    ],
+    meta: { durationMs: 1 },
   }));
   const service = createSessionCompanion({
     scheduler: createTestGatewayScheduler(),
@@ -601,7 +599,7 @@ async function ask(
     { sessionKey, agentId, question },
     {
       context: { sessionCompanion: service },
-      client: { connId: `conn-${agentId}` } as never,
+      client: { connId: `conn-${agentId}`, connect: { scopes: ["operator.admin"] } } as never,
     },
   );
   if (!response.ok) {

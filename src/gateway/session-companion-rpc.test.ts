@@ -154,10 +154,10 @@ it("carries the authenticated model policy", async () => {
     const sessionKey = "agent:main:policy";
     await createDraft(sessionKey, "policy-session", client.authenticatedUserProfile?.profileId);
     let captured: AdmittedRunOperatorAuthority | undefined;
+    let readOnlyViewer: boolean | undefined;
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       captured = request.operatorAuthority;
-      // A view-role reader gets conversation-only Side chat answers.
-      expect(request.readOnlyViewer).toBe(true);
+      readOnlyViewer = request.readOnlyViewer;
       expect(request.signal).toBe(controller.signal);
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
       expect(captured?.modelPolicy?.models).toEqual([
@@ -173,8 +173,39 @@ it("carries the authenticated model policy", async () => {
     );
     expect(respond).toHaveBeenCalledExactlyOnceWith(true, { answer: "Allowed answer.", ts: 125 });
     expect(captured).toBeDefined();
+    // The reader created this draft, so it may run the session and keeps read-only tools.
+    expect(readOnlyViewer).toBe(false);
   });
 });
+
+it("gives a viewer of someone else's shared session conversation-only answers", () =>
+  withProfiles(async () => {
+    const owner = ensureProfileForEmail("companion-tools-owner@example.test");
+    const client = viewer("companion-tools-viewer", "tools-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const cfg = rolePolicyConfig();
+    cfg.agents = { entries: { main: {} } };
+    const sessionKey = "agent:main:companion-tools-shared";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      sessionEntry("companion-tools", owner.id, "shared"),
+    );
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => ({
+      answer: `readOnlyViewer=${request.readOnlyViewer}`,
+      ts: 1,
+    }));
+
+    const respond = await invoke(
+      "ask",
+      { sessionKey, question: "Why?" },
+      { ask },
+      { client, config: cfg },
+    );
+
+    success(respond, { answer: "readOnlyViewer=true", ts: 1 });
+  }));
 
 it.each(["params", "connection"] as const)(
   "retains the original side chat request while profile preparation waits for %s",

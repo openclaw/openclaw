@@ -301,7 +301,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
       () => ({ label: pause ? "Unexpected write" : "After" }),
       { workerGuard: { source: assertSourceCurrent } },
     );
-    return { meta: { durationMs: 1, finalAssistantVisibleText: "Answer" } };
+    return { payloads: [{ text: "Answer" }], meta: { durationMs: 1 } };
   });
   const companion = createSessionCompanion({
     scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(10).clock),
