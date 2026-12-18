@@ -51,6 +51,7 @@ import {
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadBackgroundCommandError,
   CodexThreadBindingConflictError,
   CodexThreadBusyError,
 } from "./thread-lifecycle-errors.js";
@@ -336,11 +337,7 @@ export async function releaseCodexBoundLiveThread(
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
           : `Codex thread ${options.threadId} is claimed by active work; stop it first.`;
       if (backgroundOnly && hasRetainedCodexNativeThreadCommands(client, options.threadId)) {
-        throw new AgentHarnessPreflightError(message, {
-          userMessage:
-            "Your message did not run because a background command is still running. Wait for it to finish, or send /stop, then resend your message. /stop stops the session work you can control, including background services and child tasks.",
-          summaryAsTitle: true,
-        });
+        throw new CodexThreadBackgroundCommandError(message);
       }
       throw new CodexThreadBusyError(message);
     }
