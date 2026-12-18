@@ -393,7 +393,7 @@ function enqueueOwnedSystemEventEntry(
   }
   const wake = receiptOptions?.wake === true;
   const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake);
-  if (pooled.length >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
+  if (pooled.length >= MAX_EVENTS && !(options.replace && pooled.some(matches))) {
     if (receiptOptions?.deferWhenFull) {
       return null;
     }

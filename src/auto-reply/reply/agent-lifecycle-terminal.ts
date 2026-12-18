@@ -3,7 +3,6 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
-import { dictationSizeFailure } from "../../agents/dictation-audio.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
@@ -277,13 +276,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
-      const recordingFailure = data.phase === "error" && dictationSizeFailure(params);
-      if (recordingFailure) {
-        data.errorObservation = {
-          ...projectChatErrorDetail(data.errorObservation),
-          ...recordingFailure,
-        };
-      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&
