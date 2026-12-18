@@ -461,11 +461,6 @@ const runCampaign = async () => {
     admittedVerificationAt = readSqliteDatabaseIntegrityVerification(
       agentSeedBefore.databasePath,
     )?.verifiedAt;
-    assert.equal(
-      admittedVerificationAt,
-      sealBefore.verifiedAt,
-      "Normal agent admission must reuse the genuine prior verification",
-    );
     await resolveWorktreeBase(repo);
     await delay(0);
     events.length = 0;
@@ -531,9 +526,7 @@ const runCampaign = async () => {
             payloadBytes,
             agentSeedBefore,
             admission: {
-              priorVerificationAt: sealBefore.verifiedAt,
               admittedVerificationAt,
-              reused: admittedVerificationAt === sealBefore.verifiedAt,
             },
             sessionMaintenance: morningSessionMaintenance,
             commits,

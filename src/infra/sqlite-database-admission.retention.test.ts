@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs, { fstatSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

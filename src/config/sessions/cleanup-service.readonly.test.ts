@@ -90,7 +90,7 @@ function withStateDatabase<T>(
   using state = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(), { readOnly });
   return run(state);
 }
-const readMetadata = (sqlitePath: string) =>
+const readMetadata = (_sqlitePath: string) =>
   withStateDatabase(true, (state) => ({
     registry: state.prepare("SELECT * FROM agent_databases ORDER BY agent_id, path").all(),
   }));

@@ -41,14 +41,14 @@ function fileIdentity(file: BigIntStats, canonicalPath: string): DatabasePathIde
   };
 }
 
-const prepared = resolveGlobalSingleton(
+const preparedDescriptors = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteDatabasePreparedDescriptors"),
   () => new WeakSet<Admission | SqliteDatabaseDescriptorCustody>(),
 );
 
 export function createSqliteDatabaseDescriptorOwner() {
   function markPrepared(record: Admission): void {
-    prepared.add(state.registry.getDescriptorCustody(record.identity) ?? record);
+    preparedDescriptors.add(state.registry.getDescriptorCustody(record.identity) ?? record);
   }
 
   function loadPrepared(record: Admission): void {
@@ -56,10 +56,10 @@ export function createSqliteDatabaseDescriptorOwner() {
       return;
     }
     const custody = state.registry.getDescriptorCustody(record.identity) ?? record;
-    if (prepared.has(custody)) {
+    if (preparedDescriptors.has(custody)) {
       return;
     }
-    prepared.add(custody);
+    preparedDescriptors.add(custody);
     state.registry.publish(record);
   }
 
@@ -271,7 +271,7 @@ export function createSqliteDatabaseDescriptorOwner() {
     const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
     const custodyIdentity = observedLocation?.identity ?? bound?.identity;
     const custody = custodyIdentity && state.registry.getDescriptorCustody(custodyIdentity);
-    if (!custody || !prepared.has(custody)) {
+    if (!custody || !preparedDescriptors.has(custody)) {
       return false;
     }
     if (observedLocation) {
