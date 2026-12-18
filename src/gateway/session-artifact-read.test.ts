@@ -207,6 +207,7 @@ it("reuses the file list for assistant outputs without exposing attachments or r
     expect(first.value.attachments?.messages.length).toBeGreaterThan(0);
     const filtered = outputs();
     expect(filtered.eventRows).toBe(0);
+    expect(outputs().value).toBe(filtered.value);
     expect(filtered.value).toEqual({ kind: "list", artifacts: first.value.artifacts.slice(2) });
     expect(filtered.value.artifacts.map((row) => row.title)).toEqual(["image 3", "image 4"]);
     expect(
@@ -220,7 +221,10 @@ it("reuses the file list for assistant outputs without exposing attachments or r
     await append("followup", "out", "user");
     await waitForSessionTranscriptProjection(scope);
     files();
-    expect(outputs()).toEqual(filtered);
+    // The full list is current and the assistant entry still points at the first revision.
+    const refreshed = outputs();
+    expect(refreshed).toEqual(filtered);
+    expect(outputs().value).toBe(refreshed.value);
     await append("answer", "followup", "assistant");
     await waitForSessionTranscriptProjection(scope);
     const extended = outputs();

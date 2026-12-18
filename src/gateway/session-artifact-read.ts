@@ -402,24 +402,6 @@ type ArtifactSummaryCacheEntry = {
 
 const summaryLists = new WeakMap<EngineConnection, LruCache<ArtifactSummaryCacheEntry>>();
 
-function assistantSummaries(
-  files: ArtifactSummaryCacheEntry | undefined,
-): ArtifactSummaryCacheEntry | undefined {
-  const mask = files?.assistantMask;
-  if (!files || !mask) {
-    return undefined;
-  }
-  // The role filter runs after numbering. Keep the full count for a later append.
-  return {
-    ...files,
-    metadataBytes: 0,
-    result: {
-      kind: "list",
-      artifacts: files.result.artifacts.filter((_, index) => mask[index] === 1),
-    },
-  };
-}
-
 function readVisibleBoundarySeq(
   projection: CurrentTranscriptProjection,
   position: number,
@@ -461,17 +443,34 @@ export function readArtifactSummariesFromProjection(
     projection.state.leafEventId,
     projection.state.activeMessageCount,
   ]);
-  const direct = cacheable ? cache?.get(key) : undefined;
-  const cached =
-    direct ??
-    (cacheable &&
+  const cached = cacheable ? cache?.get(key) : undefined;
+  if (cached?.revision === revision) {
+    return cached.result;
+  }
+  if (
+    cacheable &&
+    cache &&
     query.messageRole === "assistant" &&
     !query.includeAttachments &&
     !query.downloadArtifactIds
-      ? assistantSummaries(cache?.get(keyFor(undefined, true)))
-      : undefined);
-  if (cached?.revision === revision) {
-    return cached.result;
+  ) {
+    const files = cache.get(keyFor(undefined, true));
+    const mask = files?.assistantMask;
+    if (files?.revision === revision && mask) {
+      const result = {
+        kind: "list" as const,
+        artifacts: files.result.artifacts.filter((_, index) => mask[index] === 1),
+      };
+      // The role filter runs after numbering. Keep the full count for a later append.
+      cache.set(key, {
+        ...files,
+        result,
+        resultBytes: Buffer.byteLength(JSON.stringify(result)),
+        assistantMask: undefined,
+        metadataBytes: 0,
+      });
+      return result;
+    }
   }
   const visible = resolveVisibleMessagePositions(projection);
   const canExtend =
