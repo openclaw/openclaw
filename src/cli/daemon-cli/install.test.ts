@@ -552,6 +552,29 @@ describe("runDaemonInstall", () => {
     );
   });
 
+  it("keeps environment wrapper staging out of resident release adoption", async () => {
+    const adoption = vi
+      .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+      .mockResolvedValue(undefined);
+    const { resolvePrefix } = await import("../../update/store.js");
+    const wrapper = "/usr/local/bin/openclaw-doppler";
+    process.env.OPENCLAW_WRAPPER = wrapper;
+    loadedService({
+      programArguments: [
+        resolveTestNodeExecPath(),
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+    });
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(readFirstInstallPlanArg().wrapperPath).toBe(wrapper);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+    expect(adoption).not.toHaveBeenCalled();
+  });
+
   it("reinstalls when the installed service still runs from nvm even if the installer runtime does not", async () => {
     const serviceNode = "/home/test/.nvm/versions/node/v22.19.0/bin/node";
     resolveNodeStartupTlsEnvironmentMock.mockImplementation(({ execPath }) => ({
