@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
@@ -18,6 +18,7 @@ import {
 } from "../../scripts/postinstall-bundled-plugins.mjs";
 import { createSourcePluginDependenciesFixture } from "./source-plugin-dependencies-fixture.js";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const { createTempDirAsync } = createScriptTestHarness();
 const quietLog = () => ({ log: vi.fn(), warn: vi.fn() });
@@ -132,8 +133,7 @@ describe("bundled plugin postinstall", () => {
       "dist/commands/doctor-update-schema-guard.js":
         "export async function preflightUpdatePackageLifecycle() {}\n",
     });
-    const { bundles } = await build({
-      config: false,
+    const buildOptions: InlineConfig = {
       cwd: packageRoot,
       root: packageRoot,
       entry: ["scripts/postinstall-bundled-plugins.mjs"],
@@ -141,19 +141,14 @@ describe("bundled plugin postinstall", () => {
       unbundle: true,
       treeshake: false,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, (bundles) => {
       const inputs = bundles.flatMap(({ chunks }) =>
         chunks.flatMap((chunk) => (chunk.type === "chunk" ? chunk.moduleIds : [])),
       );
       expect(inputs).toContain(at("scripts/postinstall-bundled-plugins.mjs"));
       expect(inputs).not.toContain(installedGuard);
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("preserves lifecycle completion policy for marked Windows updates", async () => {
