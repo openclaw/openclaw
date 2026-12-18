@@ -22,13 +22,13 @@ struct ChatProTab: View {
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
-    private var chatTraceDisplayOptions: OpenClawChatDisplayOptions {
+    private func chatTraceDisplayOptions(reasoningVisible: Bool) -> OpenClawChatDisplayOptions {
         ChatPreferences.displayOptions(
             reasoning: self.showsReasoning,
             toolCalls: self.showsToolCalls,
             commentary: self.keepsCommentary,
             legacyTrace: self.showsAssistantTrace,
-            reasoningVisible: self.appModel.chatPresentation.activeSessionPresentation?.reasoningVisible == true)
+            reasoningVisible: reasoningVisible)
     }
 
     private var viewModel: OpenClawChatViewModel? {
@@ -72,7 +72,8 @@ struct ChatProTab: View {
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
-                    self.sideChat = ChatSideChatVisit(key: response.key, appModel: self.appModel)
+                    self.sideChat = ChatSideChatVisit(
+                        key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession)
                 } catch {
                     guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           model.currentSessionTarget == target else { return }
@@ -330,7 +331,7 @@ struct ChatProTab: View {
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
-                    options: self.chatTraceDisplayOptions)
+                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
@@ -494,7 +495,8 @@ struct ChatProTab: View {
                 drawsBackground: true,
                 showsSessionSwitcher: false,
                 userAccent: self.chatUserAccent,
-                displayOptions: self.chatTraceDisplayOptions,
+                displayOptions: self.chatTraceDisplayOptions(
+                    reasoningVisible: owner.activeSessionPresentation?.reasoningVisible == true),
                 assistantName: self.agentDisplayName,
                 assistantRecoveryName: self.appModel.chatAgentKnownName(for: self.isAttachmentOwnerPinned
                     ? self.appModel.chatPresentation.presentationAgentID : self.currentAgentID),

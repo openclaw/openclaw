@@ -44,12 +44,13 @@ struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
 
-    init(key: String, appModel: NodeAppModel) {
-        let store = appModel.makeChatOfflineStore()
+    init(key: String, appModel: NodeAppModel, incognito: Bool) {
+        let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
+        let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(
             sessionKey: key,
-            transport: appModel.makeChatTransport(outboxGatewayID: store?.gatewayID),
+            transport: appModel.makeChatTransport(outboxGatewayID: store?.gatewayID, incognito: isPrivate),
             activeAgentId: OpenClawChatSessionKey.agentID(from: key) ?? appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
@@ -84,6 +85,7 @@ struct ChatSideChatSheet: View {
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false)
+                .openClawChatComposerPanels(viewModel: self.visit.model)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

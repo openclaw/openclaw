@@ -1,8 +1,8 @@
 import Foundation
-import OpenClawChatUI
 import OpenClawKit
 import Testing
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct ChatSideChatTests {
     @Test func `side chat immediately follows new chat for a saved chat only`() {
@@ -52,6 +52,37 @@ struct ChatSideChatTests {
         #expect(row.isIncognitoSession)
         #expect(row.createdSurface == "side-chat")
         #expect(!OpenClawChatSessionEntry(key: "agent:main:dashboard:ordinary").isIncognitoSession)
+    }
+
+    @Test @MainActor func `private side chats bypass durable storage before session metadata arrives`() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let gatewayID = "side-chat-\(UUID().uuidString)"
+        app.connectedGatewayID = gatewayID
+        let databases = try #require(await app.prepareClientDatabases())
+        defer { try? databases.removeGatewayData(gatewayID: gatewayID) }
+        let key = "agent:main:dashboard:child"
+        let ordinary = ChatSideChatVisit(key: key, appModel: app, incognito: false).model
+        defer { ordinary.detachTransport() }
+        let transport = try #require(ordinary.transport as? IOSGatewayChatTransport)
+        #expect(ordinary.transcriptCache != nil)
+        #expect(ordinary.outbox != nil)
+        let store = try #require(ordinary.composerDraftStore)
+        #expect(transport.imageCacheProvider != nil)
+
+        for (childKey, privateParent) in [(key, true), ("agent:main:dashboard:incognito-child", false)] {
+            let child = ChatSideChatVisit(key: childKey, appModel: app, incognito: privateParent).model
+            defer { child.detachTransport() }
+            let childTransport = try #require(child.transport as? IOSGatewayChatTransport)
+            #expect(child.transcriptCache == nil)
+            #expect(child.outbox == nil)
+            #expect(child.composerDraftStore == nil)
+            #expect(childTransport.outboxGatewayID == nil)
+            #expect(childTransport.imageCacheProvider == nil)
+            child.input = "private draft"
+            await child.persistComposerDraft()
+            #expect(await store.loadComposerDraft(key: childKey) == .empty)
+        }
     }
 
     @Test func `busy private sessions keep their scope and last complete reply`() {
