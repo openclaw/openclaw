@@ -951,17 +951,18 @@ function validatePublishCandidateChangelog(
   console.log(`Release notes and contribution record pass the ${releaseTag} candidate gates`);
 }
 
-function targetVersionForTarget(targetSha: string): string {
-  let version: unknown;
+function targetManifest(targetSha: string) {
+  let manifest: { version?: unknown; scripts?: Record<string, unknown> };
   try {
-    version = JSON.parse(run("git", ["show", `${targetSha}:package.json`])).version;
+    manifest = JSON.parse(run("git", ["show", `${targetSha}:package.json`]));
   } catch {
     throw new Error(`Could not read package.json from target SHA ${targetSha}`);
   }
+  const { version, scripts } = manifest;
   if (typeof version !== "string" || !/^[0-9]{4}\.[0-9]+\.[0-9]+(?:-.+)?$/u.test(version)) {
     throw new Error(`Target SHA ${targetSha} has an invalid package version`);
   }
-  return version;
+  return { version, hasMockCheck: Boolean(scripts?.["check:test-mock-exports"]) };
 }
 
 export function releaseProfileForVersion(version: string): "beta" | "stable" {
@@ -2608,7 +2609,7 @@ async function main() {
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
-  const targetVersion = targetVersionForTarget(targetSha);
+  const { version: targetVersion, hasMockCheck } = targetManifest(targetSha);
   const targetProfile = releaseProfileForVersion(targetVersion);
   const publicationIntent = normalizePublicationIntent(
     args.inputs.validation_purpose,
@@ -2662,7 +2663,7 @@ async function main() {
       console.warn(
         `Skipping local mock-export preflight for ${targetSha} (--skip-local-mock-preflight)`,
       );
-    } else {
+    } else if (hasMockCheck) {
       const { checkFrozenMockExports } = await import("./check-test-mock-exports.mts");
       requireDispatch(
         checkFrozenMockExports(process.cwd(), targetSha) === 0,

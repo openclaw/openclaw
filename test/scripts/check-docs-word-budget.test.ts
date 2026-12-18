@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   countDocsWordBudget,
   isBudgetedDocsPath,
@@ -10,7 +10,11 @@ import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 function git(cwd: string, args: string[]) {
   const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];
@@ -54,6 +58,19 @@ it("refuses growth of a grandfathered page and new pages over the cap", () => {
 
   write("docs/big.md", words(4150));
   expect(check()).toBe(1);
+  const summary = path.join(root, "summary.md");
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+  try {
+    expect(check()).toBe(0);
+    expect(fs.readFileSync(summary, "utf8")).toContain("docs/big.md: 42 &gt; 40");
+    expect(check("--base", "nonexistent")).toBe(1);
+    expect(check("--prune")).toBe(1);
+  } finally {
+    vi.stubEnv("GITHUB_ACTIONS", "");
+  }
 
   write("docs/big.md", words(4000));
   write("docs/small.md", words(3100));

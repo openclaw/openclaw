@@ -197,6 +197,11 @@ describe("candidate-owned full release dispatch entry point", () => {
     const f = createDispatchFixture({
       candidateOwned: true,
       targetSource: {
+        "package.json": JSON.stringify({
+          version: "2026.8.1",
+          scripts: { "check:test-mock-exports": "node scripts/check-test-mock-exports.mts" },
+        }),
+        "config/test-mock-exports-baseline.txt": "# No grandfathered factories.\n",
         "mock-target.ts": "export const read = () => 1;\n",
         "mock-target.test.ts": 'vi.mock("./mock-target.js", () => ({ read: vi.fn() }));\n',
       },
