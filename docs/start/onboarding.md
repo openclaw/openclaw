@@ -22,7 +22,10 @@ For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 
 <a id="automatic-first-run" />
 
-Open the app. The welcome screen introduces OpenClaw and asks where it runs:
+Open the app. The welcome screen introduces OpenClaw and asks where it runs.
+The guide beside the mascot explains what is happening and what to do next,
+even before AI is connected. VoiceOver announces new guidance without moving
+focus.
 
 1. Leave **On this Mac** selected and choose **Next**. The app prepares its
    runtime and starts a local Gateway, showing each step as it runs.
@@ -95,7 +98,6 @@ Existing profiles and tool policies stay unchanged. Setup ends with a
 `Tool profile:` line that names the profile, where it is set, what it allows,
 any other tool settings that change it, and how to add a tool. A full tool profile does not grant execution
 permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
-These rules apply to automatic setup too.
 
 The welcome screen shows this notice with the choice of where OpenClaw runs:
 
