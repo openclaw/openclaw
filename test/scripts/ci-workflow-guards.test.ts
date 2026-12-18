@@ -637,6 +637,7 @@ describe("ci workflow guards", () => {
     const valid = path.join(root, "b-valid");
     mkdirSync(invalid);
     mkdirSync(valid);
+    mkdirSync(path.join(invalid, "evaluation.json.tmp"));
     writeFileSync(path.join(invalid, "observations.json"), "invalid JSON");
     const context = {
       repository: "example/project",

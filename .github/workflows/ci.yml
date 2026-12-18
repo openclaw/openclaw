@@ -4199,7 +4199,7 @@ jobs:
             if "${prefix[@]}" node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "$report.tmp" && mv -- "$report.tmp" "$report"; then
               continue
             fi
-            rm -f -- "$report.tmp"
+            rm -f -- "$report.tmp" || true
             evaluation_status=1
           done
           exit "$evaluation_status"
