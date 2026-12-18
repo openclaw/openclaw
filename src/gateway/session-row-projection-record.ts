@@ -187,6 +187,7 @@ export type Query = {
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;
+  sidebarChildKeys?: ReadonlySet<string>;
   sortBy?: Parameters<typeof compareSessionEntryPairs>[2] | null;
 };
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
@@ -204,6 +205,23 @@ export type Lookup = { agentId: string; key: string; storePath?: string };
 type RowTarget = Pick<Row, "agentId" | "key" | "storeTarget">;
 export const identity = (row: RowTarget) =>
   `${row.agentId}\0${row.storeTarget.storePath}\0${row.key}`;
+export function readLinkedAncestorIds(
+  parents: (row: EntryRow) => EntryRow[],
+  pending: EntryRow[],
+): ReadonlySet<string> {
+  const ancestors = new Set<string>();
+  for (const child of pending) {
+    for (const parent of parents(child)) {
+      const id = identity(parent);
+      if (!ancestors.has(id)) {
+        ancestors.add(id);
+        pending.push(parent);
+      }
+    }
+  }
+  return ancestors;
+}
+
 export const physical = (storePath: string, key: string) => `physical:${storePath}\0${key}`;
 export const logicalSessionRowIdentity = (agentId: string, key: string) =>
   `logical:${agentId}\0${key}`;

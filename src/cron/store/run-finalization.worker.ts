@@ -9,10 +9,15 @@ import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
-import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
+import {
+  recomputeSingleJobForMaintenance,
+  resolveCronRestartRetryAtMs,
+} from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
+import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
@@ -75,21 +80,81 @@ export function finalizeCronRunsInWorker(
             }
             const admissionDeferred = isDeferredCronAdmission(completed.job, completed);
             const storedJob = jobs.get(completed.jobId);
+            const timeoutMs = resolveCronJobTimeoutMs(completed.job);
+            const remainingTimeoutMs =
+              completed.remainingTimeoutMs ??
+              (timeoutMs === undefined
+                ? undefined
+                : Math.max(0, timeoutMs - (completed.endedAt - completed.startedAt)));
             const retryAfterRestart =
               completed.interruptedByRestart === true &&
               !completed.request &&
               receipt !== undefined &&
               storedJob !== undefined &&
+              (remainingTimeoutMs === undefined || remainingTimeoutMs > 0) &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
+            if (
+              receipt &&
+              storedJob?.state.restartResume?.receiptId === receipt.receiptId &&
+              (storedJob.state.restartResume.phase === "pending" ||
+                completed.job.state.restartResume?.phase !== "running")
+            ) {
+              continue;
+            }
+            if (
+              !policy.receiptOnly &&
+              retryAfterRestart &&
+              receipt &&
+              storedJob &&
+              storedJob.state.runningReceiptId === receipt.receiptId &&
+              !completed.activeJobMarker?.scheduleMutated &&
+              isDetachedCronSessionTarget(storedJob.sessionTarget) &&
+              completed.sessionId &&
+              resolveCronRestartRetryAtMs(storedJob, completed.startedAt, completed.endedAt) !==
+                undefined
+            ) {
+              storedJob.state.restartRetryConsumed = { sessionId: completed.sessionId };
+              storedJob.state.restartResume = {
+                receiptId: receipt.receiptId,
+                sessionId: completed.sessionId,
+                phase: "pending",
+                remainingTimeoutMs,
+              };
+              recordCronRunInDatabase(db, {
+                ...cronRunResultHistory(
+                  input.storeKey,
+                  storedJob,
+                  completed,
+                  policy.defaultAgentId,
+                ),
+                status: "running",
+                endedAt: undefined,
+                lastEventAt: completed.endedAt,
+                error: undefined,
+                summary: "Waiting to resume after Gateway restart.",
+                detail: {
+                  kind: "cron-run",
+                  storeKey: input.storeKey,
+                  sessionId: completed.sessionId,
+                  runId: completed.taskRunId ?? null,
+                  runAtMs: completed.startedAt,
+                  completionStatus: "unknown",
+                },
+              });
+              outcome.upsertedJobs.push(storedJob);
+              continue;
+            }
             const pendingReceiptId =
               storedJob?.state.runningAtMs === undefined
                 ? undefined
                 : storedJob.state.runningReceiptId;
             const triggerStateRetired =
               receipt && isCronRunTriggerStateRetiredInDatabase({ database: db, handle: receipt });
+            const deferResume = admissionDeferred && storedJob?.state.restartResume;
             if (
               receipt &&
+              !deferResume &&
               !finishCronRunReceiptInDatabase({
                 database: db,
                 receiptSchema,
@@ -160,6 +225,10 @@ export function finalizeCronRunsInWorker(
                 delete currentJob.state.runningAtMs;
                 delete currentJob.state.runningReceiptId;
                 delete currentJob.state.runningScheduleChangeId;
+                if (deferResume && receipt) {
+                  deferResume.phase = "pending";
+                  currentJob.state.queuedAtMs = receipt.startedAtMs;
+                }
                 outcome.upsertedJobs.push(currentJob);
               }
               if (completed.request?.runId) {
@@ -207,6 +276,10 @@ export function finalizeCronRunsInWorker(
                 primaryDelivery,
               },
             );
+            const resume = job.state.restartResume;
+            if (resume && receipt && resume.receiptId === receipt.receiptId) {
+              delete job.state.restartResume;
+            }
             if (currentJob && ownsRunningMarker) {
               if (shouldDelete) {
                 outcome.removedJobs.push(job);
