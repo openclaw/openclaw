@@ -41,6 +41,7 @@ export function resolveOpenClawCompileCacheRespawnEnv({
   directory,
   env = process.env,
   foregroundGateway = false,
+  replacingRuntime = false,
 }) {
   // Keep caller-owned caches when replacement would lose IPC or violate permissions.
   if (
@@ -49,7 +50,7 @@ export function resolveOpenClawCompileCacheRespawnEnv({
     env.NODE_DISABLE_COMPILE_CACHE !== undefined ||
     (env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "1" && !foregroundGateway) ||
     !directory ||
-    !module.getCompileCacheDir?.()
+    (!replacingRuntime && !module.getCompileCacheDir?.())
   ) {
     return undefined;
   }

@@ -73,6 +73,7 @@ const ensureSupportedRuntimeVersion = async () => {
       ? resolveOpenClawCompileCacheRespawnEnv({
           directory: process.env.NODE_COMPILE_CACHE,
           foregroundGateway: true,
+          replacingRuntime: true,
         })
       : undefined;
   if (!failure) {
@@ -108,7 +109,7 @@ const ensureSupportedRuntimeVersion = async () => {
 const isNodeCompileCacheDisabled = () => process.env.NODE_DISABLE_COMPILE_CACHE !== undefined;
 const isNodeCompileCacheRequested = () =>
   Boolean(process.env.NODE_COMPILE_CACHE) && !isNodeCompileCacheDisabled();
-const resolveCompileCacheRespawnLauncher = () => {
+const resolveLauncherEntry = () => {
   const moduleLauncher = fileURLToPath(import.meta.url);
   const invokedLauncher = process.argv[1];
   if (invokedLauncher) {
@@ -143,7 +144,7 @@ const respawnWithoutCompileCacheIfNeeded = () => {
   delete env.NODE_COMPILE_CACHE;
   return runRespawnedChild(
     resolveOpenClawCliRespawn({
-      entryPath: resolveCompileCacheRespawnLauncher(),
+      entryPath: resolveLauncherEntry(),
       env,
     }),
   );
@@ -156,14 +157,14 @@ const respawnWithPackagedCompileCacheIfNeeded = (directory) => {
     return false;
   }
   const { command, args } = resolveOpenClawCliInvocation({
-    entryPath: resolveCompileCacheRespawnLauncher(),
+    entryPath: resolveLauncherEntry(),
   });
   if (foregroundGateway && process.platform !== "win32" && process.execve) {
     process.execve(command, [command, ...args], env);
   }
   return runRespawnedChild(
     resolveOpenClawCliRespawn({
-      entryPath: resolveCompileCacheRespawnLauncher(),
+      entryPath: resolveLauncherEntry(),
       env,
     }),
   );
@@ -742,6 +743,14 @@ async function runLauncher() {
         emitNodeSecurityWarning(process.versions.node);
       }
     } else {
+      if (
+        !process.versions.bun &&
+        !currentNodeRuntimeFailure &&
+        !import.meta.main &&
+        resolveLauncherEntry() !== process.argv[1]
+      ) {
+        emitNodeSecurityWarning(process.versions.node);
+      }
       await installProcessWarningFilter();
       if (await tryImport("./dist/entry.js")) {
         // OK
