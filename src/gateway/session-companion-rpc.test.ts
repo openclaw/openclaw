@@ -118,6 +118,7 @@ it("keeps a memory incognito source current through operator authority for durab
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       const authority = expectDefined(request.operatorAuthority, "Captured operator authority");
       expect(authority.profileId).toBe(profile.id);
+      expect(request.readOnlyViewer).toBe(false);
       await patchSessionEntryCore(target, () => ({ label: "private source accepted" }));
       return { answer: "Private source accepted.", ts: 125 };
     });
@@ -153,10 +154,11 @@ it("carries the authenticated model policy", async () => {
     const sessionKey = "agent:main:policy";
     await createDraft(sessionKey, "policy-session", client.authenticatedUserProfile?.profileId);
     let captured: AdmittedRunOperatorAuthority | undefined;
+    let readOnlyViewer: boolean | undefined;
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       captured = request.operatorAuthority;
+      readOnlyViewer = request.readOnlyViewer;
       expect(request.signal).toBe(controller.signal);
-      expect(request.connId).toBe("policy-connection");
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
       expect(captured?.modelPolicy?.models).toEqual([
         { provider: "test-provider", model: "allowed" },
@@ -171,8 +173,47 @@ it("carries the authenticated model policy", async () => {
     );
     expect(respond).toHaveBeenCalledExactlyOnceWith(true, { answer: "Allowed answer.", ts: 125 });
     expect(captured).toBeDefined();
+    // The reader created this draft, so it may run the session and keeps read-only tools.
+    expect(readOnlyViewer).toBe(false);
   });
 });
+
+it("gives a viewer of someone else's shared session conversation-only answers on its runtime", () =>
+  withProfiles(async () => {
+    const owner = ensureProfileForEmail("companion-tools-owner@example.test");
+    const client = viewer("companion-tools-viewer", "tools-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const cfg = rolePolicyConfig();
+    cfg.agents = { entries: { main: {} } };
+    const sessionKey = "agent:main:companion-tools-shared";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      // Execution facts the sharing read omits; the fork needs them to pick the runtime.
+      {
+        ...sessionEntry("companion-tools", owner.id, "shared"),
+        agentHarnessId: "codex",
+        thinkingLevel: "high",
+      },
+    );
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      const entry = await request.readEntry();
+      return {
+        answer: `readOnlyViewer=${request.readOnlyViewer} harness=${entry?.agentHarnessId} thinking=${entry?.thinkingLevel}`,
+        ts: 1,
+      };
+    });
+
+    const respond = await invoke(
+      "ask",
+      { sessionKey, question: "Why?" },
+      { ask },
+      { client, config: cfg },
+    );
+
+    success(respond, { answer: "readOnlyViewer=true harness=codex thinking=high", ts: 1 });
+  }));
 
 it.each(["params", "connection"] as const)(
   "retains the original side chat request while profile preparation waits for %s",
@@ -215,7 +256,6 @@ it.each(["params", "connection"] as const)(
             expect.objectContaining({
               sessionKey: "agent:main:original",
               question: "Original question",
-              connId: "original-connection",
               attachments: [{ mimeType: "image/png", content: "b3JpZ2luYWw=" }],
             }),
           );

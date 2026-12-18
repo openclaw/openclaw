@@ -17,6 +17,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
@@ -416,5 +417,62 @@ it.each([true, false])(
       expect(fs.existsSync(manifest)).toBe(false);
     }
     expectBytesEqual(fs.readFileSync(file), original, "converged state database");
+  },
+);
+
+it.each(["canary", "trial", "unreadable trial record"] as const)(
+  "refuses a malformed agent store in a release %s before migrating healthy stores",
+  async (release) => {
+    vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("gateway");
+    const stateDir = path.join(dirs.make("state-upgrade-release-corrupt-"), "state");
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(beta), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "state"));
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ gateway: { mode: "local" }, agents: { entries: { main: {}, beta: {} } } }),
+    );
+    const shared = path.join(stateDir, "state", "openclaw.sqlite");
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(getOpenClawStatePredecessorSchema(41));
+      db.exec(`PRAGMA user_version = 41;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+          VALUES ('primary', 'global', 41, 1, 1);`);
+    }
+    {
+      using db = new DatabaseSync(beta);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const fd = fs.openSync(beta, "r+");
+    fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
+    fs.closeSync(fd);
+    if (release === "unreadable trial record") {
+      fs.mkdirSync(path.join(resolvePrefix(env), "releases"), { recursive: true });
+      fs.writeFileSync(path.join(resolvePrefix(env), "releases", ".trial"), "{ not json");
+    }
+    if (release === "trial") {
+      const target = path.join("releases", "corrupt-release", "openclaw");
+      fs.mkdirSync(path.join(resolvePrefix(env), target), { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "corrupt-trial", target, previous: stateDir, version: VERSION },
+        resolvePrefix(env),
+      );
+      await writeTrial({ ...pending, phase: "trial" }, resolvePrefix(env));
+    }
+    const start = () => withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true));
+    await expect(
+      release === "canary"
+        ? withAgentDatabaseStartupAdmission(start, { updateCanary: true })
+        : start(),
+    ).rejects.toThrow(
+      `Cannot inspect database ${beta}. Stop the Gateway, back up this database and its SQLite sidecars, then run "openclaw doctor --session-sqlite recover --session-sqlite-agent beta"`,
+    );
+    using original = new DatabaseSync(shared, { readOnly: true });
+    expect(original.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
   },
 );
