@@ -584,9 +584,18 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     if (!sourceEntry) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    return { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent };
+    return {
+      scoped,
+      sourceEntry,
+      sessionManager,
+      pin,
+      assertPhysicalCurrent,
+      fileBacked: fileIdentityKey !== undefined,
+    };
   };
-  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent } =
+  // Memory-backed (incognito) sources have no SQLite write receipts; their owner's assertCurrent,
+  // part of assertPhysicalCurrent, fences them instead.
+  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent, fileBacked } =
     await withSessionTranscriptReadSource(
       source,
       ({ scope, expectedIdentity, assertCurrent }) => {
@@ -626,12 +635,15 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   };
   const assertReceiptCurrent = (token: string | undefined) => {
     assertScopeCurrent();
-    if (token === undefined || readWriteToken() !== token) {
+    if (fileBacked && (token === undefined || readWriteToken() !== token)) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
   };
   const prepareSource = async (): Promise<PreparedSessionSourceAuthority> => {
     assertScopeCurrent();
+    if (!fileBacked) {
+      return { assertCurrent: assertScopeCurrent, checks: [], release: () => {} };
+    }
     const release = retainSqliteDatabaseWriteScopesForPath(scoped.storePath, writeScopes);
     if (!release) {
       throw new SessionTranscriptReadFenceError("Session fork source is unavailable");
