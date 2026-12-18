@@ -73,7 +73,11 @@ export type CodexNativeSubagentAssignmentStore = {
     assertCurrent: () => void,
     reason?:
       | { status: "succeeded" | "failed" | "cancelled" }
-      | { supersededBy: CodexNativeSubagentPendingAssignment; interruptedTurnId: string },
+      | {
+          supersededBy: CodexNativeSubagentPendingAssignment;
+          interruptedTurnId: string;
+          consumedSuccessor?: true;
+        },
   ): Promise<boolean>;
 };
 
@@ -98,6 +102,21 @@ export function matchesNativeAssignmentLifecycle(
     saved.lifecycleRevision === current.lifecycleRevision &&
     saved.connectionFingerprint === current.connectionFingerprint
   );
+}
+
+const receiptInventory = inventorySchema.extend({ assignments: z.array(z.unknown()) });
+
+// A damaged row must neither hide another worker's receipt nor make a
+// separately validated cancellation observable again. Writes still require
+// the complete, unambiguous inventory.
+export function recordedNativeAssignments(value: unknown, owner: CodexNativeSubagentHistoryOwner) {
+  const rows = receiptInventory.safeParse(value).data?.assignments ?? [];
+  return rows.flatMap((raw) => {
+    const entry = assignmentSchema.safeParse(raw).data;
+    return entry?.recordedCompletion && matchesNativeAssignmentLifecycle(entry.owner, owner)
+      ? [entry]
+      : [];
+  });
 }
 
 export function readNativePendingAssignments(value: unknown) {
@@ -186,6 +205,7 @@ export function mutateNativePendingAssignments(params: {
   consume: boolean;
   supersededBy?: CodexNativeSubagentPendingAssignment;
   interruptedTurnId?: string;
+  consumedSuccessor?: true;
 }) {
   const current = normalizeNativePendingAssignments(params.current);
   let { assignment } = params;
@@ -227,7 +247,14 @@ export function mutateNativePendingAssignments(params: {
       !isDeepStrictEqual(assignment.owner, successor.owner) ||
       assignment.recordedCompletion ||
       !isDeepStrictEqual(existing, assignment) ||
-      !assignments.some((entry) => isDeepStrictEqual(entry, successor)) ||
+      (params.consumedSuccessor
+        ? assignments.some(
+            (entry) =>
+              entry.runId === successor.runId ||
+              (entry.childThreadId === successor.childThreadId &&
+                entry.nativeTurnId === successor.nativeTurnId),
+          )
+        : !assignments.some((entry) => isDeepStrictEqual(entry, successor))) ||
       assignments.some(
         (entry) =>
           entry !== existing &&

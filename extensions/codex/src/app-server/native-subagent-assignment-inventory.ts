@@ -25,6 +25,7 @@ type Restoration = {
   turnOrder: Map<string, readonly Pending[]>;
   workerPaths: Map<string, Map<string, string>>;
   retired: Map<string, Set<string>>;
+  acknowledged: Map<string, Pending>;
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
@@ -136,7 +137,9 @@ function savedSuccessor(
   assignment: Pending,
   recovery: ThreadRecovery | undefined,
   rows: readonly Pending[],
-): { supersededBy: Pending; interruptedTurnId: string } | undefined {
+  acknowledged: ReadonlyMap<string, Pending> | undefined,
+  cached: readonly Pending[] = [],
+): { supersededBy: Pending; interruptedTurnId: string; consumedSuccessor?: true } | undefined {
   const start = assignment.nativeTurnId ?? recovery?.initialTurnId;
   if (
     assignment.recordedCompletion ||
@@ -150,10 +153,24 @@ function savedSuccessor(
   const chain = [...recovery.interruptedTurnIds, recovery.nativeTurnId];
   const later = chain.slice(chain.indexOf(start) + 1);
   for (const id of later) {
-    const next = rows.find(
-      (row) =>
-        row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment),
-    );
+    const matches = (row: Pending) =>
+      row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
+    const live = rows.find(matches);
+    if (!live && acknowledged?.size) {
+      // Detached delivery can commit while another turn is missing. Only a
+      // confirmed consume at the end of the chain settles that turn. An
+      // intermediate interruption can still lead to a different answer.
+      const delivered = [...acknowledged.values()].find(matches);
+      if (delivered) {
+        if (id !== recovery.nativeTurnId) {
+          continue;
+        }
+        if (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed") {
+          return { supersededBy: delivered, interruptedTurnId: start, consumedSuccessor: true };
+        }
+      }
+    }
+    const next = live ?? cached.find(matches);
     if (next) {
       const current = rows.find((row) => row.runId === next.runId && sameWorker(row, assignment));
       return {
@@ -256,7 +273,12 @@ function findPendingAssignment(
 
 export class CodexNativeSubagentAssignmentInventory {
   private readonly restorations = new Map<ParentState, Restoration>();
-  private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
+  // A scan can hand a missing turn to ordinary polling. Its order and any
+  // consumed successor still belong to this parent until the peer settles.
+  private readonly verifiedTurns = new WeakMap<
+    ParentState,
+    Pick<Restoration, "turnOrder" | "acknowledged">
+  >();
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, { key: string; assignment: Pending }>();
   private readonly acknowledged = new WeakSet<ChildState>();
@@ -411,8 +433,15 @@ export class CodexNativeSubagentAssignmentInventory {
     const observedTurnId = consumed && !assignment.nativeTurnId ? child.nativeTurnId : undefined;
     void this.enqueue(state, async () => {
       const assertCurrent = () => this.dependencies.assertCurrent(state);
-      if (!(await store.consume(assignment, assertCurrent)) && observedTurnId) {
-        await store.consume({ ...assignment, nativeTurnId: observedTurnId }, assertCurrent);
+      let saved = assignment;
+      let applied = await store.consume(saved, assertCurrent);
+      if (!applied && observedTurnId) {
+        saved = { ...saved, nativeTurnId: observedTurnId };
+        applied = await store.consume(saved, assertCurrent);
+      }
+
+      if (consumed && applied) {
+        this.restorations.get(state)?.acknowledged.set(saved.runId, saved);
       }
     });
   }
@@ -474,6 +503,7 @@ export class CodexNativeSubagentAssignmentInventory {
       if (!(await state.assignmentStore.consume(assignment, assertAdmission))) {
         throw new Error("Native assignment was not acknowledged.");
       }
+      this.restorations.get(state)?.acknowledged.set(assignment.runId, assignment);
       this.acknowledged.add(child);
       assertAdmission();
     });
@@ -530,7 +560,7 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return true;
     }
-    if (!savedSuccessor(assignment, recovery, rows)) {
+    if (!savedSuccessor(assignment, recovery, rows, this.verifiedTurns.get(state)?.acknowledged)) {
       return false;
     }
     void this.restore(state, child);
@@ -553,12 +583,16 @@ export class CodexNativeSubagentAssignmentInventory {
         custody: owner.completionCustody.retain(),
         attempt: 0,
         refresh: true,
-        turnOrder: this.verifiedTurns.get(state) ?? new Map(),
+        turnOrder: this.verifiedTurns.get(state)?.turnOrder ?? new Map(),
         workerPaths: new Map(),
         retired: new Map(),
+        acknowledged: this.verifiedTurns.get(state)?.acknowledged ?? new Map(),
         writeRevision: 0,
       };
-      this.verifiedTurns.set(state, batch.turnOrder);
+      this.verifiedTurns.set(state, {
+        turnOrder: batch.turnOrder,
+        acknowledged: batch.acknowledged,
+      });
       this.restorations.set(state, batch);
     }
     batch.refresh = true;
@@ -676,6 +710,11 @@ export class CodexNativeSubagentAssignmentInventory {
             batch,
           );
         const savedRows = ordered(assignments);
+        for (const [id, entry] of batch.acknowledged) {
+          if (!savedRows.some((row) => row.runId !== id && sameWorker(row, entry))) {
+            batch.acknowledged.delete(id);
+          }
+        }
         if (!priorFailures) {
           for (const [id, proof] of batch.turnOrder) {
             const remaining = proof.filter((entry) => findPendingAssignment(savedRows, entry));
@@ -786,7 +825,7 @@ export class CodexNativeSubagentAssignmentInventory {
             batch.refresh = true;
             break;
           }
-          const retirement = savedSuccessor(saved, recovery, [...pending, ...worker]);
+          const retirement = savedSuccessor(saved, recovery, pending, batch.acknowledged, worker);
           if (retirement) {
             const successor = retirement.supersededBy;
             if (

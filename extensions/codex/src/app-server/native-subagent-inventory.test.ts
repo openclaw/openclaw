@@ -2095,33 +2095,50 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["missing", "active", "disconnect"])(
-    "keeps an interrupted submission's successor across incomplete history (%s)",
-    async (state) => {
+  it.each([
+    ["missing", "submitted"],
+    ["active", "submitted"],
+    ["disconnect", "submitted"],
+    ["active", "plain"],
+    ["unavailable", "plain"],
+    ["unavailable", "recorded"],
+    ["both unavailable", "recorded"],
+    ["still unavailable", "recorded"],
+    ["active then partial", "recorded"],
+  ] as const)(
+    "keeps an interrupted turn's successor across incomplete history (%s, %s)",
+    async (state, source) => {
       const f = await fixture();
-      const { second, submission } = submittedReply(f);
-      const pending = { ...second, submission };
+      const { second, submission, recorded } = submittedReply(f);
+      const pending = source === "submitted" ? { ...second, submission } : second;
       const successor = {
         ...second,
         nativeTurnId: "next-turn",
         runId: "codex-thread:child-thread:turn:next-turn",
+        ...(source === "recorded"
+          ? {
+              recordedCompletion: { ...recorded.recordedCompletion, result: "Next result" },
+            }
+          : {}),
       };
-      const missing = state !== "active";
+      const missing = state === "missing" || state === "disconnect";
       const disconnected = state === "disconnect";
       const rows = missing ? [successor, pending] : [pending, successor];
       for (const row of rows) await f.record(row);
       const first = finalHistory(submission.predecessorNativeTurnId, "Original result");
       const next = () => finalHistory(successor.nativeTurnId, "Next result");
-      const partial = prependHistory(
-        missing
-          ? next()
-          : threadRead({
-              turnId: second.nativeTurnId,
-              status: "inProgress",
-              threadStatus: "active",
-            }),
-        first,
-      );
+      const partial = state.endsWith("unavailable")
+        ? emptyHistory()
+        : prependHistory(
+            missing
+              ? next()
+              : threadRead({
+                  turnId: second.nativeTurnId,
+                  status: "inProgress",
+                  threadStatus: "active",
+                }),
+            first,
+          );
       const complete = prependHistory(
         next(),
         prependHistory(threadRead({ turnId: second.nativeTurnId, status: "interrupted" }), first),
@@ -2148,7 +2165,13 @@ describe("native pending assignment inventory through registered monitor admissi
       } else {
         client.setThreadRead("child-thread", complete);
       }
-      history.resolve(complete);
+      history.resolve(
+        state === "both unavailable" || state === "still unavailable"
+          ? emptyHistory()
+          : state === "active then partial"
+            ? next()
+            : complete,
+      );
       await parent.ready;
       if (!missing) {
         assert(
@@ -2156,10 +2179,26 @@ describe("native pending assignment inventory through registered monitor admissi
         );
         await parent.unregister();
         await vi.advanceTimersByTimeAsync(0);
-        expect(f.deliver).not.toHaveBeenCalled();
-        expect((await f.assignments())?.map((row) => row.runId)).toEqual(
-          rows.map((row) => row.runId),
-        );
+        if (
+          state === "both unavailable" ||
+          state === "still unavailable" ||
+          state === "active then partial"
+        ) {
+          expect(f.deliver).toHaveBeenCalledOnce();
+          expect(await f.assignments()).toEqual([pending]);
+          if (state === "still unavailable") {
+            client.setThreadRead("child-thread", emptyHistory());
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(await f.assignments()).toEqual([pending]);
+            expect(f.deliver).toHaveBeenCalledOnce();
+            client.setThreadRead("child-thread", complete);
+          }
+        } else {
+          expect(f.deliver).not.toHaveBeenCalled();
+          expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+            rows.map((row) => row.runId),
+          );
+        }
       }
       await vi.advanceTimersByTimeAsync(2_000);
       expect((await f.assignments())?.map((row) => row.runId)).toEqual(
@@ -2173,6 +2212,77 @@ describe("native pending assignment inventory through registered monitor admissi
       expect(await f.assignments()).toEqual([]);
       expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual(
         state === "missing" ? [] : [[successor.runId, "Next result"]],
+      );
+    },
+  );
+
+  it.each(["absent", "replacement", "unrelated", "intervening"] as const)(
+    "rechecks an acknowledged successor against the current turn and binding (%s)",
+    async (mode) => {
+      const f = await fixture();
+      const { second, recorded } = initialAndRecorded(f);
+      const original = {
+        ...second,
+        runId: "codex-thread:child-thread:turn:earlier",
+        nativeTurnId: "earlier",
+      };
+      await f.record(original);
+      await f.record(recorded);
+      const client = createClient();
+      client.setThreadRead("child-thread", emptyHistory());
+      let intercepted = false;
+      const outcomes = [] as boolean[];
+      const replacement = { ...recorded, nativeTurnId: "replacement" };
+      interceptMutation(f, async (mutation, commit) => {
+        if (mutation.kind !== "consume-native-subagent-assignment" || intercepted) return commit();
+        if (
+          (mode === "absent" && mutation.assignment.runId === recorded.runId) ||
+          (mode === "replacement" &&
+            mutation.assignment.runId === original.runId &&
+            mutation.supersededBy)
+        ) {
+          intercepted = true;
+          if (mode === "absent") await consumeAssignment(f, recorded, f.newBindingStore());
+          else expect(await f.record(replacement)).toBe(true);
+          const applied = await commit();
+          outcomes.push(applied);
+          return applied;
+        }
+        return commit();
+      });
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+      await parent.unregister();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await f.assignments()).toEqual([original]);
+      const prior = threadRead({ turnId: original.nativeTurnId, status: "interrupted" });
+      const unrelated = mode === "unrelated" || mode === "intervening";
+      const later = finalHistory("another-turn", "Another result");
+      const history =
+        mode === "intervening"
+          ? prependHistory(
+              later,
+              prependHistory(
+                threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+                prior,
+              ),
+            )
+          : mode === "unrelated"
+            ? prependHistory(
+                later,
+                prependHistory(prior, finalHistory(second.nativeTurnId, "Recorded result")),
+              )
+            : prependHistory(finalHistory(second.nativeTurnId, "Recorded result"), prior);
+      client.setThreadRead("child-thread", history);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(outcomes).toEqual(unrelated ? [] : [false]);
+      expect(await f.assignments()).toEqual(
+        mode === "replacement" ? [original, replacement] : unrelated ? [] : [original],
+      );
+      expect(f.deliver.mock.calls.map(([e]) => e.result)).toEqual(
+        unrelated ? ["Recorded result", "Another result"] : ["Recorded result"],
       );
     },
   );
@@ -3760,6 +3870,39 @@ describe("native pending assignment inventory through registered monitor admissi
       } finally {
         await closeAssignment(parent, client);
       }
+    },
+  );
+
+  it.each([false, true])(
+    "keeps unrelated receipts readable beside damaged assignments (cancellation=%s)",
+    async (cancelled) => {
+      const f = await fixture({ sqlite: true });
+      const { recorded, submission, save } = submittedReply(f);
+      const next = { ...submission, callId: "next", submissionId: "next-turn" };
+      expect(await save()).toBe(true);
+      expect(await save(next)).toBe(true);
+      const key = bindingStoreKey(f.identity);
+      const row = f.state.lookup(key);
+      assert(row?.state === "active");
+      const cancellation = {
+        ...recorded,
+        recordedCompletion: {
+          ...recorded.recordedCompletion,
+          status: "cancelled",
+          result: "Cancelled by the requester.",
+        },
+      };
+      const assignments = cancelled ? [cancellation, {}] : [{}];
+      const damaged = { ...row, nativeSubagentAssignments: { version: 1, assignments } };
+      f.state.register(key, damaged);
+      const reopened = f.newBindingStore();
+      expect(await reopened.readNativeSubagentSubmissions(f.identity, f.historyOwner())).toEqual(
+        cancelled ? [next] : [submission, next],
+      );
+      await expect(f.assignments()).rejects.toThrow(
+        "Invalid Codex native pending assignment metadata",
+      );
+      expect(f.state.lookup(key)).toEqual(damaged);
     },
   );
 

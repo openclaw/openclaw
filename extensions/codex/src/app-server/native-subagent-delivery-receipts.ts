@@ -97,9 +97,17 @@ export class CodexNativeSubagentDeliveryReceipts {
         !peer?.nativeTurnId ||
         peer.childThreadId !== saved.childThreadId ||
         peer.nativeTurnId === saved.nativeTurnId ||
-        (!saved.predecessorNativeTurnId && !peer.predecessorNativeTurnId) ||
         saved.predecessorNativeTurnId === peer.nativeTurnId ||
         peer.predecessorNativeTurnId === saved.nativeTurnId
+      ) {
+        continue;
+      }
+      // Older writers can persist two plain turns. Once history shows an
+      // interruption, retain its successor for the same atomic retirement.
+      if (
+        !saved.predecessorNativeTurnId &&
+        !peer.predecessorNativeTurnId &&
+        peer.successorClaim !== "interrupted"
       ) {
         continue;
       }

@@ -32,6 +32,7 @@ export type CodexNativeSubagentBindingMutation =
       undelivered?: true;
       supersededBy?: CodexNativeSubagentPendingAssignment;
       interruptedTurnId?: string;
+      consumedSuccessor?: true;
     }
   | {
       kind: "record-native-subagent-submission";
@@ -72,11 +73,12 @@ export function mutateNativeSubagentBinding({
     return { result: false };
   }
   if (isAssignment) {
-    const { supersededBy, interruptedTurnId } =
+    const { supersededBy, interruptedTurnId, consumedSuccessor } =
       mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
     const changed = mutateNativePendingAssignments({
       supersededBy,
       interruptedTurnId,
+      consumedSuccessor,
       current: current.nativeSubagentAssignments,
       owner: mutation.owner,
       assignment: mutation.assignment,
