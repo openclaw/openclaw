@@ -106,7 +106,7 @@ describe("warm boot profile validation", () => {
       const palette = normalizeThemePalette("light", createThemePaletteFixture());
       const record = seedBootRecord({
         recoveryScope: "account-a",
-        themeDeviceCredential: "9d17676d",
+        themeCredential: "9d17676d",
         theme: { id: "user/saved", palette: { light: palette, dark: palette } },
       });
       const fixture = createGatewayStoreTestStore();

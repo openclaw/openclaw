@@ -136,6 +136,7 @@ const localCustom = {
 it.each([
   "paired",
   "token-to-device",
+  "device-to-token",
   "wrong-token-to-device",
   "wrong-credential",
   "wrong-selection",
@@ -165,7 +166,7 @@ it.each([
     runScripts: "dangerously",
     beforeParse(window) {
       Reflect.set(window, "TextEncoder", TextEncoder);
-      if (kind === "empty-token") {
+      if (kind === "empty-token" || kind === "device-to-token") {
         window.sessionStorage.setItem(`openclaw.control.token.v1:${scope}`, "test-token");
       }
       window.localStorage.setItem(
@@ -211,7 +212,10 @@ it.each([
             authMethod:
               kind === "empty-token" || kind.endsWith("token-to-device") ? "token" : "device-token",
             recoveryScope: "account-a",
-            themeDeviceCredential: kind.endsWith("token-to-device") ? "9d17676d" : undefined,
+            themeCredential:
+              kind.endsWith("token-to-device") || kind === "device-to-token"
+                ? "9d17676d"
+                : undefined,
             profileId: "viewer",
             theme: {
               id: "user/violet",
@@ -233,6 +237,7 @@ it.each([
     const eligible = [
       "paired",
       "token-to-device",
+      "device-to-token",
       "single-mode",
       "empty-token",
       "empty-gateway",

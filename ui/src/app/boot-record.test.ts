@@ -247,6 +247,22 @@ describe("Control UI boot record", () => {
         expect(readCredentialBootTheme({ ...pairedConnection, token: "other-token" })).toBeNull();
         device.mockReturnValue("other-device-token");
         expect(readCredentialBootTheme(pairedConnection)).toBeNull();
+        device.mockReturnValue("paired-token");
+        const pairedRecord = {
+          ...readBootRecord(scope, selectedCredential)!,
+          ...resolveBootRecordAuth({ method: "device-token", deviceToken: "paired-token" })!,
+          themeCredential: undefined,
+        };
+        for (let writeIndex = 0; writeIndex < 2; writeIndex++) {
+          persistBootRecord(pairedRecord);
+          await settleWrite();
+          expect(readCredentialBootRecord(gateway.connection)).toBeNull();
+          expect(readCredentialBootRecord(pairedConnection)?.theme?.id).toBe("user/violet");
+          expect(readCredentialBootTheme(gateway.connection)?.theme?.id).toBe("user/violet");
+          expect(
+            readCredentialBootTheme({ ...gateway.connection, token: "other-token" }),
+          ).toBeNull();
+        }
       }
       themeAvailable = false;
       client.testOptions.onEvent?.(createGatewayEvent("plugins.changed"));

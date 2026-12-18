@@ -160,7 +160,7 @@ export function subscribeBootRecordPersistence(
       const inputs: RecordInputs = {
         version: 2,
         theme: palette,
-        themeDeviceCredential:
+        themeCredential:
           palette && auth.authMethod === "token"
             ? resolveBootRecordAuth({
                 method: "device-token",
@@ -187,7 +187,7 @@ export function subscribeBootRecordPersistence(
         lastInputs.groups === inputs.groups &&
         lastInputs.sectionOrder === inputs.sectionOrder &&
         lastInputs.theme === inputs.theme &&
-        lastInputs.themeDeviceCredential === inputs.themeDeviceCredential
+        lastInputs.themeCredential === inputs.themeCredential
       ) {
         return;
       }

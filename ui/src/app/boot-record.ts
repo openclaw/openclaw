@@ -74,14 +74,17 @@ export function readCredentialBootTheme(
   connection: Parameters<typeof readCredentialBootRecord>[0],
 ): BootThemeRecord | null {
   let record = readCredentialBootRecord(connection);
-  if (!record && !connection.token.trim() && !connection.bootstrapToken && !connection.password) {
+  if (!record && !connection.bootstrapToken && !connection.password) {
     const stored = readStoredBootRecord(gatewayCredentialScope(connection.gatewayUrl));
-    const credential = credentialFingerprint(loadCurrentDeviceAuthToken(connection.gatewayUrl));
+    const token = connection.token.trim();
+    const credential = credentialFingerprint(
+      token || loadCurrentDeviceAuthToken(connection.gatewayUrl),
+    );
     if (
-      stored?.authMethod === "token" &&
+      stored?.authMethod === (token ? "device-token" : "token") &&
       stored.recoveryScope &&
       credential &&
-      stored.themeDeviceCredential === credential
+      stored.themeCredential === credential
     ) {
       record = stored;
     }
@@ -105,7 +108,7 @@ export type BootRecord = {
   groups: SessionGroupSettings[];
   sectionOrder: string[];
   theme?: ThemePaletteSnapshot;
-  themeDeviceCredential?: string;
+  themeCredential?: string;
 };
 
 function notifyBootRecordChange(change: BootRecordChange): void {
@@ -209,10 +212,8 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
       ? {
           ...record,
           theme: parseThemePaletteSnapshot(record.theme),
-          themeDeviceCredential:
-            typeof record.themeDeviceCredential === "string"
-              ? record.themeDeviceCredential
-              : undefined,
+          themeCredential:
+            typeof record.themeCredential === "string" ? record.themeCredential : undefined,
         }
       : null;
   } catch {
@@ -379,13 +380,26 @@ function flushBootRecord(): void {
         return { ...agent, identity };
       }),
     };
-    let json = JSON.stringify({ ...record, agents });
+    let themeCredential = record.themeCredential;
+    if (record.theme && record.authMethod === "device-token" && record.recoveryScope) {
+      const previous = readStoredBootRecord(record.scope);
+      if (
+        previous?.recoveryScope === record.recoveryScope &&
+        (previous.authMethod === "token"
+          ? previous.themeCredential === record.credential
+          : previous.authMethod === "device-token" && previous.credential === record.credential)
+      ) {
+        themeCredential =
+          previous.authMethod === "token" ? previous.credential : previous.themeCredential;
+      }
+    }
+    let json = JSON.stringify({ ...record, agents, themeCredential });
     if (record.theme && new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       json = JSON.stringify({
         ...record,
         agents,
         theme: undefined,
-        themeDeviceCredential: undefined,
+        themeCredential: undefined,
       });
     }
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
