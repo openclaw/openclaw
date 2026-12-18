@@ -26,7 +26,7 @@ import {
   type captureChatOutboxAdmission,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import type { SessionScopeHostWithKey } from "../../lib/sessions/navigation.ts";
+import type { SessionSelectionHost } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
@@ -69,7 +69,7 @@ type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 type PendingSend = {
   host: Host;
   client: Host["client"];
-  matchesSelection: (selection: SessionScopeHostWithKey) => boolean;
+  matchesSelection: (selection: SessionSelectionHost) => boolean;
   scopeKey: string | null;
 };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;

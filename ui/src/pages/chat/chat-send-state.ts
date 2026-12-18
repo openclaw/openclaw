@@ -1,5 +1,5 @@
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import type { SessionScopeHostWithKey } from "../../lib/sessions/navigation.ts";
+import type { SessionSelectionHost } from "../../lib/sessions/navigation.ts";
 import type { ChatOutboxHost } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
@@ -15,7 +15,7 @@ export function resetChatSending(host: SendingState): void {
 
 export function beginChatSending(
   host: SendingState,
-  matchesSelection: (selection: SessionScopeHostWithKey) => boolean,
+  matchesSelection: (selection: SessionSelectionHost) => boolean,
   scope?: StoredChatOutboxScope,
 ): () => void {
   return chatOutboxOwner(host).beginSending(host, matchesSelection, scope);

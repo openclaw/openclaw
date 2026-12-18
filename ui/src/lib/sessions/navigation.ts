@@ -27,6 +27,7 @@ import {
   uiConversationMatches,
   storedUiConversationMatches,
   uiSessionRowMatchesSelectedChat,
+  type UiSessionDefaultsHost,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
 
@@ -69,6 +70,8 @@ export type SessionScopeHost = {
 export type SessionScopeHostWithKey = SessionScopeHost & {
   sessionKey: string;
 };
+
+export type SessionSelectionHost = UiSessionDefaultsHost & { sessionKey: string };
 
 export type SessionRefreshTarget = { sessionKey: string; agentId?: string };
 
@@ -138,7 +141,7 @@ export function scopedAgentListParamsForRefreshTarget(
 }
 
 export function visibleSessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   sessionKey: string,
   agentId: string | undefined,
 ): boolean {
@@ -146,7 +149,7 @@ export function visibleSessionMatches(
 }
 
 export function visibleStoredSessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   sessionKey: string,
   agentId: string | undefined,
 ): boolean {
@@ -156,7 +159,7 @@ export function visibleStoredSessionMatches(
 // A legacy stored address may match several live routes; a captured UI hint
 // fences presentation only and never supplies a new wire destination.
 export function visibleDeliverySessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   scope: SessionRefreshTarget,
   routingSessionKey?: string,
   requestingSessionKey?: string,
