@@ -47,7 +47,7 @@ import {
 import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -68,8 +68,13 @@ async function withNativeAttempt(
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
-  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
+  const env = {
+    OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
+    // Vibe builds its loopback tool catalog before session creation. registerNative
+    // registers the real ACPX facade; unrelated checkout plugins are not peer fixtures.
+    ...(agent === "vibe" ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } : {}),
+  };
+  const work = withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -83,6 +88,7 @@ async function withNativeAttempt(
       await native.service.stop?.(native.context);
     }
   });
+  await fixture.track(work);
 }
 
 async function fixtureEnteredBeforeSettlement(
