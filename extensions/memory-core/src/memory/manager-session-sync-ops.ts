@@ -23,7 +23,9 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.js";
+import { hasPendingMemoryIndexWrite } from "./manager-reindex-lock.js";
 import {
+  isMemorySessionCorpusIndexable,
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
   type MemorySessionStartupFileState,
@@ -91,14 +93,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       includeContentRevision: false,
       readOnly: this.database.readOnly,
     });
-    entries = entries.filter((entry) => {
-      const archivedSessionKey =
-        entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined;
-      return isMemorySessionIndexable(entry, archivedSessionKey);
-    });
+    const requestedArchives = this.normalizeTargetArchiveFiles(targets?.archiveFiles, entries);
+    // An explicit archive notification also identifies the live path it replaced.
+    entries = entries.filter(
+      (entry) =>
+        isMemorySessionCorpusIndexable(entry) ||
+        (entry.artifactKind === "archive-artifact" && requestedArchives?.has(entry.sessionFile)),
+    );
     if (targets) {
       const files = new Set([
-        ...(this.normalizeTargetArchiveFiles(targets.archiveFiles, entries) ?? []),
+        ...(requestedArchives ?? []),
         ...this.resolveArchiveFilesForSyncTargets(targets.sessions, entries),
       ]);
       const sessionIds = new Set(
@@ -125,8 +129,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       : sessionPathForFile(entry.sessionFile);
   }
 
-  protected legacyExtensionlessSessionPathForIdentity(agentId: string, sessionId: string): string {
-    return path.join("sessions", normalizeAgentId(agentId), sessionId).replace(/\\/g, "/");
+  protected sessionArchiveCleanupPaths(entry: SessionTranscriptCorpusEntry): string[] {
+    const { agentId, sessionId } = entry;
+    const paths = [
+      sessionPathForSessionIdentity(agentId, sessionId),
+      path.join("sessions", normalizeAgentId(agentId), sessionId).replace(/\\/g, "/"),
+    ];
+    if (entry.artifactKind === "archive-artifact" && !isMemorySessionCorpusIndexable(entry)) {
+      paths.push(this.sessionPathForCorpusEntry(entry));
+    }
+    return paths;
   }
 
   protected buildSessionEntryOptions(entry: SessionTranscriptCorpusEntry) {
@@ -189,6 +201,26 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const corpusEntries = await this.listSessionCorpusEntries({
       archiveFiles: [resolvedSessionFile],
     });
+    const archive = corpusEntries.find(
+      (entry) =>
+        entry.artifactKind === "archive-artifact" &&
+        path.resolve(entry.sessionFile) === resolvedSessionFile,
+    );
+    // An admitted writer can still publish the live path after this archive arrives.
+    if (
+      archive &&
+      !isMemorySessionCorpusIndexable(archive) &&
+      !this.reindexProgress &&
+      !hasPendingMemoryIndexWrite(this.settings.store.databasePath)
+    ) {
+      const indexed = await this.database.readSourceState({
+        source: "sessions",
+        paths: this.sessionArchiveCleanupPaths(archive),
+      });
+      if (indexed.length === 0) {
+        return;
+      }
+    }
     if (
       corpusEntries.length > 0 ||
       this.reindexProgress?.corpusEntries?.some(

@@ -1,7 +1,6 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
-  sessionPathForSessionIdentity,
   streamSessionEntries,
   streamSessionEntry,
   type SessionEntrySummary,
@@ -21,6 +20,7 @@ import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import { readMemoryIndexSource } from "./manager-index-source.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
+  isMemorySessionCorpusIndexable,
   isMemorySessionIndexable,
   resolveMemorySessionSyncPlan,
 } from "./manager-session-sync-state.js";
@@ -309,7 +309,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       return entry;
     };
     const allFiles = targetArchiveFiles
-      ? Array.from(targetArchiveFiles)
+      ? Array.from(targetArchiveFiles).filter((file) =>
+          isMemorySessionCorpusIndexable(corpusEntryForPath(file)),
+        )
       : corpusEntries.map((entry) => entry.sessionFile);
     const files = rebuild
       ? allFiles.filter((file) => !rebuild.completedSessionFiles.has(file))
@@ -355,7 +357,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const yieldAfterSessionFile = createSourceSyncYield(files.length);
     const deleteStaleRows = () =>
       this.deleteStaleSourceFiles("sessions", existingRows ?? [], activePaths);
-    const deleteTargetArchiveStaleLiveRows = async () => {
+    const deleteTargetArchiveStaleRows = async () => {
       if (!targetArchiveFiles) {
         return;
       }
@@ -364,32 +366,22 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           .filter((entry) => entry.artifactKind === "active-session")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
-      const staleLivePaths = Array.from(targetArchiveFiles)
-        .flatMap((file) => {
-          const { agentId, sessionId } = corpusEntryForPath(file);
-          return [
-            sessionPathForSessionIdentity(agentId, sessionId),
-            this.legacyExtensionlessSessionPathForIdentity(agentId, sessionId),
-          ];
-        })
+      const stalePaths = Array.from(targetArchiveFiles)
+        .flatMap((file) => this.sessionArchiveCleanupPaths(corpusEntryForPath(file)))
         .filter((pathname) => !activeCorpusPaths.has(pathname));
       const existingSessionHashes = new Map(
         (
           await this.database.readSourceState({
             source: "sessions",
-            paths: staleLivePaths,
+            paths: stalePaths,
           })
         ).map((row) => [row.path, row.hash]),
       );
-      for (const staleLivePath of staleLivePaths) {
-        if (!existingSessionHashes.has(staleLivePath)) {
-          continue;
+      for (const stalePath of stalePaths) {
+        const expectedHash = existingSessionHashes.get(stalePath);
+        if (expectedHash !== undefined) {
+          await this.deleteIndexedFile(stalePath, "sessions", expectedHash);
         }
-        await this.deleteIndexedFile(
-          staleLivePath,
-          "sessions",
-          existingSessionHashes.get(staleLivePath),
-        );
       }
     };
     const resolveSessionIndexEntry = async (
@@ -547,7 +539,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
     }
 
-    await deleteTargetArchiveStaleLiveRows();
+    await deleteTargetArchiveStaleRows();
     await deleteStaleRows();
   }
 }
