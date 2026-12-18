@@ -49,8 +49,10 @@ export interface MemorySearchManager {
   statusAsync?(options?: { includeCounts?: boolean }): Promise<MemoryProviderStatus>;
   sync?(params?: MemorySyncParams): Promise<void>;
   getCachedEmbeddingAvailability?(): MemoryEmbeddingProbeResult | null;
-  probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult>;
+  probeEmbeddingAvailability(options?: {
+    signal?: AbortSignal;
+  }): Promise<MemoryEmbeddingProbeResult>;
   probeVectorStoreAvailability?(): Promise<boolean>;
-  probeVectorAvailability(): Promise<boolean>;
+  probeVectorAvailability(options?: { signal?: AbortSignal }): Promise<boolean>;
   close?(): Promise<void>;
 }

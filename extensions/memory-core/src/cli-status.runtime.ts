@@ -151,6 +151,7 @@ export async function runMemoryStatus(
       let indexError: string | undefined;
       const syncFn = manager.sync ? manager.sync.bind(manager) : undefined;
       if (deep) {
+        signal?.throwIfAborted();
         const initialStatus = await readMemorySearchManagerStatus(manager);
         const hasVectorStoreProbe =
           initialStatus.backend === "builtin" &&
@@ -158,19 +159,22 @@ export async function runMemoryStatus(
         await withProgress(
           { label: "Checking memory…", total: hasVectorStoreProbe ? 3 : 2 },
           async (progress) => {
+            signal?.throwIfAborted();
             progress.setLabel(hasVectorStoreProbe ? "Checking vector store…" : "Checking vectors…");
             if (hasVectorStoreProbe) {
               await manager.probeVectorStoreAvailability?.();
             } else {
-              await manager.probeVectorAvailability();
+              await manager.probeVectorAvailability({ signal });
             }
+            signal?.throwIfAborted();
             progress.tick();
             progress.setLabel("Checking embeddings…");
-            embeddingProbe = await manager.probeEmbeddingAvailability();
+            embeddingProbe = await manager.probeEmbeddingAvailability({ signal });
+            signal?.throwIfAborted();
             progress.tick();
             if (hasVectorStoreProbe) {
               progress.setLabel("Checking semantic vectors…");
-              await manager.probeVectorAvailability();
+              await manager.probeVectorAvailability({ signal });
               progress.tick();
             }
           },
@@ -188,6 +192,7 @@ export async function runMemoryStatus(
           defaultRuntime.log("Memory backend does not support manual reindex.");
         }
       }
+      signal?.throwIfAborted();
       const status = await readMemorySearchManagerStatus(manager);
       if (opts.index && syncFn) {
         indexError ??= status.lastSyncError;

@@ -419,8 +419,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           this.getCachedEmbeddingAvailability()?.ok === false;
         if (!forceFtsOnly) {
           try {
-            await this.ensureProviderInitialized();
+            await this.ensureProviderInitialized({ signal: params?.signal });
           } catch (err) {
+            params?.signal?.throwIfAborted();
             if (this.providerRequirement.mode !== "optional") {
               throw err;
             }
@@ -434,6 +435,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
 
         const runGeneration = async (keywordOnly: boolean) => {
+          params?.signal?.throwIfAborted();
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
@@ -482,6 +484,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         try {
           outcome = await runGeneration(forceFtsOnly);
         } catch (err) {
+          params?.signal?.throwIfAborted();
           const canDegrade =
             this.providerRequirement.mode === "optional" && isMemoryEmbeddingOperationError(err);
           if (!canDegrade) {

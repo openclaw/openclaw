@@ -752,6 +752,57 @@ it.each(["index", "status --index"])(
   },
 );
 
+it.each(["status", "vector store", "embeddings"] as const)(
+  "stops status --index preflight interrupted during %s",
+  async (phase) => {
+    getRuntimeConfig.mockReturnValue(configuredAgents);
+    const controller = new AbortController();
+    const visited: string[] = [];
+    const visit = (step: string) => {
+      visited.push(step);
+      if (step === phase) {
+        controller.abort(new Error("Preflight cancelled"));
+      }
+    };
+    const sync = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    getMemorySearchManager.mockResolvedValue({
+      manager: {
+        status: () => {
+          visit("status");
+          return memoryStatus({ backend: "builtin" });
+        },
+        probeVectorStoreAvailability: async () => {
+          visit("vector store");
+          return true;
+        },
+        probeVectorAvailability: async () => {
+          visit("semantic vectors");
+          return true;
+        },
+        probeEmbeddingAvailability: async (options?: { signal?: AbortSignal }) => {
+          visit("embeddings");
+          options?.signal?.throwIfAborted();
+          return { ok: true };
+        },
+        sync,
+        close,
+      },
+    });
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    const { runMemoryStatus } = await import("./cli.runtime.js");
+    await runMemoryStatus({ index: true }, undefined, controller.signal);
+    const steps = ["status", "vector store", "embeddings"];
+    expect(visited).toEqual(steps.slice(0, steps.indexOf(phase) + 1));
+    expect(sync).not.toHaveBeenCalled();
+    expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
+    expect(close).toHaveBeenCalledOnce();
+    expectNotLogged(log, "Memory index updated");
+    expectNotLogged(error, "Memory index failed");
+  },
+);
+
 it("does not report disabled memory when manager acquisition is cancelled", async () => {
   getRuntimeConfig.mockReturnValue(configuredAgents);
   const controller = new AbortController();

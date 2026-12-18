@@ -1,6 +1,7 @@
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { AsyncWorkScope, createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
@@ -41,6 +42,50 @@ it("keeps the vector store ready when an embedding probe fails and recovers", as
   });
   expect(embed).toHaveBeenCalledTimes(2);
 });
+
+it.each(["explicit", "ambient"] as const)(
+  "cancels a health request with the %s owner without caching a failure",
+  async (owner) => {
+    const manager = await fixture.getFreshManager(
+      fixture.createConfig({ provider: "openai" }),
+      "status",
+    );
+    const scope = new AsyncWorkScope();
+    const controller = new AbortController();
+    const entered = createDeferred<AbortSignal | undefined>();
+    const release = createDeferred<void>();
+    fixture.provider.beforeEmbedQuery = async (options) => {
+      entered.resolve(options?.signal);
+      await (options?.signal
+        ? racePromiseWithAbortSignal(release.promise, options.signal)
+        : release.promise);
+    };
+    const cancelled = new Error("Probe cancelled");
+    const probe = scope.run(() =>
+      manager.probeEmbeddingAvailability(
+        owner === "explicit" ? { signal: controller.signal } : undefined,
+      ),
+    );
+    void probe.catch(() => undefined);
+    try {
+      const requestSignal = await entered.promise;
+      if (owner === "explicit") {
+        controller.abort(cancelled);
+      } else {
+        scope.beginClose(cancelled);
+      }
+      expect(requestSignal?.aborted).toBe(true);
+      await expect(probe).rejects.toBe(cancelled);
+      expect(manager.getCachedEmbeddingAvailability()).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([probe]);
+      await scope.drain();
+      fixture.provider.beforeEmbedQuery = null;
+    }
+    await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({ ok: true });
+  },
+);
 
 it.each([
   ["openai", 60_000, undefined, false],

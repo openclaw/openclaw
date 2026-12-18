@@ -30,18 +30,23 @@ import {
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./test-runtime-mocks.js";
+import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
+import * as memoryCpu from "./manager-cpu-worker-runtime.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { resetMemoryDatabase } from "./manager-db.js";
+import * as indexSource from "./manager-index-source.js";
 import { memoryPublicationFaultEntrypoint } from "./manager-publication-fault-entrypoint.test-support.js";
 import {
   observePublishedReservations,
   observePublishedSql,
   reservePublishedWriter,
 } from "./manager-publication-observer.test-support.js";
+import * as reindexLock from "./manager-reindex-lock.js";
 import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
+import type { MemoryIndexWorkItem } from "./manager-sync-base.js";
 import type { MemoryIndexManager } from "./manager.js";
 import { isolateMemoryManagerTestConfig } from "./test-config-helpers.js";
 
@@ -64,6 +69,7 @@ type CacheIdentity = { provider: string; model: string; provider_key: string };
 type SyncArchiveParams = { needsFullReindex: boolean; targetArchiveFiles?: string[] };
 
 type ReindexHarness = {
+  indexFile: (entry: MemoryIndexWorkItem["entry"], source: "memory") => Promise<void>;
   sync: (params: { reason?: string; force?: boolean }) => Promise<void>;
   syncArchiveFiles: (params: SyncArchiveParams) => Promise<unknown>;
   db: DatabaseSync;
@@ -191,7 +197,13 @@ describe("memory manager reindex recovery", () => {
     return manager;
   }
 
-  it.each(["indexing", "publication admission"] as const)(
+  it.each([
+    "indexing",
+    "publication admission",
+    "queued source read",
+    "completed source read",
+    "shadow write admission",
+  ] as const)(
     "keeps the published index and removes the shadow when cancelled during %s",
     async (phase) => {
       const source = path.join(memoryDir, "alpha.md");
@@ -214,6 +226,52 @@ describe("memory manager reindex recovery", () => {
           return publishShadow(input, assertCurrent);
         });
       }
+      const read = indexSource.readMemoryIndexSource;
+      const reads = vi.spyOn(indexSource, "readMemoryIndexSource");
+      const preparations = vi.spyOn(memoryCpu, "prepareMemoryIndexInWorker");
+      // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted database owner.
+      const replace = MemoryIndexDatabase.prototype.replaceSource;
+      let written = 0;
+      const writes = vi
+        .spyOn(MemoryIndexDatabase.prototype, "replaceSource")
+        .mockImplementation(async function (this: MemoryIndexDatabase, ...args) {
+          const result = await replace.apply(this, args);
+          if (result) {
+            written++;
+          }
+          return result;
+        });
+      if (phase === "queued source read") {
+        const owner = memoryManager as unknown as ReindexHarness;
+        const indexFile = owner.indexFile.bind(owner);
+        vi.spyOn(owner, "indexFile").mockImplementationOnce(async (entry, source) => {
+          const gate = createDeferred<void>();
+          const blocker = withMemoryWorkspaceLock(workspaceDir, () => gate.promise);
+          const pending = indexFile(entry, source);
+          void pending.catch(() => undefined);
+          controller.abort(cancelled);
+          gate.resolve();
+          await blocker;
+          return pending;
+        });
+      } else if (phase === "completed source read") {
+        reads.mockImplementationOnce(async (...args) => {
+          const result = await read(...args);
+          controller.abort(cancelled);
+          return result;
+        });
+      } else if (phase === "shadow write admission") {
+        const verify = indexSource.verifyMemoryIndexFile;
+        vi.spyOn(indexSource, "verifyMemoryIndexFile").mockImplementationOnce(async (...args) => {
+          const result = await verify(...args);
+          const write = sqliteRuntime.runSqliteWorkerStoreWrite;
+          vi.spyOn(sqliteRuntime, "runSqliteWorkerStoreWrite").mockImplementationOnce((...args) => {
+            controller.abort(cancelled);
+            return write(...args);
+          });
+          return result;
+        });
+      }
       await expect(
         memoryManager.sync({
           reason: "cli",
@@ -226,12 +284,23 @@ describe("memory manager reindex recovery", () => {
           },
         }),
       ).rejects.toBe(cancelled);
+      if (phase === "queued source read") {
+        expect(reads).not.toHaveBeenCalled();
+      }
+      if (phase === "queued source read" || phase === "completed source read") {
+        expect(preparations).not.toHaveBeenCalled();
+        expect(writes).not.toHaveBeenCalled();
+      }
+      if (phase === "shadow write admission") {
+        expect(written).toBe(0);
+      }
       expect(chunkTexts(published)).toEqual(original);
       expect(
         (await fs.readdir(path.dirname(indexPath))).filter((file) =>
           file.includes(".memory-reindex-"),
         ),
       ).toEqual([]);
+      vi.restoreAllMocks();
       await memoryManager.sync({ reason: "cli", force: true });
       expect(
         chunkTexts(published)
@@ -279,6 +348,37 @@ describe("memory manager reindex recovery", () => {
       await Promise.allSettled([sync]);
     }
   });
+
+  it.each(["succeeded", "failed"] as const)(
+    "does not start fallback setup or lock acquisition when interrupted setup %s",
+    async (outcome) => {
+      const controller = new AbortController();
+      const cancelled = new Error("Provider setup cancelled");
+      registerEmbeddingProvider({
+        id: "openai",
+        transport: "remote",
+        create: async () => {
+          controller.abort(cancelled);
+          if (outcome === "failed") {
+            throw new Error("Primary setup failed");
+          }
+          return { provider: createProvider("openai") };
+        },
+      });
+      const fallback = vi.fn(async () => ({ provider: createProvider("gemini") }));
+      registerEmbeddingProvider({ id: "gemini", transport: "remote", create: fallback });
+      const cfg = createCfg({ sources: ["memory"] });
+      cfg.memory!.search!.fallback = "gemini";
+      const memoryManager = await openManager(cfg);
+      const locks = vi.spyOn(reindexLock, "waitForMemoryReindexLock");
+      await expect(
+        memoryManager.sync({ reason: "cli", force: true, signal: controller.signal }),
+      ).rejects.toBe(cancelled);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(locks).not.toHaveBeenCalled();
+      expect(memoryManager.getCachedEmbeddingAvailability()).toBeNull();
+    },
+  );
 
   it("retries both sources without force after a late shadow failure", async () => {
     const sessionsDir = resolveSessionTranscriptsDirForAgent("main");

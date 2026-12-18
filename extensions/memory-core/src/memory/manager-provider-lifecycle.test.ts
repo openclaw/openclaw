@@ -21,7 +21,7 @@ type LifecycleFields = {
   ensureProviderInitialized: () => Promise<void>;
   resetProviderInitializationForRetry: () => void;
   markEmbeddingProviderFailure: (error: unknown) => void;
-  activateFallbackProvider: (reason: string) => Promise<boolean>;
+  activateFallbackProvider: (reason: string, signal?: AbortSignal) => Promise<boolean>;
   withTimeout: <T>(promise: Promise<T>, timeoutMs: number, message: string) => Promise<T>;
   indexFile: (entry: MemoryIndexWorkItem["entry"], source: "memory") => Promise<void>;
   ensureVectorReady: (dimensions?: number) => Promise<boolean>;
@@ -218,9 +218,14 @@ describe("memory index", () => {
     });
   });
 
-  it.each(["degraded fallback", "retry"])(
-    "waits for provider shutdown before %s initialization",
-    async (mode) => {
+  it.each([
+    ["degraded fallback", false],
+    ["retry", false],
+    ["degraded fallback", true],
+    ["retry", true],
+  ] as const)(
+    "waits for provider shutdown before %s initialization (cancelled: %s)",
+    async (mode, cancel) => {
       const { manager, fields } = await syncedManager(
         mode === "retry" ? { provider: "openai" } : { fallback: "fallback-provider" },
       );
@@ -234,20 +239,32 @@ describe("memory index", () => {
       }
       await vi.waitFor(() => expect(providerFixture.providerCloseCalls).toBe(1));
       const callsBefore = providerFixture.providerCalls.length;
+      const controller = new AbortController();
+      const cancelled = new Error("Setup cancelled during retirement");
       const initialization =
         mode === "retry"
-          ? manager.probeEmbeddingAvailability()
-          : fields.activateFallbackProvider("local worker exited");
+          ? manager.probeEmbeddingAvailability({ signal: controller.signal })
+          : fields.activateFallbackProvider("local worker exited", controller.signal);
+      void initialization.catch(() => undefined);
       try {
         await Promise.resolve();
         expect(providerFixture.providerCalls).toHaveLength(callsBefore);
+        if (cancel) {
+          controller.abort(cancelled);
+        }
+        releaseProviderClose();
+        if (cancel) {
+          await expect(initialization).rejects.toBe(cancelled);
+        } else {
+          await initialization;
+        }
+        expect(providersSince(callsBefore)).toEqual(
+          cancel ? [] : [mode === "retry" ? "openai" : "fallback-provider"],
+        );
       } finally {
         releaseProviderClose();
-        await initialization;
+        await Promise.allSettled([initialization]);
       }
-      expect(providersSince(callsBefore)).toEqual([
-        mode === "retry" ? "openai" : "fallback-provider",
-      ]);
     },
   );
 

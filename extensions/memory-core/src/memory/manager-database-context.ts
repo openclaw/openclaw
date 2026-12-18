@@ -606,6 +606,7 @@ export class MemoryIndexDatabase {
     replacement: MemorySourceIndexReplacement | MemorySourceIndexReplacement[],
     assertCurrent: () => void,
     prepare: () => Promise<boolean>,
+    assertPublished = assertCurrent,
   ) {
     return this.withSourceMutation(() =>
       publishMemorySource({
@@ -615,7 +616,7 @@ export class MemoryIndexDatabase {
         run: (operation) => this.runPublication(operation, assertCurrent),
         publish: (run, preparePublication) => this.settlePublication(run, preparePublication),
         prepare,
-        assertPublished: this.isShadow ? assertCurrent : undefined,
+        assertPublished: this.isShadow ? assertPublished : undefined,
       }),
     );
   }

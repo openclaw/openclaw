@@ -55,7 +55,7 @@ describe("memory targeted session sync", () => {
       new Set(["/tmp/targeted-fallback.jsonl"]),
     );
 
-    expect(activateFallbackProvider).toHaveBeenCalledWith("embedding backend failed");
+    expect(activateFallbackProvider).toHaveBeenCalledWith("embedding backend failed", undefined);
     expect(syncArchiveFiles).toHaveBeenCalledTimes(1);
     expect(syncArchiveFiles).toHaveBeenCalledWith({
       needsFullReindex: false,

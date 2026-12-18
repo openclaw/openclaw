@@ -486,6 +486,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
   ): Promise<void> {
     const database = this.database;
     const sourceDatabase = generation?.database ?? this.publishedDatabase;
+    const signal = this.syncSignal;
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
       const assertCurrent = () => {
         this.memoryFiles?.assertCurrent();
@@ -502,10 +503,16 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           throw new Error("Memory source owner changed before replacement");
         }
       };
+      const assertAdmitted = () => {
+        signal?.throwIfAborted();
+        assertCurrent();
+      };
+      assertAdmitted();
       const activeItems = [...items];
       const replacements = activeItems.map((item) => this.sourceReplacement(item, generation));
       const prepare = async (): Promise<boolean> => {
         for (let index = activeItems.length - 1; index >= 0; index--) {
+          signal?.throwIfAborted();
           const { entry, source } = activeItems[index]!.prepared;
           if (
             source === "memory" &&
@@ -525,14 +532,14 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             replacements.splice(index, 1);
           }
         }
-        assertCurrent();
+        assertAdmitted();
         return replacements.length > 0;
       };
       const batch =
         replacements.length > 1 && memoryPublicationGroup(replacements)
           ? replacements
           : expectDefined(replacements[0], "memory source publication");
-      const published = await database.replaceSource(batch, assertCurrent, prepare);
+      const published = await database.replaceSource(batch, assertAdmitted, prepare, assertCurrent);
       if (!published) {
         return;
       }
@@ -565,13 +572,16 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     retain = true,
   ): Promise<PreparedMemoryIndexEntry | null> {
     const kind = entry.kind;
+    const signal = this.syncSignal;
     const prepare = async (): Promise<PreparedMemoryIndexEntry | null> => {
+      signal?.throwIfAborted();
       if (kind === "multimodal") {
         const multimodalChunk: Awaited<
           ReturnType<NonNullable<typeof this.memoryFiles>["buildMultimodalChunk"]>
         > = await (this.memoryFiles?.buildMultimodalChunk ?? buildMultimodalChunkForIndexing)(
           entry,
         );
+        signal?.throwIfAborted();
         if (!multimodalChunk) {
           this.dirty = true;
           await this.deleteIndexedFile(entry.path, source);
@@ -583,6 +593,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           workspaceDir: this.workspaceDir,
           readSource: this.memoryFiles ? multimodalChunk : undefined,
         });
+        signal?.throwIfAborted();
         const chunk: IndexedMemoryChunk = {
           ...multimodalChunk.chunk,
           importance: null,
@@ -614,6 +625,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       };
       if (source === "sessions" && entry.streamSessionExport) {
         const prepared = await prepareSessionIndexSource(entry, settings, this.workspaceDir);
+        signal?.throwIfAborted();
         this.dirty ||= !prepared;
         return prepared && { entry, source, chunks: prepared.chunks };
       }
@@ -623,6 +635,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         source,
         memoryFiles: this.memoryFiles,
       });
+      signal?.throwIfAborted();
       if (!read) {
         this.dirty = true;
         return null;
@@ -644,11 +657,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       source === "sessions" && kind !== "multimodal" && entry.streamSessionExport
         ? await withMemoryWorkspacePreparation(this.workspaceDir, prepare)
         : await withMemoryWorkspaceLock(this.workspaceDir, prepare);
+    signal?.throwIfAborted();
     if (!preparedEntry || !retain) {
       return preparedEntry;
     }
     const database = this.database;
     return await retainIndexedSessionChunks(preparedEntry, database, generation, () => {
+      signal?.throwIfAborted();
       if (this.closed || database.closed || this.database !== database) {
         throw new Error("Memory source owner changed before delta planning");
       }

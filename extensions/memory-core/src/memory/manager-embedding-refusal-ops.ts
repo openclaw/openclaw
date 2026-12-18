@@ -37,7 +37,7 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   protected abstract refreshEmbeddingBootstrapFailure(
     failure: MemoryEmbeddingBootstrapDebug,
   ): MemoryEmbeddingBootstrapDebug;
-  protected abstract ensureProviderInitialized(): Promise<void>;
+  protected abstract ensureProviderInitialized(options?: { signal?: AbortSignal }): Promise<void>;
   protected abstract retireProvider(provider: MemoryEmbeddingProvider | null): Promise<void>;
 
   protected refusalCheckedProviderFactory(recheck?: boolean): MemoryManagerProviderFactory {
@@ -136,10 +136,11 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     }
   }
 
-  protected async ensureProviderInitializedOrRefused(): Promise<void> {
+  protected async ensureProviderInitializedOrRefused(signal?: AbortSignal): Promise<void> {
     try {
-      await this.ensureProviderInitialized();
+      await this.ensureProviderInitialized({ signal });
     } catch (err) {
+      signal?.throwIfAborted();
       if (this.providerRequirement.mode !== "optional") {
         throw err;
       }

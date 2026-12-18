@@ -255,6 +255,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
   protected async adoptPublishedFallbackProviderIfMatched(
     indexState?: MemoryRetrievalIndexState,
     releaseReadGeneration?: () => Promise<void>,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     if (this.fallbackFrom || !this.provider) {
       return false;
@@ -283,6 +284,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     await releaseReadGeneration?.();
     const activated = await this.activateFallbackProvider(
       "published memory index uses the configured fallback provider",
+      signal,
     );
     return (
       activated &&
@@ -392,7 +394,12 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     }
   }
 
-  protected async ensureProviderInitialized(options?: { recheckRefusal?: boolean }): Promise<void> {
+  protected async ensureProviderInitialized(options?: {
+    recheckRefusal?: boolean;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     if (this.providerInitialized) {
       const bootstrapRetryDue =
         this.embeddingBootstrapFailure !== undefined &&
@@ -400,6 +407,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.getCachedEmbeddingAvailability() === null;
       if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
+        signal?.throwIfAborted();
         return;
       }
       this.resetProviderInitializationForRetry();
@@ -415,21 +423,26 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     if (!this.providerInitPromise) {
       this.providerInitPromise = (async () => {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
+        signal?.throwIfAborted();
         await this.retireCurrentProvider();
+        signal?.throwIfAborted();
         if (this.closed) {
           return;
         }
         const providerResult = await this.createConfiguredEmbeddingProvider(
           undefined,
           this.refusalCheckedProviderFactory(options?.recheckRefusal),
+          signal,
         );
         this.applyProviderResult(providerResult);
       })();
     }
     try {
       await this.providerInitPromise;
+      signal?.throwIfAborted();
     } catch (err) {
       this.providerInitPromise = null;
+      signal?.throwIfAborted();
       throw err;
     } finally {
       if (this.providerInitialized) {
@@ -646,18 +659,22 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     }
   }
 
-  async probeVectorAvailability(): Promise<boolean> {
+  async probeVectorAvailability(options?: { signal?: AbortSignal }): Promise<boolean> {
+    const signal = options?.signal;
     return await this.withManagerOperation(async () => {
+      signal?.throwIfAborted();
       if (!this.vector.enabled) {
         this.vector.semanticAvailable = false;
         return false;
       }
-      await this.ensureProviderInitializedOrRefused();
+      await this.ensureProviderInitializedOrRefused(signal);
+      signal?.throwIfAborted();
       if (!this.provider) {
         this.vector.semanticAvailable = false;
         return false;
       }
       const storeReady = await this.probeVectorStoreAvailabilityAdmitted();
+      signal?.throwIfAborted();
       this.vector.semanticAvailable =
         storeReady && this.getCachedEmbeddingAvailability()?.ok !== false;
       return this.vector.semanticAvailable;
@@ -705,15 +722,20 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     };
   }
 
-  async probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult> {
+  async probeEmbeddingAvailability(options?: {
+    signal?: AbortSignal;
+  }): Promise<MemoryEmbeddingProbeResult> {
+    const signal = options?.signal ?? getAsyncWorkSignal();
     return await this.withManagerOperation(async () => {
+      signal?.throwIfAborted();
       const cached = this.getCachedEmbeddingAvailability();
       const recordedRefusal = cached ? undefined : this.readOnlyRecordedRefusal();
       if (cached || recordedRefusal) {
         return cached ?? this.cacheProbeResult({ ok: false, error: recordedRefusal });
       }
-      await this.ensureProviderInitialized({ recheckRefusal: true });
-      await this.adoptPublishedFallbackProviderIfMatched();
+      await this.ensureProviderInitialized({ recheckRefusal: true, signal });
+      await this.adoptPublishedFallbackProviderIfMatched(undefined, undefined, signal);
+      signal?.throwIfAborted();
       if (!this.provider) {
         return this.cacheProbeResult({
           ok: false,
@@ -721,9 +743,9 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
-      const signal = getAsyncWorkSignal();
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
+        signal?.throwIfAborted();
         await this.forgetEmbeddingRefusal();
         return this.cacheProbeResult({ ok: true });
       } catch (err) {
