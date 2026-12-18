@@ -1,8 +1,12 @@
 import type { SessionsCompanionStateResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
+import { t } from "../../i18n/index.ts";
+import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
@@ -558,22 +562,53 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
   }
 
-  protected requestSessionRail(intent: "open" | "toggle"): void {
-    const state = this.state;
-    if (!state) {
+  private sideForkPending = false;
+
+  protected async openSessionCompanion(
+    state: ChatPageHost,
+    question: string,
+    draft = "",
+  ): Promise<void> {
+    if (this.sideForkPending || !this.onPaneSessionChange || this.state !== state) {
       return;
     }
-    const closing =
-      intent === "toggle" &&
-      (this.usesMobileHost
-        ? this.isSlotShown(state.sidebarLayout, "companion")
-        : isSidebarSlotVisible(state.sidebarLayout, "companion"));
-    const changeSlot = closing ? closeSlot : openSlot;
-    this.commitSidebarLayout(changeSlot(state.sidebarLayout, "companion"));
-    if (!closing) {
-      this.navigateMobileHost({ area: "panels", slot: "companion" });
+    const parentSessionKey = state.sessionKey;
+    const client = state.client;
+    const agentId = resolveChatAgentId(state);
+    const row = selectedChatSessionRow(state);
+    const current = () =>
+      this.isConnected &&
+      this.state === state &&
+      state.client === client &&
+      state.sessionKey === parentSessionKey &&
+      resolveChatAgentId(state) === agentId;
+    this.sideForkPending = true;
+    try {
+      const created = await state.sessions.createResult({
+        agentId,
+        parentSessionKey,
+        fork: true,
+        ...(row?.hasActiveRun || state.chatRunId ? { forkFrom: "last-completed" as const } : {}),
+        ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
+        ...(question ? { message: question } : {}),
+      });
+      if (!current()) return;
+      if (!created) {
+        throw new Error(state.sessionsError ?? t("newSession.createFailed"));
+      }
+      const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
+      this.onPaneSessionChange(this.paneId, created.key, {
+        splitRight: { draft: rejected ? question : draft },
+      });
+      if (rejected) showToast({ severity: "error", message: rejected.error });
+    } catch (error) {
+      if (current()) {
+        showToast({ severity: "error", message: formatUiError(error) });
+        if (question && !state.chatMessage) state.handleChatDraftChange(question);
+      }
+    } finally {
+      this.sideForkPending = false;
     }
-    this.setSessionObserverVisibility(!closing);
   }
 
   protected showSubagents(subagentKey: string | null, focus = false): void {
@@ -742,15 +777,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     return { ownsFocus, requestFocus };
   }
 
-  protected async openSessionCompanion(pageState: ChatPageHost, question: string): Promise<void> {
-    const { ownsFocus, requestFocus } = this.captureSessionCompanionFocus(pageState);
-    this.companionIntents.focusRequest = requestFocus;
-    await this.submitSessionCompanionQuestion(question);
-    if (ownsFocus()) {
-      this.companionIntents.focusRequest = requestFocus;
-    }
-  }
-
   protected readonly submitSessionCompanionQuestion = async (
     question: string | ChatSessionCompanionTurn,
   ) => {
@@ -760,7 +786,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
     const { sessionKey, client, connected } = state;
     const agentId = resolveChatAgentId(state);
-    this.requestSessionRail("open");
+
     const text = typeof question === "string" ? question : question.question;
     if (!text.trim()) {
       return;
@@ -797,18 +823,12 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!state || state.sessionKey !== sourceSessionKey || !attachment.selectionAnnotation) {
       return false;
     }
-    const agentId = resolveChatAgentId(state);
-    const thread = this.sessionCompanionThreads.view(sourceSessionKey, agentId);
-    if (
-      !this.sessionCompanionThreads.setAttachments(
-        sourceSessionKey,
-        [...(thread.attachments ?? []), attachment],
-        agentId,
-      )
-    ) {
-      return false;
-    }
-    this.requestSessionRail("open");
+    if (this.sideForkPending) return false;
+    void this.openSessionCompanion(
+      state,
+      "",
+      formatChatSelectionQuote(attachment.selectionAnnotation),
+    );
     return true;
   };
 

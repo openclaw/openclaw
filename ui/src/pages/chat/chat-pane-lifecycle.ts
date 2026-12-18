@@ -289,6 +289,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }));
     if (slot) {
       event.preventDefault();
+      if (slot === "companion") {
+        void this.openSessionCompanion(state, "");
+        return;
+      }
       const visible = this.isSlotShown(state.sidebarLayout, slot);
       if (visible) {
         releaseAttachmentWorkspaceOwner(state, slot);

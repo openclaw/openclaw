@@ -32,6 +32,7 @@ import { ChatPageRetainedSessions } from "./chat-page-retained-sessions.ts";
 import type { ChatPageHost, ChatPageProps } from "./chat-page-types.ts";
 import { resumeStagedPanes } from "./chat-pane-attachment-handoff.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
+import { preparePaneSessionHandoff, type PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { bindChatPageSession } from "./chat-state-route.ts";
 import { createChatViewerPresence } from "./chat-viewer-presence.ts";
 import { RouteDraftComposerFocus } from "./route-draft-focus-handoff.ts";
@@ -451,7 +452,7 @@ export function createChatPageState(
     paneId: string,
     sourceSessionKey: string,
     sessionKey: string,
-    options?: { replace?: boolean },
+    options?: PaneSessionChangeOptions,
   ): boolean => {
     let trimmed = sessionKey.trim();
     if (!props.presented || !trimmed || window.location.href !== routeHref) {
@@ -461,6 +462,16 @@ export function createChatPageState(
     const pane = findPane(resolvedLayout, paneId)?.pane;
     if (!pane || !areUiSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
       return false;
+    }
+    if (options?.splitRight) {
+      const next = insertPane(resolvedLayout, paneId, trimmed, "right");
+      preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
+        draft: options.splitRight.draft,
+        attachments: [],
+      });
+      persistLayout(next);
+      updateRoute(trimmed, true);
+      return true;
     }
     if (
       isUiGlobalSessionKey(trimmed) &&
