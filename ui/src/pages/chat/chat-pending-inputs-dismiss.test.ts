@@ -8,7 +8,10 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  storageTargetForComposer,
+} from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -17,6 +20,7 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { applyChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { createTestTranscript, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import {
@@ -121,7 +125,7 @@ async function setup(
     ),
   );
   const rerender = (messages = overrides.messages) =>
-    renderChatInto(container, { ...overrides, messages });
+    renderChatInto(container, { ...overrides, messages, error: historyState.chatError });
   const named = (label: string) =>
     container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   const expectDismiss = (inputIds: string[]) =>
@@ -363,3 +367,35 @@ it.each(
     }
   },
 );
+
+it("shows a local storage failure after the Gateway accepts a dismissal", async () => {
+  const reply = createDeferred<ChatPendingInputsDismissResult>();
+  const view = await setup(() => reply.promise);
+  view.admitCopy("retained-dismissed-copy", "first-input-run");
+  view.rowButton(firstLabel).click();
+  await vi.waitFor(() => view.expectDismiss(["first-input"]));
+  const key = storageTargetForComposer(view.historyState).key;
+  const originalSet = sessionStorage.setItem.bind(sessionStorage);
+  const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
+  const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+    if (target === key) throw new Error("Storage unavailable");
+    originalSet(target, value);
+  });
+  const remove = vi.spyOn(sessionStorage, "removeItem").mockImplementation((target) => {
+    if (target === key) throw new Error("Storage unavailable");
+    originalRemove(target);
+  });
+  try {
+    reply.resolve(dismissed(["first-input"]));
+    await view.refreshed();
+    expect(view.historyState.chatError).toBe(chatOfflineQueueStorageError());
+    view.rerender();
+    expect(view.text()).toContain(chatOfflineQueueStorageError());
+    expect(view.hasRow("first-input")).toBe(false);
+    expect(view.outboxIds()).toEqual(["retained-dismissed-copy"]);
+  } finally {
+    set.mockRestore();
+    remove.mockRestore();
+    reply.resolve(dismissed(["first-input"]));
+  }
+});

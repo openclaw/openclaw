@@ -33,6 +33,7 @@ import {
   readDeliveredQueuedChatSendForRun,
   removeDeliveredQueuedChatSendForRun,
 } from "./chat-queue.ts";
+import { chatOfflineQueueStorageError, surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 export async function executePendingInputAction(
@@ -133,7 +134,15 @@ export async function executePendingInputAction(
     for (const runId of result.runIds) {
       const copy = readDeliveredQueuedChatSendForRun(state, runId, storedScope);
       if (copy && (!copy.sessionId || copy.sessionId === sessionId)) {
-        removeDeliveredQueuedChatSendForRun(state, runId, storedScope);
+        if (removeDeliveredQueuedChatSendForRun(state, runId, storedScope) === "storage-failed") {
+          surfaceChatDeliveryFailure(
+            state,
+            storedScope.sessionKey,
+            storedScope.agentId,
+            chatOfflineQueueStorageError(),
+            { routingSessionKey: scope.sessionKey },
+          );
+        }
       }
     }
   }
