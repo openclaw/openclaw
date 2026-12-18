@@ -178,9 +178,21 @@ describe("conversation registry", () => {
       registerConversationAddresses(registryScope(), [historical, other], now, undefined, {
         preserveExisting: true,
       });
+    const receipts = watchFacts();
     await backfill(200);
     await closeOpenClawAgentDatabasesAsync(tempDir);
     await backfill(300);
+    const key = (ref: string) => JSON.stringify(["catalogue", ref]);
+    expect(
+      receipts.map(({ facts }) => [
+        facts.size,
+        facts.get(key(first.conversationRef))?.kind,
+        facts.get(key(other.conversationRef))?.kind,
+      ]),
+    ).toEqual([
+      [2, "unchanged", "postimage"],
+      [2, "unchanged", "unchanged"],
+    ]);
     expect(await read(first.conversationRef)).toMatchObject({
       label: "Current",
       firstSeenAt: 100,

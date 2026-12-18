@@ -402,6 +402,7 @@ export async function registerConversationAddresses(
                   ),
                 ),
               ],
+              input.preserveExisting,
             );
           },
         },
