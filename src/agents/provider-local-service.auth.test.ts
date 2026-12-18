@@ -1,4 +1,6 @@
+import { channel } from "node:diagnostics_channel";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { DiagnosticsChannel } from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -8,6 +10,7 @@ import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
   attachModelProviderLocalService,
@@ -40,10 +43,6 @@ async function createFixture() {
     if (request.url === "/started") {
       state.started = true;
     } else if (request.url === "/v1/models" || request.url === "/healthy") {
-      state.probes.push(request.headers.authorization ?? "");
-      if (!state.current) {
-        state.revokedProbes += 1;
-      }
       if (state.started && state.revokeOn === "retry") {
         state.current = false;
       }
@@ -57,6 +56,28 @@ async function createFixture() {
     response.end("ok");
   });
   const origin = await listenLoopback(server);
+  const requests = channel("undici:request:create");
+  const onRequest = (message: unknown) => {
+    const { request } = message as DiagnosticsChannel.RequestCreateMessage;
+    if (
+      String(request.origin) !== origin ||
+      (request.path !== "/v1/models" && request.path !== "/healthy")
+    ) {
+      return;
+    }
+    const rawHeaders: unknown = request.headers;
+    const requestHeaders: readonly unknown[] = Array.isArray(rawHeaders) ? rawHeaders : [];
+    const authIndex = requestHeaders.findIndex(
+      (name, index) =>
+        index % 2 === 0 && typeof name === "string" && name.toLowerCase() === "authorization",
+    );
+    const authorization = requestHeaders[authIndex + 1];
+    state.probes.push(authIndex >= 0 && typeof authorization === "string" ? authorization : "");
+    if (!state.current) {
+      state.revokedProbes += 1;
+    }
+  };
+  requests.subscribe(onRequest);
   const serviceModel = attachModelProviderLocalService(
     makeProviderModelFixture({
       id: "fixture-model",
@@ -83,7 +104,13 @@ async function createFixture() {
     model,
     acquire: (key?: string, target = model) =>
       ensureModelProviderLocalService(target, key ? headers(key) : undefined),
-    close: () => closeHttpServer(server),
+    close: async () => {
+      try {
+        await closeHttpServer(server);
+      } finally {
+        requests.unsubscribe(onRequest);
+      }
+    },
   };
 }
 
@@ -124,7 +151,6 @@ describe("local service credential authority", () => {
         const track = localServiceProcess.trackLocalServiceProcess;
         vi.spyOn(localServiceProcess, "trackLocalServiceProcess").mockImplementation((child) => {
           const owned = track(child);
-          // Revoke synchronously before readiness dispatch, not in the child notification.
           state.current = false;
           return owned;
         });
@@ -234,14 +260,10 @@ describe("local service credential authority", () => {
     const { state, model, acquire } = fixture;
     const firstLease = await acquire();
     const pid = currentPid();
-    const entered = createDeferredCore();
-    const reconciled = createDeferredCore();
+    const gate = createEnteredGate();
     const target = attachModelProviderRuntimePluginHandle(model, {
       plugin: {
-        reconcileLocalService: async () => {
-          entered.resolve();
-          await reconciled.promise;
-        },
+        reconcileLocalService: gate.wait,
       },
     } as never);
     const pending = buildGuardedModelFetch(target)(`${target.baseUrl}/chat/completions`, {
@@ -250,9 +272,9 @@ describe("local service credential authority", () => {
       body: "{}",
     });
     const rejected = expect(pending).rejects.toThrow(retired);
-    await entered.promise;
+    await gate.entered;
     state.current = false;
-    reconciled.resolve();
+    gate.release();
     await rejected;
     expect(state).toMatchObject({ modelRequests: 0, revokedProbes: 0 });
     expect(currentPid()).toBe(pid);

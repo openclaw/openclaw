@@ -35,19 +35,16 @@ suite.define(() => {
         expect(new URL(page.url()).pathname).toBe("/new");
         expect(await contentLeft()).toBe(left);
 
-        // Leaving the sidebar hides the peek.
         await page.mouse.move(900, 400);
         await sidebar.waitFor({ state: "hidden" });
         expect(await peek.count()).toBe(0);
 
-        // A link in the peek navigates and closes it; the sidebar stays closed.
         await people.hover();
         await page.locator("openclaw-app-sidebar .sidebar-online__overview a").click();
         await waitForControlUiRoute(page, { routeId: "activity" });
         await sidebar.waitFor({ state: "hidden" });
         expect(await collapsed.count()).toBe(1);
 
-        // Choosing the item while peeking opens its sidebar for good.
         await page.mouse.move(900, 400);
         await people.hover();
         await peek.waitFor({ state: "attached" });
@@ -68,7 +65,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}dashboards`);
         const collapsed = page.locator(".shell--nav-collapsed");
         await collapsed.waitFor({ state: "attached" });
-        // Record transitions the navigation starts.
         await page.evaluate(() => {
           const runs: string[] = [];
           Object.assign(window, { navRuns: runs });
@@ -92,7 +88,6 @@ suite.define(() => {
         );
         expect(await runs()).toEqual([]);
 
-        // The explicit toggle keeps its motion.
         await page
           .locator("openclaw-app-sidebar")
           .getByRole("button", { name: "Collapse sidebar", exact: true })

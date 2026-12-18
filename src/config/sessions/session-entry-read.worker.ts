@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok } from "@openclaw/normalization-core/result";
+import { readSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
 import {
   EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
+  needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import {
@@ -18,7 +20,6 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
-  assertOpenClawAgentDatabaseIdentity,
   isOpenClawAgentDatabasePathCurrent,
   readOpenClawAgentDatabaseIdentity,
 } from "../../state/openclaw-agent-db-identity.js";
@@ -34,7 +35,6 @@ import { hasPendingSessionTranscriptArchives } from "./session-accessor.sqlite-a
 import { readSessionCreationSnapshotInDatabase } from "./session-accessor.sqlite-creation-read.js";
 import { readExactSessionEntryCandidatesInDatabase } from "./session-accessor.sqlite-entry-cache.js";
 import { readExactSessionEntryFactsInDatabase } from "./session-accessor.sqlite-entry-facts.worker.js";
-import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
 import {
   prepareExactSessionEntryRowReads,
   readExactSessionEntryRow,
@@ -43,11 +43,11 @@ import {
 } from "./session-accessor.sqlite-entry-read.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
 import { participantRecordsBySessionKey } from "./session-accessor.sqlite-participant-projection.js";
-import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { readSessionEntryReplacementState } from "./session-accessor.sqlite-replacement-read.js";
 import { readTranscriptHeaderFromDatabase } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import { readSessionWorktreeOwnerFactsInDatabase } from "./session-accessor.sqlite-worktree-owner.js";
+import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
 import {
   assertCanonicalSqliteSessionKeysCurrent,
   canonicalSessionKeyMigrationRequiredError,
@@ -67,55 +67,13 @@ import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
 import { readSessionSourceChecks } from "./session-source-predicate.worker.js";
-import type { SessionStoreProjectionWorkerInput } from "./session-store-projection.types.js";
 import { readSessionEntryTranscriptFacts } from "./session-transcript-anchor-read.kernel.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionRowFactsWorkerInput,
   type SessionRowFactsWorkerResult,
-  type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
-
-/** Hydrate a newly admitted resident store using the projection lane's native reader. */
-export function readSessionStoreProjection(
-  request: SessionStoreProjectionWorkerInput,
-): SessionTranscriptWorkerValues["session-store-projection"] {
-  const env = cloneEnvWithPlatformSemantics(request.env);
-  const scope = {
-    agentId: request.database.agentId,
-    databaseAgentId: request.database.agentId,
-    storePath: request.database.path,
-    projection: "list" as const,
-    clone: false,
-    env,
-  };
-  const result = withOpenClawAgentDatabaseReadOnly(
-    (database) => {
-      assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-      const source = readOpenClawAgentDatabaseIdentity(database);
-      if (typeof source.identity !== "string") {
-        throw new Error("Resident session projection requires a durable store");
-      }
-      const entries = listSqliteSessionEntriesFromDatabase(
-        database,
-        resolveSqliteScope({ ...scope, sessionKey: "" }),
-        scope,
-        { deferParticipants: true },
-      );
-      return {
-        entries,
-        source: {
-          identity: source.identity,
-          birthtime: source.birthtime,
-          filename: source.filename,
-        },
-      };
-    },
-    { ...request.database, env },
-  );
-  return { kind: "session-store-projection", ...(result.found ? result.value : { entries: [] }) };
-}
 
 function selectsChildEntries(
   request: SessionExactEntriesWorkerInput,
@@ -123,7 +81,6 @@ function selectsChildEntries(
   return request.selection?.kind === "children";
 }
 
-/** Private source preparation belongs to the async worker dispatch, before native row reads. */
 export async function readExactSessionEntriesWithLifecycleAsync(
   request: SessionExactEntriesWorkerInput,
   signal: AbortSignal,
@@ -137,7 +94,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       inspectionSnapshot,
       ...selection
     } = request;
-    // Cold sources are identified here, without opening or initializing the original database.
     const expectedIdentity =
       admittedIdentity ?? readDatabasePathIdentitySync(request.database.path);
     if (
@@ -148,6 +104,7 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         request.projection !== "exact" &&
         request.projection !== "list" &&
         request.projection !== "worktree" &&
+        request.projection !== "worktree-terminal" &&
         request.projection !== undefined)
     ) {
       throw new Error("Session authority inspection requires its admitted physical source");
@@ -200,8 +157,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         }
         throw new SessionMetadataUnavailableError(read.reason);
       }
-      // Keep the private reader's identity intact. The host binds this copy provenance
-      // to its pre-dispatch source and retained writer publications before disclosure.
       result = {
         ...read.value,
         snapshotSource: {
@@ -222,7 +177,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
   return readExactSessionEntriesWithLifecycle(request);
 }
 
-/** Exact facts are one statement; richer selections retain their shared snapshot. */
 export function readExactSessionEntriesWithLifecycle(
   request: SessionExactEntriesWorkerInput,
   capturedDatabase?: OpenClawAgentReadOnlyDatabase,
@@ -294,8 +248,6 @@ export function readExactSessionEntriesWithLifecycle(
             }),
           };
         };
-        // Lifecycle metadata uses the captured session ID. A replaced header may be newer
-        // than the entry; its own transcript snapshot suffices for this descriptive fallback.
         return read();
       },
       { ...request.database, env: request.env },
@@ -311,37 +263,37 @@ export function readExactSessionEntriesWithLifecycle(
     }
     return { kind: "session-exact-entries", entries: [], lifecycleTimestamps: {} };
   }
-  if (
-    (request.projection === "exact" || request.projection === "worktree") &&
-    !request.transcript
-  ) {
-    // Logical accessors validate only their candidates; unrelated rows are not listing admission.
+  const worktree = request.projection === "worktree" || request.projection === "worktree-terminal";
+  if ((request.projection === "exact" || worktree) && !request.transcript) {
     let source: SessionExactEntriesWorkerResult["source"];
     const read = readDatabase(
       (database) => {
         source = captureSessionEntryReadSource(database, request.expectedIdentity);
-        if (request.projection === "worktree" && !request.manualCompact) {
-          return {
-            entries: readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys),
-          };
+        const readOwners = () =>
+          readSessionWorktreeOwnerFactsInDatabase(
+            database,
+            request.sessionKeys,
+            request.projection === "worktree-terminal",
+          );
+        if (worktree && !request.manualCompact) {
+          return { entries: readOwners() };
         }
         using sourceGuard = prepareSessionColdSourceGuard(
           { ...request.database, env: request.env },
           request.manualCompact?.sources,
         );
         return snapshot(database, () => {
-          const entries =
-            request.projection === "worktree"
-              ? readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys)
-              : request.sessionKeys.flatMap((sessionKey) => {
-                  const entry = readExactSessionEntryRow(
-                    database,
-                    sessionKey,
-                    request.snapshotFields ?? "full",
-                    "canonical",
-                  )?.entry;
-                  return entry ? [{ sessionKey, entry }] : [];
-                });
+          const entries = worktree
+            ? readOwners()
+            : request.sessionKeys.flatMap((sessionKey) => {
+                const entry = readExactSessionEntryRow(
+                  database,
+                  sessionKey,
+                  request.snapshotFields ?? "full",
+                  "canonical",
+                )?.entry;
+                return entry ? [{ sessionKey, entry }] : [];
+              });
           return {
             entries,
             ...(request.manualCompact
@@ -640,9 +592,9 @@ export function readExactSessionEntriesWithLifecycle(
   };
 }
 
-/** Entry, board presence, and summary validity describe one committed snapshot. */
 export function readSessionRowDatabaseFacts(
   request: SessionRowFactsWorkerInput,
+  readFirstUserMessage?: (scope: SessionTranscriptReadScope) => string | null,
 ): SessionRowFactsWorkerResult {
   if (request.sessionKeys.length > MAX_SESSION_ROW_FACTS_KEYS) {
     throw new Error(`Session row facts support at most ${MAX_SESSION_ROW_FACTS_KEYS} keys`);
@@ -650,6 +602,8 @@ export function readSessionRowDatabaseFacts(
   if (request.sessionKeys.length === 0) {
     return { kind: "session-row-facts", rows: [] };
   }
+  const env = cloneEnvWithPlatformSemantics(request.env);
+  const transcriptScope = { agentId: request.database.agentId, storePath: request.database.path };
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       readWithCanonicalSessionReaderContinuation(database, request.continuation, () => {
@@ -669,8 +623,6 @@ export function readSessionRowDatabaseFacts(
                 return [];
               }
               const { entry } = selected;
-              // Metadata creates a window before any transcript exists. Its missing
-              // preview cache is not an unknown history requiring optional backfill.
               const storedTranscript = !selected.row.row_transcript_present
                 ? EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION
                 : readStoredSessionRowTranscriptProjection({
@@ -679,18 +631,53 @@ export function readSessionRowDatabaseFacts(
                     transcriptUpdatedAt: selected.row.row_transcript_source_updated_at,
                     indexedSeq: selected.row.row_transcript_indexed_seq,
                   });
+              const transcript =
+                !request.transcript ||
+                (storedTranscript &&
+                  storedTranscript.lastAssistantMessage !== "unknown" &&
+                  storedTranscript.hasMessages !== undefined &&
+                  (entry.status !== "done" ||
+                    !entry.lastRunId ||
+                    !entry.fallbackNotice ||
+                    storedTranscript.terminalModel !== null))
+                  ? storedTranscript
+                  : (readSessionRowTranscriptFieldsInDatabase(database, {
+                      ...transcriptScope,
+                      sessionKey,
+                      sessionId: entry.sessionId,
+                    }) ?? storedTranscript);
               const facts: SessionRowDatabaseFacts = {
                 sessionKey,
                 entry,
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
-                transcriptPreview: storedTranscript?.lastMessagePreview,
-                transcriptHasMessages: storedTranscript?.hasMessages,
-                transcriptAssistantMessage: storedTranscript
-                  ? storedTranscript.lastAssistantMessage
-                  : "unknown",
-                transcriptTerminalModel: storedTranscript?.terminalModel,
+                transcriptPreview: transcript
+                  ? transcript.lastMessagePreview
+                  : request.transcript
+                    ? null
+                    : undefined,
+                transcriptHasMessages: transcript?.hasMessages,
+                transcriptAssistantMessage:
+                  transcript &&
+                  transcript.lastAssistantMessage !== "unchanged" &&
+                  transcript.lastAssistantMessage !== "unknown"
+                    ? transcript.lastAssistantMessage
+                    : request.transcript
+                      ? null
+                      : "unknown",
+                transcriptTerminalModel: transcript?.terminalModel,
               };
+              if (readFirstUserMessage && needsSessionRowFallbackTitle(entry)) {
+                facts.fallbackTitle = !transcript?.hasMessages
+                  ? null
+                  : readFirstUserMessage({
+                      ...transcriptScope,
+                      env,
+                      sessionKey,
+                      sessionId: entry.sessionId,
+                      sessionEntry: { sessionId: entry.sessionId },
+                    });
+              }
               if (readSessionActivitySummary(entry)) {
                 facts.activitySummaryWatermark = readSessionTranscriptWatermarkInDatabase(
                   database,

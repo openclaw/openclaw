@@ -1,8 +1,5 @@
 # Delivery lifecycle
 
-Delivery lifecycle proves what one Telegram answer does over time: progress
-creation, edits, tool activity, finalization, and persistent answer delivery.
-
 ## Sub-features
 
 - `lifecycle-message` records the first visible SUT message.

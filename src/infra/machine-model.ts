@@ -8,7 +8,6 @@ import { DARWIN_SYSTEM_PROBE_TIMEOUT_MS } from "./os-summary.js";
 const models = new Map<NodeJS.Platform, string | undefined>();
 
 export function resolveMachineModelIdentifier(platform = os.platform()): string | undefined {
-  // Hardware is process-stable; cache missing results too so reconnects never reprobe.
   if (models.has(platform)) {
     return models.get(platform);
   }
@@ -29,9 +28,7 @@ export function resolveMachineModelIdentifier(platform = os.platform()): string 
           model = truncateUtf16Safe(model, 64);
           break;
         }
-      } catch {
-        // DMI is absent on many ARM hosts; device-tree is absent on many x86 hosts.
-      }
+      } catch {}
     }
   }
   models.set(platform, model);

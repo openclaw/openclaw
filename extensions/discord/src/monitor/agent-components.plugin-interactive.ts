@@ -29,15 +29,15 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
   values?: string[];
   fields?: Array<{ id: string; name: string; values: string[] }>;
   messageId?: string;
-  /** The tap already updated the source message; handler edits replace that update. */
-  sourceAnswered?: boolean;
-}): Promise<"handled" | "unmatched"> {
+  answerTap?: () => Promise<void>;
+}): Promise<"handled" | "unmatched" | "replaced-controls"> {
   const normalizedConversationId =
     params.interactionCtx.rawGuildId || params.channelCtx.channelType === ChannelType.GroupDM
       ? `channel:${params.interactionCtx.channelId}`
       : `user:${params.interactionCtx.userId}`;
-  let responded = params.sourceAnswered === true;
-  let acknowledged = params.sourceAnswered === true;
+  let replacedControls = false;
+  let responded = false;
+  let acknowledged = false;
   const updateOriginalMessage = async (input: {
     text?: string;
     components?: TopLevelComponents[];
@@ -46,8 +46,7 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
       ...(input.text !== undefined ? { content: input.text } : {}),
       ...(input.components !== undefined ? { components: input.components } : {}),
     };
-    if (params.sourceAnswered) {
-      // The tap's update answered the interaction; @original is the source message.
+    if (params.interaction.responseState === "replied") {
       await params.interaction.editReply(payload);
       return;
     }
@@ -72,11 +71,10 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
       if (responded) {
         return;
       }
-      await params.interaction.acknowledge();
+      await (params.answerTap ? params.answerTap() : params.interaction.acknowledge());
       acknowledged = true;
       responded = true;
     },
-    // Deferred component replies edit the public source; follow-ups preserve reply visibility.
     reply: (payload) => replyWithText(acknowledged ? "followUp" : "reply", payload),
     followUp: (payload) => replyWithText("followUp", payload),
     editMessage: async (input) => {
@@ -86,21 +84,18 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
         text,
         components: components as TopLevelComponents[] | undefined,
       });
+      replacedControls ||= components !== undefined;
     },
     clearComponents: async (input?: { text?: string }) => {
       responded = true;
-      await updateOriginalMessage({
-        text: input?.text,
-        components: [],
-      });
+      await updateOriginalMessage({ text: input?.text, components: [] });
+      replacedControls = true;
     },
   };
   const acknowledgeSilently = async () => {
     try {
       await respond.acknowledge();
-    } catch {
-      // An expired interaction must not prevent an admitted plugin handler from settling.
-    }
+    } catch {}
   };
   const conversationRuntime = await loadConversationRuntime();
   const pluginBindingApproval = conversationRuntime.parsePluginBindingApprovalCustomId(params.data);
@@ -171,5 +166,5 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
     }
     return "handled";
   }
-  return "unmatched";
+  return replacedControls ? "replaced-controls" : "unmatched";
 }

@@ -77,12 +77,10 @@ describe("Solid native popover", () => {
     expect(handle.overlay.open).toBe(false);
     expect(clicks).toBe(0);
 
-    // Only the dismissing tap is absorbed.
     await phase(handle.overlay.surface, "hidden");
     tap("touch");
     expect(clicks).toBe(1);
 
-    // A mouse keeps its click-through.
     handle.show();
     await phase(handle.overlay.surface, "open");
     tap("mouse");
@@ -112,12 +110,10 @@ describe("Solid native popover", () => {
 
     handle.show();
     await phase(handle.overlay.surface, "open");
-    // A long press dismisses, and the browser never sends its click.
     press("pointerdown", "touch");
     press("pointerup", "touch");
     expect(handle.overlay.open).toBe(false);
     await phase(handle.overlay.surface, "hidden");
-    // The popover's unmount releases the registry's last root, which took its pointer listeners.
     view.unmount();
 
     const later = render(() => (
@@ -247,7 +243,6 @@ describe("Solid native popover", () => {
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("Unsaved draft");
     const outside = view.getByRole("button", { name: "Outside" });
-    // WebKit does not focus buttons on pointer clicks; exercise outside focus explicitly.
     outside.focus();
     expect(document.activeElement).toBe(outside);
     await userEvent.click(outside);

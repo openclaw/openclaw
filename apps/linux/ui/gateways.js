@@ -5,7 +5,7 @@ const elements = Object.fromEntries([
   "gateway-ssh", "gateway-port", "gateway-fingerprint", "gateway-advanced", "gateway-auth-method", "credential-hint",
   "token-field", "password-field", "toggle-credential",
   "gateway-token", "gateway-password", "cancel-edit", "save-gateway", "remove-dialog",
-  "remove-description", "cancel-remove", "confirm-remove",
+  "remove-description", "cancel-remove", "confirm-remove", "bundled-runtime", "use-bundled-runtime",
 ].map((id) => [id, document.getElementById(id)]));
 let profiles = [];
 let editingId;
@@ -199,6 +199,7 @@ const load = async () => {
     profiles = result.profiles;
     renderProfiles(result.selectedId);
     elements["gateway-empty"].hidden = profiles.length > 0;
+    elements["bundled-runtime"].hidden = !result.bundledRuntime;
     elements["gateway-status"].textContent = profiles.length && elements["gateway-editor"].hidden
       ? `${profiles.length} saved ${profiles.length === 1 ? "Gateway" : "Gateways"}`
       : "";
@@ -219,6 +220,7 @@ const load = async () => {
 };
 elements["add-gateway"].addEventListener("click", () => editProfile());
 elements["retry-load"].addEventListener("click", () => void perform(load));
+elements["use-bundled-runtime"].addEventListener("click", () => void perform(() => request({ action: "use-bundled-runtime" })));
 elements["cancel-edit"].addEventListener("click", () => {
   closeEditor();
   clearError();

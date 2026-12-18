@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 import { feishuPlugin } from "../channel-plugin-api.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 
-// Separate negative fixture tokens from webhook literals to avoid the
-// GHSA-G353-MGV3-8PCJ opengrep rule. Positive fixtures stay literal.
 const topLevelWebhookBase = {
   connectionMode: "webhook",
   appId: "cli_top",

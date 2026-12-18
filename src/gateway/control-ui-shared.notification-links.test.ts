@@ -10,7 +10,7 @@ const PATHS = [
   "automations?job=nightly&run=r1",
   "?openclawId=approve-browser",
   "?openclawId=move-keys",
-  "plugin?plugin=openclaw-id-access&id=access",
+  "access?member=member&device=iroh%3Apeer",
 ];
 const publicOrigin = { gateway: { publicOrigin: "https://gateway.tailnet.example" } };
 

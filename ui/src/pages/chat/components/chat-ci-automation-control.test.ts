@@ -135,6 +135,36 @@ describe("CI automation popup scope", () => {
     await waitForSolid(() => expect(h.root.textContent).not.toContain(blocked));
     expect(h.checkbox().checked).toBe(true);
   });
+  it("shimmers the Monitoring rows until the inventory is ready", async () => {
+    const read = createDeferred<ReturnType<typeof inventory>>();
+    h.read = read.promise;
+    h.element.menuPresentation = true;
+    await h.open(false);
+    const labels = () => [...h.root.querySelectorAll(".chat-ci__automation-label")];
+    await waitForSolid(() => {
+      expect(h.calls("cron.list")).toHaveLength(1);
+      const fieldset = h.root.querySelector("fieldset");
+      expect(fieldset?.disabled).toBe(true);
+      expect(fieldset?.getAttribute("aria-busy")).toBe("true");
+      expect(labels().map((label) => label.classList.contains("text-shimmer"))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      const status = h.root.querySelector('[role="status"]');
+      expect(status?.textContent).toBe("Loading…");
+      expect(status?.classList.contains("sr-only")).toBe(true);
+    });
+    read.resolve(inventory([]));
+    await waitForSolid(() => {
+      const fieldset = h.root.querySelector("fieldset");
+      expect(fieldset?.disabled).toBe(false);
+      expect(fieldset?.hasAttribute("aria-busy")).toBe(false);
+      expect(labels().some((label) => label.classList.contains("text-shimmer"))).toBe(false);
+      expect(h.root.querySelector('[role="status"]')).toBeNull();
+    });
+  });
+
   it("keeps controls disabled through an initial read failure and enables an empty retry", async () => {
     const read = createDeferred<ReturnType<typeof inventory>>();
     h.read = read.promise;
@@ -282,7 +312,6 @@ describe("CI automation popup scope", () => {
   it("retires old inventory before another toggle can target a replacement session", async () => {
     await h.open();
     h.element.sessionId = "replacement";
-    // The old DOM is still present until Solid commits the new presentation.
     h.checkbox("autoMerge").click();
     expect(h.calls("cron.add")).toHaveLength(0);
     await h.settle();
@@ -333,7 +362,6 @@ describe("CI automation popup scope", () => {
         h.element.gateway = createGatewayHarness().gateway;
       }
       await h.settle();
-      // A retired scope must clear its pending checkbox before its RPC settles.
       await waitForSolid(() =>
         expect(h.checkbox()).toMatchObject({ checked: false, disabled: false }),
       );

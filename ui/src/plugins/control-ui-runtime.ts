@@ -63,6 +63,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   accessories: "accessory",
   widgets: "widget",
   inlineViews: "inline",
+  noticeViews: "inline",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,
@@ -72,15 +73,23 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
 const CONTRIBUTION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const ACTIVATION_TIMEOUT_MS = 15_000;
 
+type ReplacementSelection = { key: string; signal: AbortSignal };
+
 export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly inlineLabels = new Map<string, string>();
   private readonly owners = new Map<string, ControlUiPluginOwner>();
   private readonly preloads = new ControlUiPluginAssetPreloads();
-  private readonly selected = new Map<ControlUiSurface, { key: string; signal: AbortSignal }>();
+  private readonly pluginDefaults = new Map<ControlUiSurface, ReplacementSelection>();
+  private readonly choices = new Map<
+    ControlUiSurface,
+    | ReplacementSelection
+    | { key: string; signal: null; pluginId: string; deliveryIdentity: string }
+    | null
+  >();
   private readonly listeners = new Set<() => void>();
   private publicationRevision = 0;
   private readonly loadingOwners = new Set<Omit<ControlUiPluginOwner, "host">>();
-  private loadingCatalog: "pending" | Set<string> | null = null;
+  private loadingCatalog: "pending" | Map<string, PluginControlUiModule> | null = null;
   private catalogStatus: "pending" | "complete" | "failed" = "pending";
   private readonly stops: ControlUiDisposer[] = [];
   private client: GatewayBrowserClient | null = null;
@@ -92,12 +101,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private firstConnection = true;
   private diagnostics: PluginControlUiDiagnostic[] = [];
   private grantTimer: ReturnType<typeof setInterval> | null = null;
+  private ungranted: PluginControlUiModule[] = [];
 
   constructor(private readonly getContext: () => ApplicationContext) {}
 
   get errors(): readonly PluginControlUiDiagnostic[] {
-    // Warnings belong to live registrations, so ordinary catalog refreshes retain
-    // them and retiring a contribution removes them without hiding activation errors.
     const warnings = [...this.owners.values(), ...this.loadingOwners].flatMap((owner) =>
       // SAFETY: the canonical mapping satisfies exactly the contribution registry keys.
       (Object.keys(UI_CAPABILITY_BY_CONTRIBUTION) as (keyof ControlUiContributions)[])
@@ -196,11 +204,23 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   start(): void {
     const context = this.getContext();
-    const preload = () =>
+    const preload = () => {
       this.preloads.sync(context.config.current, context.resourceBasePath, (id, error) =>
         this.reportError(id, error),
       );
-    // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
+      if (
+        this.ungranted.some(
+          (descriptor) =>
+            !controlUiPluginAssetGrantError(
+              descriptor,
+              context.config.current,
+              context.resourceBasePath,
+            ),
+        )
+      ) {
+        void this.refresh(true);
+      }
+    };
     this.stops.push(
       context.config.subscribe(preload),
       context.gateway.subscribe(() => this.syncConnection()),
@@ -219,19 +239,21 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
       ? snapshot.client
       : null;
-    // Plugin generations can change while the server connection and UI owners survive.
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
     const recoveryScope = readOfflineStorageScope({
       client,
       connected: snapshot.phase === "connected",
     });
-    const recoveryChanged = this.recoveryScope !== recoveryScope;
+    const previousScope = this.recoveryScope;
     this.recoveryScope = recoveryScope;
-    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
+    const sameConnection = this.client === client && this.connectionId === connectionId;
+    const firstScopeDuringLoad =
+      previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
+    if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
       return;
     }
-    this.retireOwners();
+    this.retireOwners(sameConnection && previousScope === undefined);
     this.inlineLabels.clear();
     this.client = client;
     this.connectionId = connectionId;
@@ -252,8 +274,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
-    // Explicit reload supersedes pending activation even when a plugin's async
-    // initializer never settles; retained host closures are revoked immediately.
     for (const owner of this.loadingOwners) {
       this.disposeOwner(owner);
     }
@@ -286,10 +306,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
-      const installed = new Set(catalog.plugins.map((plugin) => plugin.pluginId));
+      const installed = new Map<string, PluginControlUiModule>();
+      for (const descriptor of catalog.plugins) {
+        const { pluginId } = descriptor;
+        if (!installed.has(pluginId)) {
+          installed.set(pluginId, descriptor);
+        }
+      }
       this.loadingCatalog = installed;
       for (const [id, owner] of this.owners) {
-        const next = catalog.plugins.find((descriptor) => descriptor.pluginId === id);
+        const next = installed.get(id);
         if (
           !next ||
           (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
@@ -300,6 +326,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
+      this.ungranted = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
         gatewayUrl.protocol = gatewayUrl.protocol.replace(/^ws/u, "http");
@@ -314,6 +341,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
           if (grantError) {
             installed.delete(descriptor.pluginId);
+            if (sameOrigin) {
+              this.ungranted.push(descriptor);
+            }
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
             reports.push({
@@ -328,12 +358,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           this.startGrantRenewal();
         }
       }
-      // Each plugin owns its deadline. A slow initializer must not prevent
-      // unrelated plugins from becoming available or keep Reload pending.
       const activations = catalog.plugins
         .filter((descriptor) => installed.has(descriptor.pluginId))
         .map((descriptor) =>
-          // A superseding refresh retains published owners whose receipt has not been sent yet.
           this.owners.get(descriptor.pluginId)?.descriptor.revision === descriptor.revision
             ? Promise.resolve({
                 pluginId: descriptor.pluginId,
@@ -342,14 +369,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               })
             : this.activate(descriptor, client, current),
         );
-      // Loading becomes activation-owned before awaiting peers, so a ready or
-      // failed page never waits for another plugin's initializer.
       this.loadingCatalog = null;
+      this.releaseUnavailableChoices();
       this.publish();
       for (const report of await Promise.all(activations)) {
         if (report) {
           reports.push(report);
         }
+      }
+      if (current()) {
+        this.releaseUnavailableChoices();
       }
       this.publish();
       if (current() && reports.length) {
@@ -385,7 +414,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       return;
     }
     this.grantTimer = setInterval(() => {
-      if (this.client && this.owners.size) {
+      if (this.client && (this.owners.size || this.ungranted.length)) {
         const context = this.getContext();
         void context.config
           .refresh({ signal: context.lifecycleAbortSignal })
@@ -415,6 +444,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
     };
@@ -432,7 +462,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         ACTIVATION_TIMEOUT_MS,
         () => {
           const message = i18n.t("pluginUi.activationTimedOut");
-          // A stalled loader has not registered its lazy copy; keep the deadline synchronous.
           throw new Error(
             message === "pluginUi.activationTimedOut"
               ? i18n.t("pluginUi.inlineUnavailable")
@@ -444,8 +473,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         this.disposeOwner(owner);
         return undefined;
       }
-      // Validate the whole staged selection before retiring a working activation.
-      // A rejected revision must leave both its predecessor and the current choices intact.
       const selections = [...complete.selections].map(([surface, id]) => {
         if (id === null) {
           return [surface, null] as const;
@@ -460,34 +487,51 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         ] as const;
       });
       const previous = this.owners.get(descriptor.pluginId);
-      // Publication completes activation before the catalog's receipts are sent.
-      // A concurrent catalog refresh may revoke only owners still initializing.
       this.loadingOwners.delete(owner);
       this.owners.set(descriptor.pluginId, complete);
-      // A successful revision can inherit a live choice. Retirement or reuse of
-      // the same contribution ID alone must never resurrect a previous choice.
       if (previous) {
-        for (const [surface, selection] of this.selected) {
-          const id = selection.key.slice(descriptor.pluginId.length + 1);
-          if (
-            selection.signal.aborted ||
-            selection.signal !== previous.contributions.replacements.get(id)?.signal
-          ) {
-            continue;
+        for (const active of [this.pluginDefaults, this.choices]) {
+          for (const [surface, selection] of active) {
+            if (!selection?.signal || selection.signal.aborted) {
+              continue;
+            }
+            const id = selection.key.slice(descriptor.pluginId.length + 1);
+            if (selection.signal !== previous.contributions.replacements.get(id)?.signal) {
+              continue;
+            }
+            const replacement = complete.contributions.replacements.get(id);
+            if (
+              previous.deliveryIdentity === complete.deliveryIdentity &&
+              replacement?.value.surface === surface
+            ) {
+              active.set(surface, { key: selection.key, signal: replacement.signal });
+            } else {
+              active.delete(surface);
+            }
           }
-          const replacement = complete.contributions.replacements.get(id);
-          if (replacement?.value.surface === surface) {
-            this.selected.set(surface, { key: selection.key, signal: replacement.signal });
-          } else {
-            this.selected.delete(surface);
-          }
+        }
+      }
+      for (const [surface, choice] of this.choices) {
+        if (
+          choice?.signal !== null ||
+          choice.pluginId !== descriptor.pluginId ||
+          choice.deliveryIdentity !== complete.deliveryIdentity
+        ) {
+          continue;
+        }
+        const id = choice.key.slice(descriptor.pluginId.length + 1);
+        const replacement = complete.contributions.replacements.get(id);
+        if (replacement?.value.surface === surface) {
+          this.choices.set(surface, { key: choice.key, signal: replacement.signal });
+        } else {
+          this.choices.delete(surface);
         }
       }
       for (const [surface, selection] of selections) {
         if (selection === null) {
-          this.selected.delete(surface);
+          this.clearPluginDefault(surface, complete.abort.signal);
         } else {
-          this.selected.set(surface, selection);
+          this.pluginDefaults.set(surface, selection);
         }
       }
       for (const link of styles) {
@@ -502,6 +546,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.loadingOwners.delete(owner);
       this.disposeOwner(owner);
       if (current()) {
+        this.releaseUnavailableChoices();
         this.reportError(descriptor.pluginId, error);
         this.publish();
         return {
@@ -531,7 +576,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       throw new Error("This plugin UI activation has ended.");
     }
     const entries = owner.contributions[kind];
-    // A disposer owns the registered ID even if the plugin later mutates its definition.
     const id = registrationId;
     if (!CONTRIBUTION_ID.test(value.id) || entries.has(id)) {
       throw new Error(`Invalid or duplicate plugin UI contribution: ${id}`);
@@ -540,7 +584,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const entry = { value, signal: AbortSignal.any([owner.abort.signal, abort.signal]) };
     entries.set(id, entry);
     const dispose = () => {
-      // Reusing the same definition must not revive an earlier disposer.
       if (!owner.disposers.delete(dispose)) {
         return;
       }
@@ -557,8 +600,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.publish();
     };
     owner.disposers.add(dispose);
-    // Listeners may retire or replace the activation during this publication.
-    // Its registration and cleanup must already have the same owner.
     this.publish();
     return dispose;
   }
@@ -570,7 +611,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     for (const owner of this.owners.values()) {
       for (const [id, entry] of owner.contributions[kind]) {
         if (
-          kind === "inlineViews" &&
+          (kind === "inlineViews" || kind === "noticeViews") &&
           !this.inlineLabels.has(owner.descriptor.pluginId + "/" + id)
         ) {
           continue;
@@ -597,7 +638,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   selectedReplacement(
     surface: ControlUiSurface,
   ): ControlUiRegistration<ControlUiReplacement> | undefined {
-    const selected = this.selected.get(surface);
+    const selected = this.choices.has(surface)
+      ? this.choices.get(surface)
+      : this.pluginDefaults.get(surface);
     return this.registrations("replacements").find(
       (entry) =>
         entry.key === selected?.key &&
@@ -606,9 +649,22 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     );
   }
 
-  selectReplacement(surface: ControlUiSurface, key: string | null): void {
+  selectReplacement(
+    surface: ControlUiSurface,
+    key: string | null,
+    pluginSignal?: AbortSignal,
+  ): void {
     if (key === null) {
-      this.selected.delete(surface);
+      if (pluginSignal) {
+        this.clearPluginDefault(surface, pluginSignal);
+      }
+      if (
+        !pluginSignal ||
+        (this.choices.has(surface) &&
+          this.selectedReplacement(surface)?.host.signal === pluginSignal)
+      ) {
+        this.choices.set(surface, null);
+      }
     } else {
       const replacement = this.registrations("replacements").find(
         (entry) => entry.key === key && entry.value.surface === surface,
@@ -616,7 +672,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!replacement) {
         throw new Error("The selected UI replacement is unavailable.");
       }
-      this.selected.set(surface, { key, signal: replacement.signal });
+      const target = pluginSignal ? this.pluginDefaults : this.choices;
+      target.set(surface, { key, signal: replacement.signal });
     }
     this.publish();
   }
@@ -660,15 +717,46 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     owner.disposers.clear();
   }
 
-  private clearSelections(signal: AbortSignal): void {
-    for (const [surface, selection] of this.selected) {
-      if (selection.signal === signal) {
-        this.selected.delete(surface);
+  private releaseUnavailableChoices(): void {
+    for (const [surface, choice] of this.choices) {
+      if (choice?.signal !== null) {
+        continue;
+      }
+      const loading = [...this.loadingOwners].some(
+        (owner) =>
+          owner.descriptor.pluginId === choice.pluginId &&
+          owner.deliveryIdentity === choice.deliveryIdentity,
+      );
+      if (!loading) {
+        this.choices.delete(surface);
       }
     }
   }
 
-  private retireOwners(): void {
+  private clearPluginDefault(surface: ControlUiSurface, pluginSignal: AbortSignal): void {
+    const fallback = this.pluginDefaults.get(surface);
+    if (
+      fallback &&
+      (!this.choices.has(surface) ||
+        this.registrations("replacements").some(
+          (entry) => entry.signal === fallback.signal && entry.host.signal === pluginSignal,
+        ))
+    ) {
+      this.pluginDefaults.delete(surface);
+    }
+  }
+
+  private clearSelections(signal: AbortSignal): void {
+    for (const active of [this.pluginDefaults, this.choices]) {
+      for (const [surface, selection] of active) {
+        if (selection?.signal === signal) {
+          active.delete(surface);
+        }
+      }
+    }
+  }
+
+  private retireOwners(keepChoices = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
     this.loadingCatalog = null;
@@ -677,6 +765,27 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.grantTimer = null;
     }
     const owners = [...this.owners.values(), ...this.loadingOwners];
+    this.pluginDefaults.clear();
+    if (keepChoices) {
+      for (const [surface, choice] of this.choices) {
+        if (!choice) {
+          continue;
+        }
+        const view = this.selectedReplacement(surface);
+        if (view) {
+          this.choices.set(surface, {
+            key: choice.key,
+            signal: null,
+            pluginId: view.pluginId,
+            deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
+          });
+        } else {
+          this.choices.delete(surface);
+        }
+      }
+    } else {
+      this.choices.clear();
+    }
     this.owners.clear();
     this.loadingOwners.clear();
     for (const owner of owners) {

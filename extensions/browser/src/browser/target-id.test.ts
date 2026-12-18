@@ -1,4 +1,3 @@
-// Browser tests cover target id plugin behavior.
 import { describe, expect, it } from "vitest";
 import type { ProfileRuntimeState } from "./server-context.types.js";
 import { assignTabAlias, resolveTargetIdFromTabs } from "./target-id.js";

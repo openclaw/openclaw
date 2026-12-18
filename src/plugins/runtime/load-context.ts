@@ -53,7 +53,6 @@ function activationValueFingerprint(value: unknown): string {
 }
 
 export function activationConfigFingerprint(config: OpenClawConfig): string {
-  // Auto-enable replaces the plugin policy but carries the immutable fleet/model trees.
   return hashStableJson(
     Object.fromEntries(
       Object.entries(config).map(([key, value]) => [key, activationValueFingerprint(value)]),
@@ -80,11 +79,9 @@ export function setPluginRuntimeLoadContext(
     environmentKey: context.environmentKey ?? captureEnvironmentKey(context.env),
     activationInputFingerprint: activationInputFingerprint(context.rawConfig, context.env),
     ...(capturedIdentity ? { loaderCacheIdentity: capturedIdentity } : {}),
-    // Selection belongs to the generation that registered these closures, not later metadata.
     selectedContextEngine: previous
       ? previous.selectedContextEngine
       : context.selectedContextEngine,
-    // Host preparation may rebind metadata, but it cannot change already-registered closures.
     registrationConfigKey:
       previous?.registrationConfigKey ??
       registrationConfigKey ??
@@ -97,7 +94,6 @@ export function setPluginRuntimeLoadContext(
       context.metadataSnapshot.manifestRegistry === context.manifestRegistry
         ? context.metadataSnapshot.declaredProviderOwners
         : buildDeclaredProviderOwnerIndex(context.manifestRegistry?.plugins ?? []),
-    // Capture selection before caller-owned config or environment objects can change.
     controlPlaneFingerprint: resolvePluginControlPlaneFingerprint({
       config: context.rawConfig,
       env: context.env,
@@ -107,7 +103,6 @@ export function setPluginRuntimeLoadContext(
   bindPluginRuntimeLoadContextState(registry, bound);
 }
 
-/** Reads load facts carried by an exact lifecycle-owned registry. */
 export const getPluginRuntimeLoadContext = (
   registry: object | undefined,
 ): (PluginRuntimeLoadContext & PluginRuntimeLoadContextState) | undefined =>
@@ -116,7 +111,6 @@ export const getPluginRuntimeLoadContext = (
     | (PluginRuntimeLoadContext & PluginRuntimeLoadContextState)
     | undefined;
 
-/** Reuses captured activation decisions for matching metadata and requested inputs. */
 export function getReusablePluginRuntimeActivation(
   registry: object | undefined,
   params: {
@@ -137,7 +131,6 @@ export function getReusablePluginRuntimeActivation(
     return undefined;
   }
   const inputFingerprint = activationInputFingerprint(params.config, params.env);
-  // Startup callers can carry either the source config or the already-applied activation config.
   if (
     inputFingerprint !== context.activationInputFingerprint &&
     inputFingerprint !== activationInputFingerprint(context.config, context.env) &&

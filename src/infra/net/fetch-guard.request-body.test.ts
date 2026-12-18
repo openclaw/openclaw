@@ -38,7 +38,7 @@ it("dispatches fresh bytes from an immutable Blob across redirects and retries",
     }
   }
   expect(fetchImpl).toHaveBeenCalledTimes(4);
-  // This is the small, locally constructed Blob fixture, not a network Response.
+
   // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
   expect(await body.text()).toBe(payload);
 });

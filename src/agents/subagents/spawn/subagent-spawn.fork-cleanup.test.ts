@@ -185,8 +185,6 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
           expectedLifecycleRevision: string;
           deleteTranscript: boolean;
         };
-        // Deletion transport is replaced: the same guard used by sessions.delete
-        // decides whether the stored row and its transcript can actually be removed.
         const result = await sessions.deleteSessionEntryLifecycle({
           agentId: "main",
           storePath,
@@ -209,7 +207,6 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
       lifecycleRevision: "parent-revision",
       updatedAt: Date.now(),
     });
-    // Seed a completed exchange so injected failures happen after a real history fork.
     for (const message of [
       { role: "user", content: "parent history" },
       { role: "assistant", content: "parent answer", stopReason: "stop" },

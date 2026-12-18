@@ -4,10 +4,11 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 import { stopChildProcess } from "../../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import * as sqlite from "../../infra/kysely-sync.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
@@ -60,7 +61,6 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // The aborted body still owns its child, store, and environment until cleanup joins.
     await fixture.cleanup();
     vi.unstubAllEnvs();
     delivery.afterTransition = undefined;
@@ -241,7 +241,6 @@ it("preserves admitted inventory after a refused native open but fences terminal
     async () => {
       claimOpenClawStateOwnership("gateway-supervisor");
       const databasePath = openOpenClawStateDatabase().path;
-      // The refused caller must take fresh admission, not the native handle cache.
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
       const store = await createWorkerEnvironmentStore();
       try {
@@ -281,7 +280,6 @@ it("retires inventory when native admission discovers durable quarantine", async
     let intent: Awaited<ReturnType<typeof store.createIntent>>;
     try {
       intent = await createIntent(store, "quarantined-environment");
-      // A different verifier can publish this fact without notifying our process.
       seedOpenClawDatabaseQuarantine({
         kind: "state",
         path: databasePath,
@@ -295,7 +293,6 @@ it("retires inventory when native admission discovers durable quarantine", async
       await store.close();
     }
 
-    // Clearing the durable fact must not leave an unrelated process-local latch.
     expect(clearOpenClawDatabaseQuarantine(databasePath)).toBe(true);
     const reopened = await createWorkerEnvironmentStore();
     try {
@@ -316,7 +313,6 @@ it("serves committed inventory and performs guarded mutations without host SQLit
     provisionOperationId: "operation-a",
   };
   await store.createIntent(intent);
-  // Warm each query shape so cached native statements cannot hide synchronous reads.
   store.list();
   store.listForReconcile();
   store.get("worker-a");
@@ -586,8 +582,6 @@ it(
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const database = openOpenClawStateDatabase();
       const pathname = database.path;
-      // Bootstrap before acquiring the inventory. The resident inventory and its
-      // worker admission do not require a cached host-native SQLite connection.
       await closeOpenClawStateDatabaseAsync();
       const store = await createWorkerEnvironmentStore();
       let child: ReturnType<typeof spawn> | undefined;
@@ -633,12 +627,10 @@ it(
         exited = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
           maintenance.once("close", (code, exitSignal) => resolve([code, exitSignal]));
         });
-        const [ready] = await withinTest(
-          awaitGateBeforeSettlement(
-            once(child, "message", { signal }),
-            exited,
-            "foreign maintenance owner exited before acquiring its lock",
-          ),
+        const [ready] = await waitForGate(
+          once(child, "message", { signal }),
+          exited,
+          "foreign maintenance owner exited before acquiring its lock",
           signal,
         );
         expect(ready).toEqual({ locked: true });

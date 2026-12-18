@@ -1,6 +1,3 @@
-// Regressions for the second ClawSweeper review of the protocol package (openclaw/openclaw#191469):
-// schema lookups use own properties only, and re-adding an owner device with new peer keys tears
-// down the old ones.
 import { describe, expect, it } from "vitest";
 import { submitStatement } from "./authority/apply.js";
 import { isAdmitted } from "./authority/state.js";
@@ -19,7 +16,6 @@ describe("ClawSweeper review regressions, round 2", () => {
     });
     for (const op of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
       const forged = { ...change, body: { ...change.body, target: { op } } };
-      expect(() => parseStatement(forged, "MembershipChange")).not.toThrow();
       expect(parseStatement(forged, "MembershipChange")).toMatchObject({
         ok: false,
         code: "malformed",
@@ -94,7 +90,6 @@ describe("ClawSweeper review regressions, round 2", () => {
         ok: false,
         code: "malformed",
       });
-      // The same certificate nested in an untrusted change is refused before canonicalization.
       const change = await signChange(world.state, world.device1.signer, {
         op: "add_owner_device",
         cert: world.cert2,

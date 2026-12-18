@@ -11,7 +11,6 @@ describe("provider catalog malformed pagination", () => {
       response: new Response(
         JSON.stringify({
           data: [{ id: "model-a", object: "model" }],
-          // Space in hostname makes this a genuinely invalid absolute URL.
           next: "http://exa mple.com/models?page=2",
           has_more: false,
         }),
@@ -57,7 +56,6 @@ describe("provider catalog malformed pagination", () => {
         release,
       });
 
-    // The malformed next URL is ignored; cursor-based pagination takes over.
     await expect(
       fetchLiveProviderModelIds({
         providerId: "provider",
@@ -80,8 +78,6 @@ describe("provider catalog malformed pagination", () => {
           data: [{ id: "model-a", object: "model" }],
         }),
       ),
-      // An unparseable finalUrl should trigger safe replay headers (conservative
-      // cross-origin assumption), not crash.
       finalUrl: "http://exa mple.com/models",
       release,
     }));

@@ -196,7 +196,7 @@ it("the registered annotation tool explains nested fields and accepts the correc
     reason: "Link the subject",
   };
   const hint =
-    "{ expectedHash: string; expectedRevision: number /* integer, >= 1 */; id: string; reason: string; requestId: string; addEvidence?: Array<...>; aliases?: { ... }; annotations?: { ... }; entities?: Array<...>; expectedVaultId?: string; ... }";
+    '{ expectedHash: string /* pattern "^[a-f0-9]{16,64}$" */; expectedRevision: number /* integer, >= 1 */; id: string /* pattern "^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$" */; reason: string /* minLength 1, maxLength 2000 */; requestId: string; ... }';
   expect(hint.length).toBeLessThanOrEqual(300);
   await expect(
     tool.execute(randomUUID(), { ...input, annotations: { entities: [f.source.id] } }),
@@ -214,19 +214,13 @@ it("uncertain identity and attribution retain evidence; cross-scope guesses and 
   const f = await setup(),
     person = await f.page("Alex", "person"),
     candidate = await f.page("Alex Candidate", "person");
-  await f.annotate(person.id, {
-    identity: {
-      status: "partial",
-      context: "Source handle only",
-      candidates: [
-        {
-          id: candidate.id,
-          basis: "Possible spelling match; not a resolved identity",
-          evidence: f.evidence,
-        },
-      ],
-    },
+  const { source: _source, size: _size, ...origin } = f.evidence[0];
+  const identity = (id: string) => ({
+    status: "partial",
+    context: "Source handle only",
+    candidates: [{ id, basis: "Possible spelling match", evidence: [origin] }],
   });
+  await f.annotate(person.id, { identity: identity(candidate.id) });
   const claim = await f.claim();
   await f.annotate(claim.id, {
     attribution_confidence: {
@@ -235,15 +229,9 @@ it("uncertain identity and attribution retain evidence; cross-scope guesses and 
       evidence: f.evidence,
     },
   });
-  await expect(
-    f.annotate(person.id, {
-      identity: {
-        status: "partial",
-        context: "Unknown",
-        candidates: [{ id: randomUUID(), basis: "Guessed hidden person", evidence: f.evidence }],
-      },
-    }),
-  ).rejects.toThrow(/reference/);
+  await expect(f.annotate(person.id, { identity: identity(randomUUID()) })).rejects.toThrow(
+    /reference/,
+  );
   await expect(
     f.annotate(claim.id, {
       attribution_confidence: {
@@ -257,7 +245,13 @@ it("uncertain identity and attribution retain evidence; cross-scope guesses and 
     { id: person.id, includeMetadata: true, includeEvidence: true },
     f.owner,
   );
-  expect(read.record!.metadata!.identity!.status).toBe("partial");
+  const citation = { ...read.identityEvidence[0].evidence[0] };
+  for (const field of ["excerpt", "verified", "excerptTruncated"]) {
+    delete citation[field];
+  }
+  expect(read.record.metadata.identity.status).toBe("partial");
+  expect.soft(citation.size).toBeUndefined();
+  expect((await f.claim({ evidence: [citation] })).state).toBe("published");
   expect(
     (await f.service.records_detail({ type: "person" }, f.owner)).total,
     "Candidates never merge identities",
@@ -369,7 +363,6 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       evidence: f.evidence,
     })),
   };
-  // Identity candidates are annotations on a saved page, not save_page input.
   await f.annotate(page.id, { identity });
   expect(
     (
@@ -523,7 +516,6 @@ it("entity annotations link a claim by ID without changing its assertion, and re
     connected.connections.some((c: any) => c.id === claim.id),
     "The subject page now lists the claim",
   ).toBeTruthy();
-  // Exact replay returns the same receipt; a stale revision conflicts.
   expect((await f.service.annotate(input, f.owner)).revision).toBe(linked!.revision);
   await expect(
     f.service.annotate({ ...input, requestId: randomUUID(), entities: [sam.id] }, f.owner),

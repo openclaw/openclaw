@@ -21,7 +21,6 @@ const caCert = fs.readFileSync(
   new URL("./fixtures/retained-ca-no-key-identifiers.pem", import.meta.url),
   "utf8",
 );
-// PEM whitespace distinguishes interrupted/retried writes without a fake crypto parser.
 const pair = (marker: string) =>
   [caCert, TEST_TLS_KEY_PEM].map((pem) => pem + "\n".repeat(marker.length));
 

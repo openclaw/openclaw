@@ -40,7 +40,6 @@ import {
   startTestGatewayServer,
 } from "./test-helpers.server.js";
 
-// Remove the shared helper's loader mock after its import so these fixtures register real plugins.
 vi.doUnmock("../plugins/loader.js");
 
 installGatewayTestHooks({ scope: "suite" });
@@ -57,6 +56,27 @@ async function prepareBinding(options?: Parameters<typeof prepareInstanceBinding
 }
 
 installInstanceBindingConfigIo();
+
+function controlRpcOwnedConfigWatcher(configPath: string) {
+  const createConfigFileAdapter = configFileSource.createConfigFileAdapter;
+  const configWatcher = vi
+    .spyOn(configFileSource, "createConfigFileAdapter")
+    .mockImplementation((options) => {
+      if (options.path !== configPath) {
+        return createConfigFileAdapter(options);
+      }
+      const watcher = createWatcherMock();
+      const adapter = watcher.attach(options);
+      return {
+        ...adapter,
+        async start() {
+          await adapter.start();
+          queueMicrotask(() => watcher.emit("ready"));
+        },
+      };
+    });
+  registerTestCleanup(() => configWatcher.mockRestore());
+}
 
 describe("gateway plugin instance bindings", () => {
   let activeServer: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
@@ -94,9 +114,7 @@ describe("gateway plugin instance bindings", () => {
   let channelEnv: ReturnType<typeof captureEnv> | undefined;
 
   afterEach(async () => {
-    // Reopen synthetic recovery's admission fence before joining background work.
     markGatewayRestartHandled();
-    // Finish the original stop after observing its replacement deadline.
     for (const finish of finishServiceStops.splice(0)) {
       finish();
     }
@@ -182,6 +200,57 @@ describe("gateway plugin instance bindings", () => {
     },
   );
 
+  it(
+    "reloads a plugin using the replacement manifest's setting defaults and names",
+    { timeout: 600_000 },
+    async () => {
+      const { bundledRoot, configPath } = await prepareBinding();
+      controlRpcOwnedConfigWatcher(configPath);
+      const pluginDir = path.join(bundledRoot, "instance-binding-probe");
+      const manifestPath = path.join(pluginDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      const writeSettings = (properties: Record<string, unknown>) =>
+        fs.writeFile(
+          manifestPath,
+          JSON.stringify({
+            ...manifest,
+            configSchema: {
+              type: "object",
+              additionalProperties: false,
+              properties,
+            },
+          }),
+        );
+      const writeMode = (mode: string) =>
+        writeSettings({ mode: { type: "string", enum: [mode], default: mode } });
+      await fs.writeFile(
+        path.join(pluginDir, "index.js"),
+        `module.exports = {
+      register(api) { api.registerGatewayMethod("defaultsProbe", () => api.pluginConfig); }
+    };`,
+      );
+      await writeMode("old");
+      const maintenance = await observePostReadyStartupMaintenance();
+      const { server, port } = await startServer({ sidecarStartup: "start" });
+      await server.startupSettled;
+      await maintenance.settled;
+      const socket = await connectAdmin(port);
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "old" });
+      await writeMode("new");
+      const reloaded = await reloadPlugin(socket);
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ ok: true });
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "new" });
+
+      await writeSettings({ renamedMode: { type: "string" } });
+      const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+      config.plugins.entries["instance-binding-probe"].config = { renamedMode: "saved" };
+      await fs.writeFile(configPath, JSON.stringify(config));
+      const renamed = await reloadPlugin(socket);
+      expect(renamed, JSON.stringify(renamed)).toMatchObject({ ok: true });
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ renamedMode: "saved" });
+    },
+  );
+
   it("discards startup preparation overtaken by close", { timeout: 600_000 }, async () => {
     const { coordinator } = await prepareBinding();
     const kernelModule = await import("./server-kernel.js");
@@ -227,25 +296,7 @@ describe("gateway plugin instance bindings", () => {
 
   it("renews channels only when their owner reloads", { timeout: 600_000 }, async () => {
     const { coordinator, configPath, bundledRoot } = await prepareBinding({ channels: true });
-    const createConfigFileAdapter = configFileSource.createConfigFileAdapter;
-    const configWatcher = vi
-      .spyOn(configFileSource, "createConfigFileAdapter")
-      .mockImplementation((options) => {
-        if (options.path !== configPath) {
-          return createConfigFileAdapter(options);
-        }
-        // Explicit config writes own this case; filesystem echoes can race the next RPC.
-        const watcher = createWatcherMock();
-        const adapter = watcher.attach(options);
-        return {
-          ...adapter,
-          async start() {
-            await adapter.start();
-            queueMicrotask(() => watcher.emit("ready"));
-          },
-        };
-      });
-    registerTestCleanup(() => configWatcher.mockRestore());
+    controlRpcOwnedConfigWatcher(configPath);
     const proof = coordinator.channelProof;
     if (!proof) {
       throw new Error("channel binding fixture was not installed");
@@ -284,7 +335,6 @@ describe("gateway plugin instance bindings", () => {
         sentinel: { payload: { stats: { requiresRestart: false } } },
       });
     } else {
-      // Saving config may defer replacement while retained plugin work settles.
       expect(reload.error).toMatchObject({
         code: "UNAVAILABLE",
         details: {
@@ -335,7 +385,6 @@ describe("gateway plugin instance bindings", () => {
         ),
     ).toEqual([]);
 
-    // Reload the channel owner itself to distinguish retained capabilities from stale ones.
     reloadEventIndex = proof.events.length;
     const registryBeforeChannelReload = getActivePluginRegistry();
     const channelOwner = registryBeforeChannelReload?.plugins.find(
@@ -343,7 +392,6 @@ describe("gateway plugin instance bindings", () => {
     );
     const channelInstance = channelOwner && getPluginInstance(channelOwner);
     expect(channelInstance?.hasRetainedConsumers).toBe(true);
-    // Live monitors retain custody, so they cannot refuse replacement admission.
     expect(() => channelInstance!.reserveReplacement()).not.toThrow();
     const channelReload = await rpcReq(socket, "plugins.reload", {
       plugins: [{ pluginId: "instance-binding-channels" }],
@@ -354,7 +402,6 @@ describe("gateway plugin instance bindings", () => {
     for (const monitor of initialMonitors) {
       expect(monitor).toMatchObject({ stopped: true, abortSignal: { aborted: true } });
     }
-    // The receipt completes this reload; wait separately for global config settlement.
     await settledProbe(freshRuntime);
     const currentProbe = await rpcReq<InstanceBindingProbeResult>(
       socket,
@@ -366,7 +413,6 @@ describe("gateway plugin instance bindings", () => {
     if (!channelProbe) {
       throw new Error("channel publication did not return an authoritative probe");
     }
-    // The token identifies the retained probe registration, not the registry.
     expect(channelProbe).toEqual({ ...freshProbe, reloadSettled: true });
     await expect(settledProbe(freshRuntime)).resolves.toEqual(channelProbe);
     for (const monitor of initialMonitors) {
@@ -413,24 +459,23 @@ describe("gateway plugin instance bindings", () => {
     "keeps Gateway available after %s cleanup refuses replacement",
     { timeout: 600_000 },
     async (serviceStopFailure) => {
-      const { coordinator, bundledRoot } = await prepareBinding({ serviceStopFailure });
+      const { coordinator, configPath, bundledRoot } = await prepareBinding({ serviceStopFailure });
+      coordinator.reportReloadSettlement = true;
+      controlRpcOwnedConfigWatcher(configPath);
       const maintenance = await observePostReadyStartupMaintenance();
       finishServiceStops.push(coordinator.serviceStopCompletion.resolve);
       const hotReloadRecovery = vi.fn(() => {
-        // No run loop consumes this synthetic emission, so release its signal-admission lease.
         markGatewayRestartHandled();
         return { status: "emitted" as const };
       });
       const { server, port } = await startServer({ hotReloadRecovery, sidecarStartup: "start" });
       await server.startupSettled;
-      // Mandatory sidecars settle before the deferred registry refresh releases its lease.
       await maintenance.settled;
 
       const initialRegistry = getActivePluginRegistry();
       const initialMetadata = getGatewayPluginMetadataSnapshot();
       const initialRegistrationCount = coordinator.runtimes.length;
       const expectNoGatewayReplacement = () => {
-        // Model-runtime rollback may prepare auxiliary registries without activating a Gateway.
         expect(
           coordinator.registrationModes
             .slice(initialRegistrationCount)
@@ -441,7 +486,7 @@ describe("gateway plugin instance bindings", () => {
       expect(initialMetadata).toBeDefined();
       expect(coordinator.serviceStarts).toBe(1);
       const { runtime: initialRuntime } = await requireBoundRuntime(coordinator);
-      const initialProbe = await readProbe(initialRuntime);
+      const initialProbe = await settledProbe(initialRuntime);
 
       const socket = await connectAdmin(port);
       const currentConfig = await rpcReq(socket, "config.get", {});
@@ -476,7 +521,13 @@ describe("gateway plugin instance bindings", () => {
         expect(initialInstance?.disposing).toBe(true);
         expect(coordinator.gatewayStops).toEqual([initialProbe.registryId]);
         expect(getActivePluginRegistry()).not.toBe(initialRegistry);
-        await expectReplacement(coordinator, initialRegistrationCount, initialProbe);
+        const { runtime: restoredRuntime } = await requireBoundRuntime(
+          coordinator,
+          initialRegistrationCount,
+        );
+        const restoredProbe = await settledProbe(restoredRuntime);
+        expect(restoredProbe.registryId).not.toBe(initialProbe.registryId);
+        expect(restoredProbe).toMatchObject(bindingIds(initialProbe));
       } else {
         expectNoGatewayReplacement();
         expect(getActivePluginRegistry()).toBe(initialRegistry);
@@ -497,7 +548,6 @@ describe("gateway plugin instance bindings", () => {
       if (serviceStopFailure === "timeout") {
         expect(retry, retry.error?.message).toMatchObject({
           ok: true,
-          // Registration refresh succeeds; bundled code remains host-owned until restart.
           payload: { restartRequired: true },
         });
         expect(coordinator.serviceStarts).toBe(3);

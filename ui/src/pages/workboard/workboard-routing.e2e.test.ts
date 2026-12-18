@@ -99,8 +99,7 @@ suite.define(() => {
       );
       await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
       await page.waitForURL((location) => /^\/(?:chat|new)(?:\/|$)/u.test(location.pathname));
-      // A previous sidebar capture may already be saved while the pin writes settle.
-      await page.waitForFunction(async () => {
+      const hasSavedOperationsPin = async () => {
         const result = <T>(request: IDBRequest<T>) =>
           new Promise<T>((resolve, reject) => {
             request.addEventListener("success", () => resolve(request.result));
@@ -117,7 +116,8 @@ suite.define(() => {
         } finally {
           db.close();
         }
-      });
+      };
+      await expect.poll(() => page.evaluate(hasSavedOperationsPin)).toBe(true);
       await page.waitForFunction(() =>
         Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
       );
@@ -174,7 +174,6 @@ suite.define(() => {
       expect(new URL((await pinned.getAttribute("href")) ?? "", page.url()).pathname).toBe(
         "/workboard/ops",
       );
-      // Another operator removes the board before the pinned sidebar receives the change.
       const remaining = boards.filter((board) => board.id !== "ops");
       await gateway.setMethodResponse("workboard.boards.list", { boards: remaining });
       await gateway.setMethodResponse("workboard.cards.list", {
@@ -201,6 +200,18 @@ suite.define(() => {
       expect(page.url()).toBe(unavailableUrl);
     });
   });
+
+  it("keeps the board editable when a linked card is missing", async () => {
+    await withPage(async (page) => {
+      await installWorkboard(page);
+      await page.goto(suite.server.baseUrl + "workboard/ops?p.cardId=missing");
+      await page.getByText("Card unavailable", { exact: true }).waitFor();
+      await page.locator(".workboard-page-title").hover();
+      await button(page, "Edit board").click();
+      await page.getByRole("dialog", { name: "Edit board", exact: true }).waitFor();
+    });
+  });
+
   it("renders board appearance and preserves scope on an unavailable board alias", async () => {
     await withPage(async (page) => {
       await installWorkboard(page);
@@ -293,7 +304,6 @@ suite.define(() => {
   it("refreshes board navigation after browser Back retains an unfinished card draft", async () => {
     await withPage(async (page) => {
       const gateway = await installWorkboard(page);
-      // The Workboard sidebar lists each board with its pin toggle.
       await page.goto(`${suite.server.baseUrl}workboard`);
       await boardEntry(page).hover();
       await button(boardEntry(page), "Pin").click();

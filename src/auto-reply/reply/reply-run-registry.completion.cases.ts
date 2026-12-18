@@ -13,15 +13,16 @@ export function registerReplyOperationCompletionCases(): void {
     const operation = createTestReplyOperation({
       sessionId: "session-complete",
     });
-    const afterClear = vi.fn(() => {
-      expect(getSessionControllerOperation("agent:main:main")).toBeUndefined();
-      expect(resolveActiveReplyOperationForSessionId("session-complete")).toBeUndefined();
-    });
+    const afterClear = vi.fn(() => [
+      getSessionControllerOperation(operation.key),
+      resolveActiveReplyOperationForSessionId(operation.sessionId),
+    ]);
 
     runAfterReplyOperationClear(operation, afterClear);
     operation.complete();
 
     expect(operation.result).toEqual({ kind: "completed" });
+    expect(afterClear).toHaveReturnedWith([undefined, undefined]);
     expect(afterClear).toHaveBeenCalledTimes(1);
   });
 

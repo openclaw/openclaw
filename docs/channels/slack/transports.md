@@ -66,7 +66,7 @@ OpenClaw sets the Slack SDK client pong timeout to 15 seconds for Socket Mode. T
 
 Notes:
 
-- The `channels.slack.socketMode` object, including `clientPingTimeout`, `serverPingTimeout`, and `pingPongLoggingEnabled`, is retired and is no longer read at runtime. `openclaw doctor` flags retired layout tuning knobs with a general notice rather than a per-key path. `openclaw doctor --fix` removes those three fields wherever they appear, at the channel root and under `accounts.<accountId>`, and drops the `socketMode` object once it is empty. Any other key you added inside it is left alone, so delete it by hand.
+- The runtime ignores the retired `channels.slack.socketMode` object (`clientPingTimeout`, `serverPingTimeout`, `pingPongLoggingEnabled`). `openclaw doctor --fix` removes those fields at the channel root and under `accounts.<accountId>`, then drops the empty object. Delete any other key inside it by hand.
 - App messages and events remain application state, not transport liveness signals.
 - Socket Mode restart backoff starts around 2 seconds and caps around 30 seconds. Recoverable start, start-wait, and disconnect failures retry until the channel stops. Permanent account and credential errors such as invalid auth, revoked tokens, or missing scopes fail fast instead of retrying forever.
 - Stopping a Socket Mode account cancels pending reconnect delays and settles startup so the Gateway can release the account's plugin resources.

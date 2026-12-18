@@ -13,8 +13,6 @@ const MATRIX_TOOL_PROGRESS_MAX_CHARS = 300;
 const MAX_TRACKED_SHARED_DM_CONTEXT_NOTICES = 512;
 type MatrixAllowBotsMode = "off" | "mentions" | "all";
 
-// Matrix rich replies: clients strip the legacy reply fallback (leading `> ` quote lines in body,
-// leading <mx-reply> in formatted_body); the quoted event is fetched separately as reply context.
 export function resolveMatrixCurrentContent(
   content: RoomMessageEventContent,
 ): RoomMessageEventContent {

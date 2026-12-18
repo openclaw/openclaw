@@ -223,7 +223,7 @@ Separate handoff-path and candidate-admission fixes landed in
 [PR #183622](https://github.com/openclaw/openclaw/pull/183622) and
 [PR #183645](https://github.com/openclaw/openclaw/pull/183645). Manual package
 replacement followed the documented
-[recovery procedure](/install/updating/rollback-and-recovery), but does not qualify
+[recovery procedure](/cli/update/repair-and-recovery), but does not qualify
 managed activation or rollback. Commands, source pins, continuity digests and
 timings are recorded in
 [PR #183634](https://github.com/openclaw/openclaw/pull/183634).
@@ -1236,7 +1236,7 @@ Historical migrations include:
 
 The ordering migrations rebuild only changed indexes; agent 36 creates only its
 three new indexes. SQLite advances version metadata without changing its indexes
-for these migrations. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+for these migrations. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 Older binaries require the verified pre-upgrade backup and matching build;
 reinstalling an older package does not reverse these migrations.
@@ -1299,7 +1299,19 @@ durably.
 ## Search on PostgreSQL
 
 Full text uses PostgreSQL's `simple` plus `unaccent` configuration and native
-ranking. Trigram mode performs literal contains matching with native similarity
+ranking. Agent schema 47 folds letter case before keyword matching, including
+on UTF8 databases created with `LC_CTYPE=C`. Results show the original text.
+
+When upgrading to agent schema 47, the Gateway scans transcripts and installed
+keyword-search tables to index their folded terms. Allow space for the new
+columns, indexes, and PostgreSQL write-ahead log. The original text and indexes
+are preserved for older readers. A transcript too large for either search vector
+is still saved in full; only the vector PostgreSQL cannot store is omitted.
+Startup waits for the migration to commit.
+If the Gateway stops mid-build, PostgreSQL rolls back the unfinished migration
+and the next startup retries it.
+
+Trigram mode performs literal contains matching with native similarity
 ranking. Memory vector search is approximate: a stored binary sketch provides a
 fast Hamming-distance prefilter, followed by exact float32 cosine reranking
 through pgvector. Model, source and exclusion filters apply before preselection;

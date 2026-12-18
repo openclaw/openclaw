@@ -74,7 +74,6 @@ const childOperation = resolveGlobalSingleton(
   () => new AsyncLocalStorage<ChildProcessOperation | "unknown">(),
 );
 
-/** Attribute asynchronous launch preparation to a bounded owner, without command content. */
 export function withChildProcessOperation<T>(
   operation: ChildProcessOperation,
   run: () => T,
@@ -122,7 +121,6 @@ function unscopedProcessOperation(family: string, name: string, args: readonly s
   return "unscoped.command";
 }
 
-// Unscoped callers remain visible without exporting aliases, arguments, or repository paths.
 function unscopedGitOperation(args: readonly string[]): string {
   let i = 0;
   while (i < args.length) {
@@ -155,7 +153,6 @@ function unscopedGitOperation(args: readonly string[]): string {
       : "unscoped.other";
 }
 
-/** Preserve the admitted owner across retries, ref admission, and asynchronous spawn events. */
 export function withGitProcessOperation<T>(
   operation: GitProcessOperation | undefined,
   run: () => T,
@@ -166,7 +163,6 @@ export function withGitProcessOperation<T>(
     : gitOperation.run(gitOperations.has(operation) ? operation : "unknown", run);
 }
 
-/** Capture attribution before native preparation; record only after a successful launch. */
 export function prepareChildProcessSpawnRecorder(
   inputCommand: string,
   inputArgs: readonly string[] = [],
@@ -178,13 +174,11 @@ export function prepareChildProcessSpawnRecorder(
   }
   let command = inputCommand;
   let args = inputArgs;
-  // The OOM shim is outermost; its target may itself be a priority wrapper.
   const wrappedCommand = resolveOomScoreWrappedCommand(command, args);
   if (wrappedCommand) {
     command = wrappedCommand;
     args = args.slice(3);
   }
-  // Priority wrappers exec their target in the same child, including nested nice.
   if (command === "ionice" && args[0] === "-c" && args[1] === "3" && args[2]) {
     command = args[2];
     args = args.slice(3);
@@ -223,7 +217,6 @@ export function prepareChildProcessSpawnRecorder(
   };
 }
 
-/** Count admitted local and broker launches, excluding failed spawn attempts. */
 export function recordChildProcessSpawn(
   command: string,
   child: ChildProcess,
@@ -237,7 +230,6 @@ export function recordChildProcessSpawn(
   }
 }
 
-/** The existing diagnostics heartbeat owns sampling; rates use actual elapsed time. */
 export function emitChildProcessSpawnSample(): void {
   const now = performance.now();
   if (!areDiagnosticsEnabledForProcess()) {

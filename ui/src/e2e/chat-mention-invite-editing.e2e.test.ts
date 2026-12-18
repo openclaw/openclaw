@@ -20,7 +20,7 @@ const suite = createControlUiE2eSuite({
     },
   },
 });
-const key = "agent:main:dashboard:619dfdde-5f1b-4f7f-be9c-68ab72f812f8";
+const key = "agent:main:dashboard:1a2b3c4d-1111-4222-8333-444455556666";
 
 suite.define(() => {
   it.each(["chromium", "webkit"] as const)(
@@ -109,15 +109,12 @@ suite.define(() => {
           await expect
             .poll(() => editor.evaluate((node) => document.activeElement === node))
             .toBe(true);
-          // Space activates a focused button; it must be typed into the retained editor instead.
           await page.keyboard.type(" after level");
           await expect.poll(() => raw.inputValue()).toBe("@Casey Vale after mention after level");
           expect(await editor.evaluate((node) => document.activeElement === node)).toBe(true);
           expect(await trigger.textContent()).toBe("Can suggest");
           expect(await editor.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
 
-          // Only successful selection returns to editing. Escape returns to the trigger,
-          // and clicking the composer remains an outside dismissal of this menu.
           await trigger.click();
           await page.keyboard.press("Escape");
           expect(await trigger.evaluate((node) => document.activeElement === node)).toBe(true);

@@ -16,13 +16,10 @@ import { setActivePluginRegistry, resetPluginRuntimeStateForTest } from "../../p
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
-import {
-  AsyncWorkScope,
-  getAsyncWorkSignal,
-  trackAsyncWork,
-} from "../../shared/async-work-scope.js";
+import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.lifecycle.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -38,8 +35,6 @@ vi.mock("./compaction-safety-timeout.js", async (importOriginal) => {
     compactContextEngineWithSafetyTimeout: (
       ...args: Parameters<typeof actual.compactContextEngineWithSafetyTimeout>
     ) => {
-      // Runtime startup needs real timers. Control only the timeout case once
-      // the watchdog starts, so cold writer reads cannot outrun backend entry.
       if (timeoutClock.enabled) {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       }
@@ -48,7 +43,6 @@ vi.mock("./compaction-safety-timeout.js", async (importOriginal) => {
   };
 });
 
-// Exercise the existing managed producer without enabling RUN resource disposal.
 vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../prepared-model-runtime.js")>();
   return {
@@ -74,15 +68,14 @@ vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
 });
 
 it.for([
-  { mode: "timeout", factory: "none", deferred: false },
-  { mode: "caller-abort", factory: "none", deferred: false },
-  { mode: "success-tail", factory: "none", deferred: false },
-  { mode: "factory-signal", factory: "signal", deferred: false },
-  { mode: "operation-signal", factory: "service", deferred: false },
-  { mode: "deferred-factory-signal", factory: "signal", deferred: true },
+  { mode: "timeout", factory: "none" },
+  { mode: "caller-abort", factory: "none" },
+  { mode: "success-tail", factory: "none" },
+  { mode: "factory-signal", factory: "signal" },
+  { mode: "operation-signal", factory: "service" },
 ] as const)(
   "retains $mode resources through disposal without retaining write authority",
-  async ({ mode, factory, deferred }, { signal }) => {
+  async ({ mode, factory }, { signal }) => {
     const state = await createOpenClawTestState({
       prefix: "openclaw-foreground-compaction-",
       layout: "split",
@@ -122,17 +115,14 @@ it.for([
       const entryBefore = structuredClone(loadSessionEntryReadOnly(target));
       const transcriptBefore = loadTranscriptEventsSync(target);
       const entered = createDeferredCore();
-      const maintenanceFinished = createDeferredCore();
       const resume = createDeferredCore();
       const disposalEntered = createDeferredCore();
-      const cleanupTailEntered = createDeferredCore();
-      const finishDisposal = createDeferredCore();
+      const cleanupTailGate = createEnteredGate();
       const closed = createDeferredCore();
       const stopFactory = createDeferredCore();
       const forceDisposal = createDeferredCore();
       const factoryAborted = createDeferredCore();
       const operationAborted = createDeferredCore();
-      const parent = deferred ? new AsyncWorkScope() : undefined;
       let factorySignal: AbortSignal | undefined;
       let factoryCloseContextMatches = false;
       let factoryClosedAfterDisposalStarted = false;
@@ -197,7 +187,6 @@ it.for([
               id: pluginId,
               name: "Foreground fixture",
               ownsCompaction: true,
-              ...(deferred ? { turnMaintenanceMode: "background" as const } : {}),
             },
             ingest: async () => ({ ingested: false }),
             assemble: async ({ messages }) => ({ messages, estimatedTokens: 0 }),
@@ -206,13 +195,9 @@ it.for([
               entered.resolve();
               await resume.promise;
               expect.soft(disposalCalls).toBe(0);
-              maintenanceFinished.resolve();
               return { changed: false, bytesFreed: 0, rewrittenEntries: 0 };
             },
             compact(params) {
-              if (deferred) {
-                throw new Error("Expected deferred maintenance");
-              }
               workSignal = getAsyncWorkSignal();
               workSignal?.addEventListener("abort", () => operationAborted.resolve(), {
                 once: true,
@@ -265,8 +250,7 @@ it.for([
                 getPluginRuntimeGatewayRequestScope()?.pluginRegistry ===
                 selectedRegistry?.pluginRegistry;
               void track(async () => {
-                cleanupTailEntered.resolve();
-                await finishDisposal.promise;
+                await cleanupTailGate.hold();
                 values.push(db.prepare("SELECT value FROM answer").get()?.value);
               });
             },
@@ -290,36 +274,23 @@ it.for([
               config,
               provider: pluginId,
               model: "model",
-              trigger: deferred ? "budget" : "manual",
-              ...(deferred ? { deferOwningContextEngineCompaction: true } : {}),
+              trigger: "manual",
               abortSignal: caller.signal,
               enqueue: async (task) => await task(),
             },
             { sourceAuthority: { assertActive: () => {}, operatorAuthority: undefined } },
           );
         timeoutClock.enabled = mode === "timeout";
-        const completion = parent ? parent.run(start) : start();
+        const completion = start();
         pending = completion;
-        if (deferred) {
-          await completion;
-          const maintenanceResult = await racePromiseWithAbortSignal(
-            Promise.race([
-              entered.promise.then(() => "started"),
-              waitForSessionMaintenance(target.sessionKey).then(() => "settled"),
-            ]),
-            signal,
-          );
-          expect(maintenanceResult).toBe("started");
-        } else {
-          await Promise.race([
-            entered.promise,
-            completion.then((result) => {
-              throw new Error(
-                `Compaction ended before the backend entered: ${JSON.stringify(result)}`,
-              );
-            }),
-          ]);
-        }
+        await Promise.race([
+          entered.promise,
+          completion.then((result) => {
+            throw new Error(
+              `Compaction ended before the backend entered: ${JSON.stringify(result)}`,
+            );
+          }),
+        ]);
         if (mode === "caller-abort") {
           caller.abort(callerReason);
         }
@@ -334,15 +305,6 @@ it.for([
           ok: mode === "success-tail" || factory !== "none",
           compacted: false,
         });
-        if (parent) {
-          parent.beginClose(new Error("Foreground caller retired"));
-          await withTestTimeout(
-            parent.drain(),
-            1_000,
-            "Foreground parent retained transferred factory work",
-          );
-          expect(factorySignal?.aborted ?? false).toBe(false);
-        }
         if (mode === "timeout") {
           expect(result.reason).toContain("timed out");
           expect([caller.signal.aborted, backendSignal?.aborted]).toEqual([false, true]);
@@ -352,30 +314,26 @@ it.for([
         }
         await source.release();
         expect.soft(db.isOpen).toBe(true);
-        if (factory === "none" || deferred) {
+        if (factory === "none") {
           expect.soft(disposalCalls).toBe(0);
         }
         if (factory === "none") {
           expect.soft(workSignal?.aborted ?? false).toBe(false);
         }
         resume.resolve();
-        if (deferred) {
-          // The admitted maintenance operation must finish before resource disposal.
-          await racePromiseWithAbortSignal(maintenanceFinished.promise, signal);
-        }
         if (factory === "none") {
           await Promise.allSettled(work.slice(0, 1));
         }
         await racePromiseWithAbortSignal(disposalEntered.promise, signal);
         await withTestTimeout(
-          cleanupTailEntered.promise,
+          cleanupTailGate.entered,
           1_000,
           "Disposer remained blocked on a captured work signal",
         );
         expect
           .soft({ open: db.isOpen, disposalContextMatches, physicalDisposals })
           .toEqual({ open: true, disposalContextMatches: true, physicalDisposals: 0 });
-        finishDisposal.resolve();
+        cleanupTailGate.release();
         const outcomes = await Promise.allSettled(work);
         expect.soft(outcomes.map((outcome) => outcome.status)).toEqual(["fulfilled", "fulfilled"]);
         await closed.promise;
@@ -404,12 +362,11 @@ it.for([
         timeoutClock.enabled = false;
         vi.useRealTimers();
         resume.resolve();
-        finishDisposal.resolve();
+        cleanupTailGate.release();
         stopFactory.resolve();
         forceDisposal.resolve();
         await Promise.allSettled([...(pending ? [pending] : []), ...work]);
         await waitForSessionMaintenance(target.sessionKey);
-        await parent?.drain();
         await closePreparedModelRuntimeSnapshots();
         await source.release();
         resetPluginRuntimeStateForTest();

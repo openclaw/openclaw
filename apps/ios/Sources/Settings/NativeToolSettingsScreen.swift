@@ -5,39 +5,14 @@ import OpenClawProtocol
 import SwiftUI
 
 struct NativeToolSettingsScreen: View {
-    enum Kind {
-        case skills
-        case plugins
-
-        var title: String {
-            self == .skills ? String(localized: "Skills") : String(localized: "Plugins")
-        }
-
-        var detailTitle: String {
-            self == .skills ? String(localized: "Skill") : String(localized: "Plugin")
-        }
-
-        var searchPrompt: String {
-            self == .skills ? String(localized: "Search skills") : String(localized: "Search plugins")
-        }
-
-        var readMethod: String {
-            self == .skills ? "skills.status" : "plugins.list"
-        }
-
-        var updateMethod: String {
-            self == .skills ? "skills.update" : "plugins.setEnabled"
-        }
-    }
-
-    let kind: Kind
+    let kind: NativeToolSettingsKind
     let agentID: String
     let agentName: String
     let gatewayName: String?
     var onTrySkill: ((String) -> Void)?
 
     init(
-        kind: Kind,
+        kind: NativeToolSettingsKind,
         agentID: String,
         agentName: String,
         gatewayName: String?,
@@ -63,54 +38,21 @@ struct NativeToolSettingsScreen: View {
     }
 
     var body: some View {
-        List {
-            if (self.inventory.isLoading && !self.inventory.hasLoaded) || self.inventory.failure != nil
-                || self.inventory.notice != nil
-            {
-                Section {
-                    if self.inventory.isLoading, !self.inventory.hasLoaded {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                    NativeToolSettingsFeedback(inventory: self.inventory)
-                }
-            }
-            if self.kind == .skills {
-                self.sections(NativeToolSection<SkillStatus>.skills(
-                    self.inventory.skills.filter { self.matchesQuery($0.name) }))
-                { skill in
-                    self.row(
-                        artwork: .skill(emoji: skill.emoji),
-                        name: skill.name,
-                        detail: Self.unavailableReason(skill) ?? skill.description,
-                        status: nil)
-                }
+        Group {
+            if self.inventory.isOffline {
+                GatewayUnavailableView(
+                    systemImage: self.kind == .skills ? "book" : "shippingbox",
+                    reload: { Task { await self.load() } })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Keeps the Settings page background the list would draw.
+                    .background(Color(uiColor: .systemGroupedBackground))
             } else {
-                self.sections(NativeToolSection<NativeInstalledPlugin>.plugins(
-                    self.inventory.plugins.filter { self.matchesQuery($0.name) }))
-                { plugin in
-                    let status = NativeToolStatus.plugin(plugin)
-                    self.row(
-                        artwork: .plugin(id: plugin.id, category: plugin.category),
-                        name: plugin.name,
-                        detail: plugin.description,
-                        status: status.needsAttention ? status : nil)
-                }
-            }
-            if self.inventory.hasLoaded, self.isEmpty {
-                Text(self.emptyLabel)
-                    .font(SettingsType.label)
-                    .foregroundStyle(SettingsInk.secondary)
+                self.inventoryList
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(self.kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(NativeToolAgentSubtitle(name: self.kind == .skills ? self.agentName.trimmedNonEmpty : nil))
-        .searchable(
-            text: self.$query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: Text(self.kind.searchPrompt))
-        .refreshable { await self.load() }
         .task(id: self.connectionID) {
             self.inventory.route = nil
             self.inventory.skills = []
@@ -123,25 +65,59 @@ struct NativeToolSettingsScreen: View {
         }
     }
 
-    private var isEmpty: Bool {
-        switch self.kind {
-        case .skills: !self.inventory.skills.contains { self.matchesQuery($0.name) }
-        case .plugins: !self.inventory.plugins.contains { self.matchesQuery($0.name) }
+    private var inventoryList: some View {
+        let search = NativeToolSearch(query: self.query)
+        return List {
+            if (self.inventory.isLoading && !self.inventory.hasLoaded) || self.inventory.failure != nil
+                || self.inventory.notice != nil
+            {
+                Section {
+                    if self.inventory.isLoading, !self.inventory.hasLoaded {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                    NativeToolSettingsFeedback(inventory: self.inventory)
+                }
+            }
+            if self.kind == .skills {
+                self.sections(NativeToolSection<SkillStatus>.skills(
+                    search.filter(self.inventory.skills, name: \.name)), search: search)
+                { skill in
+                    self.row(
+                        artwork: .skill(emoji: skill.emoji),
+                        name: skill.name,
+                        detail: NativeToolStatus.unavailableReason(skill) ?? skill.description,
+                        status: nil)
+                }
+            } else {
+                self.sections(NativeToolSection<NativeInstalledPlugin>.plugins(
+                    search.filter(self.inventory.plugins, name: \.name)), search: search)
+                { plugin in
+                    let status = NativeToolStatus.plugin(plugin)
+                    self.row(
+                        artwork: .plugin(id: plugin.id, category: plugin.category),
+                        name: plugin.name,
+                        detail: plugin.description,
+                        status: status.needsAttention ? status : nil)
+                }
+            }
         }
+        .listStyle(.insetGrouped)
+        .searchable(
+            text: self.$query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: Text(self.kind.searchPrompt))
+        .refreshable { await self.load() }
     }
 
-    private var emptyLabel: LocalizedStringKey {
-        if !self.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matches" }
+    private func emptyLabel(for search: NativeToolSearch) -> LocalizedStringKey {
+        if !search.isEmpty { return "No matches" }
         return self.kind == .skills ? "No skills available" : "No plugins installed"
     }
 
-    private func matchesQuery(_ name: String) -> Bool {
-        let filter = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return filter.isEmpty || name.localizedStandardContains(filter)
-    }
-
+    @ViewBuilder
     private func sections<Item: Identifiable>(
         _ sections: [NativeToolSection<Item>],
+        search: NativeToolSearch,
         @ViewBuilder row: @escaping (Item) -> some View) -> some View where Item.ID == String
     {
         ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
@@ -161,6 +137,11 @@ struct NativeToolSettingsScreen: View {
                 }
             }
         }
+        if self.inventory.hasLoaded, sections.isEmpty {
+            Text(self.emptyLabel(for: search))
+                .font(SettingsType.label)
+                .foregroundStyle(SettingsInk.secondary)
+        }
     }
 
     /// Icon, name and one line under it: the description, or the problem when there is one.
@@ -177,7 +158,7 @@ struct NativeToolSettingsScreen: View {
                     .font(SettingsType.label)
                     .lineLimit(1)
                 if let status {
-                    NativeToolStatusLabel(status: status, font: SettingsType.description)
+                    NativeToolStatusLabel(status: status)
                 } else if let detail = detail?.trimmedNonEmpty {
                     Text(verbatim: detail)
                         .font(SettingsType.description)
@@ -200,22 +181,12 @@ struct NativeToolSettingsScreen: View {
             onSetEnabled: { enabled, id in await self.setEnabled(enabled, id: id) })
     }
 
-    static func sourceLabel(_ source: String) -> String? {
-        switch source {
-        case "openclaw-workspace", "workspace": String(localized: "Agent workspace")
-        case "openclaw-bundled": String(localized: "Built-in")
-        case "openclaw-managed": String(localized: "Installed")
-        case "openclaw-workshop": String(localized: "Skill Workshop")
-        case "openclaw-library": String(localized: "Skill library")
-        default: nil
-        }
-    }
-
     private func load() async {
         let loadID = UUID()
         self.inventory.loadID = loadID
         self.inventory.isLoading = true
         self.inventory.failure = nil
+        self.inventory.isOffline = false
         defer {
             if self.inventory.loadID == loadID {
                 self.inventory.isLoading = false
@@ -225,7 +196,8 @@ struct NativeToolSettingsScreen: View {
         guard let currentRoute = await gateway.currentRoute() else {
             guard self.inventory.loadID == loadID, !Task.isCancelled else { return }
             self.inventory.canEdit = false
-            self.inventory.failure = String(localized: "Connect to OpenClaw to load these settings.")
+            // Not connected: the page shows the connection state instead of an empty list with an error.
+            self.inventory.isOffline = true
             return
         }
         do {
@@ -342,35 +314,6 @@ struct NativeToolSettingsScreen: View {
         case .plugins:
             self.inventory.plugins.first(where: { $0.id == id })?.enabled
         }
-    }
-
-    nonisolated static func unavailableReason(_ skill: SkillStatus) -> String? {
-        if skill.blockedByAllowlist == true {
-            return String(localized: "Blocked by the skill allowlist.")
-        }
-        if skill.blockedByAgentFilter == true {
-            return String(localized: "Not included in this agent’s skills.")
-        }
-        let missing = skill.missing
-        if !missing.os.isEmpty {
-            return String(localized: "Requires operating system: ") + missing.os.joined(separator: ", ")
-        }
-        if skill.platformIncompatible == true {
-            return String(localized: "Not supported on this server’s operating system.")
-        }
-        if !missing.bins.isEmpty {
-            return String(localized: "Missing programs: ") + missing.bins.joined(separator: ", ")
-        }
-        if !missing.anyBins.isEmpty {
-            return String(localized: "Install one of these programs: ") + missing.anyBins.joined(separator: ", ")
-        }
-        if !missing.env.isEmpty {
-            return String(localized: "Missing environment variables: ") + missing.env.joined(separator: ", ")
-        }
-        if !missing.config.isEmpty {
-            return String(localized: "Needs configuration: ") + missing.config.joined(separator: ", ")
-        }
-        return skill.eligible || skill.disabled ? nil : String(localized: "Unavailable")
     }
 }
 

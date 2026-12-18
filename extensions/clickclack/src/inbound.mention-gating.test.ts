@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import "./discussions/session-authority.test-support.js";
 import {
   hasControlCommand,
@@ -91,7 +92,12 @@ async function dispatchPublished(
   config: CoreConfig = {},
 ) {
   publishAccountConfig(runtime, account, config);
-  await handleClickClackInbound({ account, config, message: createMessage(message) });
+  await handleClickClackInbound({
+    buildContext: buildChannelInboundEventContext,
+    account,
+    config,
+    message: createMessage(message),
+  });
 }
 function handleCurrent(
   account: Account,
@@ -99,7 +105,12 @@ function handleCurrent(
   config: CoreConfig = accountConfig(account),
 ) {
   vi.mocked(runtime.config.current).mockReturnValue(config);
-  return handleClickClackInbound({ account, config, message: createMessage(message) });
+  return handleClickClackInbound({
+    buildContext: buildChannelInboundEventContext,
+    account,
+    config,
+    message: createMessage(message),
+  });
 }
 
 describe("ClickClack inbound mention gating", () => {

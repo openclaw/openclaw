@@ -1,7 +1,12 @@
+import { performance } from "node:perf_hooks";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { isFailoverError } from "../../agents/failover/error.js";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { IsolatedCompletionResult } from "../../agents/isolated-completion.js";
+import { recordModelFallbackStop } from "../../agents/model-fallback-stop.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
@@ -9,10 +14,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import {
   createLlmCompleteError as completionError,
+  createLlmCompletionAbortedError,
   createLlmOperatorAuthorizationError,
   isLlmOperatorAuthorizationError,
-  isLlmRuntimeLifecycleFailure,
 } from "./runtime-llm-error.js";
+import { isLlmRuntimeLifecycleFailure } from "./runtime-llm-lifecycle-error.js";
 import type {
   LlmCompleteErrorCode,
   LlmCompleteParams,
@@ -33,7 +39,6 @@ const ISOLATED_COMPLETION_ERRORS = new Map<unknown, readonly [LlmCompleteErrorCo
   ],
 ]);
 
-// Keep native and prompt-fallback schemas within the model-context budget.
 const MAX_OUTPUT_SCHEMA_UTF8_BYTES = 1_024;
 
 function selectOutputSchema(
@@ -97,6 +102,22 @@ function resolveIsolatedTimeoutMs(value: number | undefined): number {
   return timeoutMs;
 }
 
+function isIsolatedRateLimit(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    isFailoverError(error) &&
+    error.reason === "rate_limit" &&
+    !ISOLATED_COMPLETION_ERRORS.has(error.code)
+  );
+}
+
+class IsolatedFallbackStop extends Error {
+  constructor(cause: unknown) {
+    super("Isolated completion stopped.", { cause });
+    recordModelFallbackStop(this);
+  }
+}
+
 export async function runIsolatedAgentRuntimeCompletion(params: {
   request: LlmIsolatedAgentRuntimeCompleteParams;
   cfg: OpenClawConfig;
@@ -104,6 +125,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
   provider: string;
   model: string;
   authProfileId?: string;
+  assertFallbackAllowed?: (selection: { provider: string; modelId: string }) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent?: () => void;
 }): Promise<IsolatedCompletionResult> {
@@ -124,9 +146,12 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
   const prompt = request.messages[0].content;
   const outputSchema = selectOutputSchema(params.request.outputSchema);
   const timeoutMs = resolveIsolatedTimeoutMs(params.request.execution.timeoutMs);
-  const { cfg, agentId, provider, model } = params;
-  const reasoning = params.request.reasoning;
-  if (reasoning !== undefined) {
+  const { cfg, agentId } = params;
+  const { reasoning, signal } = request;
+  const assertReasoningSupported = (provider: string, model: string) => {
+    if (reasoning === undefined) {
+      return;
+    }
     const catalog = buildThinkingCatalog({ cfg, provider, model });
     const profile = resolveThinkingProfile({
       provider,
@@ -140,41 +165,103 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       ...(catalog.length > 0 ? { catalog } : {}),
     });
     if (!profile.levels.some((level) => level.id === reasoning)) {
-      throw completionError(
-        "LLM_ISOLATED_INPUT_REJECTED",
+      throw new IsolatedCompletionError(
+        "input-rejected",
         `Thinking level "${reasoning}" is not supported for ${provider}/${model}. Use one of: ${profile.levels.map((level) => level.label).join(", ")}.`,
       );
     }
-  }
-  if (params.request.signal?.aborted) {
-    throw completionError("LLM_COMPLETION_ABORTED", "Plugin LLM completion was aborted.");
+  };
+  if (signal?.aborted) {
+    throw createLlmCompletionAbortedError();
   }
   const timeoutError = new Error(`Isolated completion timed out after ${timeoutMs}ms.`);
   try {
+    assertReasoningSupported(params.provider, params.model);
     const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-    return await runIsolatedCompletion({
+    const input = {
       purpose: "plugin-completion",
-      config: params.cfg,
+      config: cfg,
       provider: params.provider,
       model: params.model,
       authProfileId: params.authProfileId,
       operatorAuthority: params.operatorAuthority,
       mapOperatorAuthorizationError: createLlmOperatorAuthorizationError,
       assertCurrent: params.assertCurrent,
-      agentId: params.agentId,
-      systemPrompt: params.request.systemPrompt ?? "",
+      agentId,
+      systemPrompt: request.systemPrompt ?? "",
       prompt,
       timeoutMs,
       timeoutError,
-      abortSignal: params.request.signal,
-      thinkLevel: params.request.reasoning,
+      abortSignal: signal,
+      thinkLevel: reasoning,
       ...(outputSchema ? { outputSchema } : {}),
       streamParams: {
-        maxTokens: asFiniteNumber(params.request.maxTokens),
-        temperature: asFiniteNumber(params.request.temperature),
+        maxTokens: asFiniteNumber(request.maxTokens),
+        temperature: asFiniteNumber(request.temperature),
+      },
+    } satisfies Parameters<typeof runIsolatedCompletion>[0];
+    const { assertFallbackAllowed } = params;
+    const fallbacks =
+      assertFallbackAllowed && !params.authProfileId
+        ? resolveConfiguredModelFallbacks({ cfg, agentId })
+        : [];
+    if (!assertFallbackAllowed || !fallbacks.length) {
+      return await runIsolatedCompletion(input);
+    }
+    const deadline = performance.now() + timeoutMs;
+    const primary = runIsolatedCompletion(input);
+    try {
+      return await primary;
+    } catch (error) {
+      if (signal?.aborted || !isIsolatedRateLimit(error)) {
+        throw error;
+      }
+      const { hasModelFallbackStop } = await import("../../agents/failover-error.js");
+      if (hasModelFallbackStop(error)) {
+        throw error;
+      }
+    }
+    const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
+    const { result } = await runWithModelFallback({
+      cfg,
+      agentId,
+      provider: input.provider,
+      model: input.model,
+      fallbacksOverride: fallbacks,
+      requestedRouteResolution: "resolved",
+      skipAuthProfileRuntime: true,
+      operatorAuthority: params.operatorAuthority,
+      abortSignal: signal,
+      run: async (provider, model, options) => {
+        if (options?.modelRoutingProvenance.stage === "initial") {
+          return primary;
+        }
+        try {
+          signal?.throwIfAborted();
+          assertFallbackAllowed({ provider, modelId: model });
+          assertReasoningSupported(provider, model);
+          const remaining = Math.ceil(deadline - performance.now());
+          if (remaining <= 0) {
+            throw timeoutError;
+          }
+          return await runIsolatedCompletion({
+            ...input,
+            provider,
+            model,
+            authProfileId: options?.configuredFallbackProfileId,
+            timeoutMs: remaining,
+          });
+        } catch (error) {
+          if (isIsolatedRateLimit(error)) {
+            throw error;
+          }
+          throw new IsolatedFallbackStop(error);
+        }
       },
     });
-  } catch (error) {
+    return result;
+  } catch (cause) {
+    const error = cause instanceof IsolatedFallbackStop ? cause.cause : cause;
     if (isLlmOperatorAuthorizationError(error)) {
       throw error;
     }
@@ -189,7 +276,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       );
     }
     if (params.request.signal?.aborted) {
-      throw completionError("LLM_COMPLETION_ABORTED", "Plugin LLM completion was aborted.", error);
+      throw createLlmCompletionAbortedError(error);
     }
     const isolatedError = asOptionalObjectRecord(error);
     const mappedError = ISOLATED_COMPLETION_ERRORS.get(isolatedError?.code);

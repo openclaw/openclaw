@@ -12,27 +12,44 @@ enum ChatReplyAttribution {
     /// Keyed by the row that shows the line. Never guesses a name: a reply whose original is gone
     /// and whose record names nobody shows nothing.
     static func lines(in rows: [ChatTranscriptRow]) -> [UUID: ChatReplyLine] {
-        let messages = rows.compactMap { row -> OpenClawChatMessage? in
-            if case let .message(message) = row { return message }
-            return nil
-        }
-        let people = Set(messages.compactMap(\.chatSender?.key))
         // Naming whom the agent answers only helps once more than one person writes here.
-        let shared = people.count >= 2
-        var originals: [String: OpenClawChatMessage] = [:]
-        for message in messages {
-            if let id = message.transcriptMessageID, originals[id] == nil { originals[id] = message }
+        var firstSender: String?
+        var shared = false
+        var hasExplicitReply = false
+        for case let .message(message) in rows {
+            if !shared, let sender = message.chatSender?.key {
+                if let firstSender {
+                    shared = sender != firstSender
+                } else {
+                    firstSender = sender
+                }
+            }
+            if message.sourceMetadata?.replyToId != nil { hasExplicitReply = true }
+            if shared, hasExplicitReply { break }
+        }
+        guard shared || hasExplicitReply else { return [:] }
+
+        var originals: [String: Int] = [:]
+        if hasExplicitReply {
+            for index in rows.indices {
+                if let id = rows[index].workMessage?.transcriptMessageID, originals[id] == nil { originals[id] = index }
+            }
         }
         var lines: [UUID: ChatReplyLine] = [:]
         var prompt: OpenClawChatMessage?
         var answered = true
-        for message in messages {
-            let role = message.role.lowercased()
-            if let line = self.explicitLine(for: message, originals: originals) {
+        for case let .message(message) in rows {
+            if let id = message.sourceMetadata?.replyToId,
+               let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
+            {
                 lines[message.presentationID] = line
-                if role == "assistant", ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
-                continue
+                if shared, message.role.lowercased() == "assistant" {
+                    if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
+                    continue
+                }
             }
+            guard shared else { continue }
+            let role = message.role.lowercased()
             if role == "user" {
                 prompt = message
                 answered = false
@@ -40,7 +57,7 @@ enum ChatReplyAttribution {
             }
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
-            guard shared, !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
+            guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
             lines[message.presentationID] = ChatReplyLine(name: sender.name, targetID: prompt.presentationID)
         }
         return lines
@@ -48,10 +65,8 @@ enum ChatReplyAttribution {
 
     private static func explicitLine(
         for message: OpenClawChatMessage,
-        originals: [String: OpenClawChatMessage]) -> ChatReplyLine?
+        original: OpenClawChatMessage?) -> ChatReplyLine?
     {
-        guard let id = message.sourceMetadata?.replyToId else { return nil }
-        let original = originals[id]
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         guard let name = recorded ?? original?.chatSender?.name else { return nil }
         return ChatReplyLine(name: name, targetID: original?.presentationID)

@@ -1,4 +1,3 @@
-/** Resolves the Doctor artifact shared by loading, index hashing, and freshness. */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenClawPackageManifest } from "./manifest.js";
@@ -56,8 +55,6 @@ export function resolvePluginDoctorContractArtifact(
     }
     let artifact = { modulePath, boundaryRoot: params.rootDir };
     if (RUNNING_FROM_BUILT_ARTIFACT && params.origin === "bundled" && !params.sourcePreferred) {
-      // Preserve Doctor's package-local extension order. Source-external plugins
-      // instead anchor the canonical build at an available root source file.
       const source =
         params.packageManifest?.build?.bundledDist === false
           ? resolvePluginRootArtifactPath(params.rootDir, rootPaths)

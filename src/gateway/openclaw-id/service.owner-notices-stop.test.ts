@@ -6,7 +6,6 @@ import {
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
-// Lets a test hold the notice sender's import, the first step of owner-notice preparation.
 const noticeImport = vi.hoisted(() => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -37,12 +36,10 @@ describe("OpenClaw ID owner notices", () => {
     );
     expect(added).toMatchObject({ ok: true });
 
-    // The notice is now waiting on its import; the operator turns remote access off.
     config.enabled = false;
     await service.reconcileRuntimePolicy();
     noticeImport.release();
     await import("./owner-notices.js");
-    // Let the resumed notice reach its next step.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });

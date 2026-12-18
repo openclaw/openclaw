@@ -1,4 +1,3 @@
-// Real Control UI rendering and routing; provider/Gateway replies are controlled fixtures.
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {

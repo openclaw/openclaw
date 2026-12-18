@@ -1,4 +1,3 @@
-// Browser tests cover profiles plugin behavior.
 import { describe, expect, it } from "vitest";
 import { allocateCdpPort, getUsedPorts } from "./profiles.js";
 

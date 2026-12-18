@@ -18,7 +18,6 @@ function isIdentifier(value: unknown, limit: number): value is string {
   );
 }
 
-/** Public placement metadata is bounded and never supplies execution authority. */
 export function readTranscriptDisplayPosition(
   value: unknown,
 ): TranscriptDisplayPosition | undefined {
@@ -54,7 +53,6 @@ export function readTranscriptDisplayPosition(
   };
 }
 
-/** Recompose presentation after pages/events merge, without changing physical cursor order. */
 export function composeTranscriptDisplay<T>(
   values: T[],
   messageFor: (value: T) => unknown = (value) => value,
@@ -79,8 +77,6 @@ export function composeTranscriptDisplay<T>(
     if (!recompose) {
       return;
     }
-    // Positions index the collected output tail. Detach only segments that need
-    // recomposition, preserving each value captured by the message selector.
     const selected = output.splice(start);
     const ordered = activityIndexes.toSorted((left, right) => {
       const a = current[left]!.activity!.afterRawSeq;
@@ -120,8 +116,6 @@ export function composeTranscriptDisplay<T>(
       if (!cohorts) {
         return;
       }
-      // Scope cohorts keep a total order; comparing ordinals only for matching
-      // scopes inside one comparator would be non-transitive across attempts.
       for (const cohort of [...cohorts.values()].toSorted((a, b) => a.firstSeq - b.firstSeq)) {
         const sorted = cohort.rows.toSorted(
           (a, b) =>
@@ -145,8 +139,6 @@ export function composeTranscriptDisplay<T>(
   for (const value of values) {
     const metadata = asOptionalRecord(asOptionalRecord(messageFor(value))?.["__openclaw"]);
     const position = readTranscriptDisplayPosition(metadata?.transcriptPosition);
-    // Optimistic/uncoordinated rows and different rewrite generations are causal
-    // barriers. A later canonical snapshot can place them; timestamps cannot.
     if (!position) {
       flush();
       output.push(value);

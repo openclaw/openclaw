@@ -109,7 +109,6 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
   });
 
   it("keeps the configured catalog when the sandbox receives every skill", () => {
-    // A configured limit above the 18k default, with more skills than fit in 18k.
     const skills = Array.from({ length: 60 }, (_, index) =>
       recordSkillFileHost(
         {
@@ -138,7 +137,6 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       [...prompt.matchAll(/<description>(.*)<\/description>/g)].map((match) => match[1]);
     expect(produced.prompt.length).toBeGreaterThan(18_000);
     expect(descriptions(sandboxed)).toEqual(descriptions(produced.prompt));
-    // Every entry's location moves from the producer's host location to the sandbox copy.
     const producerEntries = parseSkillsPromptCatalog(produced.prompt);
     expect(producerEntries.some((entry) => entry.location === deliveredPath(entry.name))).toBe(
       false,

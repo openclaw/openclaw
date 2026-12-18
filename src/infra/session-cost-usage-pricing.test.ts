@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
 import {
   applyUsageCostEstimate,
   needsUsageCostEstimate,
   parseUsageCostTranscriptRecord,
+  readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
 
 const flatPricing = { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 };
@@ -68,9 +70,62 @@ it.each([
   ),
   tools("non-array content", { content: "nope" }, []),
 ])("parses tool accounting for $name", ({ message, toolNames, toolResultCounts }) => {
-  expect(
-    parseUsageCostTranscriptRecord({ message: { role: "assistant", ...message } }),
-  ).toMatchObject({ toolNames, toolResultCounts });
+  const event = { message: { role: "assistant", ...message } };
+  const entry = parseUsageCostTranscriptRecord(event);
+  expect(entry).toMatchObject({ toolNames, toolResultCounts });
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(entry);
+});
+
+it("counts a Code Mode inner call as its own tool, not the exec wrapper", () => {
+  const wrapper = {
+    message: {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "c1", name: " exec ", arguments: { code: "await read()" } },
+        { type: "toolCall", id: "c2", name: "exec", arguments: { command: "ls" } },
+      ],
+    },
+  };
+  const inner = {
+    message: {
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      details: { toolName: "read", toolCallId: "n1", parentToolCallId: "c1" },
+      timestamp: 1,
+    },
+  };
+  for (const [event, expected] of [
+    [wrapper, ["exec"]],
+    [inner, ["read"]],
+  ] as const) {
+    const parsed = parseUsageCostTranscriptRecord(event);
+    expect(parsed?.toolNames).toEqual(expected);
+    expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(parsed);
+  }
+});
+
+it("bills a compaction summary receipt at its charge time without counting a message", () => {
+  const receipt = (cost: Record<string, unknown>) =>
+    parseUsageCostTranscriptRecord({
+      type: "custom",
+      customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+      timestamp: "2026-12-12T00:00:00.000Z",
+      data: {
+        usage: { input: 600, output: 20, totalTokens: 620, cost },
+        provider: "openai",
+        model: "summary-model",
+        timestamp: Date.UTC(2026, 11, 10),
+      },
+    });
+  expect(receipt({ input: 0.0006, output: 0.00004, total: 0.00064 })).toMatchObject({
+    role: undefined,
+    timestamp: new Date(Date.UTC(2026, 11, 10)),
+    provider: "openai",
+    model: "summary-model",
+    costTotal: 0.00064,
+    usage: { input: 600, output: 20, total: 620 },
+  });
+  expect(needsUsageCostEstimate(receipt({ total: 0, status: "unavailable" }))).toBe(false);
 });
 
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {

@@ -41,7 +41,6 @@ describe("backup managed workspaces", () => {
       await fs.writeFile(path.join(removed, "source.txt"), "reused path\n");
       createOwnedSqliteDatabase({ sqlitePath: databasePath, role: "global", schemaVersion });
       withDatabase(databasePath, (database) => {
-        // Discovery needs only scope and live paths, not the newer full worktree record.
         database.exec(`CREATE TABLE state_leases (
           scope TEXT NOT NULL
         )`);
@@ -60,7 +59,6 @@ describe("backup managed workspaces", () => {
         }
       });
       const original = await fs.readFile(databasePath);
-      // Capture is read-only; the CLI separately records its outcome in the live store.
       const archive = await createBackupArchive({
         output: state.path("backup.tar.gz"),
         includeWorkspace: false,

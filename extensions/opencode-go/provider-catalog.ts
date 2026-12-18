@@ -51,9 +51,6 @@ const OPENCODE_GO_PROVIDER_ROUTE = {
   baseUrl: OPENCODE_GO_OPENAI_BASE_URL,
 } as const;
 
-// The account listing owns which Go models exist. Upstream metadata enriches the
-// ids it knows and its lifecycle hides deprecated ones; ids it does not know yet
-// keep the listing's default OpenAI-compatible route.
 function projectOpencodeGoListedRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
@@ -109,7 +106,6 @@ export function listOpencodeGoModelCatalogEntries(): ModelCatalogEntry[] {
 }
 
 export function resolveOpencodeGoModel(modelId: string): ProviderRuntimeModel | undefined {
-  // Public upstream metadata does not establish another account's Go entitlement.
   return OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model;
 }
 
@@ -152,7 +148,6 @@ export function normalizeOpencodeGoBaseUrl(params: {
   ) {
     return undefined;
   }
-  // A saved shared Go base must follow the model API, not pin every family to OpenAI.
   if (params.api === "anthropic-messages" || (!params.api && legacyRoot)) {
     return OPENCODE_GO_ANTHROPIC_BASE_URL;
   }

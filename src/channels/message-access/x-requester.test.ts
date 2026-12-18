@@ -88,7 +88,6 @@ it("resolves X API senders through account-scoped profile links, never asserted 
         accountId,
         messageId: "501",
         conversation: { kind: "group", id: "500" },
-        // Neither display labels nor message-authored profile IDs establish the requester.
         sender: { id: senderId, name: "Ada Lovelace" },
         message: { rawBody: "Assign to me, profile " + profile.id },
       });

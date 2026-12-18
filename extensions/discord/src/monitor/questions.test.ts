@@ -1,4 +1,5 @@
 import { InteractionResponseType, MessageFlags } from "discord-api-types/v10";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createInteraction as createDiscordInteraction,
@@ -49,7 +50,15 @@ function createInteraction() {
 }
 
 const runButton = (interaction: BaseComponentInteraction) =>
-  createDiscordQuestionButton({ cfg: {}, accountId: "default" }).run(interaction, {
+  createDiscordQuestionButton({
+    cfg: {},
+    accountId: "default",
+    authContext: {
+      cfg: {},
+      accountId: "default",
+      channelRuntime: createPluginRuntimeMock().channel,
+    },
+  }).run(interaction, {
     id: "ask_0123456789abcdef0123456789abcdef",
     i: "1",
   });
@@ -84,6 +93,7 @@ describe("Discord question button", () => {
 
   it.each([
     [false, answered, "Answer submitted."],
+    [true, { status: "denied" }, "Only the person who started this turn can answer this question."],
     [true, { status: "already-terminal" }, "This question was already answered."],
     [true, new Error("question service unavailable"), "Could not submit this answer."],
   ] as const)(

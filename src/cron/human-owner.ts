@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
 import {
@@ -44,7 +45,6 @@ export function assertCronHumanOwner(job: RecordedJobOwner): void {
   requireExistingOwner(ownerId);
 }
 
-/** Standalone schedulers can start an occurrence before a Gateway retains the profile catalog. */
 export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Promise<void> {
   if (!job.ownerProfileId || isUserProfileCatalogReady()) {
     assertCronHumanOwner(job);
@@ -56,20 +56,6 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-/** Legacy jobs keep their execution semantics until their human owner changes. */
-export function hasTransferredCronOwner(
-  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
-): boolean {
-  if (!job.ownerProfileId) {
-    return false;
-  }
-  const creator = job.createdActor;
-  return (
-    creator?.type !== "human" || creator.source !== "profile" || creator.id !== job.ownerProfileId
-  );
-}
-
-/** A label cannot authorize a script copy; it can only reject a mismatched authenticated source. */
 export function isCronScriptClonerSource(
   job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
   source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
@@ -83,7 +69,6 @@ export function isCronScriptClonerSource(
   );
 }
 
-/** Audit provenance stays immutable; execution follows the current human owner. */
 export function cronExecutionActor(
   job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
 ): SessionCreatedActor | undefined {
@@ -92,28 +77,50 @@ export function cronExecutionActor(
     : job.createdActor;
 }
 
-/** Model runs must not borrow a retained session's previous owner's credentials. */
 export function resolveCronOwnerTransferRecoveryError(
-  job: Pick<CronStoredJob, "ownerTransferPending" | "payload">,
+  job: Pick<
+    CronStoredJob,
+    | "ownerTransferPending"
+    | "useTransferredOwnerAccount"
+    | "operatorSource"
+    | "ownerProfileId"
+    | "payload"
+  >,
 ): string | undefined {
   if (
-    job.ownerTransferPending &&
+    (job.ownerTransferPending ||
+      (job.useTransferredOwnerAccount &&
+        (!job.ownerProfileId ||
+          job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
     (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
   ) {
-    return "This automation needs fresh execution authority. Select an inference account or reauthorize it from an authenticated owner turn before running it.";
+    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
   }
   return undefined;
 }
 
-/** A management transfer is not permission to lend the previous person's credentials. */
+export function clearCronOwnerAccountPins(job: CronStoredJob): void {
+  delete job.inferenceBinding;
+  delete job.systemEventAccount;
+  if (job.payload.kind !== "agentTurn") {
+    return;
+  }
+  if (job.payload.model) {
+    job.payload.model = splitTrailingAuthProfile(job.payload.model).model;
+  }
+  if (job.payload.fallbacks) {
+    job.payload.fallbacks = job.payload.fallbacks.map(
+      (model) => splitTrailingAuthProfile(model).model,
+    );
+  }
+}
+
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
-  job.enabled = false;
   job.ownerTransferPending = true;
-  delete job.state.nextRunAtMs;
+  delete job.useTransferredOwnerAccount;
   delete job.operatorSource;
   delete job.inferenceBinding;
   delete job.runtimeAuthority;
   job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
-  // Keep restrict-only sandbox and exec pins: losing them would broaden execution.
 }

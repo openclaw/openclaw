@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { WorkerProviderError } from "../../plugins/capability-provider.types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -112,16 +113,14 @@ describe("worker provisioning cancellation ownership", () => {
           }),
         });
       }
-      const entered = createDeferredCore();
-      const childClosed = createDeferredCore();
+      const gate = createEnteredGate();
       const controller = new AbortController();
       const events: string[] = [];
       let bootstrapSignal: AbortSignal | undefined;
       support.testState.bootstrapWorker = vi.fn(async ({ signal }) => {
         bootstrapSignal = signal;
         events.push("bootstrap");
-        entered.resolve();
-        await childClosed.promise;
+        await gate.hold();
         events.push("child-closed");
         signal?.throwIfAborted();
         return support.BOOTSTRAP_RECEIPT;
@@ -138,7 +137,7 @@ describe("worker provisioning cancellation ownership", () => {
       let teardown: ReturnType<typeof service.destroy> | undefined;
       const stopIntent = observeDestroyIntent(record.environmentId);
       try {
-        await waitForEntry(entered.promise, recovery, "bootstrap");
+        await waitForEntry(gate.entered, recovery, "bootstrap");
         if (state !== "bootstrapping") {
           expect(support.testState.store.get(record.environmentId)?.ownerEpoch).toBeGreaterThan(
             record.ownerEpoch,
@@ -155,13 +154,12 @@ describe("worker provisioning cancellation ownership", () => {
         );
       } finally {
         stopIntent.unsubscribe();
-        childClosed.resolve();
+        gate.release();
         await Promise.allSettled([recovery, teardown]);
         await uninstall();
       }
       expect(events).toEqual(["bootstrap", "child-closed", "destroy"]);
       expect(destroy).toHaveBeenCalledOnce();
-      // Explicit Stop owns the first durable intent; bootstrap failure cannot replace it.
       expect(support.testState.store.get(record.environmentId)).toMatchObject({
         state: "destroyed",
         leaseId: record.leaseId,
@@ -246,8 +244,7 @@ describe("worker provisioning cancellation ownership", () => {
   it.each(["late-success", "profile-error", "cleanup-complete"] as const)(
     "retains allocation cleanup after cancellation with a %s provider result",
     async (result) => {
-      const started = createDeferredCore();
-      const childClosed = createDeferredCore();
+      const gate = createEnteredGate();
       const events: string[] = [];
       let providerSignal: AbortSignal | undefined;
       const controller = new AbortController();
@@ -257,8 +254,7 @@ describe("worker provisioning cancellation ownership", () => {
           providerSignal = options?.signal;
           providerSignal?.addEventListener("abort", () => events.push("abort"), { once: true });
           events.push("provision");
-          started.resolve();
-          await childClosed.promise;
+          await gate.hold();
           events.push("child-closed");
           if (result === "profile-error") {
             throw new WorkerProviderError("late provider rejection");
@@ -285,7 +281,7 @@ describe("worker provisioning cancellation ownership", () => {
         (value) => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error }),
       );
-      await started.promise;
+      await gate.entered;
       const record = support.testState.store.list()[0]!;
       let teardown: ReturnType<typeof service.destroy> | undefined;
       const stopIntent = observeDestroyIntent(record.environmentId);
@@ -302,7 +298,7 @@ describe("worker provisioning cancellation ownership", () => {
         expect(support.testState.bootstrapWorker).not.toHaveBeenCalled();
       } finally {
         stopIntent.unsubscribe();
-        childClosed.resolve();
+        gate.release();
         await creation;
         await teardown;
       }
@@ -320,8 +316,7 @@ describe("worker provisioning cancellation ownership", () => {
     "cancels %s preparation before allocation while shutdown retains its producer",
     async (kind) => {
       const node = kind === "node bundle";
-      const preparing = createDeferredCore();
-      const prepared = createDeferredCore();
+      const preparingGate = createEnteredGate();
       const controller = new AbortController();
       const events: string[] = [];
       if (!node) {
@@ -329,8 +324,7 @@ describe("worker provisioning cancellation ownership", () => {
       }
       support.testState.prepareInstallation = vi.fn(async () => {
         events.push("bundle-started");
-        preparing.resolve();
-        await prepared.promise;
+        await preparingGate.hold();
         events.push("bundle-settled");
         return node ? support.BUNDLE_ARTIFACT : support.NPM_ARTIFACT;
       });
@@ -375,7 +369,7 @@ describe("worker provisioning cancellation ownership", () => {
       let teardown: ReturnType<typeof service.destroy> | undefined;
       let shutdown: ReturnType<typeof trackSettlement<void>> | undefined;
       try {
-        await waitForEntry(preparing.promise, creation, "installation preparation");
+        await waitForEntry(preparingGate.entered, creation, "installation preparation");
         controller.abort(
           node
             ? new DOMException("Stop installation preparation", "AbortError")
@@ -392,7 +386,7 @@ describe("worker provisioning cancellation ownership", () => {
         expect(shutdown?.settled).toBe(false);
         expect(provision).not.toHaveBeenCalled();
       } finally {
-        prepared.resolve();
+        preparingGate.release();
         await Promise.allSettled([creation, teardown, shutdown?.promise]);
         manager?.stop();
         grant.mockRestore();
@@ -408,15 +402,13 @@ describe("worker provisioning cancellation ownership", () => {
   );
 
   it("cleans an adopted replay lease while cancelled npm preparation is still running", async () => {
-    const preparing = createDeferredCore();
-    const prepared = createDeferredCore();
+    const preparingGate = createEnteredGate();
     const controller = new AbortController();
     support.getDevelopmentProfile().install = "npm";
     let replay = false;
     support.testState.prepareInstallation = vi.fn(async () => {
       if (replay) {
-        preparing.resolve();
-        await prepared.promise;
+        await preparingGate.hold();
       }
       return support.NPM_ARTIFACT;
     });
@@ -442,7 +434,7 @@ describe("worker provisioning cancellation ownership", () => {
     replay = true;
     const creationState = captureRequest(service, "replay-preparation-stop", controller);
     const creation = creationState.promise;
-    await waitForEntry(preparing.promise, creation, "replay installation preparation");
+    await waitForEntry(preparingGate.entered, creation, "replay installation preparation");
     expect(support.testState.store.list()[0]).toMatchObject({
       state: "bootstrapping",
       leaseId: "lease-replayed",
@@ -466,7 +458,7 @@ describe("worker provisioning cancellation ownership", () => {
       await setImmediate();
       expect(shutdown?.settled).toBe(false);
     } finally {
-      prepared.resolve();
+      preparingGate.release();
       await Promise.allSettled([creation, shutdown?.promise]);
     }
     expect(events).toEqual(["provision", "provision", "destroy"]);
@@ -474,16 +466,14 @@ describe("worker provisioning cancellation ownership", () => {
   });
   it("retains cancellation after the caller timeout until the real provider exits", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const entered = createDeferredCore();
-    const exited = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let signal: AbortSignal | undefined;
     const destroy = vi.fn(async () => {});
     const provider = support.createProvider({
       provision: async (_profile, _operation, options) => {
         signal = options?.signal;
-        entered.resolve();
-        await exited.promise;
+        await gate.hold();
         signal?.throwIfAborted();
         return { leaseId: "lease-1", sharedHost: false, ssh: support.SSH_ENDPOINT };
       },
@@ -496,7 +486,7 @@ describe("worker provisioning cancellation ownership", () => {
     let stopIntent: ReturnType<typeof observeDestroyIntent> | undefined;
     let teardownResult: Promise<unknown> | undefined;
     try {
-      await waitForEntry(entered.promise, creation, "provider entry");
+      await waitForEntry(gate.entered, creation, "provider entry");
       await vi.advanceTimersByTimeAsync(20);
       expect(await creation).toMatchObject({ code: "provider_failure" });
       const record = support.testState.store.list()[0]!;
@@ -519,7 +509,7 @@ describe("worker provisioning cancellation ownership", () => {
       expect(destroy).not.toHaveBeenCalled();
     } finally {
       stopIntent?.unsubscribe();
-      exited.resolve();
+      gate.release();
       await Promise.all([creation, teardownResult]);
     }
     expect(await teardownResult).toMatchObject({ value: { state: "destroyed" } });
@@ -528,8 +518,7 @@ describe("worker provisioning cancellation ownership", () => {
   });
 
   it("cancels the allocated node installer and joins it before destroying the lease", async () => {
-    const entered = createDeferredCore();
-    const installerClosed = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let installerSignal: AbortSignal | undefined;
     const events: string[] = [];
@@ -549,8 +538,7 @@ describe("worker provisioning cancellation ownership", () => {
       {
         ensureNodeWorkerBundle: async ({ signal }) => {
           installerSignal = signal;
-          entered.resolve();
-          await installerClosed.promise;
+          await gate.hold();
           events.push("installer-closed");
           signal?.throwIfAborted();
           return support.BOOTSTRAP_RECEIPT;
@@ -559,14 +547,14 @@ describe("worker provisioning cancellation ownership", () => {
     );
     const creationState = captureRequest(service, "node-install-stop", controller, "worker-turn");
     const creation = creationState.promise;
-    await waitForEntry(entered.promise, creation, "node installer");
+    await waitForEntry(gate.entered, creation, "node installer");
     controller.abort(new DOMException("Stop node installation", "AbortError"));
     try {
       expect(installerSignal?.aborted).toBe(true);
       expect(creationState.settled).toBe(false);
       expect(destroy).not.toHaveBeenCalled();
     } finally {
-      installerClosed.resolve();
+      gate.release();
       await creation;
     }
     expect(events).toEqual(["installer-closed", "destroy"]);

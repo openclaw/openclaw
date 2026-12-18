@@ -12,6 +12,7 @@ import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-sha
 import { expectUnifiedModelCatalogEntries } from "openclaw/plugin-sdk/provider-test-contracts";
 import { createRequireRecord, oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import openrouterPlugin from "./index.js";
 import {
@@ -51,6 +52,26 @@ function generateVideo(
     prompt: "a lobster",
     ...overrides,
   });
+}
+
+function generateWithImageRoles(
+  provider: ReturnType<typeof buildOpenRouterVideoGenerationProvider>,
+  inputImages: VideoGenerationRequest["inputImages"],
+) {
+  return generateRuntimeVideo(
+    {
+      cfg: customConfig(),
+      modelOverride: `openrouter/${provider.defaultModel ?? "fixture-model"}`,
+      prompt: "a lobster",
+      inputImages,
+    },
+    {
+      getProvider: (id) => (id === provider.id ? provider : undefined),
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { debug: vi.fn(), warn: vi.fn() },
+    },
+  );
 }
 
 function customConfig(request?: ModelProviderConfig["request"], baseUrl = CUSTOM_BASE) {
@@ -183,6 +204,15 @@ describe("openrouter video generation provider", () => {
     [{ durationSeconds: 0.4 }, "durationSeconds must be a positive duration"],
     [{ providerOptions: { seed: 42.9 } }, "OpenRouter video seed must be an integer"],
     [
+      {
+        inputImages: [
+          { url: "https://example.com/implicit.png" },
+          { url: "https://example.com/explicit.png", role: "first_frame" },
+        ],
+      },
+      "OpenRouter already has a first_frame image",
+    ],
+    [
       { inputVideos: [{ url: "https://example.com/source.mp4", mimeType: "video/mp4" }] },
       "does not support video reference inputs",
     ],
@@ -252,6 +282,78 @@ describe("openrouter video generation provider", () => {
             enabled: true,
             maxInputImages: 2,
           }),
+        }),
+      }),
+    ]);
+  });
+
+  it("keeps reference images out of the frame budget", async () => {
+    const model = "test/one-frame";
+    mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
+    const provider = buildOpenRouterVideoGenerationProvider();
+    const limit = async (inputImageRoles: string[]) => {
+      const capabilities = await provider.resolveModelCapabilities?.({
+        provider: "openrouter",
+        model,
+        cfg: customConfig(),
+        inputImageRoles,
+      });
+      return capabilities?.imageToVideo?.maxInputImages;
+    };
+
+    expect(await limit(["reference_image", "reference_image"])).toBeGreaterThanOrEqual(2);
+    expect(
+      await limit(["REFERENCE_IMAGE", " Reference_Image ", "reference_image"]),
+    ).toBeGreaterThanOrEqual(3);
+    expect(await limit(["first_frame", "reference_image"])).toBe(1);
+    expect(await limit(["first_frame", "last_frame"])).toBe(1);
+  });
+
+  it.each(["unavailable", "missing model"])(
+    "preserves a serialized last frame when discovery is %s",
+    async (catalogState) => {
+      const provider = buildOpenRouterVideoGenerationProvider();
+      if (catalogState === "unavailable") {
+        fetchMock.mockRejectedValueOnce(new Error("Catalog unavailable"));
+      } else {
+        mockCatalog([]);
+      }
+      mockDownload();
+      const url = "https://example.com/last.png";
+      await generateWithImageRoles(provider, [{ url, role: "last_frame" }]);
+      expect(
+        requireRecord(requirePostJsonParams().body, "OpenRouter request body").frame_images,
+      ).toEqual([{ type: "image_url", image_url: { url }, frame_type: "last_frame" }]);
+    },
+  );
+
+  it("refuses a frame excluded by the discovered model before submission", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([{ id: provider.defaultModel, supported_frame_images: ["first_frame"] }]);
+    await expect(
+      generateWithImageRoles(provider, [
+        { url: "https://example.com/last.png", role: "last_frame" },
+      ]),
+    ).rejects.toThrow(/does not support image role last_frame/u);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the -1 any-duration sentinel the runtime filter also drops", async () => {
+    mockCatalog([
+      {
+        id: "bytedance/seedance-2.5",
+        supported_durations: [-1, 4, 5],
+        supported_frame_images: ["first_frame"],
+      },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        model: "bytedance/seedance-2.5",
+        capabilities: expect.objectContaining({
+          generate: expect.objectContaining({ supportedDurationSeconds: [4, 5] }),
         }),
       }),
     ]);

@@ -74,7 +74,6 @@ it.each(["current", "replacement", "invalidated"])(
     });
     await entered.promise;
     if (state === "replacement") {
-      // Even a reused correlation string cannot give a replacement session the old lease.
       registerNodeSession(registry, makeClient("conn-a", "node-a"), {
         pairingIdentity: "identity-a",
         pairingGeneration: "generation-a",

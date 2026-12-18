@@ -7,7 +7,6 @@ import { clearMaxDurationTimer, rejectTranscriptWaiter } from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/lifecycle");
 
-/** Finalize under the manager mutation queue, publishing cleanup only after persistence. */
 export async function finalizeCall(params: {
   ctx: Pick<
     CallManagerContext,
@@ -55,7 +54,6 @@ export async function finalizeCall(params: {
   );
 
   ctx.activeCalls.delete(call.callId);
-  // Remove a provider-call mapping only when it still points at this call.
   if (call.providerCallId && ctx.providerCallIdMap.get(call.providerCallId) === call.callId) {
     ctx.providerCallIdMap.delete(call.providerCallId);
   }

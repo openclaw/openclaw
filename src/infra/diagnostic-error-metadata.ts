@@ -27,6 +27,7 @@ const FAILURE_KIND_BY_CODE = new Map<string, DiagnosticErrorFailureKind>([
   ["ECONNRESET", "connection_reset"],
   ["ERR_STREAM_PREMATURE_CLOSE", "connection_closed"],
   ["UND_ERR_SOCKET", "connection_closed"],
+  ["UND_ERR_BODY_TIMEOUT", "timeout"],
   ["ETIMEDOUT", "timeout"],
   ["ERR_SOCKET_CONNECTION_TIMEOUT", "timeout"],
 ]);
@@ -50,7 +51,6 @@ function readOwnDataProperty(value: unknown, key: string): unknown {
     return undefined;
   }
   try {
-    // Read only own data properties; diagnostic extraction must not trigger userland getters.
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     return descriptor && "value" in descriptor ? descriptor.value : undefined;
   } catch {
@@ -97,7 +97,6 @@ function readDirectMessage(err: unknown): string | undefined {
   return typeof message === "string" ? message : undefined;
 }
 
-/** Returns a low-cardinality error category without trusting mutable `Error.name`. */
 export function diagnosticErrorCategory(err: unknown): string {
   try {
     if (err instanceof TypeError) {
@@ -130,12 +129,10 @@ export function diagnosticErrorCategory(err: unknown): string {
   return typeof err;
 }
 
-/** Reads only an own data property so diagnostics never invoke a user-defined getter. */
 export function diagnosticErrorMessage(err: unknown): string | undefined {
   return readDirectMessage(err)?.trim() || undefined;
 }
 
-/** Extracts a safe HTTP status code from own `status` or `statusCode` data properties. */
 export function diagnosticHttpStatusCode(err: unknown): string | undefined {
   for (const key of ["status", "statusCode"]) {
     const status = readOwnDataProperty(err, key);
@@ -151,7 +148,6 @@ export function diagnosticHttpStatusCode(err: unknown): string | undefined {
   return undefined;
 }
 
-/** Classifies transport-style failures without exposing raw error messages. */
 export function diagnosticErrorFailureKind(err: unknown): DiagnosticErrorFailureKind | undefined {
   const code = findDiagnosticErrorProperty(err, (candidate) => {
     const value = readOwnDataProperty(candidate, "code");
@@ -171,7 +167,6 @@ export function diagnosticErrorFailureKind(err: unknown): DiagnosticErrorFailure
   return FAILURE_KIND_BY_MESSAGE.find(([pattern]) => pattern.test(message))?.[1];
 }
 
-/** Extracts and hashes bounded provider request ids so diagnostics never expose raw ids. */
 export function diagnosticProviderRequestIdHash(err: unknown): string | undefined {
   const requestId =
     findDiagnosticErrorProperty(err, (candidate) => {

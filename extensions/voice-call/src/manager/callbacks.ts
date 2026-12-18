@@ -8,17 +8,17 @@ type CallbackContext = Pick<
   "config" | "storePath" | "stateRuntime" | "activeCalls"
 >;
 
-/** Callback admission requires a full international number, never a local-number alias. */
+export function callbacksAdmitted(config: VoiceCallConfig): boolean {
+  return (
+    config.realtime.enabled && config.inboundPolicy === "allowlist" && config.callbacks.enabled
+  );
+}
+
 export async function findRecentOutboundCallback(
   ctx: CallbackContext,
   from?: string,
 ): Promise<CallRecord | undefined> {
-  if (
-    ctx.config.inboundPolicy !== "allowlist" ||
-    !ctx.config.callbacks.enabled ||
-    !from ||
-    !/^\+[1-9]\d{1,14}$/.test(from)
-  ) {
+  if (!callbacksAdmitted(ctx.config) || !from || !/^\+[1-9]\d{1,14}$/.test(from)) {
     return undefined;
   }
   const history = await getCallHistoryFromStore(
@@ -44,7 +44,6 @@ export async function findRecentOutboundCallback(
     .toSorted((a, b) => b.startedAt - a.startedAt)[0];
 }
 
-/** Keep the original task for reporting, separate from the receptionist's instructions. */
 export function buildCallbackMetadata(
   original: CallRecord,
   config: VoiceCallConfig,
@@ -55,6 +54,9 @@ export function buildCallbackMetadata(
     ...(original.metadata?.brief ? { callbackOriginalBrief: original.metadata.brief } : {}),
     ...(original.metadata?.requesterSessionKey
       ? { requesterSessionKey: original.metadata.requesterSessionKey }
+      : {}),
+    ...(original.metadata?.sessionCreation
+      ? { sessionCreation: original.metadata.sessionCreation }
       : {}),
     initialMessage:
       config.callbacks.greeting ||

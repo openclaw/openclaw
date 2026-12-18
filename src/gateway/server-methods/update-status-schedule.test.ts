@@ -34,6 +34,11 @@ vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
 
 const history = vi.hoisted(() => vi.fn(async () => ({ activeRun: undefined, lastRun: undefined })));
 const install = vi.hoisted(() => vi.fn());
+const registry = vi.hoisted(() => vi.fn());
+vi.mock("../../infra/update-check-package-target.js", async (original) => ({
+  ...(await original<typeof import("../../infra/update-check-package-target.js")>()),
+  fetchNpmPackageTargetStatus: registry,
+}));
 const resolveManager = vi.hoisted(() => vi.fn());
 vi.mock("../../infra/ocm-update-client.js", async (original) => ({
   ...(await original<typeof import("../../infra/ocm-update-client.js")>()),
@@ -66,6 +71,7 @@ beforeEach(async () => {
   campaignOwner = new UpdateCampaignController(lifecycle.scheduler);
   lifecycle.campaign = campaignOwner;
   history.mockClear();
+  registry.mockReset();
   vi.mocked(resolveDevGitCommits).mockReset().mockResolvedValue([]);
   install.mockReset().mockRejectedValue(new Error("discovery unavailable"));
   resolveManager.mockReset().mockResolvedValue(null);
@@ -170,6 +176,60 @@ function announcePackageCampaign() {
   });
   return target;
 }
+
+it.each([
+  { channel: "stable", tags: ["latest"], version: "2026.9.8", tag: "latest" },
+  { channel: "beta", tags: ["beta", "latest"], version: "2026.9.9-beta.2", tag: "beta" },
+] as const)(
+  "checks $channel npm only on demand when background checks are off",
+  async ({ channel, tags, version, tag }) => {
+    install.mockResolvedValue(installAt("package", "/openclaw", { packageManager: "npm" }));
+    registry.mockImplementation(async ({ target }: { target: string }) => ({
+      version: target === "beta" ? "2026.9.9-beta.2" : "2026.9.8",
+    }));
+    const cfg = makeConfig(channel, false, false);
+    expect((await status(cfg)).updateAvailable).toBeNull();
+    expect(registry).not.toHaveBeenCalled();
+    const checked = await status(cfg, { refreshCheckout: true });
+    expect(checked).toMatchObject({
+      effectiveChannel: channel,
+      updateAvailable: { currentVersion: "2026.9.7", latestVersion: version, channel: tag },
+      schedule: { channel, autoEnabled: false, install: { kind: "package" }, target: { version } },
+    });
+    expect(registry.mock.calls.map(([args]) => args.target)).toEqual(tags);
+    expect((await status(cfg)).updateAvailable).toEqual(checked.updateAvailable);
+    expect(registry).toHaveBeenCalledTimes(tags.length);
+    expect(campaignOwner.getState()).toBeUndefined();
+
+    registry.mockResolvedValue({ version: null, error: "registry unreachable" });
+    const respond = await requestStatus(() => cfg, { refreshCheckout: true });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, unavailable);
+    expect((await status(cfg)).updateAvailable).toEqual(checked.updateAvailable);
+
+    registry.mockResolvedValue({ version: "2026.9.7" });
+    const current = await status(cfg, { refreshCheckout: true });
+    expect(current.updateAvailable).toBeNull();
+    expect(current.schedule.target).toBeUndefined();
+  },
+);
+
+it.each(["held", "applying"])("does not replace a %s package campaign on demand", async (state) => {
+  install.mockResolvedValue(installAt("package", "/openclaw", { packageManager: "npm" }));
+  const target = announcePackageCampaign();
+  if (state === "held") {
+    expect(campaignOwner.hold()).toBe(true);
+  } else {
+    expect(campaignOwner.adopt().status).toBe("adopted");
+  }
+  const campaign = campaignOwner.getState();
+  const schedule = getUpdateSchedule();
+  registry.mockResolvedValue({ version: "2026.9.8" });
+  const result = await status(makeConfig("stable", true), { refreshCheckout: true });
+  expect(result.updateAvailable?.latestVersion).toBe("2026.9.8");
+  expect(result.schedule).toMatchObject({ campaign, target });
+  expect(campaignOwner.getState()).toBe(campaign);
+  expect(getUpdateSchedule()).toBe(schedule);
+});
 
 it("preserves a live campaign while hydrating disabled policy", async () => {
   campaignOwner.announce({

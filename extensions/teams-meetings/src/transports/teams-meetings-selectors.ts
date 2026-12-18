@@ -1,5 +1,3 @@
-// Teams web selectors validated against live guest surfaces.
-// Prefer product-owned ids/data-tids; text remains a fallback for localized drift.
 export const TEAMS_MEETING_SELECTORS = {
   continueInBrowser: [
     '[data-tid="joinOnWeb"]',

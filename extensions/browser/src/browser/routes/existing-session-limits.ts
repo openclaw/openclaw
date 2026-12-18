@@ -57,7 +57,6 @@ export const EXISTING_SESSION_LIMITS = {
     "emulate is not supported for existing-session profiles; use a managed browser profile for device, media, timezone, or locale settings.",
 } as const;
 
-/** Validate existing-session support before admitting a narrowed action to dispatch. */
 export function admitExistingSessionAction(
   action: BrowserActRequest,
 ):

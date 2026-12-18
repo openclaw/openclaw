@@ -1,15 +1,3 @@
-/**
- * Isolated Jiti stack-format benchmark; no Gateway or external provider is contacted.
- * node --expose-gc --trace-gc-nvp scripts/perf/jiti-stack-format.ts \
- *   --factory ./src/plugins/jiti-factory.ts --mode timing --iterations 10000
- * Run timing, allocation and survivors separately, counterbalancing base/candidate order.
- * Allocation includes collected objects; survivors excludes minor-collected objects.
- * GC trace allocated/promoted counters are delimited by MEASURE_START/MEASURE_END.
- * Both revisions retain 50 frames and the same 128 most recent materialized stacks.
- * Run with native Node type stripping; tooling source-map hooks change the measured formatter.
- * Omit --trace-gc-nvp for CPU timing. Traced runs include two final forced minor GCs;
- * report their promotion separately from natural-work GC. CPU is process-wide.
- */
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
 import inspector from "node:inspector/promises";
@@ -74,7 +62,6 @@ const started = performance.now();
 const characters = work(iterations);
 const elapsedMs = performance.now() - started;
 const usedCpu = process.cpuUsage(cpu);
-// Flush nursery survivors while keeping the same final stack snapshots reachable.
 global.gc({ type: "minor", execution: "sync" });
 global.gc({ type: "minor", execution: "sync" });
 const flushedCpu = process.cpuUsage(cpu);

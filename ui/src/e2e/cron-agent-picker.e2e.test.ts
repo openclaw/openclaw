@@ -106,7 +106,6 @@ suite.define(() => {
   it("shows a stored agent missing from the roster and clears it with Default", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installGateway(page);
-      // The sidebar lists the selected agent's automations, so open this one by its address.
       await page.goto(`${suite.server.baseUrl}cron?job=${retired.id}`);
       await page.locator('[data-test-id="cron-edit"]').click();
       const trigger = agentPicker(page).locator(".agent-select__trigger");
@@ -139,6 +138,7 @@ suite.define(() => {
 
   it("sends an isolated task’s results to the conversation picked by name", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
       const gateway = await installGateway(page, roster.slice(0, 1));
       await page.goto(`${suite.server.baseUrl}cron?new`);
       await page.waitForFunction(() => window.openclawControlUi?.snapshot().rosterReady === true);
@@ -150,6 +150,11 @@ suite.define(() => {
         .click();
       await page.locator("#cron-recent-chat-source").click();
       await page.getByRole("option").filter({ hasText: gardenKey }).click();
+      expect(
+        await page
+          .locator(".cron-editor-placement")
+          .evaluate((card) => card.scrollWidth <= card.clientWidth),
+      ).toBe(true);
       await page.locator("#cron-session-target").click();
       await page.getByRole("option", { name: "Its own session", exact: true }).click();
       expect(await page.locator("#cron-session-key").inputValue()).toBe("");

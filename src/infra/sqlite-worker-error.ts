@@ -1,9 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
 import { isNativeError, isProxy } from "node:util/types";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// The process-global broker can return errors to a different source/built module copy.
 const retainedWorkerErrorCode = Symbol.for("openclaw.sqliteWorkerErrorCode");
+
+export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteWorkerAdmissionTimeoutError"),
+  () =>
+    class AdmissionTimeoutError extends Error {
+      readonly code = "admission-timeout";
+
+      constructor() {
+        super("SQLite host admission timed out; retry after transaction rollback");
+        this.name = "SqliteWorkerAdmissionTimeoutError";
+      }
+    },
+);
 
 export class SqliteWorkerError extends Error {
   constructor(
@@ -16,7 +29,6 @@ export class SqliteWorkerError extends Error {
   }
 }
 
-/** Preserve distinct result and settlement failures when adding a worker diagnostic. */
 export function wrapSqliteWorkerError(
   message: string,
   code: SqliteWorkerError["code"] | undefined,
@@ -36,13 +48,11 @@ export function wrapSqliteWorkerError(
   );
 }
 
-/** Carry only canonical worker classification through a local cleanup aggregate. */
 export function retainSqliteWorkerErrorCode(error: Error, source: unknown): Error {
   let code: unknown;
   try {
     code = Object.getOwnPropertyDescriptor(source, retainedWorkerErrorCode)?.value;
   } catch {
-    // Optional classification must not replace an error that refuses inspection.
     return error;
   }
   if (
@@ -57,7 +67,6 @@ export function retainSqliteWorkerErrorCode(error: Error, source: unknown): Erro
   return error;
 }
 
-/** Read only this error's retained classification, including cleanup aggregates. */
 export function hasSqliteWorkerErrorCode(error: unknown, code: SqliteWorkerError["code"]): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -69,7 +78,6 @@ export function hasSqliteWorkerErrorCode(error: unknown, code: SqliteWorkerError
   }
 }
 
-/** Recognize canonical broker errors without admitting cleanup aggregates for retry. */
 export function isSqliteWorkerError(
   error: unknown,
   code: SqliteWorkerError["code"],
@@ -77,7 +85,6 @@ export function isSqliteWorkerError(
   return !(error instanceof AggregateError) && hasSqliteWorkerErrorCode(error, code);
 }
 
-/** Unknown native outcomes remain terminal through canonical cause and cleanup envelopes. */
 export function hasSqliteWorkerOutcomeUnknown(error: unknown): boolean {
   const pending: unknown[] = [error];
   const seen = new Set<unknown>();
@@ -120,7 +127,6 @@ export function hasSqliteWorkerOutcomeUnknown(error: unknown): boolean {
     if (isProxy(errors) || !Array.isArray(errors)) {
       continue;
     }
-    // Read data slots, never an error object's getters or a supplied array iterator.
     for (const key of Object.keys(errors)) {
       if (!/^(0|[1-9][0-9]*)$/.test(key)) {
         continue;

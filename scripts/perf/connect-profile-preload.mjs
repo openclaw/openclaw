@@ -1,6 +1,3 @@
-// Native, synthetic-only transport for connect-tail-measure.ts --auth cloudflare.
-// Access and GitHub requests each wait OPENCLAW_BENCH_IDENTITY_DELAY_MS (0–4000 ms).
-// Only loopback requests may reach the network; no assertions or identities are logged.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";

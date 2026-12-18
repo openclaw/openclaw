@@ -34,7 +34,6 @@ export const {
   isAmbiguous: isPluginCandidateInstallOwnerAmbiguous,
 } = createPluginInstallOwnerMetadata("openclaw.pluginCandidateInstallOwner", true);
 
-/** Editable installs have no reusable identity; npm replacement records invalidate installed code. */
 export function resolveImmutableInstallIdentity(
   origin: PluginOrigin,
   installOwner: string | undefined,

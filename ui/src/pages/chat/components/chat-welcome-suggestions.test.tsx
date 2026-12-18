@@ -2,12 +2,14 @@
 
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerChatWelcomeEnglish } from "../../../i18n/locales/en-chat-welcome.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import type { WelcomeRecentSession } from "./chat-welcome.ts";
 import { ChatWelcome } from "./chat-welcome.tsx";
 
 type OperatorAuth = { role?: string; scopes?: readonly string[] } | null;
+const starters = registerChatWelcomeEnglish.catalog.chat.welcome.suggestions;
 
 function renderSuggestions(operatorAuth: OperatorAuth, onDraftChange = vi.fn(), onSend = vi.fn()) {
   const container = document.createElement("div");
@@ -35,10 +37,10 @@ describe("chat welcome starter prompts", () => {
     ["admin grant", { role: "operator", scopes: ["operator.admin"] }],
   ] as const)("keeps operator prompts for %s", (_name, operatorAuth) => {
     expect(renderSuggestions(operatorAuth).map((button) => button.textContent?.trim())).toEqual([
-      "What can you do?",
-      "Summarize my recent sessions",
-      "Help me configure a channel",
-      "Check system health",
+      starters.whatCanYouDo,
+      starters.summarizeRecentSessions,
+      starters.configureChannel,
+      starters.checkSystemHealth,
     ]);
   });
 
@@ -52,13 +54,13 @@ describe("chat welcome starter prompts", () => {
     );
 
     expect(buttons.map((button) => button.textContent?.trim())).toEqual([
-      "What can you do?",
-      "Tour OpenClaw’s code and docs",
-      "Investigate an issue in a sandbox",
-      "Fix a bug and open a draft PR",
+      starters.whatCanYouDo,
+      starters.exploreOpenClaw,
+      starters.investigateInSandbox,
+      starters.openDraftPullRequest,
     ]);
     buttons[3]?.click();
-    expect(onDraftChange).toHaveBeenCalledWith("Fix a bug and open a draft PR");
+    expect(onDraftChange).toHaveBeenCalledWith(starters.openDraftPullRequest);
     expect(onSend).toHaveBeenCalledOnce();
   });
 });

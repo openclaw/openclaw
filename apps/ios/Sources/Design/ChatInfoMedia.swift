@@ -1,3 +1,4 @@
+import ImageIO
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
@@ -22,6 +23,7 @@ enum ChatInfoRead<Value: Sendable>: Sendable {
 
 extension ChatInfoVisit {
     static let stripLimit = 10
+    static let tileRadius: CGFloat = 14
 
     static func mediaQuery(for target: OpenClawChatSessionTarget) -> ArtifactsListParams {
         // Same catalog as Control UI Outputs; do not also scan for image previews or include uploads.
@@ -64,7 +66,7 @@ extension ChatInfoVisit {
         if thumbnail, app.isLocalChatFixtureEnabled {
             return try await loader.tileThumbnail(
                 from: ScreenshotFixtureMode.infoThumbnail(for: item),
-                expectedGatewayID: ScreenshotFixtureMode.gatewayID)
+                expectedGatewayID: ScreenshotFixtureMode.gatewayID).data
         }
         guard let gatewayID = self.catalogGatewayID,
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID)
@@ -85,7 +87,7 @@ extension ChatInfoVisit {
         guard result.artifact.id == item.id, await gateway.currentRoute() == route else { throw CancellationError() }
         let payload: Data
         if thumbnail {
-            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID)
+            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID).data
         } else {
             guard case let .data(media) = try await loader.load(
                 response: result, kind: item.type == "image" ? .image : .file, expectedGatewayID: gatewayID)
@@ -157,7 +159,8 @@ struct ChatInfoMedia: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(0..<6, id: \.self) { _ in
-                        OpenClawBrand.surfaceMuted.frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 10))
+                        OpenClawBrand.surfaceMuted.frame(width: 72, height: 72)
+                            .clipShape(.rect(cornerRadius: ChatInfoVisit.tileRadius))
                     }
                 }.padding(12)
             }.scrollDisabled(true).scrollIndicators(.hidden).accessibilityHidden(true)
@@ -174,7 +177,7 @@ struct ChatInfoMedia: View {
                             stripVisible: self.stripVisible,
                             isOpening: self.requestedID != nil,
                             open: { self.requestedID = item.id })
-                            .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 10))
+                            .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: ChatInfoVisit.tileRadius))
                     }
                     if items.count > ChatInfoVisit.stripLimit {
                         Button { self.showsGallery = true } label: {
@@ -185,7 +188,7 @@ struct ChatInfoMedia: View {
                             }
                             .foregroundStyle(OpenClawBrand.textStrong)
                             .frame(width: 72, height: 72)
-                            .background(OpenClawBrand.selection, in: .rect(cornerRadius: 10))
+                            .background(OpenClawBrand.selection, in: .rect(cornerRadius: ChatInfoVisit.tileRadius))
                         }
                         .buttonStyle(.plain).accessibilityLabel(Text("See all media and files"))
                         .accessibilityIdentifier("chat-info-media-see-all-tile")
@@ -244,14 +247,13 @@ struct ChatInfoMediaButton: View {
         Button(action: self.open) {
             ChatInfoMediaTile(
                 symbol: ChatInfoMedia.symbol(for: self.item),
+                name: self.item.type == "image" ? nil : self.item.title,
                 isImage: supported && self.item.type == "image",
                 stripVisible: self.stripVisible,
                 cached: ChatInfoThumbnails.image(for: key))
             {
                 let data = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
-                guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
-                ChatInfoThumbnails.store(image, for: key)
-                return image
+                return try await ChatInfoThumbnails.store(data, for: key)
             }
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: self.item.title))
             .accessibilityIdentifier("chat-info-media-" + self.item.id)
@@ -310,14 +312,30 @@ enum ChatInfoThumbnails {
         self.images.object(forKey: key as NSString)
     }
 
-    static func store(_ image: UIImage, for key: String) {
+    static func store(_ data: Data, for key: String) async throws -> UIImage {
+        let width = IOSMediaArtifactLoader.tilePreviewWidth
+        let image = try await Task.detached(priority: .userInitiated) {
+            try autoreleasepool {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                          kCGImageSourceCreateThumbnailFromImageAlways: true,
+                          kCGImageSourceCreateThumbnailWithTransform: true,
+                          kCGImageSourceThumbnailMaxPixelSize: width,
+                          kCGImageSourceShouldCacheImmediately: true,
+                      ] as CFDictionary)
+                else { throw URLError(.cannotDecodeContentData) }
+                return UIImage(cgImage: thumbnail)
+            }
+        }.value
         let pixels = image.size.width * image.scale * image.size.height * image.scale
         self.images.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
+        return image
     }
 }
 
 private struct ChatInfoMediaTile: View {
     let symbol: String
+    let name: String?
     let isImage: Bool
     let stripVisible: Bool
     let cached: UIImage?
@@ -332,6 +350,12 @@ private struct ChatInfoMediaTile: View {
             .overlay {
                 if let image = shown {
                     Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
+                } else if let name = self.name {
+                    VStack(spacing: 5) {
+                        Image(systemName: self.symbol).font(.title3)
+                        Text(verbatim: name).font(OpenClawType.caption2).lineLimit(1).truncationMode(.middle)
+                    }
+                    .foregroundStyle(OpenClawBrand.textSecondary).padding(.horizontal, 7).accessibilityHidden(true)
                 } else {
                     Image(systemName: self.symbol).font(.title3).foregroundStyle(OpenClawBrand.textSecondary)
                 }

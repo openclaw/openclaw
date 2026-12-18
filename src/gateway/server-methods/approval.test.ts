@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type ApprovalHistoryResult,
   validateApprovalGetResult,
@@ -16,10 +16,14 @@ import {
   closeOpenClawStateDatabaseForTest,
   type OpenClawStateDatabaseOptions,
 } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
 import { insertOperatorApproval } from "../operator-approval-store.js";
 import * as operatorApprovalStore from "../operator-approval-store.js";
+import { createRequestGatewayMethodRegistry } from "../server-methods.js";
+import { publishAppliedApprovalResolution } from "./approval-publication.js";
 import {
   cancelAgentRuntimeBoundApprovals,
   cancelUnboundRunApprovals,
@@ -38,9 +42,13 @@ import {
 } from "./approval.handlers.test-support.js";
 import {
   corruptDurableApprovalPresentation,
+  createApprovalInvocation,
+  createClient as createProfileClient,
   createContext,
   deleteDurableApproval,
 } from "./approval.test-support.js";
+import { authorizeGatewayMethod } from "./method-authorization.js";
+import { createPluginApprovalHandlers } from "./plugin-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 // mock-isolation: Handler fixtures control custody without loading live channel plugins or sessions.
@@ -140,9 +148,285 @@ async function expectStorageFailure(
 }
 
 describe("unified approval handlers", () => {
+  it("returns complete plugin evidence only for an authorized exact pending ID", async () => {
+    const { managers, request } = createFixture();
+    const first = await registerPlugin(managers.plugin, { id: "plugin:full-first" });
+    const second = await registerPlugin(managers.plugin, { id: "plugin:full-second" });
+    const full = "x".repeat(20_000) + "\u200B\r\nEND";
+    first.record.pluginReviewEvidence = full;
+    second.record.pluginReviewEvidence = full + "other";
+    const read = { id: first.record.id, includeReviewEvidence: true };
+    const visible = await request("approval.get", read);
+    expect(visible.ok).toBe(true);
+    expect(validateApprovalGetResult(visible.result)).toBe(true);
+    expect(visible.result).toMatchObject({
+      approval: { id: first.record.id },
+      reviewEvidence: full,
+    });
+    expect(await request("approval.get", read, createClient({ deviceId: "other" }))).toMatchObject({
+      ok: false,
+    });
+    expect(
+      JSON.stringify((await request("approval.get", { id: first.record.id })).result),
+    ).not.toContain(full);
+    await request("approval.resolve", {
+      id: first.record.id,
+      kind: "plugin",
+      decision: "allow-once",
+    });
+    expect((await request("approval.get", read)).result).not.toHaveProperty("reviewEvidence");
+    expect(
+      (
+        await request("approval.get", {
+          id: second.record.id,
+          includeReviewEvidence: true,
+        })
+      ).result,
+    ).toMatchObject({ reviewEvidence: full + "other" });
+    expect(JSON.stringify((await request("approval.history", {})).result)).not.toContain(full);
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await cleanupApprovalHandlerFixtures();
+  });
+
+  it("keeps a participant access call's arguments from non-creator reviewers", async () => {
+    const { managers, request } = createFixture();
+    const record = managers.plugin.create(
+      {
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: '{"path":"PARTICIPANT_SECRET.txt"}',
+        severity: "warning",
+        pluginId: null,
+        toolName: "write",
+        agentId: "main",
+        sessionKey: "agent:main:child",
+      },
+      600_000,
+      "plugin:participant-access",
+    );
+    record.participation = {
+      creatorProfileId: "creator",
+      creatorOnly: true,
+      participantProfileId: "participant",
+      sessionKey: "agent:main:child",
+    };
+    record.approvalReviewerDeviceIds = ["reviewer"];
+    record.pluginReviewEvidence = '{"path":"PARTICIPANT_SECRET.txt","content":"FULL"}';
+    await managers.plugin.register(record, 600_000);
+    const redacted = { detail: "Only the session creator can see the arguments of this call." };
+    const live = await request("approval.get", {
+      id: record.id,
+      includeReviewEvidence: true,
+      includeParticipation: true,
+    });
+    expect(live.result).toMatchObject({ approval: { status: "pending", presentation: redacted } });
+    expect(live.result).not.toHaveProperty("reviewEvidence");
+    expect(live.result).toMatchObject({ canDecide: false });
+    await managers.plugin.expire(record.id);
+    const read = await request("approval.get", { id: record.id });
+    expect(read.result).toMatchObject({ approval: { presentation: redacted } });
+    expect(read.result).not.toHaveProperty("canDecide");
+    const history = await request("approval.history", {});
+    expect(history.result).toMatchObject({
+      items: [{ id: record.id, presentation: redacted }],
+    });
+    expect(JSON.stringify([live.result, read.result, history.result])).not.toContain(
+      "PARTICIPANT_SECRET",
+    );
+  });
+
+  it("publishes a participant access request's settlement only to the session creator", async () => {
+    const fixture = createHandlerFixture();
+    vi.stubEnv(
+      "OPENCLAW_STATE_DIR",
+      expectDefined(fixture.databaseOptions.env?.OPENCLAW_STATE_DIR, "state dir"),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const creatorId = ensureProfileForEmail("creator@example.test").id;
+    const participantId = ensureProfileForEmail("participant@example.test").id;
+    const reviewerId = ensureProfileForEmail("reviewer@example.test").id;
+    onTestFinished((await prepareUserProfileCatalog()).release);
+    const forwarder = createForwarder({});
+    const iosPushDelivery = { handleResolved: vi.fn(async () => {}) };
+    const handlers = {
+      ...createHandlers(fixture.managers, fixture.databaseOptions, {
+        forwarder,
+        pluginIosPushDelivery: iosPushDelivery,
+      }),
+      ...createPluginApprovalHandlers(fixture.managers.plugin, { forwarder, iosPushDelivery }),
+    };
+    const webPush = {
+      handleRequested: vi.fn(() => false),
+      handleResolved: vi.fn(async () => {}),
+      handleExpired: vi.fn(async () => {}),
+    };
+    const context = createContext(undefined, webPush);
+    const open = async (id: string) => {
+      const record = fixture.managers.plugin.create(
+        {
+          title: "Allow Carol to use write?",
+          description: "Carol is a participant in this session.",
+          detail: '{"path":"PARTICIPANT_SECRET.txt"}',
+          severity: "warning",
+          pluginId: null,
+          toolName: "write",
+          agentId: "main",
+          sessionKey: "agent:main:child",
+          runId: `run-${id}`,
+        },
+        600_000,
+        `plugin:${id}`,
+      );
+      record.participation = {
+        creatorProfileId: creatorId,
+        creatorOnly: true,
+        participantProfileId: participantId,
+        sessionKey: "agent:main:child",
+      };
+      record.approvalReviewerDeviceIds = ["reviewer"];
+      await fixture.managers.plugin.register(record, 600_000);
+      return record.id;
+    };
+    const creator = createProfileClient({ deviceId: "reviewer", profileId: creatorId });
+    const settle = async (method: "plugin.approval.resolve" | "approval.resolve", id: string) =>
+      await createApprovalInvocation({
+        handlers,
+        method,
+        body: {
+          id: await open(id),
+          decision: "deny",
+          ...(method === "approval.resolve" ? { kind: "plugin" } : {}),
+        },
+        client: creator,
+        context,
+      }).invoke();
+    expect((await settle("plugin.approval.resolve", "plugin-resolve")).ok).toBe(true);
+    expect((await settle("approval.resolve", "unified-resolve")).ok).toBe(true);
+    await open("abort");
+    const aborted: Promise<void>[] = [];
+    expect(
+      await cancelUnboundRunApprovals({
+        runId: "run-abort",
+        manager: fixture.managers.plugin,
+        publish: (record, liveRecord) => {
+          aborted.push(
+            publishAppliedApprovalResolution({
+              record,
+              liveRecord,
+              context,
+              forwarder,
+              pluginIosPushDelivery: iosPushDelivery,
+            }),
+          );
+        },
+      }),
+    ).toBe(1);
+    await Promise.all(aborted);
+    expect(context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
+    expect(forwarder.handlePluginApprovalResolved).not.toHaveBeenCalled();
+    expect(iosPushDelivery.handleResolved).not.toHaveBeenCalled();
+    expect(webPush.handleResolved).not.toHaveBeenCalled();
+    expect(webPush.handleExpired).not.toHaveBeenCalled();
+    expect(context.broadcast).not.toHaveBeenCalledWith(
+      "plugin.approval.resolved",
+      expect.anything(),
+      expect.anything(),
+    );
+    const lookups = vi.mocked(expectDefined(context.getApprovalClientConnIds, "lookup")).mock.calls;
+    expect(lookups).toHaveLength(3);
+    const reviewer = createProfileClient({ deviceId: "reviewer", profileId: reviewerId });
+    for (const call of lookups) {
+      const lookup = expectDefined(call[0], "recipient lookup");
+      expect(lookup.filter?.(creator, lookup.record)).toBe(true);
+      expect(lookup.filter?.(reviewer, lookup.record)).toBe(false);
+    }
+  });
+
+  it("lets a session-scoped creator, and only them, review a participant request's full arguments", async () => {
+    const fixture = createHandlerFixture();
+    vi.stubEnv(
+      "OPENCLAW_STATE_DIR",
+      expectDefined(fixture.databaseOptions.env?.OPENCLAW_STATE_DIR, "state dir"),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const creatorId = ensureProfileForEmail("creator@example.test").id;
+    const participantId = ensureProfileForEmail("participant@example.test").id;
+    const reviewerId = ensureProfileForEmail("reviewer@example.test").id;
+    onTestFinished((await prepareUserProfileCatalog()).release);
+    const full = JSON.stringify({ path: "notes.txt", content: `SECRET${"x".repeat(20_000)}` });
+    const record = fixture.managers.plugin.create(
+      {
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: `${full.slice(0, 64)}…[truncated]`,
+        severity: "warning",
+        pluginId: null,
+        toolName: "write",
+        agentId: "main",
+        sessionKey: "agent:main:child",
+      },
+      600_000,
+      "plugin:scoped-creator",
+    );
+    record.participation = {
+      creatorProfileId: creatorId,
+      creatorOnly: true,
+      participantProfileId: participantId,
+      sessionKey: "agent:main:child",
+    };
+    record.approvalReviewerDeviceIds = ["reviewer"];
+    record.pluginReviewEvidence = full;
+    await fixture.managers.plugin.register(record, 600_000);
+    const handlers = createHandlers(fixture.managers, fixture.databaseOptions);
+    const context = {
+      ...createContext(),
+      execApprovalManager: fixture.managers.exec,
+      pluginApprovalManager: fixture.managers.plugin,
+    };
+    const registry = createRequestGatewayMethodRegistry(handlers);
+    const body = { id: record.id, includeReviewEvidence: true, includeParticipation: true };
+    const review = async (client: ReturnType<typeof createProfileClient>) => {
+      const admission = authorizeGatewayMethod("approval.get", client, body, registry, context);
+      return admission.error
+        ? { ok: false, result: undefined, error: admission.error }
+        : await createApprovalInvocation({
+            handlers,
+            method: "approval.get",
+            body,
+            client,
+            context,
+          }).invoke();
+    };
+    const sessionScopes = ["operator.read", "operator.write"];
+    const creator = await review(
+      createProfileClient({ deviceId: "creator", profileId: creatorId, scopes: sessionScopes }),
+    );
+    expect(creator.ok).toBe(true);
+    expect(creator.result).toMatchObject({ reviewEvidence: full, canDecide: true });
+    for (const profileId of [participantId, reviewerId]) {
+      const other = await review(
+        createProfileClient({ deviceId: "creator", profileId, scopes: sessionScopes }),
+      );
+      expect(other.ok).toBe(false);
+      expect(JSON.stringify(other)).not.toContain("SECRET");
+    }
+    const scopedReviewer = await review(
+      createProfileClient({ deviceId: "reviewer", profileId: reviewerId }),
+    );
+    expect(scopedReviewer.result).toMatchObject({
+      approval: {
+        presentation: { detail: "Only the session creator can see the arguments of this call." },
+      },
+    });
+    expect(scopedReviewer.result).not.toHaveProperty("reviewEvidence");
+    expect(scopedReviewer.result).toMatchObject({ canDecide: false });
   });
 
   it("returns mapped terminal history with attribution and a next cursor", async () => {
@@ -707,8 +991,6 @@ describe("unified approval handlers", () => {
     });
     const context = createContext();
 
-    // The lookup observes pending immediately before the deadline; force-deny's
-    // store transaction reaches the exact deadline and must reconcile expiry.
     now.mockReturnValueOnce(1_999).mockReturnValue(2_000);
 
     const response = await request.resolve(pending.record.id, { decision: "ACCEPT", context });

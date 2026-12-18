@@ -3,6 +3,7 @@ import {
   type SystemAgentPluginReference,
 } from "@openclaw/gateway-protocol/system-agent-context";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
@@ -18,16 +19,13 @@ import {
 registerPluginManagementEnglish();
 
 export type PluginHelpReference = Pick<SystemAgentPluginReference, "id" | "name" | "declared">;
-export type PluginHelpSetting = {
-  /** Structural path from the configuration owner, including dynamic keys. */
+type PluginHelpSetting = {
   path: Array<string | number>;
   label: string;
   value: unknown;
-  /** The canonical hasSensitiveConfigData result, including nested hints/schema. */
   sensitive: boolean;
 };
 
-/** Publish only the current loaded detail; the returned release owns this exact publication. */
 export function publishPluginHelpContext(
   context: PluginHelpContext,
   owner: object,
@@ -82,7 +80,6 @@ export function createPluginHelpRequest(
   const state = pluginHelpState(context);
   const scope = state.scope;
   const selectionEpoch = state.selectionEpoch;
-  // Capture the rendered selection before an action can outlive its page or Gateway.
   return async (intent) => {
     if (pluginHelpState(context).scope !== scope || state.selectionEpoch !== selectionEpoch) {
       return;
@@ -92,11 +89,11 @@ export function createPluginHelpRequest(
       state.pendingDraft = [state.pendingDraft, intent.question].filter(Boolean).join("\n\n");
     } else if (intent) {
       const setting = intent;
-      // Config rendering stays lazy; stale imports cannot attach a question to a
-      // replacement Gateway or a newer page selection.
       let formatPluginHelpValue: typeof import("./plugin-help-value.ts").formatPluginHelpValue;
       try {
-        ({ formatPluginHelpValue } = await import("./plugin-help-value.ts"));
+        ({ formatPluginHelpValue } = await retryControlUiImport(
+          () => import("./plugin-help-value.ts"),
+        ));
       } catch {
         if (pluginHelpState(context).scope === scope && state.selectionEpoch === selectionEpoch) {
           showToast({ severity: "error", message: t("custodian.pluginHelpFailed") });

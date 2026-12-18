@@ -141,7 +141,6 @@ export async function loadRequesterSessionEntry(
   );
 }
 
-/** Retain requester identity; run metadata writes do not replace its lifecycle. */
 export async function captureRequesterSessionEntryCurrent(
   requesterSessionKey: string,
   explicitAgentId?: string,
@@ -199,7 +198,6 @@ export async function captureRequesterSessionEntryCurrent(
   );
 }
 
-/** Selected requesters retain their actor through all consumers and accepted settlement. */
 export function withSubagentRequesterSource<T>(
   requesterSessionKey: string,
   explicitAgentId: string | undefined,
@@ -242,7 +240,6 @@ export function withSubagentRequesterSource<T>(
   );
 }
 
-/** Compose requester authority with the caller's guards without replacing either owner. */
 export function withSubagentRequesterDelivery<
   T extends {
     requesterAgentId?: string;

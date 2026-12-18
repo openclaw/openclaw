@@ -52,8 +52,6 @@ it.each([
     };
     let current = cfg;
     setRuntimeConfigSnapshot(cfg, cfg);
-    // Keep selected model identity stable so owner-scope changes cannot be caught
-    // accidentally by a changed selected model or provider projection.
     const model = change === "remove agent alias policy" ? "other" : "model";
     const selected = { provider: "fixture", model };
     const allowed = (config: OpenClawConfig) =>

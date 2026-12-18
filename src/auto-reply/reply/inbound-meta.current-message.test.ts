@@ -1,15 +1,8 @@
-/**
- * The Telegram "Current message:" block, split out of inbound-meta.test.ts so that
- * file stays under the line cap (the ratchet rejects growth on a file that is
- * already over it). Subject: src/auto-reply/reply/inbound-meta.current-message.ts.
- */
 import { describe, expect, it } from "vitest";
 import type { TemplateContext } from "../templating.js";
 import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 
-// The carrier projection of the inbound user-context prefix, as reply preparation
-// (get-reply-run-context.ts) builds it for the separate runtime-context carrier.
 function buildCarrierContext(ctx: TemplateContext): string {
   return projectTelegramCurrentMessageCarrier(
     buildInboundUserContext(ctx, { timezone: "utc" }).text,
@@ -36,9 +29,6 @@ describe("projectTelegramCurrentMessageCarrier — Telegram current-message carr
       BodyForAgent: body,
     } as TemplateContext);
 
-    // The carrier is separate from the live user body. Check that this block
-    // contains both the quoted reply target and the canonical current body.
-    // This assertion checks the projected text, not the model's response.
     expect(text).toContain(`Current message:\n[Replying to: "selected quote"]\n#34974: ${body}`);
     const currentMessageBlock = text.split("Current message:").at(-1) ?? "";
     expect(currentMessageBlock.trimEnd().endsWith("#34974:")).toBe(false);
@@ -60,9 +50,6 @@ describe("projectTelegramCurrentMessageCarrier — Telegram current-message carr
   });
 
   it("states the current body without a header when the Telegram turn has no message id", () => {
-    // Before the carrier fix this block rendered as quote-only: no header line and
-    // no body. The body now stands where the header would be, so a turn without a
-    // message id is still self-contained rather than silently bodyless.
     const text = buildCarrierContext({
       Provider: "telegram",
       Surface: "telegram",

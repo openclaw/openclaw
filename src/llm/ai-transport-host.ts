@@ -1,7 +1,6 @@
-// Installs OpenClaw-owned transport and diagnostic policy before package helpers;
-// direct imports need the same wiring as the process-default stream facade.
 import { configureAiTransportHost, getDefaultAiTransportHost } from "@openclaw/ai";
 import { configureProviderErrorRedactor } from "@openclaw/ai/diagnostics";
+import { isLocalGenerationModel } from "../agents/model-provider-local.js";
 import { getModelProviderLocalService } from "../agents/provider-local-service.js";
 import { getModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import { unwrapModelHeaderSentinelsForProviderEgress } from "../agents/provider-secret-egress.js";
@@ -27,7 +26,6 @@ import { formatModelTransportContext } from "./model-transport-context.js";
 
 const transportLogBySubsystem = new Map<string, ReturnType<typeof createSubsystemLogger>>();
 
-// Error projection is module-local, unlike the process-shared transport host.
 configureProviderErrorRedactor(redactSecrets);
 
 function transportLog(subsystem: string): ReturnType<typeof createSubsystemLogger> {
@@ -39,12 +37,9 @@ function transportLog(subsystem: string): ReturnType<typeof createSubsystemLogge
   return log;
 }
 
-// The package host is process-wide, so installing its base policy must be too.
-// A native SDK graph may load after callers install request capture or overrides.
 export function configureAiTransportBaseHost(): { runtime: boolean; defaultProviders: boolean } {
   return resolveGlobalSingleton(Symbol.for("openclaw.ai.baseTransportHostInstalled"), () => {
     configureAiTransportHost({
-      // Another module graph may have already installed the runtime-owned ports.
       ...getDefaultAiTransportHost(),
       immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData, isPlainData },
       runInDetachedAsyncContext,
@@ -52,14 +47,13 @@ export function configureAiTransportBaseHost(): { runtime: boolean; defaultProvi
         void trackAsyncWork(() => pending).catch(() => {});
       },
       buildModelFetch: buildGuardedModelFetch,
-      // Public SDK adapters can invoke built-ins before the agent/plugin runtime host loads.
+      isLocalGenerationModel,
       requiresManagedTransport: (model, scope) => {
         const request = getModelProviderRequestTransport(model);
         return Boolean(
           request?.proxy ||
           request?.tls ||
           getModelProviderLocalService(model) ||
-          // Request-owned Access checks must also survive asynchronous payload preparation.
           (scope === "fetch" &&
             (getProviderAuthAuthority(model) || hasGuardedFetchBeforeRequest())),
         );

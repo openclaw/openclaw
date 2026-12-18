@@ -36,6 +36,7 @@ import {
 import { SkillStatusChips } from "../skills/skill-status.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, type AgentConfigState } from "./panel-ui.tsx";
+import { ReportedAgentSkillsResetError } from "./skills.ts";
 
 registerSettingsEnglish();
 
@@ -58,7 +59,6 @@ export function AgentSkills(params: AgentSkillsProps) {
   return (
     <Show when={scope()} keyed>
       {(capturedScope) => {
-        // Keep one list mounted; JSX reads this scope's cached report until the first result.
         const report = createDeferred<
           { report: SkillStatusReport | null; error?: string } | undefined
         >(
@@ -101,7 +101,6 @@ export function AgentSkills(params: AgentSkillsProps) {
             return;
           }
           setCommand({ completion });
-          // Publish the new receipt before the action holds its pending frame.
           onSettled(() => {
             void reset(completion).catch(() => undefined);
           });
@@ -196,9 +195,11 @@ function AgentSkillsContent(
         <Show when={params.command} keyed>
           {(command) => (
             <Errored
-              fallback={(error) => (
-                <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
-              )}
+              fallback={(error) =>
+                error() instanceof ReportedAgentSkillsResetError ? null : (
+                  <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
+                )
+              }
             >
               <AgentSkillsResetCompletion completion={command.completion} />
             </Errored>

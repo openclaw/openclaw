@@ -32,7 +32,6 @@ const update = (section: string, minute: number): AgentMessage => ({
 const reply = (text: string, minute: number): AgentMessage =>
   makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp: TS + minute * 60000 });
 
-// Each route projects prompt updates as plain user text and merges user turns at the stream.
 const routes = [
   { family: "custom Chat Completions", provider: "custom-chat", api: "openai-completions" },
   {
@@ -77,7 +76,6 @@ async function send(
     modelId: model.id,
     model,
   });
-  // Capture the live payload object each real transport builds, before serialization.
   let sent: unknown[] | undefined;
   const streamOptions = {
     apiKey: "fixture-transport-value",
@@ -94,8 +92,6 @@ async function send(
       : streamOpenAIResponses(streamModel as Model<"openai-responses">, context, streamOptions);
   const messages = normalizeMessagesForLlmBoundary(history, {
     timezone: "UTC",
-    inHistorySystemUpdates: policy.inHistorySystemUpdates,
-    appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
   });
   const stream = await wrapStreamFnSanitizeMalformedToolCalls(
     transport,
@@ -129,7 +125,6 @@ describe("prompt updates on routes without in-history system messages", () => {
       const previous = await send(route, history);
       const next = await send(route, [...history, reply("OK one", 0), ...nextTurn]);
       expect(JSON.stringify(next.slice(0, previous.length))).toBe(JSON.stringify(previous));
-      // The update reaches the payload with exactly the keys of an ordinary user item.
       const ordinary = previous.find((item) => JSON.stringify(item).includes("OK one"));
       expect(
         Reflect.ownKeys(Object(previous.at(-1)))

@@ -9,7 +9,6 @@ export function createApprovalAgentLabel() {
   const agentContext = projectAgentRowContext(useOptionalApplication());
   const agentLabels = createMemo(() => {
     const app = agentContext.read();
-    // Only settled identities for this client; get() can also read offline boot data.
     const names = new Map<string, string>();
     for (const entry of app?.agentIdentity.entries() ?? []) {
       if (entry.nameSource !== "default" && entry.name?.trim()) {

@@ -1,4 +1,3 @@
-/** Discovers plugin candidates from bundled, workspace, global, package, and bundle roots. */
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -9,6 +8,9 @@ import {
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveIsNixMode } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../infra/errno.js";
+import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
@@ -37,7 +39,10 @@ import type {
   PluginDirectoryDiscoveryParams,
   PluginDiscoveryResult,
 } from "./discovery.types.js";
-import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import {
+  isTrustedNixStorePluginRoot,
+  shouldRejectHardlinkedPluginFiles,
+} from "./hardlink-policy.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import type { PluginBundleFormat, PluginDiagnostic, PluginFormat } from "./manifest-types.js";
 import {
@@ -48,8 +53,10 @@ import {
   type PackageManifest,
 } from "./manifest.js";
 import {
+  preparePackEntryIds,
   resolvePackageRuntimeExtensions,
   resolvePackageSetupSource,
+  type PackEntryIdHints,
 } from "./package-entry-resolution.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
 import { formatPosixMode, isPathInside } from "./path-safety.js";
@@ -93,7 +100,7 @@ function currentUid(): number | null {
   return process.getuid();
 }
 
-type CandidateBlockIssue = Pick<PluginDiagnostic, "source" | "message">;
+type CandidateBlockIssue = Omit<PluginDiagnostic, "level" | "pluginId">;
 
 function checkSourceEscapesRoot(params: {
   source: string;
@@ -114,6 +121,7 @@ function checkSourceEscapesRoot(params: {
 }
 
 function checkPathStatAndPermissions(params: {
+  env: NodeJS.ProcessEnv;
   source: string;
   rootDir: string;
   origin: PluginOrigin;
@@ -130,7 +138,14 @@ function checkPathStatAndPermissions(params: {
       continue;
     }
     seen.add(normalized);
-    let stat = pluginCacheStatSync(targetPath);
+    let stat;
+    try {
+      stat = pluginCacheStatSync(targetPath, true);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        return pluginPathFailureDiagnostic(targetPath, params.origin, error);
+      }
+    }
     if (!stat) {
       return {
         source: targetPath,
@@ -138,10 +153,11 @@ function checkPathStatAndPermissions(params: {
       };
     }
     let modeBits = stat.mode & 0o777;
-    if ((modeBits & 0o002) !== 0 && params.origin === "bundled") {
-      // npm/global installs can create package-managed extension dirs without
-      // directory entries in the tarball, which may widen them to 0777.
-      // Tighten bundled dirs in place before applying the normal safety gate.
+    if (
+      (modeBits & 0o002) !== 0 &&
+      params.origin === "bundled" &&
+      getPluginCache().discoveryPermissionPolicy === "repair"
+    ) {
       try {
         fs.chmodSync(targetPath, modeBits & ~0o022);
         const repairedStat = refreshPluginCacheStat(targetPath);
@@ -153,9 +169,7 @@ function checkPathStatAndPermissions(params: {
         }
         stat = repairedStat;
         modeBits = repairedStat.mode & 0o777;
-      } catch {
-        // Fall through to the normal block path below when repair is not possible.
-      }
+      } catch {}
     }
     if ((modeBits & 0o002) !== 0) {
       return {
@@ -168,7 +182,8 @@ function checkPathStatAndPermissions(params: {
       params.uid !== null &&
       typeof stat.uid === "number" &&
       stat.uid !== params.uid &&
-      stat.uid !== 0
+      stat.uid !== 0 &&
+      !isTrustedNixStorePluginRoot({ rootDir: params.rootDir, env: params.env })
     ) {
       return {
         source: targetPath,
@@ -196,6 +211,7 @@ function shouldIgnoreScannedDirectory(dirName: string): boolean {
   return (
     !normalized ||
     SCANNED_DIRECTORY_IGNORE_NAMES.has(normalized) ||
+    normalized.startsWith(INSTALL_TRANSACTION_DIR_PREFIX) ||
     normalized.endsWith(".bak") ||
     normalized.includes(".backup-") ||
     normalized.includes(".disabled")
@@ -252,18 +268,29 @@ function prepareInstalledPluginPaths(
   for (const [installOwner, record] of Object.entries(installRecords ?? {})) {
     const installPath = resolveRecordPath(record.installPath);
     const sourcePath = resolveRecordPath(record.sourcePath);
-    // Discovery follows the preferred install path, even when it is missing.
-    // Both paths remain managed so a source copy cannot bypass built-entry checks.
+    // Archived sources may be unavailable; only the selected location owns discovery.
+    const resolved = installPath ?? sourcePath;
+    const present = new Set<string>();
     for (const recordedPath of [installPath, sourcePath]) {
-      if (recordedPath && pluginCacheExistsSync(recordedPath)) {
+      if (!recordedPath) {
+        continue;
+      }
+      try {
+        if (!pluginCacheStatSync(recordedPath, recordedPath === resolved)) {
+          continue;
+        }
+        present.add(recordedPath);
         const key = resolveManagedPluginDirKey(recordedPath);
         if (key) {
           managedPluginDirs.add(key);
         }
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(recordedPath, "global", error));
+        }
       }
     }
-    const resolved = installPath ?? sourcePath;
-    if (!resolved || !pluginCacheExistsSync(resolved)) {
+    if (!resolved || !present.has(resolved)) {
       continue;
     }
     const pathKey = pluginCacheRealpathSync(resolved) ?? path.resolve(resolved);
@@ -288,8 +315,6 @@ function prepareInstalledPluginPaths(
       }
     } else {
       byPath.set(pathKey, { path: resolved, requireBuiltRuntimeEntry, installOwner });
-      // Only the retained entry was explicitly scanned. A discarded file alias's
-      // parent may contain other plugins that still need global discovery.
       const dirKey = resolveManagedPluginDirKey(resolved);
       if (dirKey) {
         installedPluginDirKeys.add(dirKey);
@@ -320,18 +345,32 @@ function isManagedPluginDir(params: {
   return params.managedPluginDirs.has(key);
 }
 
-function readPackageManifest(
-  dir: string,
-  rejectHardlinks = true,
-  rootRealPath?: string,
-): PackageManifest | null {
+function readPackageManifest(params: {
+  dir: string;
+  rejectHardlinks: boolean;
+  rootRealPath?: string;
+  origin: PluginOrigin;
+  diagnostics: PluginDiagnostic[];
+}): PackageManifest | null {
   const file = readPluginCacheFile({
-    rootDir: dir,
-    ...(rootRealPath !== undefined ? { rootRealPath } : {}),
+    rootDir: params.dir,
+    ...(params.rootRealPath !== undefined ? { rootRealPath: params.rootRealPath } : {}),
     relativePath: "package.json",
-    rejectHardlinks,
+    rejectHardlinks: params.rejectHardlinks,
   });
   if (!file.ok) {
+    if (
+      !(file.failure.reason === "path" && !file.failure.error) &&
+      !isRootFileMissingFailure(file.failure)
+    ) {
+      params.diagnostics.push(
+        pluginPathFailureDiagnostic(
+          path.join(params.dir, "package.json"),
+          params.origin,
+          file.failure.error ?? file.failure,
+        ),
+      );
+    }
     return null;
   }
   const parsed = parsePluginCacheJson(file);
@@ -343,8 +382,6 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
   if (!rawPackageName) {
     return undefined;
   }
-  // Scoped package names must normalize to their unscoped runtime owner so
-  // diagnostics, config keys, and discovered plugin identities cannot diverge.
   const unscoped = rawPackageName.slice(rawPackageName.lastIndexOf("/") + 1);
   for (const suffix of ["-provider", "-plugin"]) {
     if (unscoped.endsWith(suffix) && unscoped.length > suffix.length) {
@@ -356,22 +393,19 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
 
 export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): Array<{ idHint: string; entryPath: string; source: string }> {
-  const entryIdSources = groupPluginRecords(resolvePackageRuntimeExtensions(params), (entry) => {
-    const filePath = entry.source;
-    const manifestId = params.manifestId;
-    const packageName = params.manifest?.name;
-    const fallbackId = path.basename(params.packageDir);
-    const hasMultipleExtensions = params.extensions.length > 1;
-    const base = path.basename(filePath, path.extname(filePath));
-    // Channel ids own transport diagnostics; package candidates retain their shipped plugin identity.
-    const pluginId =
-      normalizeOptionalString(manifestId) ?? derivePackagePluginIdHint(packageName) ?? fallbackId;
-    return hasMultipleExtensions ? `${pluginId}/${base}` : pluginId;
-  });
-  const entries: Array<{ idHint: string; entryPath: string; source: string }> = [];
+): Array<PackEntryIdHints & { entryPath: string; source: string }> {
+  const packageId =
+    normalizeOptionalString(params.manifestId) ??
+    derivePackagePluginIdHint(params.manifest?.name) ??
+    path.basename(params.packageDir);
+  const entryIdSources = groupPluginRecords(
+    resolvePackageRuntimeExtensions(params),
+    ({ source }) =>
+      params.extensions.length > 1 ? packageId + "/" + path.parse(source).name : packageId,
+  );
+  const entryIds = preparePackEntryIds(packageId, params.extensions, entryIdSources.keys());
+  const entries: ReturnType<typeof resolvePluginPackageEntries> = [];
   for (const [idHint, sources] of entryIdSources) {
-    // Entry ids derive from basenames; colliding entries must not silently vanish in the registry.
     if (params.extensions.length > 1 && sources.length > 1) {
       params.diagnostics.push({
         level: "error",
@@ -385,7 +419,7 @@ export function resolvePluginPackageEntries(
       continue;
     }
     for (const entry of sources) {
-      entries.push({ ...entry, idHint });
+      entries.push({ ...entry, ...entryIds(entry.entryPath, idHint) });
     }
   }
   return entries;
@@ -408,7 +442,6 @@ export function resolveBundledSourceCheckoutExtensionsDir(
     return undefined;
   }
   const legacyRoot = buildLegacyBundledRootPath(bundledRoot);
-  // Discovery must not touch a root that containment has not admitted.
   if (
     !legacyRoot ||
     !isPluginInPackageBundledRoots({
@@ -422,9 +455,6 @@ export function resolveBundledSourceCheckoutExtensionsDir(
   return legacyRoot;
 }
 
-// Host provenance is a fact about where a plugin lives, not how it was referenced.
-// These are exactly the trees the bundled scan walks, so a configured alias of
-// anything inside them is that same host-owned plugin and must classify identically.
 function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
   const realDir = pluginCacheRealpathSync(dir) ?? path.resolve(dir);
@@ -433,8 +463,11 @@ function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-function readChildDirectoryNames(dir: string | undefined): Set<string> {
-  if (!dir || !pluginCacheExistsSync(dir)) {
+function readChildDirectoryNames(
+  dir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
+  if (!dir) {
     return new Set();
   }
   try {
@@ -445,19 +478,30 @@ function readChildDirectoryNames(dir: string | undefined): Set<string> {
           .map((entry) => entry.name),
       ),
     );
-  } catch {
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+      diagnostics.push(pluginPathFailureDiagnostic(dir, "bundled", error));
+    }
     return new Set();
   }
 }
 
-function readBundledDistOptOutDirectoryNames(sourceExtensionsDir: string | undefined): Set<string> {
+function readBundledDistOptOutDirectoryNames(
+  sourceExtensionsDir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
   const names = new Set<string>();
   if (!sourceExtensionsDir) {
     return names;
   }
-  for (const name of readChildDirectoryNames(sourceExtensionsDir)) {
+  for (const name of readChildDirectoryNames(sourceExtensionsDir, diagnostics)) {
     const packageManifest = getPackageManifestMetadata(
-      readPackageManifest(path.join(sourceExtensionsDir, name), false) ?? undefined,
+      readPackageManifest({
+        dir: path.join(sourceExtensionsDir, name),
+        rejectHardlinks: false,
+        origin: "bundled",
+        diagnostics,
+      }) ?? undefined,
     );
     if (packageManifest?.build?.bundledDist === false) {
       names.add(name);
@@ -469,12 +513,75 @@ function readBundledDistOptOutDirectoryNames(sourceExtensionsDir: string | undef
 function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact = false) {
   const result: PluginDiscoveryResult = { candidates: [], diagnostics: [] };
   const { candidates, diagnostics } = result;
-  // Physical aliases merge only after each acquisition phase independently admits them.
   const attemptedSources = new Map<string, PluginCandidate | undefined>();
+
+  function collectResourceDeclarations(params: {
+    dir: string;
+    rootRealPath?: string;
+    origin: PluginOrigin;
+    pluginIdHint?: string;
+  }) {
+    const manifest = loadPluginManifest(
+      params.dir,
+      shouldRejectHardlinkedPluginFiles({ origin: params.origin, rootDir: params.dir, env }),
+      params.rootRealPath,
+    );
+    if (!manifest.ok) {
+      // Ordinary backup validates declarations only for registry-admitted candidates.
+      // Retention still reports them when a missing runtime prevents admission.
+      if (
+        manifest.diagnosticCode &&
+        (manifest.diagnosticCode !== "backup-resource-declaration-invalid" ||
+          getPluginCache().discoveryPermissionPolicy === "preserve")
+      ) {
+        diagnostics.push({
+          level: "error",
+          code: manifest.diagnosticCode,
+          pluginId: params.pluginIdHint ?? path.basename(params.dir),
+          message: manifest.error,
+          source: manifest.manifestPath,
+        });
+      }
+      return manifest;
+    }
+    if (manifest.manifest.backupResources?.length) {
+      // Retention cannot depend on whether an executable entry is installed.
+      // Its fresh read-only scan must also preserve unsafe metadata for refusal.
+      const issue =
+        getPluginCache().discoveryPermissionPolicy === "preserve"
+          ? checkPathStatAndPermissions({
+              env,
+              source: manifest.manifestPath,
+              rootDir: params.rootRealPath ?? params.dir,
+              origin: params.origin,
+              uid: currentUid(),
+            })
+          : null;
+      if (issue) {
+        diagnostics.push({
+          ...issue,
+          level: "error",
+          code: "plugin-manifest-inspection-failed",
+          pluginId: manifest.manifest.id,
+          message: `Cannot inspect plugin resource declaration: ${issue.message}`,
+        });
+      } else {
+        (result.resourceDeclarations ??= []).push({
+          pluginId: manifest.manifest.id,
+          rootDir: params.dir,
+          manifestPath: manifest.manifestPath,
+          origin: params.origin,
+          resources: manifest.manifest.backupResources,
+        });
+      }
+    }
+    return manifest;
+  }
 
   function addCandidate(params: {
     idHint: string;
     effectivePluginId?: string;
+    runtimeIdHint?: string;
     installOwner?: string;
     installOwnerAmbiguous?: true;
     diagnosticIdHint?: string;
@@ -508,6 +615,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const issue =
       checkSourceEscapesRoot({ source: resolved, rootDir: resolvedRoot }) ??
       checkPathStatAndPermissions({
+        env,
         source: resolved,
         rootDir: resolvedRoot,
         origin: params.origin,
@@ -531,6 +639,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const candidate = {
       idHint: params.idHint,
       ...(params.effectivePluginId ? { effectivePluginId: params.effectivePluginId } : {}),
+      ...(params.runtimeIdHint ? { runtimeIdHint: params.runtimeIdHint } : {}),
       ...(params.diagnosticIdHint && params.diagnosticIdHint !== params.idHint
         ? { diagnosticIdHint: params.diagnosticIdHint }
         : {}),
@@ -555,7 +664,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         ? { requiredPluginIds: params.requiredPluginIds }
         : {}),
       ...(params.requiredPluginSource ? { requiredPluginSource: params.requiredPluginSource } : {}),
-    } satisfies PluginCandidate;
+    } satisfies PluginCandidate & PackEntryIdHints;
     recordPluginCandidateInstallOwner(
       candidate,
       params.installOwner,
@@ -579,10 +688,23 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rootDir: dir,
       env,
     });
-    const manifest = readPackageManifest(dir, rejectHardlinks, rootRealPath);
+    const manifest = readPackageManifest({
+      dir,
+      rejectHardlinks,
+      rootRealPath,
+      origin: params.origin,
+      diagnostics,
+    });
     const packageMetadata = getPackageManifestMetadata(manifest ?? undefined);
-    // Compatibility can return early, so resolve one canonical diagnostic owner before every check.
-    const manifestResult = loadPluginManifest(dir, rejectHardlinks, rootRealPath);
+    const manifestResult = collectResourceDeclarations({
+      dir,
+      rootRealPath,
+      origin: params.origin,
+      pluginIdHint:
+        normalizeOptionalString(packageMetadata?.plugin?.id) ??
+        normalizeOptionalString(packageMetadata?.channel?.id) ??
+        derivePackagePluginIdHint(manifest?.name),
+    });
     const candidateManifest = manifestResult.ok ? manifestResult : undefined;
     const manifestId = candidateManifest?.manifest.id;
     const pluginIdHint =
@@ -630,16 +752,11 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rejectHardlinks,
     };
     const setupSource = resolvePackageSetupSource(packageEntryParams);
-    const addPackageCandidate = (
-      source: string,
-      idHint: string,
-      effectivePluginId?: string,
-    ): void => {
+    const addPackageCandidate = (entry: PackEntryIdHints & { source: string }) => {
       addCandidate({
-        idHint,
-        ...(effectivePluginId ? { effectivePluginId } : {}),
+        ...entry,
+        effectivePluginId: extensions.length > 1 ? entry.idHint : undefined,
         diagnosticIdHint: pluginIdHint,
-        source,
         ...(setupSource ? { setupSource } : {}),
         rootDir: dir,
         origin: params.origin,
@@ -660,11 +777,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         manifestId: manifestId ?? normalizeOptionalString(packageMetadata?.plugin?.id),
       });
       for (const entry of entries) {
-        addPackageCandidate(
-          entry.source,
-          entry.idHint,
-          extensions.length > 1 ? entry.idHint : undefined,
-        );
+        addPackageCandidate(entry);
       }
       return true;
     }
@@ -703,11 +816,26 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       }
     }
 
-    const indexFile = [...DEFAULT_PLUGIN_ENTRY_CANDIDATES]
-      .map((candidate) => path.join(dir, candidate))
-      .find((candidate) => pluginCacheExistsSync(candidate));
+    let indexFile: string | undefined;
+    for (const candidate of DEFAULT_PLUGIN_ENTRY_CANDIDATES) {
+      const source = path.join(dir, candidate);
+      try {
+        if (pluginCacheStatSync(source, true)) {
+          indexFile = source;
+          break;
+        }
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+          continue;
+        }
+        diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
+        // Cleanup needs the incomplete-inspection fact, while ordinary discovery
+        // can still load a later implicit entry through the usual safety checks.
+        continue;
+      }
+    }
     if (indexFile && isExtensionFile(indexFile)) {
-      addPackageCandidate(indexFile, manifestId ?? path.basename(dir));
+      addPackageCandidate({ source: indexFile, idHint: manifestId ?? path.basename(dir) });
       return true;
     }
     return false;
@@ -720,30 +848,32 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       skipDirectories?: Set<string>;
     },
   ) {
-    if (!pluginCacheExistsSync(params.dir)) {
-      return;
-    }
     let entries: PluginDirectoryEntry[];
     try {
       entries = readPluginCacheDirectory(params.dir).toSorted((left, right) =>
         left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
       );
     } catch (err) {
-      diagnostics.push(
-        params.origin === "config"
-          ? pluginPathFailureDiagnostic(params.dir, params.origin, err)
-          : {
-              level: "warn",
-              message: `failed to read extensions dir: ${params.dir} (${String(err)})`,
-              source: params.dir,
-            },
-      );
+      if (
+        params.origin === "config" ||
+        (!hasErrnoCode(err, "ENOENT") && !hasErrnoCode(err, "ENOTDIR"))
+      ) {
+        diagnostics.push(pluginPathFailureDiagnostic(params.dir, params.origin, err));
+      }
       return;
     }
 
     for (const entry of entries) {
       const fullPath = path.join(params.dir, entry.name);
-      const type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath) : entry;
+      let type;
+      try {
+        type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath, true) : entry;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(fullPath, params.origin, error));
+        }
+        continue;
+      }
       const entryType = type?.isFile() ? "file" : type?.isDirectory() ? "directory" : null;
       if (entryType === "file") {
         const shouldScanFile = params.scanFiles ?? params.origin === "bundled";
@@ -804,12 +934,27 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     },
   ) {
     const resolved = resolveUserPath(params.rawPath, env);
+    const firstDiagnostic = diagnostics.length;
     const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
+    const missing = diagnostics
+      .slice(firstDiagnostic)
+      .some((diagnostic) => diagnostic.code === "configured-plugin-path-unavailable");
+    if ((stat?.isFile() || missing) && isExtensionFile(resolved)) {
+      const dir = path.dirname(resolved);
+      const origin =
+        (params.origin === "config" || params.origin === "global") &&
+        isHostBundledPluginRoot(dir, env)
+          ? "bundled"
+          : params.origin;
+      collectResourceDeclarations({
+        dir,
+        rootRealPath: pluginCacheRealpathSync(dir) ?? undefined,
+        origin,
+      });
+    }
     if (!stat) {
       return;
     }
-    // Origin gates entry resolution and bundled runtime privileges. Configured
-    // paths and install records must resolve host-owned plugins as bundled.
     const origin =
       (params.origin === "config" || params.origin === "global") &&
       isHostBundledPluginRoot(stat.isFile() ? path.dirname(resolved) : resolved, env)
@@ -871,8 +1016,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         discoverFromPath({ rawPath: loadPath.trim(), origin: "config", workspaceDir });
       }
     }
-    // Explicit operator selection is its own fact: host-owned aliases keep bundled
-    // origin, so duplicate precedence must not read selection off `origin` alone.
     for (const candidate of candidates.slice(firstConfigured)) {
       candidate.configSelected = true;
     }
@@ -882,8 +1025,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const seenDiagnostics = new Set<string>();
     const uniqueDiagnostics: PluginDiagnostic[] = [];
     for (const candidate of candidates) {
-      // Only an independently accepted bundled candidate can establish bundled
-      // provenance. A configured alias must not downgrade that same physical entry.
       const key = pluginCacheRealpathSync(candidate.source) ?? path.resolve(candidate.source);
       const existing = candidatesBySource.get(key);
       if (existing) {
@@ -936,7 +1077,6 @@ function discoveryPolicy(env: NodeJS.ProcessEnv, bundledRoot?: string) {
   return {
     ownershipUid: currentUid(),
     compatibilityHostVersion: resolveCompatibilityHostVersion(env),
-    // Configured-path classification depends on the host's bundled tree.
     bundledRoot: bundledRoot ?? resolveBundledPluginsDir(env) ?? "",
     nix: resolveIsNixMode(env),
     sourceOverlaysDisabled: env.OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS ?? "",
@@ -947,7 +1087,6 @@ function discoveryPolicy(env: NodeJS.ProcessEnv, bundledRoot?: string) {
   };
 }
 
-/** Discovers only explicit plugins.load.paths candidates without scanning shared roots. */
 export function discoverConfiguredPluginLoadPaths(
   params: ConfiguredPluginDiscoveryParams,
 ): PluginDiscoveryResult {
@@ -966,7 +1105,6 @@ export function discoverConfiguredPluginLoadPaths(
   }
   const scanner = createPluginScanner(env, params.inspectingPreviousArtifact);
   scanner.discoverConfiguredPaths(params.loadPaths, normalizeOptionalString(params.workspaceDir));
-  // Doctor needs raw alias counts and diagnostics, not the full scan's publication pass.
   const result = params.deduplicate ? scanner.finish() : scanner.result;
   cache.set(key, result);
   return result;
@@ -1030,6 +1168,7 @@ function discoverSharedPluginRoots(params: {
       const sourceCheckoutExtensionsDir = resolveBundledSourceCheckoutExtensionsDir(roots.stock);
       const bundledDistOptOutDirectories = readBundledDistOptOutDirectoryNames(
         sourceCheckoutExtensionsDir,
+        result.diagnostics,
       );
       if (sourceCheckoutExtensionsDir) {
         for (const dirName of bundledDistOptOutDirectories) {
@@ -1054,7 +1193,7 @@ function discoverSharedPluginRoots(params: {
         discoverInDirectory({
           dir: sourceCheckoutExtensionsDir,
           origin: "bundled",
-          skipDirectories: readChildDirectoryNames(roots.stock),
+          skipDirectories: readChildDirectoryNames(roots.stock, result.diagnostics),
         });
       }
       if (params.rootScope !== "bundled") {
@@ -1071,7 +1210,6 @@ function discoverSharedPluginRoots(params: {
             scanFiles: true,
           });
         }
-        // Explicit load paths remain the operator's override of bundled candidates.
         discoverInDirectory({
           dir: roots.global,
           origin: "global",
@@ -1082,13 +1220,13 @@ function discoverSharedPluginRoots(params: {
     },
     { scope: "shared" },
   );
-  // Keep raw candidates: final alias merging depends on each workspace's configured paths.
   const shared = {
     candidates: result.candidates.map((candidate) => ({
       candidate,
       usesWorkspace: workspaceCandidates.has(candidate),
     })),
     diagnostics: result.diagnostics,
+    resourceDeclarations: result.resourceDeclarations,
   };
   cache.set(key, shared);
   return shared;
@@ -1115,7 +1253,6 @@ export function discoverOpenClawPlugins(params: {
     roots,
     workspaceDir,
     loadPaths: params.extraPaths ?? [],
-    // Install order determines which physical alias is retained during discovery.
     installRecords: Object.entries(params.installRecords ?? {}),
     rootScope: params.rootScope ?? "all",
     policy: discoveryPolicy(env, roots.stock),
@@ -1135,7 +1272,6 @@ export function discoverOpenClawPlugins(params: {
           resolvesToSameDirectory(workspaceRoot, roots.stock) ||
           resolvesToSameDirectory(roots.workspace, roots.global);
         if (roots.workspace && workspaceRoot && !workspaceMatchesSharedRoot) {
-          // Scan only workspace extensions; shared roots retain their installed provenance.
           discoverInDirectory({
             dir: roots.workspace,
             origin: "workspace",
@@ -1153,13 +1289,14 @@ export function discoverOpenClawPlugins(params: {
     rootScope: params.rootScope,
   });
   for (const { candidate, usesWorkspace } of shared.candidates) {
-    // Alias merging mutates selection and symbol-backed ownership, never the shared acquisition.
     result.candidates.push({ ...candidate, ...(usesWorkspace ? { workspaceDir } : {}) });
   }
   result.diagnostics.push(...shared.diagnostics);
+  if (shared.resourceDeclarations?.length) {
+    (result.resourceDeclarations ??= []).push(...shared.resourceDeclarations);
+  }
   scanner.finish();
   addMissingRequiredPluginDiagnostics(result, { env });
   cache.set(key, result);
   return result;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

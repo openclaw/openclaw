@@ -45,7 +45,6 @@ export function createApprovalClientLookup(
     );
 }
 
-/** Install before starting: a previous request's publication cannot admit the next one. */
 export async function waitForApprovalRequested<T>(
   context: Pick<GatewayRequestContext, "broadcast"> &
     Partial<Pick<GatewayRequestContext, "broadcastToConnIds">>,
@@ -78,7 +77,6 @@ export async function waitForApprovalRequested<T>(
   }
 }
 
-/** Capture the first response; the same callback later receives the decision. */
 export async function waitForApprovalAccepted<T>(
   respond: RespondFn,
   start: (respond: RespondFn) => Promise<T>,

@@ -19,7 +19,6 @@ export type UpdateCandidatePluginFileHasher = (
   expected: FileMutationMetadata,
 ) => Promise<string>;
 
-/** The inventory owner drains its four-file read window before retiring these workers. */
 export async function withUpdateCandidatePluginFileHashing<T>(
   operation: (hashFile: UpdateCandidatePluginFileHasher) => Promise<T>,
 ): Promise<T> {
@@ -30,8 +29,6 @@ export async function withUpdateCandidatePluginFileHashing<T>(
     | undefined;
   try {
     return await operation(async (filePath, expected) => {
-      // Keep small graphs in-process. Discovery still owns listing order and its
-      // existing four-file admission bound; workers do only the same pinned hash.
       if (++files < 1024) {
         return hashFileMutationSnapshotSync(filePath, expected);
       }
@@ -43,7 +40,6 @@ export async function withUpdateCandidatePluginFileHashing<T>(
         UpdateCandidatePluginHashRequest,
         UpdateCandidatePluginHashReply
       >(workers);
-      // Transfer only lossless fingerprint fields, not a platform Stats instance.
       const reply = await (
         await pool
       ).run(
@@ -77,8 +73,6 @@ export async function withUpdateCandidatePluginFileHashing<T>(
       }
     });
   } finally {
-    // No per-file deadline or replay: the inventory drains accepted reads, then
-    // joins worker retirement before returning its plan or propagating failure.
     await (await pool)?.close();
   }
 }

@@ -1,5 +1,5 @@
-// Telegram tests cover bot message plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelegramMediaRef } from "./bot-message-context.js";
@@ -34,10 +34,6 @@ vi.mock("openclaw/plugin-sdk/webhook-request-guards", async (importOriginal) => 
 const sleepWithAbort = vi.hoisted(() =>
   vi.fn<(delayMs: number, signal?: AbortSignal) => Promise<void>>(async () => undefined),
 );
-const upsertChannelPairingRequest = vi.hoisted(() =>
-  vi.fn(async () => ({ code: "PAIRCODE", created: true })),
-);
-
 function requireInvocationOrder(mock: { invocationCallOrder: number[] }, context: string): number {
   return expectDefined(mock.invocationCallOrder[0], context);
 }
@@ -63,76 +59,21 @@ type TelegramMessageProcessorTurnContext = Parameters<
   ReturnType<typeof createTelegramMessageProcessor>
 >[0]["turnContext"];
 
-function unexpectedBotDependency(): never {
-  throw new Error("Message processor fixtures mock context construction and dispatch");
-}
-
-vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/conversation-runtime")>()),
-  recordInboundSession: unexpectedBotDependency,
-  upsertChannelPairingRequest,
-}));
-
-vi.mock("openclaw/plugin-sdk/channel-activity-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-activity-runtime")>()),
-  recordChannelActivity: unexpectedBotDependency,
-}));
-
-vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
-  buildChannelInboundEventContext: unexpectedBotDependency,
-}));
-
-vi.mock("openclaw/plugin-sdk/routing", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/routing")>()),
-  resolveInboundLastRouteSessionKey: unexpectedBotDependency,
-}));
-
-vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/security-runtime")>()),
-  resolvePinnedMainDmOwnerFromAllowlist: unexpectedBotDependency,
-}));
-
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>()),
-  readSessionUpdatedAtAsync: unexpectedBotDependency,
-  readAmbientTranscriptWatermarkAsync: unexpectedBotDependency,
-  resolveAmbientTranscriptWatermarkKey: unexpectedBotDependency,
-  resolveStorePath: unexpectedBotDependency,
-}));
-
 describe("telegram bot message processor", () => {
   beforeEach(() => {
-    buildTelegramMessageContext.mockClear();
-    dispatchTelegramMessage.mockClear();
+    buildTelegramMessageContext.mockReset().mockResolvedValue(createMessageContext());
+    dispatchTelegramMessage.mockReset();
     verboseLog.mockClear();
     detachedWork.run.mockClear();
     detachedWork.tasks.length = 0;
     sleepWithAbort.mockReset().mockResolvedValue(undefined);
-    upsertChannelPairingRequest.mockClear();
   });
 
-  const baseTurnContext = {
-    cfg: {},
-    telegramCfg: {},
-  } satisfies TelegramMessageProcessorTurnContext;
-
   const baseDeps = {
+    buildContext: buildChannelInboundEventContext,
     bot: {},
     account: {},
-    historyLimit: 0,
-    dmPolicy: {},
-    allowFrom: [],
-    groupAllowFrom: [],
-    ackReactionScope: "none",
-    logger: {},
-    resolveGroupActivation: () => true,
-    resolveGroupRequireMention: () => false,
-    resolveTelegramGroupConfig: () => ({}),
     runtime: {},
-    replyToMode: "auto",
-    streamMode: "partial",
-    textLimit: 4096,
     opts: {},
   } as unknown as Parameters<typeof createTelegramMessageProcessor>[0];
 
@@ -155,11 +96,26 @@ describe("telegram bot message processor", () => {
       storeAllowFrom: [],
       turnContext: {
         ...turnContext,
-        cfg: turnContext?.cfg ?? baseTurnContext.cfg,
-        telegramCfg: turnContext?.telegramCfg ?? baseTurnContext.telegramCfg,
+        cfg: turnContext?.cfg ?? {},
+        telegramCfg: turnContext?.telegramCfg ?? {},
       },
       options,
     });
+  }
+
+  function processIsolatedReplay(
+    turnContext?: Partial<TelegramMessageProcessorTurnContext>,
+    primaryCtxOverrides: Record<string, unknown> = {},
+  ) {
+    return processSampleMessage(
+      createTelegramMessageProcessor(baseDeps),
+      turnContext,
+      primaryCtxOverrides,
+      {
+        spooledReplay: true,
+        isolateSpooledReplaySettlement: true,
+      },
+    );
   }
 
   function createDispatchFailureHarness(
@@ -357,7 +313,6 @@ describe("telegram bot message processor", () => {
   it.each([undefined, "queue-cap-old", "queue-cap-new"] as const)(
     "settles a spooled source after its durable receipt: %s",
     async (reason) => {
-      buildTelegramMessageContext.mockResolvedValue(createMessageContext());
       const events: string[] = [];
       const receipt = createDeferred<void>();
       const receiptStarted = createDeferred<void>();
@@ -452,11 +407,9 @@ describe("telegram bot message processor", () => {
     const finished = createDeferred<void>();
     const deliverFallback = vi.fn(async () => {});
     const completed = vi.fn();
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     dispatchTelegramMessage.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
       try {
         await turnAdoptionLifecycle.onAdopted();
-        // The core dispatch has returned, but Telegram still owns these awaited phases.
         await cleanup.promise;
         draftCleaned.resolve();
         await fallback.promise;
@@ -466,20 +419,9 @@ describe("telegram bot message processor", () => {
         finished.resolve();
       }
     });
-    const processMessage = createTelegramMessageProcessor(baseDeps);
     let completion: Promise<unknown> | undefined;
     try {
-      await expect(
-        processSampleMessage(
-          processMessage,
-          undefined,
-          {},
-          {
-            spooledReplay: true,
-            isolateSpooledReplaySettlement: true,
-          },
-        ),
-      ).resolves.toEqual({ kind: "completed" });
+      await expect(processIsolatedReplay()).resolves.toEqual({ kind: "completed" });
       const task = expectDefined(detachedWork.tasks[0], "detached dispatch task");
       completion = task.then(completed);
       expect(completed).not.toHaveBeenCalled();
@@ -501,26 +443,16 @@ describe("telegram bot message processor", () => {
   });
 
   it("settles a spooled participant retryably when detached admission is refused", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
-    const processMessage = createTelegramMessageProcessor(baseDeps);
     const refusal = new Error("Gateway is restarting");
     detachedWork.run.mockRejectedValueOnce(refusal);
-    await expect(
-      processSampleMessage(
-        processMessage,
-        undefined,
-        {},
-        {
-          spooledReplay: true,
-          isolateSpooledReplaySettlement: true,
-        },
-      ),
-    ).resolves.toEqual({ kind: "failed-retryable", error: refusal });
+    await expect(processIsolatedReplay()).resolves.toEqual({
+      kind: "failed-retryable",
+      error: refusal,
+    });
     expect(dispatchTelegramMessage).not.toHaveBeenCalled();
   });
 
   it("keeps a spooled replay completed when dispatch fails after adoption", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const lateError = new Error("late dispatch failure");
     const finalizeSpooledReplayResult = vi.fn(
       async (result: TelegramMessageProcessingResult): Promise<TelegramMessageProcessingResult> =>
@@ -544,7 +476,6 @@ describe("telegram bot message processor", () => {
   });
 
   it("keeps a pre-adoption owner abort retryable when dispatch returns completed", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const timeoutError = new Error("handler-timeout");
     const abortController = new AbortController();
     const finalizeSpooledReplayResult = vi.fn(
@@ -555,18 +486,12 @@ describe("telegram bot message processor", () => {
       abortController.abort(timeoutError);
       return { kind: "completed" };
     });
-    const processMessage = createTelegramMessageProcessor(baseDeps);
 
     await expect(
-      processSampleMessage(
-        processMessage,
-        {
-          finalizeSpooledReplayResult,
-          spooledReplayAbortSignal: abortController.signal,
-        },
-        {},
-        { spooledReplay: true, isolateSpooledReplaySettlement: true },
-      ),
+      processIsolatedReplay({
+        finalizeSpooledReplayResult,
+        spooledReplayAbortSignal: abortController.signal,
+      }),
     ).resolves.toEqual({ kind: "failed-retryable", error: timeoutError });
     expect(finalizeSpooledReplayResult).toHaveBeenCalledWith(
       { kind: "failed-retryable", error: timeoutError },
@@ -575,7 +500,6 @@ describe("telegram bot message processor", () => {
   });
 
   it("retries active-steer durable replay protection through multiple transient failures", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const finalizerError = new Error("dedupe commit failed");
     const firstRetryError = new Error("first dedupe retry failed");
     const secondRetryError = new Error("second dedupe retry failed");
@@ -617,7 +541,6 @@ describe("telegram bot message processor", () => {
   });
 
   it("stops active-steer durable replay retries when the outer spool owner is cancelled", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const finalizerError = new Error("dedupe commit failed");
     const retryError = new Error("dedupe retry failed");
     const cancellationError = new Error("outer spool timeout");
@@ -638,18 +561,12 @@ describe("telegram bot message processor", () => {
         throw signal.reason;
       }
     });
-    const processMessage = createTelegramMessageProcessor(baseDeps);
 
-    const processing = processSampleMessage(
-      processMessage,
-      {
-        finalizeSpooledReplayResult,
-        completeSpooledReplayAfterIrrevocableAdoption,
-        spooledReplayAbortSignal: outerAbortController.signal,
-      },
-      {},
-      { spooledReplay: true, isolateSpooledReplaySettlement: true },
-    );
+    const processing = processIsolatedReplay({
+      finalizeSpooledReplayResult,
+      completeSpooledReplayAfterIrrevocableAdoption,
+      spooledReplayAbortSignal: outerAbortController.signal,
+    });
 
     await expect(processing).resolves.toEqual({
       kind: "failed-retryable",
@@ -660,7 +577,6 @@ describe("telegram bot message processor", () => {
   });
 
   it("retries deferred adoption after finalization rejects without settling ingress", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const finalizerError = new Error("dedupe commit failed");
     const finalizeSpooledReplayResult = vi
       .fn(
@@ -719,13 +635,11 @@ describe("telegram bot message processor", () => {
   });
 
   it("keeps isolated retry settlement separate from the outer spool participant", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const retryError = new Error("retry this attempt");
     dispatchTelegramMessage.mockResolvedValueOnce({
       kind: "failed-retryable",
       error: retryError,
     });
-    const processMessage = createTelegramMessageProcessor(baseDeps);
     const update = { update_id: 123462 };
     let outerSettles = 0;
 
@@ -739,12 +653,7 @@ describe("telegram bot message processor", () => {
         outerSettles += 1;
         settle(result);
       };
-      return await processSampleMessage(
-        processMessage,
-        undefined,
-        { update },
-        { spooledReplay: true, isolateSpooledReplaySettlement: true },
-      );
+      return await processIsolatedReplay(undefined, { update });
     });
 
     expect(replay.value).toEqual({ kind: "failed-retryable", error: retryError });
@@ -756,7 +665,6 @@ describe("telegram bot message processor", () => {
   });
 
   it("aborts an isolated queued retry when its outer spool owner is cancelled", async () => {
-    buildTelegramMessageContext.mockResolvedValue(createMessageContext());
     const outerAbortController = new AbortController();
     const { promise: deferred, resolve: markDeferred } = Promise.withResolvers<void>();
     let queuedAbortSignal: AbortSignal | undefined;
@@ -773,14 +681,10 @@ describe("telegram bot message processor", () => {
       await turnAdoptionLifecycle?.onAbandoned?.();
       return { kind: "completed" };
     });
-    const processMessage = createTelegramMessageProcessor(baseDeps);
 
-    const processing = processSampleMessage(
-      processMessage,
-      { spooledReplayAbortSignal: outerAbortController.signal },
-      {},
-      { spooledReplay: true, isolateSpooledReplaySettlement: true },
-    );
+    const processing = processIsolatedReplay({
+      spooledReplayAbortSignal: outerAbortController.signal,
+    });
     await deferred;
     outerAbortController.abort(new Error("outer spool timeout"));
 

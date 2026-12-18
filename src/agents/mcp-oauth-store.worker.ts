@@ -48,7 +48,6 @@ function ensurePendingSchema(database: EngineConnection): void {
     return;
   }
   ensureMcpOAuthPendingSchema(database);
-  // First-use DDL and its cache entry share the outer transaction's outcome.
   deferSqlitePostCommitPublication(database, () => pendingSchemaDatabases.add(database));
 }
 
@@ -66,7 +65,6 @@ function ownedWrite<Input extends McpOAuthOwnedStore, Result>(
           ensurePendingSchema(db);
         }
         const result = operation(db, input, assertOwned);
-        // The final grant can refuse a mutation and roll back the whole transaction.
         assertStoreLease(db, input, "commit");
         return result;
       },
@@ -150,7 +148,6 @@ export const mcpOAuthOperations = {
     true,
   ),
   "mcpOAuth.clear": ownedWrite((database, input: McpOAuthOwnedStore, assertOwned): void => {
-    // Doctor imports retired credentials only into an explicitly uninitialized row.
     replaceMcpOAuthStoreInDatabase(
       database,
       input.storeKey,
@@ -168,7 +165,6 @@ export const mcpOAuthOperations = {
     const database = open();
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Requester key grammar excludes SQL wildcards; cleanup includes orphaned callbacks.
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
         ensurePendingSchema(db);
         executeSqliteQuerySync(

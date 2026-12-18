@@ -41,6 +41,7 @@ export async function requestChatSend(
     sessionId?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
@@ -84,8 +85,7 @@ export async function requestChatSend(
   const client = state.client!;
   try {
     if (
-      row?.cyberAccessProgram &&
-      row.cyberAccessProgram !== "standard" &&
+      row &&
       (!sessionId || row.sessionId === sessionId) &&
       visibleSessionMatches(state, sessionKey, selectedAgentId)
     ) {
@@ -115,14 +115,13 @@ export async function requestChatSend(
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(params.expectedLeafEntryId !== undefined
           ? { expectedLeafEntryId: params.expectedLeafEntryId }
           : {}),
         idempotencyKey: params.runId,
         attachments,
       },
-      // Audio transcription precedes admission; cancellation and connection lifetime
-      // still own that wait. Text retains the bounded startup admission deadline.
       {
         timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,

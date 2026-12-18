@@ -17,7 +17,6 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 function observeLifecycleContention() {
-  // Admission probes this PID only after the real lock reports contention.
   const contended = createDeferred();
   const isPidAlive = pidAlive.isPidAlive;
   vi.spyOn(pidAlive, "isPidAlive").mockImplementation((pid) => {

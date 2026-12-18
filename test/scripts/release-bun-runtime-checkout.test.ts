@@ -31,8 +31,6 @@ it("keeps the Bun action's staging helper and pin in its trusted sparse checkout
   const identity = requiredStep("Resolve job workflow identity");
   const selectedSource = requiredStep("Materialize selected-source contract resolver");
 
-  // The identity guard binds the default checkout to the called workflow before
-  // candidate source can replace files used to install the trusted runtime.
   expect(steps.indexOf(identity)).toBeLessThan(steps.indexOf(checkout));
   expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
   expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(selectedSource));

@@ -19,10 +19,7 @@ async function request(url, options, service) {
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-    } catch {
-      // An ambiguous Discord transport failure can produce a duplicate message.
-      // A bounded retry is preferable to silently losing the release result.
-    }
+    } catch {}
     if (response?.ok) {
       return response;
     }
@@ -100,8 +97,9 @@ function releaseResult(run, jobs, platform) {
         "Release job details could not be retrieved. The release outcome and store acceptance are unconfirmed.",
     };
   }
+  const completedJobs = jobs.filter((job) => job.status === "completed");
   const releaseName = `Prepare and upload ${platform} release`;
-  const release = jobs.find((job) => job.name === releaseName);
+  const release = completedJobs.find((job) => job.name === releaseName);
   const upload = release?.steps?.find((step) => step.name === releaseName);
   if (
     run.conclusion === "success" &&
@@ -116,7 +114,9 @@ function releaseResult(run, jobs, platform) {
           : "Google Play upload completed.",
     };
   }
-  const failedJob = jobs.find((job) => !["success", "skipped", "neutral"].includes(job.conclusion));
+  const failedJob = completedJobs.find(
+    (job) => !["success", "skipped", "neutral"].includes(job.conclusion),
+  );
   const failedStep = failedJob?.steps?.find(
     (step) => !["success", "skipped", "neutral"].includes(step.conclusion),
   );
@@ -148,38 +148,41 @@ function releaseResult(run, jobs, platform) {
   if (upload?.conclusion === "skipped") {
     return { passed: false, detail: `${reason} Upload was not started.` };
   }
-  // The prepare/upload step also builds, captures screenshots, and stages the
-  // store release. Its failure alone cannot establish whether the store accepted a build.
   return { passed: false, detail: `${reason} Store acceptance is unconfirmed.` };
 }
 
 async function main() {
   const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
-  const run = event.workflow_run;
   const release = releases.find(
-    ({ platform, path }) =>
-      run?.path === path && run.display_title === `${platform} Store release (weekly)`,
+    ({ path }) => process.env.GITHUB_WORKFLOW_REF === `${repository}/${path}@refs/heads/main`,
   );
   if (
-    process.env.GITHUB_EVENT_NAME !== "workflow_run" ||
-    event.action !== "completed" ||
-    event.repository?.full_name !== repository ||
-    run?.head_repository?.full_name !== repository ||
-    run?.event !== "schedule" ||
-    run.head_branch !== "main" ||
-    run.status !== "completed" ||
+    process.env.GITHUB_EVENT_NAME !== "schedule" ||
+    event.schedule !== "0 11 * * 1" ||
+    process.env.GITHUB_REPOSITORY !== repository ||
+    process.env.GITHUB_REF !== "refs/heads/main" ||
     !release
   ) {
     console.log("No scheduled store release notification is needed.");
     return;
   }
+  const results = [process.env.RELEASE_QUALIFICATION_RESULT, process.env.RELEASE_UPLOAD_RESULT];
+  if (!results.every((result) => ["success", "failure", "cancelled", "skipped"].includes(result))) {
+    throw new NotificationError("The qualification and upload job results are invalid.");
+  }
+  const run = {
+    id: Number(process.env.GITHUB_RUN_ID),
+    run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+    conclusion:
+      ["failure", "cancelled", "skipped"].find((result) => results.includes(result)) ?? "success",
+  };
   if (
     !Number.isSafeInteger(run.id) ||
     run.id <= 0 ||
     !Number.isSafeInteger(run.run_attempt) ||
     run.run_attempt <= 0
   ) {
-    throw new NotificationError("The completed release run identity is invalid.");
+    throw new NotificationError("The release run identity is invalid.");
   }
   const secret = process.env.DISCORD_MOBILE_RELEASE_WEBHOOK_URL;
   if (!secret) {
@@ -239,7 +242,6 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  // Never emit request errors or response bodies: Discord URLs contain credentials.
   console.error(
     `::error::${error instanceof NotificationError ? error.message : "Mobile store release notification failed; check the workflow configuration."}`,
   );

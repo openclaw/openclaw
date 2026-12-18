@@ -1,28 +1,49 @@
+import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   resolveScopeKeyCaseInsensitive,
   resolveScopeRequireMention,
   resolveScopeToolsPolicy,
+  type GroupToolPolicyBySenderConfig,
   type GroupToolPolicyConfig,
   type ScopeTree,
 } from "openclaw/plugin-sdk/channel-policy";
 import type { IrcChannelConfig } from "./types.js";
+
+const definedToolsBySenderCache = new WeakMap<object, GroupToolPolicyBySenderConfig>();
+
+function definedToolsBySender(
+  toolsBySender: IrcChannelConfig["toolsBySender"],
+): GroupToolPolicyBySenderConfig | undefined {
+  if (!toolsBySender) {
+    return undefined;
+  }
+  let defined = definedToolsBySenderCache.get(toolsBySender);
+  if (!defined) {
+    defined = {};
+    for (const [key, policy] of Object.entries(toolsBySender)) {
+      if (policy) {
+        defined[key] = policy;
+      }
+    }
+    definedToolsBySenderCache.set(toolsBySender, defined);
+  }
+  return defined;
+}
 
 function resolveIrcGroupScope(params: {
   groups?: Record<string, IrcChannelConfig>;
   target: string;
 }) {
   const { "*": wildcard, ...groups } = params.groups ?? {};
-  // This adapter historically reads tools only; do not widen it to toolsBySender.
   const project = (entry: IrcChannelConfig) => ({
     requireMention: entry.requireMention,
     tools: entry.tools,
+    toolsBySender: definedToolsBySender(entry.toolsBySender),
   });
   const tree: ScopeTree = {
     defaults: wildcard ? project(wildcard) : undefined,
     scopes: Object.fromEntries(Object.entries(groups).map(([key, entry]) => [key, project(entry)])),
   };
-  // Legacy IRC matching checks exact keys before case-insensitive keys;
-  // the canonical helper preserves that order.
   const key = resolveScopeKeyCaseInsensitive(tree, params.target);
   return { tree, path: key ? [key] : [] };
 }
@@ -51,10 +72,24 @@ export function resolveIrcGroupRequireMention(params: {
   return resolveScopeRequireMention({ tree, path });
 }
 
-export function resolveIrcGroupToolPolicy(params: {
-  groups?: Record<string, IrcChannelConfig>;
-  target: string;
-}): GroupToolPolicyConfig | undefined {
+export function resolveIrcGroupToolPolicy(
+  params: {
+    groups?: Record<string, IrcChannelConfig>;
+    target: string;
+  } & Pick<
+    ChannelGroupContext,
+    "senderPolicyMode" | "senderId" | "senderName" | "senderUsername" | "senderE164"
+  >,
+): GroupToolPolicyConfig | undefined {
   const { tree, path } = resolveIrcGroupScope(params);
-  return resolveScopeToolsPolicy({ tree, path });
+  return resolveScopeToolsPolicy({
+    tree,
+    path,
+    messageProvider: "irc",
+    senderPolicyMode: params.senderPolicyMode,
+    senderId: params.senderId,
+    senderName: params.senderName,
+    senderUsername: params.senderUsername,
+    senderE164: params.senderE164,
+  });
 }

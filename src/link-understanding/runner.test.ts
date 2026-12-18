@@ -84,6 +84,24 @@ it.each([
   expect(commandMock).not.toHaveBeenCalled();
 });
 
+it("only reuses fetched pages whose bare URLs remain in the edited request", async () => {
+  mockGuardedFetch("first page");
+  mockGuardedFetch("second page");
+  const first = "https://example.com/one";
+  const second = "https://example.com/two";
+  let select: ((text: string) => string) | undefined;
+  await applyLinkUnderstanding({
+    ctx: { Body: `${first} ${second}` },
+    cfg: cfg({ command: "curl", args: ["{{LinkUrl}}"] }, { maxLinks: 2 }),
+    onPreparedLinks: (read) => {
+      select = read;
+    },
+  });
+  expect(select?.(`Summarize ${first} ${second}`)).toBe("first page\nsecond page");
+  expect(select?.(`https://example.com/new [removed](${first}) ${second}`)).toBe("second page");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   { channel: "slack", chatType: "channel", keyPrefix: "agent:main:" },
   { keyPrefix: "slack:" },
@@ -173,6 +191,24 @@ it.each([
     expect(JSON.stringify(log.mock.calls)).not.toContain(body);
   },
 );
+
+it("keeps link enrichment in the video transcript without copying the model-only notice", async () => {
+  const caption = `Review this clip: ${source}`;
+  const notice = "[Video attachment not analyzed: no video-understanding model is configured]";
+  const modelText = `${caption}\n\n${notice}`;
+  mockGuardedFetch();
+  mockCommand("Page summary");
+  const { ctx, run } = fixture({
+    Body: modelText,
+    agentText: modelText,
+    RawBody: caption,
+    MediaUnderstandingTranscriptText: caption,
+  });
+  await run();
+  expect(ctx.agentText).toBe(`${modelText}\n\nPage summary`);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(`${caption}\n\nPage summary`);
+  expect(ctx.RawBody).toBe(caption);
+});
 
 it("cancellation overrides successful exit without fallback or context changes", async () => {
   const { ctx, before, controller, run } = fixture(

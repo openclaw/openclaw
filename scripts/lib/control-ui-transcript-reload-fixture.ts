@@ -2,7 +2,6 @@ import type { createControlUiTeamScaleFixture } from "../../ui/src/test-helpers/
 import { createActiveTranscriptReloadFixture } from "../../ui/src/test-helpers/control-ui-team-scale-history-fixture.ts";
 import type { TranscriptWitnesses } from "./control-ui-warm-reload-probe.ts";
 
-/** Native persistence primes the saved phase; measured reloads receive the live phase. */
 export function createTranscriptReloadWitness(
   fixture: ReturnType<typeof createControlUiTeamScaleFixture>,
   active = false,
@@ -62,7 +61,6 @@ export function createTranscriptReloadWitness(
           : value,
       );
     }
-    // Preserve the visible reaction across both IDs; one unused lookup alias remains per phase.
     const reactions = fixture.scenario.sessionReactions?.[fixture.selectedSessionKey];
     const reaction = reactions?.[metadata.id];
     if (reactions && reaction) {
@@ -98,7 +96,6 @@ export function createTranscriptReloadWitness(
       intermediate: activeHistory?.intermediate.length ?? messages.length,
       live: activeHistory?.live.length ?? messages.length,
     },
-    // Native persistence retains the last 80 distinct-sequence fixture messages.
     snapshotMessageCount: Math.min(variants.saved.length, 80),
     preparedAt: new Date().toISOString(),
   };

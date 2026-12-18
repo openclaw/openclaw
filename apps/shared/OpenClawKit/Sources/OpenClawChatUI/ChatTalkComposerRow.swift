@@ -146,8 +146,8 @@ struct ChatTalkComposerRow<Trailing: View>: View {
     private func muteButton(_ toggle: @escaping @MainActor () -> Void) -> some View {
         let muted = self.control.isMicrophoneMuted
         return Button(action: toggle) {
-            Image(systemName: muted ? "mic.slash" : "mic")
-                .font(OpenClawChatTypography.composerGlyph)
+            ChatComposerMicSymbol.image(muted: muted)
+                .font(OpenClawChatTypography.composerMicGlyph)
                 .foregroundStyle(CleanChatComposerMetrics.footerInk)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: self.controlHeight, height: self.controlHeight)

@@ -1,4 +1,3 @@
-// OpenClaw SDK tests cover transport behavior.
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenClaw } from "./client.js";
@@ -92,7 +91,6 @@ describe("GatewayClientTransport", () => {
         client.opts.onHelloOk?.({ sessionId: "connection-1" });
         await connecting;
 
-        // Keep these in the event-pump queue until after close, as socket callbacks can.
         for (let seq = 1; seq <= 101; seq += 1) {
           client.opts.onEvent?.(
             stream === "chat"

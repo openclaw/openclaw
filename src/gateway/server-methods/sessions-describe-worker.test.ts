@@ -434,7 +434,12 @@ it.each(["agent", "main alias"] as const)(
         agentId: route === "agent" ? "work" : "main",
         sessionId: route === "agent" ? "work-global" : "main-global",
         thinkingLevels:
-          route === "agent" ? expect.arrayContaining([{ id: "low", label: "low" }]) : [],
+          route === "agent"
+            ? expect.arrayContaining([
+                { id: "low", label: "low", fallback: true },
+                { id: "ultra", label: "ultra" },
+              ])
+            : [],
       });
     }),
 );
@@ -486,6 +491,7 @@ it.each(["executor", "reservation"] as const)(
         groupId: "owned-queue",
         swarmRequesterSessionKey: targetKey,
       });
+      await seedSession(run.childSessionKey, { spawnedBy: targetKey, visibility: "shared" });
       subagentRuns.set(run.runId, run);
       let claim: string | undefined;
       const reservationReleases: Promise<void>[] = [];

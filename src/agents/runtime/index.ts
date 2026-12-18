@@ -1,14 +1,9 @@
-/** OpenClaw-owned agent runtime facade; the plugin SDK module owns the adapter. */
 export {
   Agent,
   bashExecutionToText,
   calculateContextTokens,
-  compact,
   estimateContextTokens,
   estimateTokens,
-  generateSummary,
-  openClawAgentCoreRuntime,
-  shouldCompact,
   BRANCH_SUMMARY_PREFIX,
   BRANCH_SUMMARY_SUFFIX,
   COMPACTION_SUMMARY_PREFIX,
@@ -27,7 +22,6 @@ export type {
   AgentToolUpdateCallback,
   CompactionPreparation,
   CompactionResult,
-  CompactionSummaryPrompt,
   SessionTreeEntry,
   StreamFn,
   ThinkingLevel,

@@ -92,8 +92,6 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
   },
   async (params) => {
     const normalized = params.command.commandBodyNormalized;
-    // Bare or unknown /skill commands are deterministic help responses; handling
-    // them here avoids falling through into a full agent/model turn.
     const [, rawName] = normalized.match(/^\/skill(?:\s+([^\s]+))?/u) ?? [];
     const skillCommands = await resolveSkillCommands(params, true);
     if (
@@ -224,8 +222,6 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
       return commandReply(buildToolsMessage(result, { verbose }));
     });
   } catch {
-    // Inventory resolves in-process after sender authorization; this path cannot receive
-    // gateway RPC scope errors, so failures here are local discovery failures.
     return commandReply("Couldn't load available tools right now. Try again in a moment.");
   }
 };

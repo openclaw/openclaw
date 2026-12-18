@@ -1,9 +1,68 @@
 /* @vitest-environment jsdom */
 
-import { expect, it } from "vitest";
+import { createRoot } from "solid-js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { requestMcpAppOpen } from "../../components/mcp-app-launch.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { isSidebarSlotVisible, openSlot, promoteSidebarPanel } from "./sidebar-layout.ts";
+
+it("reveals the app's workspace tab when opened from a mobile conversation", () => {
+  const { pane, state } = createMountedPanes([]);
+  const runtime = getPaneTestRuntime(pane);
+  runtime.viewport = { mergedChrome: true };
+  createRoot((dispose) => {
+    onTestFinished(dispose);
+    runtime.mountPanelActions();
+  });
+  requestMcpAppOpen(pane.element, {
+    sessionKey: state.sessionKey,
+    owner: state.client,
+    serverName: "parts",
+    entrypoint: {
+      toolName: "tray",
+      title: "Parts tray",
+      resourceUri: "ui://parts/tray",
+      entrypoint: { type: "thread" },
+    },
+  });
+  expect(isSidebarSlotVisible(pane.render().layout!.region.layout, "workspace")).toBe(true);
+});
+
+it.each(["reveal", "composer"] as const)(
+  "renews open Versions after %s releases suspension",
+  async (restore) => {
+    const { pane, state } = createMountedPanes([]);
+    const runtime = getPaneTestRuntime(pane);
+    runtime.viewport = { mergedChrome: true };
+    const listBranches = vi.spyOn(state.sessions, "listBranches").mockResolvedValue([]);
+    const host = () => pane.render().layout!.region.mobileHost!;
+    host().navigate({
+      area: "details",
+      page: { key: "versions", title: "Versions", details: { kind: "versions" } },
+    });
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+    host().onComposerEditingChange(true);
+    expect(host().suspended).toBe(true);
+    const snapshot = pane.context.gateway.snapshot;
+    pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+    pane.applyGatewaySnapshot(snapshot);
+    await vi.dynamicImportSettled();
+    expect(listBranches).toHaveBeenCalledOnce();
+    if (restore === "reveal") {
+      host().reveal();
+    } else {
+      host().onComposerEditingChange(false);
+    }
+    expect(host().suspended).toBe(false);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
+    host().close();
+    pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+    pane.applyGatewaySnapshot(snapshot);
+    await vi.dynamicImportSettled();
+    expect(listBranches).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("hides a mobile host without closing resources, losing its origin, or changing the desktop layout", () => {
   const { pane, state } = createMountedPanes([]);
@@ -87,14 +146,12 @@ it("enters each session closed on mobile while desktop keeps the saved open pane
   state.sessionKey = "agent:main:another-session";
   expect(read().region.mobileHost!.open).toBe(false);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(false);
-  // An explicit open delivered before the new session renders still applies.
   const openWorkspace = read().primary.chat.onOpenWorkspace;
   state.sessionKey = "agent:main:third-session";
   openWorkspace?.();
   expect(read().region.mobileHost!.open).toBe(true);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 
-  // Returning to a parked pane's session starts closed as well.
   pane.presented = false;
   pane.presented = true;
   expect(read().region.mobileHost!.open).toBe(false);

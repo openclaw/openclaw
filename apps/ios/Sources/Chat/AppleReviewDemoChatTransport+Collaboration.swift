@@ -102,8 +102,15 @@ extension LocalFixtureChatStore {
         return Data(#"{"users":[\#(users.joined(separator: ","))],"truncated":false}"#.utf8)
     }
 
-    func collaborationResponse(_ request: OpenClawChatGatewayRequest) throws -> Data {
+    func collaborationResponse(_ request: OpenClawChatGatewayRequest) async throws -> Data {
         guard let answer = Self.collaborationAnswers[request.method] else { throw URLError(.unsupportedURL) }
+        // `--openclaw-slow-suggestion-fixture`: the Gateway takes a few seconds to decide a suggestion,
+        // so the tapped action's spinner can be captured.
+        if request.method == "session.suggestions.resolve",
+           ProcessInfo.processInfo.arguments.contains("--openclaw-slow-suggestion-fixture")
+        {
+            try await Task.sleep(for: .seconds(6))
+        }
         return try answer(request)
     }
 }

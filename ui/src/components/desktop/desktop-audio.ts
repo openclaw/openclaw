@@ -4,13 +4,13 @@ import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import type { DesktopAudioState } from "./desktop-audio-view.tsx";
+import { openDesktopSocket } from "./desktop-socket.ts";
 
 const SAMPLE_RATE = 48_000;
 const FRAME_BYTES = 4;
 const MAX_FRAMES = SAMPLE_RATE / 4;
 const MAX_SOURCES = 32;
 
-/** A live monitor, not a recording: prefer fresh samples over accumulated latency. */
 class DesktopPcmQueue {
   private remainder = new Uint8Array(0);
   private playhead = 0;
@@ -21,8 +21,6 @@ class DesktopPcmQueue {
   play(bytes: Uint8Array): void {
     const totalBytes = this.remainder.length + bytes.length;
     const completeBytes = totalBytes - (totalBytes % FRAME_BYTES);
-    // Preserve at most three bytes, including half of a stereo frame. Trimming
-    // happens at a frame boundary so left and right never swap after a split.
     const byteAt = (index: number) =>
       index < this.remainder.length
         ? this.remainder[index]!
@@ -83,15 +81,12 @@ class DesktopPcmQueue {
       stopEnded();
       try {
         source.stop();
-      } catch {
-        // A source may have finished before its ended callback was delivered.
-      }
+      } catch {}
       source.disconnect();
     }
   }
 }
 
-/** One desktop observation's receive-only audio socket and playback intent. */
 export function createDesktopAudio(
   host: Pick<HTMLElement, "ownerDocument" | "isConnected"> & {
     embedded: boolean;
@@ -99,7 +94,6 @@ export function createDesktopAudio(
   },
   target: () => { connected: boolean; reconnect: () => void },
 ) {
-  // Protocol admission is synchronous; the view reads through its projection.
   let playbackState: DesktopAudioState = "unavailable";
   let changed: (() => void) | undefined;
   const presentation = projectSource(() => playbackState, {
@@ -158,8 +152,6 @@ export function createDesktopAudio(
       return;
     }
     if (!visible()) {
-      // An observation may settle after hiding, before audio was advertised.
-      // Keep explicit recovery without attaching a hidden socket.
       retire(true);
       return;
     }
@@ -170,7 +162,7 @@ export function createDesktopAudio(
     const connection = generation;
     pendingStops = 0;
     try {
-      const socket = new WebSocket(resolveGatewayWebSocketUrl(stream.wsPath, gatewayUrl));
+      const socket = openDesktopSocket(resolveGatewayWebSocketUrl(stream.wsPath, gatewayUrl));
       activeSocket = socket;
       socket.binaryType = "arraybuffer";
       const current = () => connection === generation && activeSocket === socket;
@@ -218,7 +210,6 @@ export function createDesktopAudio(
     }
   }
 
-  /** Called directly by the button handler: resume must retain user activation. */
   function unmute(): void {
     const socket = activeSocket;
     if (
@@ -297,17 +288,12 @@ export function createDesktopAudio(
       try {
         pendingStops += 1;
         activeSocket.send(JSON.stringify({ action: "stop" }));
-      } catch {
-        // Local teardown must still silence playback after a transport failure.
-      }
+      } catch {}
     }
     setState(state);
   }
 
   function startCapture(): void {
-    // A stopped acknowledgment is the ordered barrier for the old capture.
-    // Do not send the new start until every prior stop has crossed that barrier:
-    // a superseded start may still acknowledge, or be canceled without an ack.
     const socket = activeSocket;
     if (!socket || !startReady || pendingStops > 0) {
       return;
@@ -344,8 +330,6 @@ export function createDesktopAudio(
         stop("blocked");
         return;
       }
-      // PCM before this acknowledgment belongs to an old capture. Start with a
-      // fresh stereo-frame remainder exactly at the accepted capture boundary.
       queue = new DesktopPcmQueue(activeContext);
       setState("playing");
     } else if (

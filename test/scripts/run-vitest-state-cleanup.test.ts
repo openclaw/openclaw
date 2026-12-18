@@ -17,7 +17,6 @@ import { captureOutput, repoRoot, scriptFiles } from "./run-vitest.test-support.
 import { createPreparedWorkerCompiler } from "./vitest-worker-artifacts.prepared.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// These retention fixtures deliberately keep nested namespaces under one owner.
 const shortTempRoot = process.platform === "win32" ? undefined : fs.realpathSync.native("/tmp");
 const cacheDirs = useAutoCleanupTempDirTracker(afterAll);
 let compileCache: string;
@@ -46,7 +45,6 @@ function prepareVitestFixture(root: string, homeName = "home") {
     "package.json",
     JSON.stringify({ private: true, type: "module", packageManager: packageJson.packageManager }),
   );
-  // Keep pnpm's pinned toolchain record without sharing lockfile writes.
   fs.copyFileSync(path.join(repoRoot, "pnpm-lock.yaml"), path.join(root, "pnpm-lock.yaml"));
   files.linkModules();
   return { tmp, home };
@@ -183,8 +181,6 @@ posixIt.each([
       'export VITEST_HOME_SOURCE_MARKER=$(cat "$HOME/profile-marker")\n',
     );
 
-    // These namespaces belong to callers, not the child invocation. Keep an open
-    // SQLite reader in a sibling PID namespace throughout the real Vitest run.
     const siblingRoot = path.join(tmp, "openclaw-test-state", `${process.pid}-7`);
     fs.mkdirSync(siblingRoot, { recursive: true });
     const sibling = new DatabaseSync(path.join(siblingRoot, "sentinel.sqlite"));
@@ -369,8 +365,6 @@ export default {
       pnpm_config_verify_deps_before_run: "false",
     };
     if (profileOnly) {
-      // Node's piped stdin selects .bashrc in level-zero macOS Bash; a parent shell
-      // reaches BASH_ENV instead. Neither may run before the selected profile.
       env.SHLVL = homePolicy === "profile-only-parent-shell" ? "1" : "0";
       env.BASH_ENV = path.join(root, "ambient-profile.sh");
       fs.writeFileSync(env.BASH_ENV, "export VITEST_UNREQUESTED_PROFILE=bash-env\n");
@@ -490,7 +484,6 @@ process.exitCode = (await completion).code ?? 1;`,
       main: [script("run-vitest.mjs"), "run", "--config", configPath, ...vitestArgs],
       batch: [batchEntry],
       live: [script("test-live.mts"), "--", ...vitestArgs],
-      // The watcher supplies --reporter=dot, overriding config reporters.
       pty: [
         script("dev/tui-pty-test-watch.ts"),
         "--mode",
@@ -512,7 +505,6 @@ process.exitCode = (await completion).code ?? 1;`,
       "--",
       ...vitestArgs,
     ];
-    // Keep each real runner's generation and cleanup independent; reuse only compiled bytes.
     const childEnv =
       preparedCompiler && (route === "main" || route === "batch" || route === "live")
         ? preparedCompiler.env(env, "node")
@@ -603,11 +595,8 @@ process.exitCode = (await completion).code ?? 1;`,
       } finally {
         explicit.close();
       }
-      // Receipts can be written before Vitest marks a callback failed. Require its verdict,
-      // independently of the paused-worker control's separately asserted forced teardown.
       const report: JsonTestResults = files.json("report.json");
       if (failFirstFile) {
-        // Both failures must be exact before testing rejection by the normal matrix validator.
         expectFixtureResults(report, testRoot, failRun, true);
         expect(() => expectFixtureResults(report, testRoot, failRun)).toThrowError(
           expect.objectContaining({
@@ -681,7 +670,6 @@ it.each([
     fs.mkdirSync(home);
     fs.mkdirSync(tmp);
     const marker = path.join(root, "child-started");
-    // Resolving a config must never evaluate its contents in the caller process.
     fs.writeFileSync(
       path.join(root, "custom.config.ts"),
       `throw new Error("config evaluated before admission");`,

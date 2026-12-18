@@ -1,5 +1,4 @@
 import type { NodeWorkerWorkspaceQuiescenceInput } from "../../worker/node-workspace-protocol.js";
-// Native script generation reads this static fragment without a TypeScript resolver.
 import {
   WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS as REMOTE_QUIESCENCE_PROBE_JS,
   WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_JS as REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS,
@@ -407,10 +406,6 @@ function watchdogMain(watchedLeasePath, watchedNonce) {
 watchdogMain(process.argv[1], process.argv[2]);
 `;
 
-// Signal sites tolerate ESRCH (gone) without aborting the protocol. EPERM (exists but
-// unsignalable, e.g. macOS SIP-protected same-uid processes on shared static-ssh dev hosts)
-// must not crash cleanup/resume paths, but a freeze target that returns EPERM stays counted
-// as live so quiescence fails closed instead of reporting a still-running process as frozen.
 function createWorkspaceQuiesceScript(local: boolean) {
   return String.raw`(() => {
 ${local ? QUIESCENCE_CONTEXT_JS : REMOTE_QUIESCENCE_CONTEXT_JS}

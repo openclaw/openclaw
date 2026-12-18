@@ -22,19 +22,11 @@ import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-tu
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-// A memory actor must not allocate either persistence or database-worker capacity.
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory actor opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory actor allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory actor opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory actor allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-actor-test";
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };

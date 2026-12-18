@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const XAI_SPEECH_RESPONSE_FORMATS = ["mp3", "wav", "pcm", "mulaw", "alaw"] as const;
 
@@ -62,9 +63,7 @@ export function resolveXaiSpeechResponseFormat(
   target: SpeechSynthesisTarget | undefined,
   configuredFormat?: XaiSpeechResponseFormat,
 ): XaiSpeechResponseFormat {
-  // Voice-note consumers may transcode without raw codec/rate metadata.
-  // Keep streamed output and buffered fallback self-describing.
-  return target === "voice-note" ? "mp3" : (configuredFormat ?? "mp3");
+  return target === "voice-note" ? "mp3" : (configuredFormat ?? XAI_SPEECH_DEFAULTS.outputFormat);
 }
 
 export function xaiSpeechResponseFormatToFileExtension(
@@ -73,6 +72,10 @@ export function xaiSpeechResponseFormatToFileExtension(
   return format === "wav" || format === "pcm" || format === "mulaw" || format === "alaw"
     ? `.${format}`
     : ".mp3";
+}
+
+function resolveXaiTtsVoiceId(config: SpeechProviderConfig): string {
+  return normalizeOptionalString(config.voiceId ?? config.voice) ?? XAI_SPEECH_DEFAULTS.voice;
 }
 
 function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
@@ -88,7 +91,7 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
         normalizeOptionalString(process.env.XAI_BASE_URL) ??
         XAI_BASE_URL,
     ),
-    voiceId: normalizeOptionalString(xai.voiceId ?? xai.voice) ?? "eve",
+    voiceId: resolveXaiTtsVoiceId(xai),
     language: normalizeXaiLanguageCode(xai.language ?? xai.languageCode),
     speed: normalizeXaiSpeechSpeed(xai.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(xai.responseFormat),
@@ -100,7 +103,7 @@ export function readXaiSpeechProviderConfig(config: SpeechProviderConfig) {
     apiKey: normalizeOptionalString(config.apiKey),
     baseUrl:
       normalizeOptionalString(config.baseUrl) ?? normalizeXaiTtsBaseUrl(process.env.XAI_BASE_URL),
-    voiceId: normalizeOptionalString(config.voiceId ?? config.voice) ?? "eve",
+    voiceId: resolveXaiTtsVoiceId(config),
     language: normalizeXaiLanguageCode(config.language ?? config.languageCode),
     speed: normalizeXaiSpeechSpeed(config.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(config.responseFormat),
@@ -189,7 +192,6 @@ export function createXaiSpeechProviderMetadata(
         ...(speed === undefined ? {} : { speed }),
       };
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ providerConfig, cfg }) =>
       Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
       context.isProviderAuthProfileConfigured({ provider: "xai", cfg }),

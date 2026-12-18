@@ -6,7 +6,13 @@ import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalo
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const providerAuthRuntimeMocks = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const providerAuthRuntimeMocks = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: (error: unknown, code: string) =>
+    error instanceof Error && error.name === "ProviderAuthError" && "code" in error
+      ? error.code === code
+      : false,
+}));
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMocks);
 
@@ -137,6 +143,34 @@ describe("ClawRouter plugin", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps explicit model policy denials separate from shared-key failures", () => {
+    const denied = JSON.stringify({ error: { code: "model_not_allowed", message: "Denied" } });
+    const classify = (
+      overrides: Partial<Parameters<NonNullable<typeof provider.classifyFailoverReason>>[0]>,
+    ) =>
+      provider.classifyFailoverReason?.({
+        provider: "clawrouter",
+        status: 403,
+        errorMessage: "",
+        ...overrides,
+      });
+    expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
+    expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
+    for (const overrides of [
+      { code: "proxy_key_revoked" },
+      { code: "403", errorMessage: "403 Forbidden" },
+      { code: "403", errorMessage: '403: {"error":{"code":"proxy_key_revoked"}}' },
+      { code: "403", errorMessage: `403: {"attempts":[${denied}]}` },
+      { code: "403", errorMessage: `403: ${denied.slice(0, -1)}` },
+      { code: "403", errorMessage: "model_not_allowed" },
+      { code: "proxy_key_revoked", errorMessage: `403: ${denied}` },
+      { code: "model_not_allowed", status: 401 },
+      { code: "model_not_allowed", provider: "google" },
+    ]) {
+      expect(classify(overrides)).toBeUndefined();
+    }
+  });
+
   it("resolves authoritative catalog thinking profiles without inventing minimal", () => {
     const efforts = ["none", "low", "medium", "high", "xhigh", "max"];
     const catalogLevels = ["off", "low", "medium", "high", "xhigh", "max"];
@@ -229,7 +263,6 @@ describe("ClawRouter plugin", () => {
       { apiKey: "synthetic-router-key", cacheRetention: "none" },
     );
     await stream.result();
-    // Omitted strictness makes OpenAI require every optional input.
     expect(payloads[0]?.tools).toEqual([
       {
         type: "function",
@@ -427,6 +460,31 @@ describe("ClawRouter plugin", () => {
     );
   });
 
+  it("reports key resolution failures to discovery and stays quiet without a key", async () => {
+    const fetchMock = mockCatalogAuth();
+    const context = {
+      ...catalogContext("unused"),
+      resolveProviderAuth: () => ({
+        apiKey: undefined,
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "profile" as const,
+      }),
+    };
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      new Error("secret provider timed out"),
+    );
+    await expect(provider?.catalog?.run(context)).rejects.toThrow("secret provider timed out");
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      Object.assign(new Error("No API key found"), {
+        name: "ProviderAuthError",
+        code: "missing-provider-auth",
+      }),
+    );
+    expect(await provider?.catalog?.run(context)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("surfaces catalog authentication failures", async () => {
     vi.stubGlobal(
       "fetch",
@@ -601,12 +659,9 @@ describe("ClawRouter plugin", () => {
     vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    // Another credential never receives the first credential's cached catalog.
     await expect(prepare(context)).resolves.toBeUndefined();
-    // The cached catalog expires while ClawRouter is unreachable.
     clearLiveCatalogCacheForTests();
     await expect(prepare(context)).resolves.toBeUndefined();
-    // Later turns do not wait for the retry, and only one retry runs at a time.
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(4);

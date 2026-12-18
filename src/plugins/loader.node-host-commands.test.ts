@@ -1,4 +1,3 @@
-/** Verifies static plugin nodeHostCommands survive non-activating registry loads (node-host path). */
 import { afterAll, afterEach, expect, it } from "vitest";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -11,9 +10,6 @@ import {
 afterEach(resetPluginLoaderTestStateForTest);
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-// The node host resolves its registry via loadPluginRegistryHandle (activate:false).
-// Static nodeHostCommands (e.g. the browser plugin's browser.proxy) must register
-// there too, or headless meeting/browser nodes silently lose their surface.
 it("registers static nodeHostCommands without activation", () => {
   useNoBundledPlugins();
   const plugin = writePlugin({

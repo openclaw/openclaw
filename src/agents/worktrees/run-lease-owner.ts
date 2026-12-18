@@ -3,6 +3,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isLockOwnerDefinitelyStale } from "../../infra/stale-lock-file.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
+import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { worktreeRegistryPublication } from "./registry-publication.js";
 
@@ -76,9 +77,6 @@ function inspectRunLeases(
       continue;
     }
     if (row.lease_key === WORKTREE_REMOVING_LEASE_KEY) {
-      // A removal marker whose remover process died before finalize must self-heal,
-      // otherwise a still-live worktree stays permanently unadmittable. A live marker
-      // carries the owning claim token so a competing remover is rejected.
       removingToken = row.owner;
       continue;
     }
@@ -122,10 +120,16 @@ export function readWorktreeRunLeaseStateInDatabase(db: EngineConnection) {
   return { liveScopes: [...liveScopes], staleScopes: [...staleScopes] };
 }
 
+export const worktreeRunLeaseReadOperations = {
+  "worktrees.liveRunLeaseScopes": (_input: undefined, db) => ({
+    type: "worktrees.liveRunLeaseScopes" as const,
+    value: readWorktreeRunLeaseStateInDatabase(db).liveScopes,
+  }),
+} satisfies WorkerOperationHandlers<EngineConnection>;
+
 export function reapWorktreeRunLeasesInDatabase(db: EngineConnection, scopes: string[]): void {
   const k = getNodeSqliteKysely<WorktreeLeaseDatabase>(db);
   for (const scope of scopes) {
-    // Recheck current owners under the transaction; the sweep grants no delete authority.
     collectLiveRunLeases(db, k, scope);
   }
 }
@@ -134,7 +138,6 @@ export function worktreeRunLeaseScope(worktreeId: string): string {
   return `${WORKTREE_RUN_LEASE_SCOPE_PREFIX}${worktreeId}`;
 }
 
-/** Removed exact snapshots retain exclusive lifecycle custody during destructive expiry. */
 export function assertRegistryMutationCustody(
   db: EngineConnection,
   k: ReturnType<typeof getNodeSqliteKysely<WorktreeLeaseDatabase>>,

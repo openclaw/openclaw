@@ -6,6 +6,47 @@ read_when:
   - You need to diagnose failures or recover a pull request run
 ---
 
+## Spotting a possible main break
+
+The hourly **PR CI Sweeper → failure-clusters** summary links failing jobs on different
+main-targeting PRs when the same assertion failed and their heads diverged from
+a common commit on main, rather than from a shared unmerged patch.
+It matches Vitest file, test name, and error message from check annotations, or a
+failed store assertion from the Docker upgrade-survivor proof. A red shard, an
+exit code, or repeated attempts on one PR do not count. Use the links to confirm
+on main: independent branches can still change the same behavior. This report
+never changes a PR gate or reruns CI.
+
+To inspect a past window with read-only GitHub access, pass its UTC bounds:
+
+```bash
+python3 scripts/ci-failure-clusters.py 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
+```
+
+By default it scans up to 100 failed PR CI runs created in the last four hours.
+The summary counts skipped runs and failures without a usable signature. Transient
+GitHub server errors and rate limits are retried with backoff. If a run still
+cannot be read, the summary links it as unreadable and reports matches from the
+remaining readable runs. An incomplete scan is not an all-clear. If the run
+listing itself is unavailable, the job writes a notice and fails.
+The replay uses the latest retained attempt, not a reconstruction of overwritten
+attempts. A quiet report does not prove main is green.
+
+## Lint phase timings
+
+Admitted native/Bun comparisons in CI include a stderr timing line keyed by the existing leaf ID:
+
+```text
+[oxlint:timing] id=core:0 native_ms=123 parity_ms=45
+```
+
+Both values are elapsed wall time in milliseconds, including subprocess startup
+and output draining. Parity time also includes diagnostic comparison. The line
+appears only when the native and Bun results match and the diagnostic evidence
+is complete. A missing line is not a zero-duration measurement. Diagnostic
+payloads, exit status and selected checks are unchanged; timings do not establish
+CPU use or billing savings.
+
 ## Watching pull request CI
 
 From a source checkout with an authenticated `gh` CLI, wait for one exact
@@ -199,7 +240,7 @@ failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
 matching signatures provide attribution; a job-name-only match still requires
 comparing the failed tests with the main run. The table does not waive a gate.
-See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for run targets, non-Vitest jobs, and options.
 
 ### Recover an existing PR run first

@@ -31,8 +31,6 @@ export function createTerminalRequesterSettleGate() {
   return {
     onResponseSent(requester: TerminalRequester) {
       const key = childKey(requester.caseName, requester.childSessionKey);
-      // Provider completion precedes parent cleanup. The scenario's existing
-      // readiness loop supplies the exact session's authoritative liveness.
       requesters.set(key, requester);
     },
     async settle(this: void, gateway: SessionReader) {

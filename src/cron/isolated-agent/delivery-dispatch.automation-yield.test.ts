@@ -1,12 +1,17 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createRequesterYieldCallback } from "../../agents/openclaw-tools.requester-yield.js";
 import {
   createSubagentStoreRunFixture,
   saveSubagentRegistryToSqlite,
 } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
+import {
+  addSubagentRunForTests,
+  resetSubagentRegistryForTests,
+} from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { isToolResultError } from "../../agents/tool-result-error.js";
 import { createSessionsYieldTool } from "../../agents/tools/sessions-yield-tool.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   installQueueTestPlugin,
   useOutboundRuntime,
@@ -16,13 +21,13 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { makeBaseParams } from "./delivery-dispatch.test-fixtures.js";
 
-// The ended automation has no parent synthesis; only the child owns final output.
 vi.mock("../../agents/run-wait.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/run-wait.js")>()),
   readLatestAssistantReply: async () => undefined,
 }));
 
 useOutboundRuntime();
+afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
 it.each(["none", "announce"] as const)(
   "settles child output after automation yield under delivery %s",
@@ -34,6 +39,7 @@ it.each(["none", "announce"] as const)(
         const send = vi.fn(async (_to: string, text: string) => ({ messageId: text }));
         const params = makeBaseParams({ spawnOnlyHandoff: true, runStartedAt: 10 });
         params.cfgWithAgentDefaults = { gateway: { controlUi: { enabled: false } } };
+        setRuntimeConfigSnapshot(params.cfgWithAgentDefaults);
         params.deps = { matrix: send };
         params.job.delivery = { mode, channel: "matrix", to: "!room:example" };
         params.deliveryPlan = resolveCronDeliveryPlan(params.job);
@@ -76,8 +82,7 @@ it.each(["none", "announce"] as const)(
           resultText: reply,
           terminalReply: { disposition: "visible", text: reply },
         };
-        saveSubagentRegistryToSqlite(new Map([[child.runId, child]]));
-        clearSubagentRunsReadCacheForTest();
+        await addSubagentRunForTests(child);
         const result = await dispatchCronDelivery(params);
         expect(result.disposition).toBeUndefined();
         expect(result.outputText).toBe(reply);

@@ -1,8 +1,15 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { buildGatewayRestartResumeText } from "../../gateway/session-restart-resume-prompt.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
+import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 
 it.each([false, true])(
@@ -24,7 +31,6 @@ it.each([false, true])(
     expect(ctx.BodyForAgent).toBe(text);
     expect(text).toContain(sourceRunId);
     expect(text).not.toMatch(/read[- ]only/i);
-    // Even with the longest run ID, stay below the 719-byte pre-#206900 prompt without an ID.
     expect(Buffer.byteLength(text)).toBeLessThan(719);
     const displayed = projectChatDisplayMessages([
       { role: "user", content: ctx.BodyForAgent, provenance: ctx.InputProvenance },
@@ -33,9 +39,11 @@ it.each([false, true])(
   },
 );
 
-it("retains scheduled execution provenance without projecting the prompt as a result", () => {
+it("retains an existing in-session Scribe's binding and scheduled execution provenance", () => {
   const sessionKey = "agent:main:scheduled-review";
   const job = makeCronJob({
+    declarationKey: "knowledge:scribe:conversations",
+    payload: { kind: "agentTurn", message: "Learn from conversations" },
     sessionTarget: `session:${sessionKey}`,
     state: { runningAtMs: 1_000 },
   });
@@ -63,6 +71,7 @@ it("retains scheduled execution provenance without projecting the prompt as a re
     { resolveCronJobName: () => "Review watcher" },
   );
   expect(messages).toEqual([]);
+  expect(ctx.GatewayRunToolBindings).toEqual({ knowledge_scribe: "conversations" });
   expect(ctx.InputProvenance).toEqual({
     kind: "internal_system",
     sourceTool: "cron_execution",
@@ -101,3 +110,38 @@ it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
     ).toThrow("Restart recovery operator source");
   },
 );
+
+it("runs a channel event under the group policy of the conversation its producer named", () => {
+  const plugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "discord" }),
+    groups: {
+      resolveToolPolicy: ({ groupId, groupSpace, groupParentId, groupChannel }) =>
+        groupId === "thread-1" &&
+        groupSpace === "guild-1" &&
+        groupParentId === "parent-1" &&
+        groupChannel === "#greetings"
+          ? { deny: ["exec"] }
+          : undefined,
+    },
+  };
+  setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+  onTestFinished(resetPluginRuntimeStateForTest);
+  const sessionKey = "agent:main:discord:channel:thread-1";
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey,
+    text: "A member came online.",
+    options: {
+      source: "plugin",
+      groupSpace: "guild-1",
+      groupParentId: "parent-1",
+      groupChannel: "#greetings",
+    },
+    occurrenceId: "presence-occurrence",
+    deliveryContext: { channel: "discord", to: "channel:thread-1", accountId: "default" },
+    target: { sessionId: "", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+});

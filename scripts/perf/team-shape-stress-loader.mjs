@@ -1,5 +1,3 @@
-// Load TypeScript instrumentation without transforming built Gateway code.
-// This must be the first loader; package imports use the measured build's exports.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import path from "node:path";
@@ -7,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 import { transformSync } from "esbuild";
 
-// Only source instrumentation needs TypeScript loading and .js-to-.ts resolution.
 const sourceRoots = [
   new URL("../../src/", import.meta.url).href,
   new URL("../", import.meta.url).href,
@@ -17,8 +14,6 @@ registerHooks({
     if (!url.endsWith(".ts") || !sourceRoots.some((root) => url.startsWith(root))) {
       return nextLoad(url, context);
     }
-    // Instrumentation can import parameter properties; strip-only mode rejects
-    // them. Built .mjs/.js stay byte-for-byte unchanged in every isolate.
     return {
       format: "module",
       source: transformSync(readFileSync(new URL(url), "utf8"), {
@@ -48,7 +43,6 @@ registerHooks({
 });
 
 if (isMainThread) {
-  // Diagnostic allocation passes only: count owner work without changing production exports.
   if (process.env.OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS === "1") {
     const key = "openclaw.benchmark.operator-model-policy";
     const names = [
@@ -123,8 +117,6 @@ if (isMainThread) {
       if (!context.parentURL?.startsWith(instrumentationSource) || !packages.has(packageName)) {
         return nextResolve(specifier, context);
       }
-      // Worker telemetry imports source instrumentation. Its internal workspace
-      // dependencies still use the measured build's compiled package exports.
       const buildRoot = path.dirname(path.dirname(path.resolve(process.argv[1])));
       const resolve = createRequire(
         path.join(buildRoot, "packages", packageName.slice("@openclaw/".length), "package.json"),

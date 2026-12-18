@@ -53,7 +53,6 @@ async function readErrorDetail(
     if (!detail) {
       return undefined;
     }
-    // Redact reflected credentials before truncation, including rotated user tokens.
     for (const secret of secrets
       .filter((value): value is string => Boolean(value))
       .toSorted((a, b) => b.length - a.length)) {
@@ -283,8 +282,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
                 }
               : undefined,
             () => {
-              // From dispatch until a readable successful result or an explicit rejection,
-              // the entire reservation remains charged, including lost responses and 5xx.
               cost = params.billing?.maximum ?? 0;
               params.onDispatch?.();
             },
@@ -359,7 +356,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
   ) {
     const params = new URLSearchParams({
       "tweet.fields": POST_FIELDS,
-      // Reference IDs remain in tweet.fields; fetch their contents through bounded calls.
       expansions: "author_id",
       "user.fields": "username,name,protected",
     });
@@ -401,7 +397,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
       }
       return page("/2/tweets", { ids: ids.join(",") }, ids.length, signal);
     },
-    // App-only lookup has no user/follower entitlement: it proves public availability.
     getPublicPosts: (ids: string[], signal?: AbortSignal) => {
       if (!options.bearerToken || !ids.length || ids.length > 100) {
         throw new Error("Public X lookup requires an app-only bearer token and 1–100 post ids");
@@ -507,8 +502,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
         if (cause instanceof PlatformMessageNotDispatchedError) {
           throw cause;
         }
-        // Even an uncertain upload cannot create a Post. Never classify it as an
-        // ambiguous tweet delivery or fall back to publishing text without media.
         throw new PlatformMessageNotDispatchedError(
           cause instanceof Error ? cause.message : "X media upload failed before posting",
           {
@@ -554,7 +547,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
           onDispatch: () => {
             dispatched = true;
           },
-          // An explicit 401 proves the attempted post was rejected, even if its refresh fails.
           onAuthenticationRejected: () => {
             dispatched = false;
           },
@@ -567,8 +559,6 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
           throw new PlatformMessageNotDispatchedError(cause.message, { cause, retryable: false });
         }
         if (cause instanceof XApiError && cause.status < 500) {
-          // A 4xx rejection proves X created no post: rate limits are safe to retry,
-          // other client rejections are permanent. 5xx stays ambiguous (the post may exist).
           throw new PlatformMessageNotDispatchedError(cause.message, {
             cause,
             retryable: cause.status === 429,

@@ -6,10 +6,12 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import * as chatThreadBuild from "./chat-thread-build.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import * as duplicatePreparation from "./chat-thread-duplicates.ts";
+import * as threadFacts from "./chat-thread-facts.ts";
 import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import {
   buildCachedChatItems,
+  findLiveStreamIndex,
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
@@ -34,7 +36,6 @@ function message(
   return { role, timestamp, content, __openclaw: { id, seq: timestamp }, ...extra };
 }
 
-// Older-page reuse loads on the first prepend, which takes the full build.
 beforeAll(async () => {
   resetChatThreadState();
   const recent = message("warm-recent", "user", 2, "Recent");
@@ -230,6 +231,23 @@ it.each([
 });
 
 describe("incremental history build equivalence", () => {
+  it("places saved messages once across tool updates but recomposes a replacement", () => {
+    const display = vi.spyOn(threadFacts, "displayChatHistory");
+    const props = createProps({ messages: [message("saved", "user", 1, "Prompt")] });
+    buildCachedChatItems(props);
+    expect(display).toHaveBeenCalledOnce();
+
+    const result = message("tool", "toolResult", 2, "Done", { toolCallId: "t", toolName: "exec" });
+    const updated = { ...props, toolMessages: [result] };
+    const items = buildCachedChatItems(updated);
+    expect(display).toHaveBeenCalledOnce();
+    display.mockRestore();
+    expect(items).toEqual(buildChatItems(updated));
+
+    const corrected = { ...updated, messages: [message("saved", "assistant", 1, "HEARTBEAT_OK")] };
+    expect(buildCachedChatItems(corrected)).toEqual(buildChatItems(corrected));
+  });
+
   it.each([
     { searchOpen: false, showToolCalls: true },
     { searchOpen: false, showToolCalls: false },
@@ -245,7 +263,6 @@ describe("incremental history build equivalence", () => {
     const withOlder = { ...base, messages: [...older, ...base.messages] };
     const props = withQuery(base);
     const prepended = withQuery(withOlder);
-    // New object identities guarantee cold normalization and turn-coalescing inputs.
     const coldInitial = buildChatItems(withQuery(structuredClone(base)));
     const coldPrepended = buildChatItems(withQuery(structuredClone(withOlder)));
     freezeNormalizedMessages(prepended);
@@ -354,7 +371,6 @@ it("retires superseded grouping snapshots when prepends extend a forwarded segme
     }
     preparation.mockClear();
     build(6);
-    // The old suffix must be rebuilt: its overlapping cached snapshot was retired.
     expect(preparation.mock.calls.reduce((count, [source]) => count + source.length, 0)).toBe(6);
     preparation.mockClear();
     build(24);
@@ -437,7 +453,6 @@ it("keeps one owned canvas while its answer shortcode streams", () => {
 });
 
 describe("older-page prepend reuse", () => {
-  // Fresh live arrays are a structural change: that pane always takes the full builder.
   const fresh = () => ({ toolMessages: [], streamSegments: [] });
   const shared = fresh();
   const build = (paneId: string, messages: unknown[], options: object, live = shared) =>
@@ -491,11 +506,51 @@ describe("older-page prepend reuse", () => {
     resetChatThreadState();
   });
 
+  it("moves the fallback notice to its first occurrence even beyond the rebuilt seam", () => {
+    const transition = (id: string, seq: number) =>
+      message(id, "assistant", seq, "", {
+        openclawDeliveryMirror: {
+          kind: "model-fallback",
+          runId: id,
+          fromModel: "demo/large",
+          toModel: "demo/mini",
+        },
+      });
+    const recent = [
+      ...Array.from({ length: 8 }, (_, i) => [
+        message("u-" + i, "user", 2 + 2 * i, "Check " + i),
+        message("a-" + i, "assistant", 3 + 2 * i, "Done " + i),
+      ]).flat(),
+      transition("repeat", 20),
+    ];
+    const keys = (session: string, messages: unknown[]) =>
+      build(session, messages, {})
+        .filter((item) => item.kind === "divider")
+        .map((item) => item.key);
+    expect(keys("paged", recent)).toEqual([expect.stringContaining("repeat")]);
+    expect(keys("paged", [transition("first", 1), ...recent])).toEqual([
+      expect.stringContaining("first"),
+    ]);
+    expect(keys("independent", structuredClone(recent))).toEqual([
+      expect.stringContaining("repeat"),
+    ]);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);
     build("older-page", corpus.slice(1_000), {});
-    const sizes = seamBuilds(() => build("older-page", corpus, {}));
+    const sizes = seamBuilds(() => {
+      const items = build("older-page", corpus, {});
+      const first = items[0];
+      if (!first) {
+        throw new Error("Expected a prepended history row");
+      }
+      const read = vi.fn(Reflect.get);
+      items[0] = new Proxy<typeof first>(first, { get: read });
+      expect(findLiveStreamIndex(items)).toBe(-1);
+      expect(read).not.toHaveBeenCalled();
+    });
     expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThan(1_100);
     resetChatThreadState();
   });
@@ -526,7 +581,6 @@ describe("older-page prepend reuse", () => {
       build("full", corpus.slice(split), options);
       expect(items).toEqual(build("full", corpus, options, fresh()));
     }
-    // Seams that cannot prove reuse fall back; the rest must not.
     expect(reused).toBeGreaterThanOrEqual(minimum);
     resetChatThreadState();
   });

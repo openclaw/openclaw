@@ -71,8 +71,6 @@ export function isCurrentActiveWorkerEnvironment(
     isExactAttachedEnvironment(environment, placement) &&
     isWorkerRetainedWindowOpen(environment) &&
     environment?.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
-    // A persisted bundle hash can still match a worker using an older launch shape.
-    // Recovery may reuse only the currently admitted execution-context dialect.
     supportsCurrentWorkerLaunch(environment?.bootstrapReceipt)
   );
 }
@@ -88,8 +86,6 @@ export function isFailedWorkerPlacementEnvironmentGone(params: {
   if (params.placement.environmentId === null) {
     return true;
   }
-  // Provisioning persists deterministic allocation intent first; only the configured service
-  // can prove that the corresponding durable environment row was never created or is gone.
   if (!params.environmentService) {
     return false;
   }

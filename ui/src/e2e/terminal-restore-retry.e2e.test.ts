@@ -55,8 +55,6 @@ suite.define(() => {
         );
         expect(await gateway.getRequests("terminal.open")).toHaveLength(0);
         const retry = error.getByRole("button", { name: "Retry", exact: true });
-        // Restore and the passive picker both list. Keep discovery unavailable
-        // until the recovery owner shows Retry, regardless of request order.
         await retry.waitFor({ state: "visible" });
         await gateway.setMethodResponse("terminal.list", {
           sessions: [{ ...session, attached: false, createdAtMs: 1 }],

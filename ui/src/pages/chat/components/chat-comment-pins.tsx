@@ -6,9 +6,8 @@ import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
-import { dispatchChatCommentAction } from "./chat-comment-action.ts";
+import { currentChatComments, dispatchChatCommentAction } from "./chat-comment-actions.runtime.ts";
 import { chatCommentLineEnd, resolveChatCommentAnchor } from "./chat-comment-anchor.ts";
-import { currentChatComments } from "./chat-comment-controller.ts";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 
 registerChatMessageMetadataEnglish();
@@ -29,7 +28,6 @@ export type ChatCommentPinsHandle = {
 };
 const inputHandlers = new WeakMap<HTMLElement, () => void>();
 
-/** Draft attachments own the data; this transcript-local view owns source pins. */
 export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
   "openclaw-chat-comment-pins",
   (props, host) => {
@@ -38,7 +36,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
     let mutationObserver: MutationObserver | undefined;
     let observedInner: Element | undefined;
     let disposed = false;
-    /** Source bubbles placed by the last layout; null while any pin is unplaced. */
     let anchors: HTMLElement[] | null = null;
     let pins: HTMLButtonElement[] = [];
     const inputs = createMemo(
@@ -49,7 +46,7 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     );
     const comments = createMemo(() =>
-      currentChatComments(inputs().attachments, inputs().sessionKey),
+      currentChatComments(inputs().attachments, inputs().sessionKey, "source"),
     );
     const handle: ChatCommentPinsHandle = {
       visiblePin: (id) => {
@@ -74,7 +71,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     };
 
-    /** The transcript is top-aligned, so content after every placed source cannot move a pin. */
     function canMovePins(target: Node) {
       return (
         !host.contains(target) &&
@@ -164,13 +160,11 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
 
     onSettled(() => {
       inputHandlers.set(host, queueLayout);
-      // The parent keys this view by its pane's thread state.
       const initialThreadState = props.threadState;
       if (initialThreadState) {
         initialThreadState.commentPins = handle;
       }
       let disconnect: (() => void) | undefined;
-      // Native bridge content settles before its host is inserted by the parent.
       queueMicrotask(() => {
         if (disposed) {
           return;
