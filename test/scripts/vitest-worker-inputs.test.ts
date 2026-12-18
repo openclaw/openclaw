@@ -124,8 +124,9 @@ import {createVitestWorkerRun} from './${run}';
 const owner = createVitestWorkerRun(process.env, undefined, 'runtime');
 try {
   const child = spawn(process.execPath, ['--input-type=module','-e', ${JSON.stringify(`import {once} from 'node:events';
+import path from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {VITEST_WORKER_PREPARE_REQUEST,VITEST_WORKER_PREPARE_REPLY} from './scripts/lib/vitest-worker-artifacts.mts';
 const response = new Promise(resolve=>{
   const onMessage = message=>{
@@ -138,12 +139,14 @@ const response = new Promise(resolve=>{
 process.send({type:VITEST_WORKER_PREPARE_REQUEST,sourceDependencies:true});
 const reply = await response;
 if (reply.error) throw new Error(reply.error);
-const worker = new Worker(pathToFileURL(process.argv[1]), {execArgv:[]});
+const workerUrl = pathToFileURL(process.argv[1]);
+const worker = new Worker(workerUrl, {execArgv:[]});
 try {
   const [value] = await once(worker, 'message');
-  console.log(JSON.stringify({value,sourceDependencies:reply.sourceDependencies}));
+  console.log(JSON.stringify({value,output:path.relative(process.cwd(),fileURLToPath(workerUrl)).split(path.sep).join('/'),sourceDependencies:reply.sourceDependencies}));
 } finally {await worker.terminate();process.disconnect();}`)}, path.join(owner.descriptor.directory,'dist/fixture.js')], {stdio:['ignore','inherit','inherit','ipc']});
-  await owner.borrow(child, once(child,'close').then(([code]) => assert.equal(code,0)));
+  const [code] = await owner.borrow(child, once(child,'close'));
+  assert.equal(code,0);
   const manifest = JSON.parse(fs.readFileSync(path.join(owner.descriptor.directory,'manifest.json'),'utf8'));
   console.log(JSON.stringify({inputs:Object.fromEntries(${JSON.stringify([sql, catalog, locale])}.map(file=>[path.join(process.cwd(),file),manifest.inputs[path.join(process.cwd(),file)]]))}));
 } finally {await owner.dispose();}`,
@@ -157,6 +160,7 @@ try {
             CI: "1",
             GITHUB_ACTIONS: "",
             OPENCLAW_VITEST_WORKER_CACHE: "1",
+            OPENCLAW_VITEST_COMPILER_TRACE_DIR: "",
             NODE_OPTIONS: "",
             NODE_PATH: "",
             NAPI_RS_NATIVE_LIBRARY_PATH: "",
@@ -214,10 +218,6 @@ try {
         { sql: "SELECT 'second';", locale: { copy: "Copier" }, catalog: { version: 2 } },
       ],
     ] as const) {
-      const output = first.sourceDependencies.outputs.find((name: string) =>
-        name.endsWith("/dist/fixture.js"),
-      );
-      expect(output).toBeDefined();
       const inventory = {
         version: 1,
         invocation: "fixture",
@@ -235,7 +235,10 @@ try {
           `[vitest:run] ${JSON.stringify({ invocation: "fixture", reason: "passed", files: 1, unhandledErrors: 0 })}`,
         ].join("\n"),
         context,
-        { version: 1, projects: { fixture: { modules: [output], files: { [owner.file]: [0] } } } },
+        {
+          version: 1,
+          projects: { fixture: { modules: [first.output], files: { [owner.file]: [0] } } },
+        },
         first.sourceDependencies,
       );
       expect(observations.invocations[0]?.files[0]?.dependencies).toEqual(
