@@ -13,14 +13,17 @@ import {
   GetFunctions,
   HasUnevaluated,
   Intern,
+  IsAdditionalProperties,
   IsId,
   IsProperties,
+  IsRef,
   ResetExternal,
   ResetFunctions,
   ResetUnique,
   Stack,
   type XSchema,
 } from "typebox/schema";
+import { Memory } from "typebox/system";
 
 export type StandaloneValidatorEntry = {
   name: string;
@@ -346,7 +349,11 @@ function sharedValidatorEntries(entries: readonly StandaloneValidatorEntry[]) {
     }
     return {
       useUnevaluated: entries.some(({ schema }) => HasUnevaluated(resources, schema)),
-      checks: entries.map(({ name, schema }) => ({ name, schema, stack: Stack(resources, schema) })),
+      checks: entries.map(({ name, schema }) => ({
+        name,
+        schema,
+        stack: Stack(resources, schema),
+      })),
     };
   }
   const shared = {
@@ -358,6 +365,20 @@ function sharedValidatorEntries(entries: readonly StandaloneValidatorEntry[]) {
     // graph needs no legacy base-URI search for every compiled reference.
     $schema: "https://json-schema.org/draft/2020-12/schema",
   };
+  // Intern puts boolean schemas behind refs, which makes TypeBox call a predicate
+  // for every unknown key. Literal additionalProperties retains its native fast paths.
+  for (const [key, definition] of Object.entries(shared.$defs)) {
+    if (typeof definition !== "object" || !IsAdditionalProperties(definition)) {
+      continue;
+    }
+    const rule = definition.additionalProperties;
+    if (typeof rule === "object" && IsRef(rule)) {
+      const target = shared.$defs[rule.$ref.slice("#/$defs/".length)];
+      if (typeof target === "boolean") {
+        shared.$defs[key] = Memory.Assign(definition, { additionalProperties: target });
+      }
+    }
+  }
   const root = shared.$defs[shared.$ref.slice("#/$defs/".length)];
   if (!root || !IsProperties(root)) {
     throw new Error("Shared standalone checks require an object schema");

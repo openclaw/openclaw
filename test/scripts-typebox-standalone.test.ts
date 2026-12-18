@@ -2,6 +2,7 @@ import vm from "node:vm";
 import { build, transform } from "esbuild";
 import { Type } from "typebox";
 import { Build, type XSchema } from "typebox/schema";
+import { Settings } from "typebox/system";
 import { describe, expect, it, vi } from "vitest";
 import {
   compileStandaloneValidators,
@@ -164,6 +165,38 @@ describe("standalone TypeBox checks", () => {
     expect(graphWalks).toBeLessThanOrEqual(2);
   });
 
+  it("keeps boolean additional properties on TypeBox's fast paths with immutable schemas", async () => {
+    const immutableTypes = Settings.Get().immutableTypes;
+    Settings.Set({ immutableTypes: true });
+    try {
+      const fields = { name: Type.String() };
+      const open = await standaloneCheck(
+        Type.Object(fields, { additionalProperties: true }),
+        sharedOptions,
+      );
+      const closed = await standaloneCheck(
+        Type.Object(fields, { additionalProperties: false }),
+        sharedOptions,
+      );
+      const ownKeys = vi.fn(Reflect.ownKeys);
+      const value = new Proxy(
+        {
+          name: "item",
+          get extra() {
+            throw new Error("unexpected read");
+          },
+        },
+        { ownKeys },
+      );
+      expect(open(value)).toBe(true);
+      expect(ownKeys).not.toHaveBeenCalled();
+      expect(closed(value)).toBe(false);
+      expect(closed({ name: "item" })).toBe(true);
+    } finally {
+      Settings.Set({ immutableTypes });
+    }
+  });
+
   it("emits a shared resource definition once across named roots", async () => {
     const marker = "shared-resource-value";
     const uri = "https://example.test/word";
@@ -171,7 +204,11 @@ describe("standalone TypeBox checks", () => {
     const entries = ["first", "second"].map((name) => ({
       name,
       context,
-      schema: { $id: `https://example.test/${name}`, type: "array", items: { $ref: "word#/$defs/value" } },
+      schema: {
+        $id: `https://example.test/${name}`,
+        type: "array",
+        items: { $ref: "word#/$defs/value" },
+      },
     }));
     const independent = await compileStandaloneValidators(entries);
     const shared = await compileStandaloneValidators(entries, sharedOptions);
@@ -199,7 +236,10 @@ describe("standalone TypeBox checks", () => {
     const anonymousRoots = [Type.String(), Type.Number()].map((value, index) => ({
       name: `check${index}`,
       context,
-      schema: { $defs: { target: reference, value }, properties: { field: { $ref: "#/$defs/target" } } },
+      schema: {
+        $defs: { target: reference, value },
+        properties: { field: { $ref: "#/$defs/target" } },
+      },
     }));
     const tree = { $id: "https://example.test/tree", $dynamicRef: "#node" };
     const resources = { [tree.$id]: tree };
