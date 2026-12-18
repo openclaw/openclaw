@@ -19,7 +19,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
   async () => {
     let posts = 0;
     const form =
-      '<iframe></iframe><form method="post"><input name="user"><input hidden name="extra"><input type="password" name="pass"><button>Sign in</button></form>';
+      '<iframe></iframe><form method="post"><input name="user"><input hidden name="extra"><input type="password" name="pass"><button name="action" value="login">Sign in</button></form>';
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "text/html");
       if (request.method !== "POST") {
@@ -36,7 +36,9 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
         .on("end", () => {
           const fields = new URLSearchParams(data);
           response.end(
-            fields.get("user") === "member" && fields.get("pass") === "test-only"
+            fields.get("user") === "member" &&
+              fields.get("pass") === "test-only" &&
+              fields.get("action") === "login"
               ? '<a href="/logout">Sign out</a>'
               : form,
           );
@@ -120,7 +122,14 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           if (!pending) {
             throw new Error("Expected pending sign-in");
           }
+          await page.evaluate(() => {
+            const email = document.createElement("input");
+            email.type = "email";
+            email.value = "unused@example.test";
+            document.body.append(email);
+          });
           await clearBrowserLoginInputs(pending);
+          expect.soft(await page.locator("[type=email]").inputValue()).toBe("");
           expect(await page.locator("[name=user]").inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           expect(await request(await prepare())).toEqual({ submitted: true });

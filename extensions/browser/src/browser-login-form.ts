@@ -22,6 +22,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
     promptKey?: {
       id: string;
       form: HTMLFormElement;
+      button: HTMLButtonElement | HTMLInputElement;
       action: string;
       layout: string;
       inputs: HTMLInputElement[];
@@ -46,18 +47,18 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
       !["hidden", "submit", "button", "checkbox", "reset"].includes(el.type) &&
       visible(el),
   );
+  const buttons = Array.from(form.elements).filter(
+    (el): el is HTMLInputElement | HTMLButtonElement =>
+      (el instanceof HTMLInputElement || el instanceof HTMLButtonElement) &&
+      el.type === "submit" &&
+      visible(el) &&
+      !el.disabled,
+  );
+  const button = buttons[0];
+  if (!button || buttons.length !== 1) {
+    return null;
+  }
   const signInAction = () => {
-    const buttons = Array.from(form.elements).filter(
-      (el): el is HTMLInputElement | HTMLButtonElement =>
-        (el instanceof HTMLInputElement || el instanceof HTMLButtonElement) &&
-        el.type === "submit" &&
-        visible(el) &&
-        !el.disabled,
-    );
-    const button = buttons[0];
-    if (!button || buttons.length !== 1) {
-      return false;
-    }
     const label = (button instanceof HTMLButtonElement ? button.textContent : button.value).trim();
     return (
       /^(?:sign|log)[ -]?in$/i.test(label) ||
@@ -65,14 +66,19 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
         !/register|create|sign[ -]?up|reset|change/i.test(label))
     );
   };
-  const action = form.action;
+  const destination = () => new URL(form.getAttribute("action") || location.href, document.baseURI);
+  const action = destination().href;
   const allowed = () =>
     isSecureContext &&
     location.origin === origin &&
     form.isConnected &&
+    button.form === form &&
+    button.type === "submit" &&
+    !button.disabled &&
+    visible(button) &&
     signInAction() &&
     form.method === "post" &&
-    form.action === action &&
+    destination().href === action &&
     (!form.target || form.target === "_self") &&
     new URL(action).origin === origin &&
     !document.querySelector("base[target]") &&
@@ -96,13 +102,18 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
   if (!allowed()) {
     return null;
   }
-  const layout = JSON.stringify(
-    inputs.map((input) => [input.name, input.type, input.autocomplete]),
-  );
+  const describe = () =>
+    JSON.stringify([
+      button.name,
+      button.value,
+      ...inputs.map((input) => [input.name, input.type, input.autocomplete]),
+    ]);
+  const layout = describe();
   const saved = world.promptKey;
   const same =
     saved?.id === id &&
     saved.form === form &&
+    saved.button === button &&
     saved.action === action &&
     saved.layout === layout &&
     saved.inputs.length === inputs.length &&
@@ -116,7 +127,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
           false,
           ["encrypt", "decrypt"],
         );
-    world.promptKey = { id, form, action, layout, inputs, key };
+    world.promptKey = { id, form, button, action, layout, inputs, key };
     return (await crypto.subtle.exportKey("jwk", key.publicKey)).n;
   }
   if (!same || answers.length !== inputs.length) {
@@ -134,10 +145,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
       ),
     ),
   );
-  if (
-    !allowed() ||
-    layout !== JSON.stringify(inputs.map((input) => [input.name, input.type, input.autocomplete]))
-  ) {
+  if (!allowed() || layout !== describe()) {
     return null;
   }
   try {
@@ -147,7 +155,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
     if (!form.checkValidity()) {
       return null;
     }
-    form.requestSubmit();
+    form.requestSubmit(button);
     return true;
   } finally {
     for (const input of inputs) {
@@ -179,7 +187,7 @@ export async function clearBrowserLoginInputs(login: BrowserLoginRequest) {
     page.frames().map(async (frame) => {
       await frame
         .locator(
-          'input[type="password"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="email"],[type="text"],:not([type]))',
+          'input[type="password"],input[type="email"],input[autocomplete~="email"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="text"],:not([type]))',
         )
         .evaluateAll((inputs) => {
           for (const input of inputs) {

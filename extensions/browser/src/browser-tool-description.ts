@@ -54,7 +54,7 @@ export function createBrowserToolDefinition(
   const lines = [
     `Control the browser via OpenClaw's browser control server. Available actions: ${capabilities.actions.join(", ")}.`,
     actions.has("requestLogin")
-      ? `For an open page, use action=tabs to find the matching tab. A compact snapshot shows controls and can omit the answer. Before requesting sign-in, check the page content on that tab with action=${actions.has("text") ? "text" : "snapshot"}. If the task can be completed, do it even if a sign-in link is visible. Only when the site requires sign-in to continue, call browser with {"action":"requestLogin","target":"host","targetId":"<that tab>"} before replying. End your turn and wait for the browser to return the tab. Never ask for sign-in details in chat.`
+      ? `If the user says the page is open, start with action=tabs and use that tab’s targetId. Do not open another copy, even when given a URL. A compact snapshot shows controls and can omit the answer. Before requesting sign-in, check the page content on that tab with action=${actions.has("text") ? "text" : "snapshot"}. If the task can be completed, do it even if a sign-in link is visible. Only when the site requires sign-in to continue, call browser with {"action":"requestLogin","target":"host","targetId":"<that tab>"} before replying. End your turn and wait for the browser to return the tab. Never ask for sign-in details in chat.`
       : undefined,
     "Never ask for an email, password or code in chat.",
     ...(actions.has("profiles")
