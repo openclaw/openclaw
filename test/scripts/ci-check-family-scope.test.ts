@@ -17,7 +17,7 @@ it.each(
       checkTasks: expect.arrayContaining(["bundled-channel-config-metadata"]),
     },
     [`${kit}/OpenClawKit/Resources/tool-display.json`]: { checkTasks: ["guards"] },
-    "docs/providers/new-provider.md": { fastTasks: [], baselineRatchets: true },
+    "docs/providers/new-provider.md": { fastTasks: [], repositoryChecks: true },
     "docs/.generated/sqlite-session-transcript-schema-baseline.sha256": {
       additionalGroups: ["source-contracts"],
     },
@@ -60,7 +60,7 @@ it.each([
       "extension-package-boundary",
       "runtime-topology-architecture",
     ],
-    baselineRatchets: true,
+    repositoryChecks: true,
     madgeImportCycles: true,
     kyselyGuardrails: true,
     lint: true,

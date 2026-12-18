@@ -576,6 +576,24 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
+  it("distinguishes active worktree pressure waits from failed cleanup", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const timers = startGatewayMaintenanceTimers(deps);
+    try {
+      const { onPressureWait, onError } = start.mock.calls[0]![0];
+      onPressureWait?.("still waiting for host IO");
+      expect(deps.logHealth.error).toHaveBeenCalledWith("still waiting for host IO");
+      onError("cleanup error");
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        "managed worktree cleanup failed: cleanup error",
+      );
+    } finally {
+      await stopMaintenanceTimers(timers);
+    }
+  });
+
   it("records partial managed worktree cleanup in health logs", async () => {
     vi.useFakeTimers();
     const deps = createMaintenanceTimerDeps();

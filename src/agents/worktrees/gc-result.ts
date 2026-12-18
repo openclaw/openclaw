@@ -11,6 +11,7 @@ export function formatWorktreeGcResult(
     .join("; ");
   const omitted = result.issueCount - result.issues.length;
   const backlog = result.retiredCheckoutBacklog;
+  const pressure = result.removalPressure;
   return (
     [
       `Managed worktree cleanup ${outcome}: removed ${result.removed.length}`,
@@ -34,6 +35,11 @@ export function formatWorktreeGcResult(
       result.failedCount !== undefined && `failed ${result.failedCount}`,
       `protected ${result.protectedCount}`,
       ...Object.entries(result.protectionReasons).map(([reason, count]) => `${reason}: ${count}`),
+      result.idleSkips &&
+        `not yet idle ${result.idleSkips.notIdle}; not idle-collected by owner kind ${result.idleSkips.ownerKind}`,
+      pressure &&
+        pressure.waits > 0 &&
+        `removal waited ${Math.round(pressure.waitedMs / 1000)} s across ${pressure.waits} host IO pressure backoffs${pressure.waitingSince === null ? "" : ", waiting now"}`,
       `limits ${limits}`,
       ...Object.entries(result.evictions ?? {}).map(([reason, count]) => `${reason}: ${count}`),
       shown && `${shown}${omitted > 0 ? `; plus ${omitted} more` : ""}`,
