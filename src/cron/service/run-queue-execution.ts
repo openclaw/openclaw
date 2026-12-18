@@ -405,5 +405,12 @@ export async function launchCronRun(
     });
   }
   pending.removeCancellation?.();
-  pending.completion.resolve({ ok: true, ran: true });
+  if (options.runId && !options.terminalTracker?.emitted && pending.receiptSettlement) {
+    void pending.receiptSettlement.then(
+      () => pending.completion.resolve({ ok: true, ran: true }),
+      (error: unknown) => pending.completion.reject(error),
+    );
+  } else {
+    pending.completion.resolve({ ok: true, ran: true });
+  }
 }

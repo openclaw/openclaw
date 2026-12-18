@@ -433,6 +433,7 @@ it.each(["removed", "disabled"] as const)(
         onExecutionStarted?.();
         started.resolve(abortSignal);
         await Promise.race([releaseProvider.promise, waitForAbort(abortSignal)]);
+        await releaseProvider.promise;
         providerExited.resolve();
         return { status: "ok" as const, summary: "late provider result" };
       }),
@@ -455,11 +456,11 @@ it.each(["removed", "disabled"] as const)(
 
       expect(abortSignal.aborted).toBe(true);
       expect(abortSignal.reason).toBe(reason);
+      await expect(waitForManualRun(state, runId, 50)).resolves.toBe(false);
+      expect(events.some((evt) => evt.action === "finished" && evt.runId === runId)).toBe(false);
+      releaseProvider.resolve();
       await providerExited.promise;
       await expect(waitForManualRun(state, runId, 5_000)).resolves.toBe(true);
-      await vi.waitFor(() =>
-        expect(events.some((evt) => evt.action === "finished" && evt.runId === runId)).toBe(true),
-      );
 
       const completedEvents = events.filter(
         (evt) => evt.action === "finished" && evt.runId === runId,
