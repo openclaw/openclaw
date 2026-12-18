@@ -194,12 +194,14 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 
 ### Run in background
 
-To ask another question while OpenClaw works, choose **Run in background** next to the active command or reply. It appears after a short wait. You can also use the chat menu or search for **Run in background** with **Ctrl/Cmd+K**.
+To ask another question while OpenClaw works, choose **Run in background** next to the active command or reply. It appears after a short wait. You can also use the chat menu or search for **Run in background** with **Ctrl/Cmd+K**. If the palette opens in **Compose**, press **Tab** to switch to **Search**.
 
-The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you. A direct shell command runs on its own once it releases the chat. Select **View output** to inspect it.
+The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you.
 
-- Select **View progress** to see the original work, **Review** to open an approval, or **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
+- Select the running task to see its progress or **Review** to open an approval. Choose **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
+- For a shell command you started directly, select the running command to see its output. Open **Processes** for recent results. Moving a command to the background doesn’t keep it running through a [restart](/gateway/background-process#lost-background-commands).
 - The task stays where you moved it in the conversation. Choose **View result** to read its answer or **View details** to see why it stopped. **Back to chat** returns you to your other messages.
+- To return later, search **Sessions** for the chat title. Search messages for words from the original request or answer to open that exchange directly.
 - If the chat only offers **Open new chat**, the task finishes in the original chat.
 
 Moving an assistant request requires permission to fork the chat. Your conversation continues from the last completed reply. The original request and its answer stay together behind the task link. Opening it requires access to the original chat. A restart can interrupt a running task.

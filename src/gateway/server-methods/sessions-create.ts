@@ -270,7 +270,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
     let backgroundTurn: BackgroundTurn | undefined;
-    let attachedRunId: string | undefined;
     if (p.backgroundRunId) {
       if (
         !parentSessionKey ||
@@ -608,7 +607,21 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
-      movedRunId: backgroundTurn?.executionRunId ?? backgroundTurn?.runId,
+      atomicInitialization: backgroundTurn ? true : undefined,
+      backgroundTurn: backgroundTurn
+        ? {
+            runId: backgroundTurn.executionRunId ?? backgroundTurn.runId,
+            bind: (copy, pending) =>
+              bindBackgroundTurn({
+                turn: backgroundTurn,
+                chatRuns: context.chatRunState,
+                cfg,
+                copy,
+                pending,
+                assertCurrent: assertSessionCreateCurrent,
+              }),
+          }
+        : undefined,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,
@@ -696,13 +709,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
         if (backgroundTurn) {
-          attachedRunId = await bindBackgroundTurn({
-            turn: backgroundTurn,
-            chatRuns: context.chatRunState,
-            cfg,
-            copy: session,
-            assertCurrent: assertSessionCreateCurrent,
-          });
+          return;
         }
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
@@ -745,14 +752,23 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     if (!created.ok) {
+      if (backgroundTurn && created.initializationRolledBack) {
+        return respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          "Couldn’t move the request. Check the original chat for the result.",
+        );
+      }
       return respond(false, undefined, created.error);
     }
     if (created.postCommit.status === "failed") {
-      runError = errorShape(
-        ErrorCodes.UNAVAILABLE,
-        backgroundTurn
-          ? "A copy was created. Check the original chat for the result."
-          : formatErrorMessage(created.postCommit.error),
+      runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
+    } else if (backgroundTurn && committedChild && p.titleSource) {
+      scheduleCreatedDashboardSessionTitle(
+        { ...created, storePath: committedChild.chat.storePath, isNew: true },
+        cfg,
+        context,
+        p.titleSource,
       );
     }
     const createdWorktree = preparedWorktree?.worktree
@@ -766,8 +782,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ? {
           ...created.entry,
           forkedFromParent: true as const,
-          ...(attachedRunId
-            ? { movedRunId: attachedRunId, workflowContinuation: true as const }
+          ...(backgroundTurn
+            ? { movedRunId: backgroundTurn.runId, workflowContinuation: true as const }
             : {}),
         }
       : created.entry;

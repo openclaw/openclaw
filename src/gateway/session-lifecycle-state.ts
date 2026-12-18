@@ -65,6 +65,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     return async () => {};
   }
   const runId = params.event.runId;
+  const restartSourceRunId =
+    phase === "start" && runId ? getAgentRunContext(runId)?.restartSourceRunId : undefined;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !(
@@ -103,6 +105,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        restartSourceRunId,
       );
     } catch (error) {
       if (
@@ -140,6 +143,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  restartSourceRunId?: string,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -153,6 +157,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   if (
     startedRunId &&
+    !(restartSourceRunId && previousEntry.$backgroundTurn?.status === "interrupted") &&
     previousEntry.lifecycleRunId === startedRunId &&
     previousEntry.status === undefined &&
     previousEntry.endedAt === undefined &&
@@ -232,6 +237,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
+          restartSourceRunId,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview

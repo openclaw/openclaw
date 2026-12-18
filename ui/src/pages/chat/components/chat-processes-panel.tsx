@@ -124,12 +124,24 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
     const selectedRow = createMemo(() => rows().find((row) => row.instanceId === selected()));
     const running = createMemo(() => rows().filter((row) => row.status === "running"));
     const finished = createMemo(() => rows().filter((row) => row.status !== "running"));
-    const status = (row: SessionProcessSummary) =>
-      t(
-        data().stopping.has(row.instanceId)
-          ? "chat.processesPanel.stopping"
-          : `chat.processesPanel.status.${row.status}`,
-      );
+    const status = (row: SessionProcessSummary) => {
+      const exitCode =
+        row.exitCode == null
+          ? undefined
+          : t("chat.processesPanel.exitCode", { code: String(row.exitCode) });
+      if (row.status === "completed" && row.exitCode !== 0 && exitCode) {
+        return { state: "exited", label: exitCode, exitCode: undefined };
+      }
+      return {
+        state: row.status,
+        label: t(
+          data().stopping.has(row.instanceId)
+            ? "chat.processesPanel.stopping"
+            : `chat.processesPanel.status.${row.status}`,
+        ),
+        exitCode,
+      };
+    };
     const elapsed = (row: SessionProcessSummary) =>
       (row.status === "running" || row.endedAt !== undefined) && (
         <ElapsedTime startMs={row.startedAt} endMs={row.endedAt ?? null} />
@@ -211,6 +223,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       );
     };
     const rowView = (row: () => SessionProcessSummary) => {
+      const display = createMemo(() => status(row()));
       onSettled(() => {
         const id = row().instanceId;
         const initialOpeners = navigation.openers;
@@ -221,7 +234,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
           class="chat-processes__item"
           role="listitem"
           data-process-id={row().processId}
-          data-status={row().status}
+          data-status={display().state}
         >
           <Show
             when={props.mobile}
@@ -250,7 +263,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                         }}
                       >
                         {data().stopping.has(row().instanceId)
-                          ? status(row())
+                          ? display().label
                           : t("chat.processesPanel.runningFor")}
                       </span>{" "}
                       {elapsed(row())}
@@ -259,9 +272,9 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                 </button>
                 {row().status !== "running" && (
                   <span class="chat-processes__finished-meta">
-                    {row().status !== "completed" && (
+                    {display().state !== "completed" && (
                       <span class={{ "chat-processes__failure": row().status === "failed" }}>
-                        {status(row())}
+                        {display().label}
                       </span>
                     )}
                     {elapsed(row())}
@@ -280,10 +293,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
             }
           >
             <div class="chat-processes__mobile-row">
-              <span class="chat-processes__terminal" role="img" aria-label={status(row())}>
+              <span class="chat-processes__terminal" role="img" aria-label={display().label}>
                 <Icon name="terminal" />
                 {row().status === "running" && <span class="chat-processes__spinner" />}
-                {row().status === "completed" && (
+                {display().state === "completed" && (
                   <Icon class="chat-processes__check" name="check" />
                 )}
               </span>
@@ -299,9 +312,8 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                 <RowName name={row().name} />
                 <span class="chat-processes__metadata">
                   <span class={{ "chat-processes__failure": row().status === "failed" }}>
-                    {status(row())}
-                    {row().exitCode != null &&
-                      ` · ${t("chat.processesPanel.exitCode", { code: String(row().exitCode) })}`}
+                    {display().label}
+                    {display().exitCode && ` · ${display().exitCode}`}
                   </span>
                   <span>{elapsed(row())}</span>
                 </span>
@@ -336,8 +348,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         back.focus({ preventScroll: true });
       });
       const outputInfo = (row: SessionProcessSummary) => {
+        const display = status(row);
         const reason =
-          row.status === "killed" && row.exitReason === "manual-cancel"
+          row.exitReason === "exit" ||
+          (row.status === "killed" && row.exitReason === "manual-cancel")
             ? undefined
             : row.exitReason;
         return (
@@ -347,12 +361,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                 <bdi>{row.name}</bdi>
               </strong>
             )}
-            <div class="chat-processes__metadata" data-status={row.status}>
-              <span class="chat-processes__status">{status(row)}</span>
+            <div class="chat-processes__metadata" data-status={display.state}>
+              <span class="chat-processes__status">{display.label}</span>
               <span>{elapsed(row)}</span>
-              {row.exitCode != null && (
-                <span>{t("chat.processesPanel.exitCode", { code: String(row.exitCode) })}</span>
-              )}
+              {display.exitCode && <span>{display.exitCode}</span>}
               {props.mobile && reason && <span>{reason}</span>}
             </div>
             {!props.mobile && reason && <p class="chat-processes__note">{reason}</p>}

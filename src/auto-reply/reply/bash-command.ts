@@ -367,7 +367,7 @@ export async function handleBashChatCommand(params: {
       logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
       if (params.ctx.GatewayUiCommandTarget) {
         return {
-          text: "Command started in the background. Choose **View output** while it runs or open **Processes** for recent results.",
+          text: "Command started in the background. Select the running command to see its output. Find recent results in **Processes**.",
         };
       }
       return {

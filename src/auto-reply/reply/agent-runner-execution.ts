@@ -187,6 +187,12 @@ async function executeAgentTurnInternalLoop(
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
+      restartSourceRunId:
+        effectiveRun.internalEventExecution &&
+        effectiveRun.inputProvenance?.kind === "internal_system" &&
+        effectiveRun.inputProvenance.sourceTool === "restart"
+          ? effectiveRun.inputProvenance.runId
+          : undefined,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

@@ -611,6 +611,27 @@ it("retires a held Stop before a same-session replacement connection renders", a
   ).toHaveLength(1);
 });
 
+it("shows a nonzero command exit once without claiming success", async () => {
+  const { mount } = mountProcesses(() => ({
+    ...completeList,
+    processes: [process({ status: "completed", endedAt: 2, exitCode: 7, exitReason: "exit" })],
+  }));
+  const panel = document.createElement("openclaw-chat-processes-panel");
+  panel.mobile = true;
+  panel.sessionKey = "agent:main:parent";
+  mount(panel);
+  await settle(panel, 0);
+  panel.querySelector<HTMLButtonElement>(".chat-processes__finished-toggle")!.click();
+  await settle(panel, 0);
+  const row = panel.querySelector('[data-process-id="build"]')!;
+  expect(row.querySelector(".chat-processes__check")).toBeNull();
+  row.querySelector<HTMLButtonElement>(".chat-processes__open")!.click();
+  await panel.updateComplete;
+  const info = panel.querySelector(".chat-processes__output-info")!;
+  expect(info.querySelector(".chat-processes__status")?.textContent).toBe("Exit 7");
+  expect(info.textContent?.match(/exit/gi)).toHaveLength(1);
+});
+
 it("keeps history in the panel and recovers legacy Details after access denial", async () => {
   const result = {
     ...completeList,

@@ -469,11 +469,11 @@ async function createGatewaySessionInScope(
         return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
       }
       if (
-        params.movedRunId &&
+        params.backgroundTurn &&
         (!findBackgroundableTurn(
           params.cfg,
           canonicalParentSessionKey,
-          params.movedRunId,
+          params.backgroundTurn.runId,
           currentParentEntry.sessionId,
         ) ||
           resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
@@ -686,7 +686,7 @@ async function createGatewaySessionInScope(
           return targetError;
         }
         if (
-          params.movedRunId &&
+          params.backgroundTurn &&
           (existingEntry || target.agentId !== parentSessionTarget?.agentId)
         ) {
           return invalidSessionRequest("A background task needs a new chat with the same agent.");
@@ -985,7 +985,7 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
-        if (forkResult.ok && params.movedRunId) {
+        if (forkResult.ok && params.backgroundTurn) {
           const { readTranscriptEventMessage, readTranscriptEventId } =
             await import("../config/sessions/session-accessor.sqlite-read.js");
           const { projectSessionDisplayMessage } = await import("./session-display-projection.js");
@@ -1153,6 +1153,7 @@ async function createGatewaySessionInScope(
     holdParentLifecycle,
   });
   onPhase?.("lifecycleAdmission");
+  let completed: CreateGatewaySessionResult;
   try {
     const result = await runSessionMutation({
       diagnosticLabel: "create",
@@ -1172,7 +1173,7 @@ async function createGatewaySessionInScope(
       return result;
     }
     onPhase?.("initialTurn");
-    return await completeGatewaySessionCreation(
+    completed = await completeGatewaySessionCreation(
       params,
       result,
       createdContext,
@@ -1180,15 +1181,22 @@ async function createGatewaySessionInScope(
       atomicTarget?.expectedEntry,
     );
   } catch (error) {
-    if (atomicTarget) {
-      return rollbackAtomicGatewaySessionCreation(
-        atomicTarget.session,
-        atomicTarget.expectedEntry,
-        error,
-      );
+    if (!atomicTarget) {
+      throw error;
     }
-    throw error;
+    completed = await rollbackAtomicGatewaySessionCreation(
+      atomicTarget.session,
+      atomicTarget.expectedEntry,
+      error,
+    );
   } finally {
     releaseRuntimeSelection?.();
   }
+  if (params.backgroundTurn && !completed.ok && completed.initializationRolledBack) {
+    await rollbackGatewaySessionPreparation({
+      prepared: preparedLifecycle,
+      onError: params.onLifecycleCleanupError,
+    });
+  }
+  return completed;
 }

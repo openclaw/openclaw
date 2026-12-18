@@ -14,6 +14,7 @@ import {
 } from "../../../lib/session-display.ts";
 import {
   filterVisibleSessionRows,
+  workflowContinuationFor,
   workflowContinuations,
 } from "../../../lib/sessions/navigation.ts";
 import {
@@ -95,11 +96,11 @@ export function prepareWelcomeRecentSessions(
     defaultAgentId,
     filterByAgent: true,
   });
-  const sources = workflowContinuations(visible);
+  const copies = workflowContinuations(visible);
   return visible
     .filter(
       (row) =>
-        (!row.sessionId || sources.get(row.sessionId)?.forkSource?.sessionKey !== row.key) &&
+        !workflowContinuationFor(row, copies) &&
         !areUiSessionKeysEquivalent(row.key, sessionKey) &&
         !resolveChannelSessionInfo(row.key, row.channel).channelSession,
     )

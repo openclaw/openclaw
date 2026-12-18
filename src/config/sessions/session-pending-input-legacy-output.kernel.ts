@@ -73,7 +73,7 @@ export function appendLegacyOwedOutputInTransaction(
     prepareCustomTranscriptReport(
       {
         customType,
-        content: `Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\n${message.content}`,
+        content: `After restarting, OpenClaw couldn’t confirm who started this command. It saved the update below without continuing the task.\n\n${message.content}`,
         display: true,
         excludeFromContext: true,
         details: { inputId: row.input_id, source: "legacy-exec-output" },

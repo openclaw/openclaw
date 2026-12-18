@@ -210,6 +210,14 @@ export function workflowContinuations(rows: readonly GatewaySessionRow[]) {
   return copies;
 }
 
+export function workflowContinuationFor(
+  row: GatewaySessionRow,
+  copies: ReadonlyMap<string, GatewaySessionRow>,
+) {
+  const copy = row.sessionId ? copies.get(row.sessionId) : undefined;
+  return copy?.forkSource?.sessionKey === row.key ? copy : undefined;
+}
+
 export function filterVisibleSessionRows(
   rows: readonly GatewaySessionRow[],
   options: VisibleSessionRowOptions,

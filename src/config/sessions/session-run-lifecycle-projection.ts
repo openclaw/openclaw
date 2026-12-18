@@ -33,6 +33,7 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  restartSourceRunId?: string;
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
@@ -444,6 +445,24 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
+  const moved = entry.$backgroundTurn;
+  if (
+    phase === "start" &&
+    eventRunId &&
+    params.restartSourceRunId &&
+    moved?.sourceId === entry.sessionId &&
+    moved.status === "interrupted" &&
+    (params.restartSourceRunId === moved.runId ||
+      params.restartSourceRunId === moved.executionRunId)
+  ) {
+    patch.$backgroundTurn = {
+      ...moved,
+      runId: eventClientRunId ?? eventRunId,
+      executionRunId: eventRunId,
+      status: undefined,
+      endedAt: undefined,
+    };
+  }
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
     effects.backgroundChatKey = patch.$backgroundTurn.key;
   }

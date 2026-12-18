@@ -8,7 +8,10 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
-import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
+import {
+  derivePersistedSessionLifecyclePatch,
+  projectSessionLifecyclePatch,
+} from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -17,12 +20,20 @@ import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.j
 import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
 import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
 
-it("retires the active request when restart recovery interrupts it", () => {
+it("follows only a recovery of the interrupted background request", () => {
   const entry = {
     sessionId: "source",
     updatedAt: 10,
     lifecycleRunId: "work",
-    $backgroundTurn: { runId: "work", sourceId: "source", key: "copy", sessionId: "next" },
+    $backgroundTurn: {
+      runId: "queued",
+      executionRunId: "work",
+      sourceId: "source",
+      key: "copy",
+      sessionId: "next",
+      request: "Travel guide",
+      afterEntryId: "previous",
+    },
   };
   const patch = derivePersistedSessionLifecyclePatch({
     entry,
@@ -31,7 +42,34 @@ it("retires the active request when restart recovery interrupts it", () => {
   });
   expect(patch.$backgroundTurn?.status).toBe("interrupted");
   expect(patch.$backgroundTurn?.endedAt).toBe(40);
-  expect(hasBackgroundTurnOwner({ ...entry, ...patch })).toBe(true);
+  const interrupted = { ...entry, ...patch };
+  expect(hasBackgroundTurnOwner(interrupted)).toBe(true);
+  const start = (restartSourceRunId?: string) =>
+    projectSessionLifecyclePatch(interrupted, {
+      canonicalKey: "agent:main:dashboard:source",
+      currentLifecycleGeneration: "recovery",
+      exactCronRun: false,
+      restartSourceRunId,
+      event: { runId: "resumed", ts: 50, data: { phase: "start" } },
+    });
+  expect(start().patch?.$backgroundTurn).toBeUndefined();
+  expect(start("other").patch?.$backgroundTurn).toBeUndefined();
+  for (const id of ["queued", "work"]) {
+    const resumed = start(id);
+    expect(resumed.effects?.backgroundChatKey).toBe("copy");
+    expect(resumed.patch?.$backgroundTurn).toMatchObject({
+      runId: "resumed",
+      request: "Travel guide",
+      afterEntryId: "previous",
+      endedAt: undefined,
+    });
+    const completed = derivePersistedSessionLifecyclePatch({
+      entry: { ...interrupted, ...resumed.patch },
+      currentLifecycleGeneration: "recovery",
+      event: { runId: "resumed", ts: 60, data: { phase: "end" } },
+    });
+    expect(completed.$backgroundTurn?.status).toBe("done");
+  }
 });
 
 it("keeps the incoming and outgoing requests distinct in a nested copy", async () => {
@@ -85,6 +123,7 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
     const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
     const entry = {
       sessionId: "copy",
+      initializationPending: true as const,
       parentSessionKey: sessionKey,
       updatedAt: 2,
       forkSource: { sessionKey, sessionId: source.sessionId },
@@ -93,6 +132,8 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
     const copy = { ...origin, sessionKey: key, sessionId: entry.sessionId };
     await upsertSessionEntryCore(origin, source);
     await upsertSessionEntryCore(copy, entry);
+    const pending = loadSessionEntry({ ...copy, readConsistency: "latest" });
+    expect.assert(pending);
     registerAgentRunContext(runId, {
       sessionKey,
       sessionId: source.sessionId,
@@ -119,9 +160,13 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
         cfg,
         turn: { runId, sessionKey },
         copy: { agentId, storePath, key, entry, isNew: true, backgroundAfterEntryId: "previous" },
+        pending,
         assertCurrent: () => {},
       });
     await move();
+    expect(
+      loadSessionEntry({ ...copy, readConsistency: "latest" })?.initializationPending,
+    ).toBeUndefined();
     await expect(move()).rejects.toThrow("changed");
     await persistSessionTranscriptTurn(copy, {
       runId: "next",

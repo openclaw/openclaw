@@ -129,7 +129,7 @@ export function SessionStateSlot(props: {
     if (row.status === "queued" && props.showQueued) {
       return "queued" as const;
     }
-    if (row.status === "queued" || isSessionWorking(row)) {
+    if (row.status === "queued" || row.movedRunId || isSessionWorking(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {

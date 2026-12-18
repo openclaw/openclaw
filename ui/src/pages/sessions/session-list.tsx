@@ -6,6 +6,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { workflowContinuationFor, workflowContinuations } from "../../lib/sessions/navigation.ts";
 import { resolveUiSessionNavigationParentKey } from "../../lib/sessions/session-key.ts";
 import {
   groupSessionRows,
@@ -90,21 +91,28 @@ export function projectSessionList(
 ): SessionListProjection {
   const roots: GatewaySessionRow[] = [];
   const subagentsByKey = new Map<string, GatewaySessionRow>();
+  const copies = workflowContinuations(rows);
+  const continued = new Map<string, string>();
   for (const row of rows) {
     if (isSubagentSessionRow(row.key, row)) {
       subagentsByKey.set(row.key, row);
-    } else {
-      roots.push(row);
+      continue;
     }
+    const next = workflowContinuationFor(row, copies);
+    if (next && Boolean(next.archived) === Boolean(row.archived)) {
+      continued.set(row.key, next.key);
+      continue;
+    }
+    roots.push(row);
   }
   const rootKeys = new Set(roots.map((row) => row.key));
   const subagents = new Map<string, GatewaySessionRow[]>();
   for (const row of subagentsByKey.values()) {
     let root = resolveUiSessionNavigationParentKey(row);
     const seen = new Set([row.key]);
-    while (root && subagentsByKey.has(root) && !seen.has(root)) {
+    while (root && !rootKeys.has(root) && !seen.has(root)) {
       seen.add(root);
-      root = resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
+      root = continued.get(root) ?? resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
     }
     if (!root || !rootKeys.has(root)) {
       continue;

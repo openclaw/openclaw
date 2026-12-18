@@ -21,7 +21,7 @@ import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/session-rename.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { workflowContinuations } from "../../lib/sessions/navigation.ts";
+import { workflowContinuationFor, workflowContinuations } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
@@ -75,8 +75,8 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       const copies = workflowContinuations(this.state?.sessionsResult?.sessions ?? []);
       let row = selectedSession;
       while (row.sessionId) {
-        const next = copies.get(row.sessionId);
-        if (!next || next.forkSource?.sessionKey !== row.key) {
+        const next = workflowContinuationFor(row, copies);
+        if (!next) {
           break;
         }
         copies.delete(row.sessionId);

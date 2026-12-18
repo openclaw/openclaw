@@ -165,7 +165,7 @@ describe("handleBashChatCommand", () => {
       agentId: target.agentId,
       sessionEntry: { sessionId: target.sessionId, updatedAt: 1 },
     });
-    expect(reply.text).toContain("View output");
+    expect(reply.text).toContain("Processes");
     expect(backgroundBashChatCommand(target)).toBe(false);
     expect(move).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();

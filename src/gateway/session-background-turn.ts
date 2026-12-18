@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
@@ -78,6 +79,7 @@ export async function bindBackgroundTurn(params: {
   turn: BackgroundTurn;
   cfg: OpenClawConfig;
   copy: CreatedGatewaySession;
+  pending: SessionEntry;
   assertCurrent: () => void;
   chatRuns?: ChatRunState;
 }) {
@@ -143,7 +145,8 @@ export async function bindBackgroundTurn(params: {
       const target = entries.find((item) => item.sessionKey === copy.key)?.entry;
       if (
         !source ||
-        !target ||
+        !target?.initializationPending ||
+        !isDeepStrictEqual(target, params.pending) ||
         !copy.isNew ||
         !isSameSessionOccurrence({ sessionId: source.sessionId }, origin) ||
         (source.lastRunId && matchesPersistedClientRunId(source.lastRunId, turn.runId)) ||
@@ -164,9 +167,13 @@ export async function bindBackgroundTurn(params: {
         sessionId: target.sessionId,
         lifecycleRevision: target.lifecycleRevision,
       };
+      delete target.initializationPending;
       return {
-        result: turn.runId,
-        replacements: [{ sessionKey: turn.sessionKey, entry: source }],
+        result: target,
+        replacements: [
+          { sessionKey: turn.sessionKey, entry: source },
+          { sessionKey: copy.key, entry: target },
+        ],
       };
     },
   });
