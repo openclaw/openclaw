@@ -271,7 +271,7 @@ export async function previewUpdateCommand(params: {
     }
     if (target.updateInstallKind === "git") {
       notes.push(
-        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update.",
+        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update, and when the serving build already matches the target it prepares nothing and only checks plugins.",
       );
     }
 
