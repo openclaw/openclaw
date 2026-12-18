@@ -147,7 +147,7 @@ it.for([false, true])(
       const firstQueued = createDeferred();
       const secondQueued = createDeferred();
       const enqueue = queue.enqueueFollowupRun;
-      using _observedQueue = vi.spyOn(queue, "enqueueFollowupRun").mockImplementation((...args) => {
+      using _ = vi.spyOn(queue, "enqueueFollowupRun").mockImplementation((...args) => {
         const accepted = enqueue(...args);
         if (accepted && args[0] === childScope.sessionKey) {
           if (args[1].prompt.includes("first completion")) {
