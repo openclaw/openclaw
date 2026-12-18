@@ -29,7 +29,11 @@ type ContextWindow = {
 export type SessionActorTranscriptReplica = {
   version: SessionTranscriptContextVersion;
   sessionId: string | undefined;
-  tail: { events: SessionActorTranscriptRow[]; coveredAfterSeq: number };
+  tail: {
+    events: SessionActorTranscriptRow[];
+    coveredAfterSeq: number;
+    appendStarts?: SessionTranscriptContextVersion[];
+  };
   anchors?: TranscriptEntryAnchor[];
   context?: {
     limits: Limits;
@@ -207,7 +211,11 @@ function readContextWindow(
   return Object.freeze({ ...result, snapshot: freezeTranscriptSnapshot(snapshot) });
 }
 
-function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: number) {
+function boundedTail(
+  events: SessionActorTranscriptRow[],
+  coveredAfterSeq: number,
+  appendStarts?: SessionTranscriptContextVersion[],
+): SessionActorTranscriptReplica["tail"] {
   let bytes = events.reduce((sum, row) => sum + row.serializedBytes, 0);
   let afterSeq = coveredAfterSeq;
   while (events.length > 128 || bytes > 512 * 1024) {
@@ -215,7 +223,27 @@ function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: numbe
     bytes -= removed.serializedBytes;
     afterSeq = removed.rawSeq;
   }
-  return { events, coveredAfterSeq: afterSeq };
+  return {
+    events,
+    coveredAfterSeq: afterSeq,
+    ...(appendStarts && {
+      appendStarts: appendStarts.filter((version) => (version.rawSeq ?? -1) >= afterSeq),
+    }),
+  };
+}
+
+export function sessionActorTranscriptExtends(
+  retained: SessionActorTranscriptReplica | undefined,
+  before: SessionTranscriptContextVersion,
+  after: SessionTranscriptContextVersion,
+): boolean {
+  return (
+    retained !== undefined &&
+    sameSessionTranscriptContextVersion(retained.version, after) &&
+    retained.tail.appendStarts?.some((start) =>
+      sameSessionTranscriptContextVersion(start, before),
+    ) === true
+  );
 }
 
 function boundedAnchors(anchors: readonly TranscriptEntryAnchor[]): TranscriptEntryAnchor[] {
@@ -415,11 +443,24 @@ export function advanceSessionActorTranscriptReplica(
   const coveredAfterSeq = contiguous
     ? retained.tail.coveredAfterSeq
     : (transcript.before.rawSeq ?? -1);
+  const appendStarts =
+    !rewrite &&
+    transcript.append &&
+    appended?.length &&
+    !transcript.projectionNeedsReconcile &&
+    before.generation !== null &&
+    before.generation === transcript.after.generation
+      ? [...(contiguous ? (retained.tail.appendStarts ?? []) : []), before]
+      : undefined;
   const next: SessionActorTranscriptReplica = {
     version: transcript.after,
     sessionId: postimage.entry?.sessionId,
     anchors: boundedAnchors([...(contiguous ? (retained.anchors ?? []) : []), ...appendedAnchors]),
-    tail: boundedTail(events, appended ? coveredAfterSeq : (transcript.after.rawSeq ?? -1)),
+    tail: boundedTail(
+      events,
+      appended ? coveredAfterSeq : (transcript.after.rawSeq ?? -1),
+      appendStarts,
+    ),
   };
   if (contiguous && retained.context?.rows) {
     const rows = [...retained.context.rows, ...appended];

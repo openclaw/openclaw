@@ -38,7 +38,6 @@ it.each([false, true])(
       usage: priced ? { ...tokens, cost: { ...cost, totalOrigin: "provider-billed" } } : tokens,
     };
     const launch = toWorkerTranscriptMessage(message, "launch");
-    expect(launch?.kind).toBe("complete");
     if (!launch || launch.kind !== "complete") {
       throw new Error("Expected launch history");
     }

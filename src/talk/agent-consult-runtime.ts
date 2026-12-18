@@ -251,6 +251,7 @@ type ConsultRealtimeVoiceAgentParams = {
   questionSourceLabel?: string;
   agentId?: string;
   spawnedBy?: string | null;
+  toolPolicyCeilingSessionKey?: string;
   senderId?: string | null;
   senderIsOwner?: boolean;
   contextMode?: RealtimeVoiceAgentConsultContextMode;
@@ -642,6 +643,7 @@ async function runRealtimeVoiceAgentConsult(
               extraSystemPrompt: params.extraSystemPrompt ?? REALTIME_VOICE_CONSULT_SYSTEM_PROMPT,
               toolsAllow: params.toolsAllow,
               toolBindings: params.toolBindings,
+              toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
               deliver: false,
               abortSignal,
             },
@@ -687,6 +689,7 @@ async function runRealtimeVoiceAgentConsult(
             sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
             toolsAllow: params.toolsAllow,
             toolBindings: params.toolBindings,
+            toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
             timeoutMs,
             runId,
             lane: params.lane,

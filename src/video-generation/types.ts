@@ -44,6 +44,7 @@ export type VideoGenerationMode = "generate" | "imageToVideo" | "videoToVideo";
 export type VideoGenerationModeCapabilities = {
   maxVideos?: number;
   maxInputImages?: number;
+  supportedImageRoles?: readonly string[];
   maxInputImagesByModel?: Readonly<Record<string, number>>;
   maxInputVideos?: number;
   maxInputVideosByModel?: Readonly<Record<string, number>>;

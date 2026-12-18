@@ -298,7 +298,8 @@ export function SessionRailComposer(props: {
             {(controls) => (
               <div class="agent-chat__composer-controls">
                 <div class="chat-composer-model-control">
-                  <ChatModelControls {...controls()} />
+                  {/* Side chat effort and speed follow the session. */}
+                  <ChatModelControls {...controls()} showEffort={false} />
                 </div>
               </div>
             )}

@@ -44,7 +44,18 @@ with `details.reason: "chat-request-conflict"`.
 A duplicate returns the cached response when available. Otherwise, queued input
 or accepted input with a live owner returns `{ runId, status: "in_flight" }`.
 For a recorded submission without a live owner, a saved failure returns
-`UNAVAILABLE` with `status: "error"`. Other recorded submissions return
+`UNAVAILABLE` with `status: "error"` and `error.details.reason: "chat-input-failed"`.
+Cached `UNAVAILABLE` failures carry that reason only when the same indexed input
+has a saved terminal error and is not queued; their existing payload and error
+fields are preserved. The reason identifies that exact failed submission, not
+the latest run or a generic transport, admission, or provider error. It does not
+apply to active-steer receipts or cancelled inputs, whose existing contract is
+unchanged. After an explicit user decision to send again, clients can use a fresh
+message ID; they must not automatically replace an uncertain submission's ID.
+Older Gateways may omit the reason. Missing or unknown reasons do not confirm a
+failed input: retain the original ID and existing recovery behavior. This is an
+additive error-details field, with no protocol version change.
+Other recorded submissions return
 `{ runId, status: "ok" }`, even if there is no saved outcome. This confirms
 acceptance only. It does not guarantee completion or automatic restart recovery.
 
@@ -93,6 +104,8 @@ display or worker-placement refreshes; sharing management permissions are still
 checked after preparation and at the write boundary.
 
 GitHub publication options read independent account status and publication receipts concurrently. Cold receipt reads load the publication reader without initializing unrelated shared-state commands. The response still checks current session access and personal account authority after those reads settle. A publication that failed before capturing its workspace snapshot remains visible without waiting for pull-request discovery; there is no accepted snapshot to compare with published work. Recovery reads branch-list facts without waiting for pull-request diff statistics or check rollups. Successful commit/tree coverage proofs are reused for up to 90 seconds for the same repository, head, accepted snapshot, and credential scope; each read still checks current session access and the current pull-request candidates.
+
+If the five-second options deadline expires, the Gateway WebSocket response log lists unfinished reads in `githubOptionsPending`. Each started read has an elapsed time in milliseconds. For example, `sessionMs` measures session preparation and `sharedReceiptMs` measures the shared receipt lookup. Concurrent reads overlap, so their times can add up to more than five seconds. Clients receive the usual retryable error.
 
 Automatic publication recovery for the shared agent account stops after three failed attempts
 in one Gateway process.
@@ -262,7 +275,8 @@ Pass `{ sessionKey, sessionId, runId, agentId? }`, using the pending input's
 submission `runId`. The method requires current session write access
 (`operator.write`, or `operator.sessions.write` for the caller's own session).
 It targets the exact run that accepted that input; a replaced session is rejected.
-This is the ordinary **Send now** intent. Omit `retryQueued` for this action.
+Omit `retryQueued` to request tool interruption on an eligible input.
+Control UI steers end supported waits automatically and let foreground commands finish. The UI does not offer this action.
 
 Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
 safe interruption was requested for the captured tool calls; their recorded
@@ -275,8 +289,8 @@ means this input no longer has pending steering work. Repeated requests cannot
 interrupt later tools. Confirm consumption through the normal input receipts.
 
 Pending `chat.history` items expose `steerNow: { status: "available" | "blocked",
-tools: string[] }` only while the captured runtime owns the steer. An empty
-blocked tool list indicates an unsupported runtime. Clients offer **Send now**
+tools: string[] }` while steering is pending. An empty blocked tool list
+means the input cannot interrupt work. Clients offer **Send now**
 only for `available`; blocked state should explain why the input must wait.
 `sessions.changed` with reason `agent.input.steering` refreshes this projection.
 
@@ -284,8 +298,9 @@ For **Steer** on a queued followup, add `retryQueued: true` to the same request.
 The current reply, including a later turn, can accept the original submission
 with its attachments and its own question policy. A steered message uses the
 active reply’s model, including a fallback model, rather than the queued
-message’s model selection. This does not change the session’s model selection
-or interrupt tools.
+message’s model selection. The session’s model selection stays the same.
+Control UI steering can end a wait for subagents or a process poll.
+The subagents and processes continue running.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 
@@ -295,9 +310,9 @@ The result (`ChatSteerResultSchema`) has no tools list:
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 
-A refused or provably withdrawn input keeps its queue position. The
-`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
-holds the last refusal until retry or retirement. This live state does not survive
+A Control UI correction that needs a separate turn goes first once the active
+turn ends. The `agent.input.steering` event refreshes the `chat.history` row.
+Other clients can read the last refusal in `steerOutcome` until retry or retirement. This live state does not survive
 a Gateway restart. An uncertain delivery must not be replayed.
 
 For a send that must reach a previously resolved physical session, pass its

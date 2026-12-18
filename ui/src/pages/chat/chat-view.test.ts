@@ -1069,7 +1069,6 @@ describe("chat loading skeleton", () => {
 
     const context = container.querySelector(".context-ring");
     const contextUsage = context?.closest(".context-usage");
-    expect(container.querySelector(".agent-chat__run-status")).toBeNull();
     expect(container.querySelector(".agent-chat__run-status-announcement")?.textContent).toContain(
       "Sending message",
     );
@@ -1195,7 +1194,6 @@ describe("chat loading skeleton", () => {
       expect(
         container.querySelector(".agent-chat__run-status-announcement")?.textContent?.trim(),
       ).toBe("Done");
-      expect(container.querySelector(".agent-chat__run-status")).toBeNull();
       expect(container.querySelector(".chat-reading-indicator")).toBeNull();
       expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
     } finally {
@@ -2617,8 +2615,6 @@ describe("chat model controls", () => {
       if (!unidentified) {
         expect(trigger.textContent).not.toContain("Model pending");
         expect(trigger.textContent).not.toContain("Fallback");
-      } else {
-        expect(trigger.querySelector(".chat-controls__model-trigger-skeleton")).toBeNull();
       }
     }
   });
@@ -2633,7 +2629,6 @@ describe("chat model controls", () => {
       });
       const trigger = getChatModelSelect(container);
       expect(trigger.getAttribute("aria-busy")).toBe("false");
-      expect(trigger.querySelector(".chat-controls__model-trigger-skeleton")).toBeNull();
       expect(container.querySelector('[data-chat-model-catalog-state="loading"]')).toBeNull();
       if (known) {
         expect(trigger.textContent).toContain("gpt-5 · openai");

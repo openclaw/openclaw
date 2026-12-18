@@ -102,14 +102,10 @@ function summarizeLane(lane: ReturnType<typeof planFor>["lanes"][number]) {
   };
 }
 
-function trustedUpgradeSurvivorCommand(
-  envPrefix = "",
-  shellPrelude = "",
-  harnessDir = ".",
-): string {
+function trustedUpgradeSurvivorCommand(envPrefix = "", shellPrelude = ""): string {
   const prefix = envPrefix ? `${envPrefix} ` : "";
   const prelude = shellPrelude ? `${shellPrelude}; ` : "";
-  return `OPENCLAW_DOCKER_E2E_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" ${prefix}OPENCLAW_SKIP_DOCKER_BUILD=1 bash -c '${prelude}harness="\${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-${harnessDir}}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"'`;
+  return `OPENCLAW_DOCKER_E2E_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" ${prefix}OPENCLAW_SKIP_DOCKER_BUILD=1 bash -c '${prelude}harness="\${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-.}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"'`;
 }
 
 function publishedUpgradeSurvivorLane(
@@ -537,7 +533,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       ["upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["published-upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["package-installed-recovery-older-runtime", "e2e/upgrade-survivor-docker.sh"],
-      ["dreaming-cron-doctor", "e2e/upgrade-survivor-docker.sh"],
       ["root-managed-vps-upgrade", "e2e/upgrade-survivor-docker.sh"],
       ["update-migration", "e2e/upgrade-survivor-docker.sh"],
     ]);
@@ -677,11 +672,11 @@ describe("scripts/lib/docker-e2e-plan", () => {
     const lanes = partitions.flatMap((partition) => partition.lanes);
 
     expect(partitions.map((partition) => partition.lanes.length)).toEqual([
-      5,
-      2,
+      3,
+      1,
       2 + firstHopLaneNames.length,
     ]);
-    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(9 + firstHopLaneNames.length);
+    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(lanes.length);
     expect(lanes.map(summarizeLane)).toEqual(aggregate.lanes.map(summarizeLane));
     const complete = planFor({ ...options, planReleaseAll: true });
     const packageNames = new Set(lanes.map((lane) => lane.name));
@@ -699,13 +694,13 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(selected.needs.prepublishPluginRegistry).toBe(false);
   });
 
-  it("keeps restart auth exactly once in the legacy package/update aggregate", () => {
+  it("keeps restart auth out of the legacy package/update aggregate", () => {
     const aggregate = planFor({
       profile: RELEASE_PATH_PROFILE,
       releaseChunk: "package-update",
     });
 
-    expect(aggregate.lanes.filter((lane) => lane.name === "update-restart-auth")).toHaveLength(1);
+    expect(aggregate.lanes.some((lane) => lane.name === "update-restart-auth")).toBe(false);
   });
 
   it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {
@@ -953,7 +948,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
 
   it.each([
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
-    { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
     {
       scenario: "cron-requester-admission",

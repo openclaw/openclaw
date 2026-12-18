@@ -103,15 +103,25 @@ describe("Pi session catalog", () => {
     const itemIds = transcript.items.flatMap((item) => (item.id ? [item.id] : []));
     expect(new Set(itemIds).size).toBe(itemIds.length);
 
-    const latest = await readLocalPiTranscriptPage({ threadId: "pi-session", limit: 2 });
-    expect(latest.items.map((item) => item.type)).toEqual(["toolResult", "toolCall"]);
+    const { provider } = captureCatalog();
+    const [host] = await provider.list({ allowProcessHomeFallback: false });
+    expect(host?.hostId).toBe("gateway");
+    const sourceHomeId = host?.sessions[0]?.sourceHomeId;
+    expect(sourceHomeId).toMatch(/^[0-9a-f]{64}$/);
+    const request = { ...localRequest, sourceHomeId, allowProcessHomeFallback: false, limit: 2 };
+    const latest = await provider.read(request);
+    await expect(
+      provider.read({ ...localRequest, allowProcessHomeFallback: false, limit: 2 }),
+    ).resolves.toEqual(latest);
+    expect(latest.threadId).toBe(localRequest.threadId);
+    expect(latest.items).toEqual(transcript.items.slice(0, 2));
     expect(latest.nextCursor).toBeTruthy();
-    const older = await readLocalPiTranscriptPage({
-      ...transcriptRequest,
-      limit: 2,
-      cursor: latest.nextCursor,
-    });
-    expect(older.items.map((item) => item.type)).toEqual(["agentMessage", "reasoning"]);
+    const older = await provider.read({ ...request, cursor: latest.nextCursor });
+    expect(older.items).toEqual(transcript.items.slice(2, 4));
+    expect(older.nextCursor).toBeTruthy();
+    const oldest = await provider.read({ ...request, cursor: older.nextCursor });
+    expect(oldest.items).toEqual(transcript.items.slice(4));
+    expect(oldest.nextCursor).toBeUndefined();
     const nonEmitted = Buffer.from(JSON.stringify({ offset: 2, extra: true }), "utf8").toString(
       "base64url",
     );
@@ -134,18 +144,6 @@ describe("Pi session catalog", () => {
     await expect(
       readLocalPiTranscriptPage({ threadId: "pi-session", cursor: 123 }),
     ).rejects.toThrow("cursor is invalid");
-
-    const { provider } = captureCatalog();
-    await expect(
-      provider!.read({
-        allowProcessHomeFallback: false,
-        ...localRequest,
-        limit: 2,
-      }),
-    ).resolves.toMatchObject({ threadId: "pi-session", items: expect.any(Array) });
-    await expect(provider!.list({ allowProcessHomeFallback: false })).resolves.toEqual([
-      expect.objectContaining({ hostId: "gateway", sessions: [expect.any(Object)] }),
-    ]);
 
     for (const key of ["PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"] as const) {
       delete process.env[key];

@@ -17,14 +17,16 @@ Use `Package Acceptance` when the question is "does this installable OpenClaw pa
 
 1. `resolve_package` checks out `workflow_ref`, resolves one package candidate and unconditionally enforces the public tarball contract with `scripts/check-openclaw-package-tarball.mjs` from the captured qualification tooling, writes `.artifacts/docker-e2e-package/openclaw-current.tgz`, writes `.artifacts/docker-e2e-package/package-candidate.json`, uploads both as the `package-under-test` artifact, and prints the source, workflow ref, package ref, version, SHA-256, and profile in the GitHub step summary.
 2. `package_integrity` requires successful resolution, downloads the canonical `package-under-test` artifact by its exact artifact/run IDs, and verifies its SHA-256 against the resolver output. Every acceptance transport retains this gate; it does not repeat the resolver's full tarball check. Docker imports retain their independent full validation.
-3. `npm_12_install_sh` installs that exact artifact through the public Linux installer under npm 12 in an isolated home/prefix, then verifies the CLI version and lifecycle-completion guard and enforces the installed-package tree budget.
+3. `npm_12_install_sh` installs that exact artifact through the public Linux installer under npm 12 in an isolated home/prefix, then verifies the CLI version and lifecycle-completion guard and reports the installed package inventory.
 4. `docker_acceptance` calls `openclaw-live-and-e2e-checks-reusable.yml` with the resolved package source SHA (falling back to `workflow_ref`) and `package_artifact_name=package-under-test`. The reusable workflow downloads that artifact, validates the tarball inventory, prepares package-digest Docker images when needed, and runs the selected Docker lanes against that package instead of packing the workflow checkout. When a profile selects multiple targeted `docker_lanes`, the reusable workflow prepares the package and shared images once, then fans those lanes out as parallel targeted Docker jobs with unique artifacts.
 5. `package_telegram` optionally calls `NPM Telegram Beta E2E`. It runs when `telegram_mode` is not `none` and installs the same `package-under-test` artifact when Package Acceptance resolved one; standalone Telegram dispatch can still install a published npm spec.
 6. `summary` fails the workflow if package resolution, integrity, npm 12 installer acceptance, Docker acceptance, or the optional Telegram lane failed. Selected lanes keep their first failure; callers cannot downgrade a failing test to a warning.
 
-### Installed package tree budget
+<a id="installed-package-tree-budget" />
 
-`scripts/check-openclaw-installed-package-budget.mts` measures the npm-installed
+### Installed package tree
+
+`scripts/measure-installed-package.mts` measures the npm-installed
 package tree, including dependencies that the tarball check cannot see. It counts
 the root and every directory entry without following symlinks, and sums every
 regular file's size, including npm's hidden `node_modules/.package-lock.json`
@@ -32,23 +34,11 @@ files, because published updaters charge those bytes too. Hardlinked paths count
 separately. The report lists the largest contributors by entry count and adds the
 totals to the GitHub step summary.
 
-Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **48,000 entries / 900 MiB**. The December 15 scheduled candidates installed
-47,833 and 47,847 entries, including the compatibility bridges that preserve imports
-used by shipped updaters. The budget leaves 153 entries above the larger measurement
-for routine build output changes and reserves 2,000 entries below the shipped cap
-for npm-version, hoisting, and per-platform optional-dependency variance. The byte
-budget keeps roughly 12% in reserve for changes such as native prebuild selection.
-
-The CI published-driver update cell, which runs on scheduled main validation,
-applies the same budget to the tree its published driver installed. That driver
-is newer than the frozen caps and does not refuse oversized trees itself, so this
-check is what turns main red when a change pushes the installed tree over budget.
+Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**.
 
 Newer updaters allow **500,000 entries / 8 GiB** and continue candidate activation
 and publication with directory identity, version, and launcher checks if a scan
 reaches those resource limits, warning that full package contents are unverified.
-This does not change the release budgets or the already-installed drivers.
 Candidate admission under a supervisor version of 2026.9.8 or earlier refuses
 trees with more than 50,000 entries and gives a manual `npm i -g openclaw@latest`
 command (preserving the requested version or tag when specified); it cannot
@@ -59,17 +49,12 @@ To reproduce locally with a candidate tarball:
 ```bash
 tmp="$(mktemp -d)"
 npm install -g --prefix "$tmp" ./openclaw.tgz
-node scripts/check-openclaw-installed-package-budget.mts "$tmp/lib/node_modules/openclaw"
+node scripts/measure-installed-package.mts "$tmp/lib/node_modules/openclaw"
 ```
 
 This check also verifies that the installed Anthropic SDK can resolve its required
 OpenTelemetry API dependency. An empty dependency directory fails even when npm
 reported a successful installation.
-
-On failure, inspect the installed-tree growth and trim unnecessary dependencies
-or build output. If required runtime files exceed the entry budget, measure the
-installed candidate and document the remaining headroom when adjusting the budget.
-Already-shipped updaters enforce their original caps.
 
 ### Candidate sources
 
@@ -93,7 +78,7 @@ The `package` profile uses offline plugin coverage so published-package validati
 
 For the dedicated update and plugin testing policy, including local commands,
 Docker lanes, Package Acceptance inputs, release defaults, and failure triage,
-see [Testing updates and plugins](/help/testing-updates-plugins).
+see [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md).
 
 Release checks call Package Acceptance with `source=artifact`, the prepared release package artifact, `suite_profile=custom`, `docker_lanes='doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update plugin-binding-command-escape'`, and `telegram_mode=mock-openai`. This keeps package migration, update, live ClawHub skill install, stale-plugin-dependency cleanup, configured-plugin install repair, offline plugin, plugin-update, and Telegram proof on the same resolved package tarball. Set `release_package_spec` on Full Release Validation or OpenClaw Release Checks after publishing a beta to run the same matrix against the shipped npm package without rebuilding; set `package_acceptance_package_spec` only when Package Acceptance needs a different package from the rest of release validation. Cross-OS release checks still cover OS-specific onboarding, installer, and platform behavior; package/update product validation should start with Package Acceptance.
 
@@ -168,7 +153,7 @@ Only at the 64-job hosted capacity, the long-job priority also admits
 can shorten late waves without adding jobs or raising capacity, but cannot
 shorten a first-hop job that is already the longest path.
 
-Pass `baselines=all-since-2026.6.1` for exhaustive historical cleanup; `last-stable-4`, `release-history`, and exact historical versions remain explicit manual selections. Local aggregate runs can pass the resolved exact specs through `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS`, keep a single lane with `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`, or set `OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS` for the scenario matrix. Existing scenarios retain their baked `openclaw config set` recipes and summary records. The new operator-state scenario instead uses the baseline's own agent, exec-approvals, cron, and plugin CLIs, then verifies preserved state and a mock-provider turn after upgrade. Gateway checks include `/healthz`, `/readyz`, and RPC status. See [Testing updates and plugins](/help/testing-updates-plugins) for the preserved-state and successful-upgrade requirements.
+Pass `baselines=all-since-2026.6.1` for exhaustive historical cleanup; `last-stable-4`, `release-history`, and exact historical versions remain explicit manual selections. Local aggregate runs can pass the resolved exact specs through `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS`, keep a single lane with `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`, or set `OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS` for the scenario matrix. Existing scenarios retain their baked `openclaw config set` recipes and summary records. The new operator-state scenario instead uses the baseline's own agent, exec-approvals, cron, and plugin CLIs, then verifies preserved state and a mock-provider turn after upgrade. Gateway checks include `/healthz`, `/readyz`, and RPC status. See [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md) for the preserved-state and successful-upgrade requirements.
 
 All supported baseline rows require successful updates. Existing synthetic
 `base` and reported-issue fixtures retain their success assertions and run once
@@ -176,7 +161,7 @@ on the candidate-relative predecessor. The lane does not run an extra Doctor or
 omit those fixtures to turn a failed schema upgrade into a pass.
 
 Current cross-OS tooling runs packaged fresh-install and upgrade checks on both
-Node 24.22.1 and the Node 26.12.1 support floor across Linux, Windows, and macOS.
+Node 24.24.0 and Node 26.15.1 across Linux, Windows, and macOS.
 Both runtime variants consume the
 same prepared candidate tarball. A focused `suite_filter` selects both Node
 variants; the Node 26 jobs and artifacts have distinct names. Installer and

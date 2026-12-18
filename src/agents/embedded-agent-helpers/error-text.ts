@@ -370,6 +370,12 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
+  // A structured refusal owns its public copy. Classifying or appending the provider's
+  // explanation can turn a terminal refusal into a misleading retry or capacity error.
+  const refusal = formatProviderRefusalText(msg);
+  if (refusal) {
+    return { text: refusal };
+  }
   const facts = classifyAssistantErrorFacts(msg, opts);
   const modelLoadCopy = renderModelLoadFailureCopy(
     msg,

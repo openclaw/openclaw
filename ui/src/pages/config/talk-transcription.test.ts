@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
+import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createTalkMutationHarness, type TalkPageElement } from "./talk.test-support.tsx";
@@ -51,14 +52,25 @@ function useVoiceNotesModel(page: TalkPageElement, provider: string, model: stri
   };
 }
 
+function keyEditor(provider: string) {
+  return {
+    ts: 1,
+    providers: [],
+    providerCapabilities: [{ provider, apiKeySupported: true, quickApiKeySetup: true }],
+  };
+}
+
 function mountTalkWithTranscriptionFallback() {
   const navigate = vi.fn();
   const { page } = createTalkMutationHarness({
+    modelAuthStatus: keyEditor("openrouter"),
     navigate,
     catalogRequest: (_index, catalog) => ({
       ...catalog,
       transcription: {
         source: "media-understanding",
+        keyOwnerAgentId: "ops",
+        mediaOwnerAgentId: "writer",
         ready: true,
         activeProvider: "openai",
         providers: [
@@ -98,8 +110,16 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
   const open = [...page.querySelectorAll("button")].find(
     (button) => button.textContent === t("talkPage.transcription.openModels"),
   );
+  page.configObject = {
+    ...page.configObject,
+    talk: { realtime: { mode: "stt-tts" }, agentId: "research" },
+  };
+  await waitForSolid(() => expect(page.configObject.talk).toMatchObject({ agentId: "research" }));
   open!.click();
-  expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=openrouter" });
+  expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("writer");
+  expect(navigate).toHaveBeenCalledWith("model-providers", {
+    search: "?provider=openrouter&connect=1",
+  });
 });
 
 it("names the provider Talk falls back to when the preferred model is not ready", async () => {
@@ -136,6 +156,103 @@ it("says Talk uses the voice notes model when that model is the one in use", asy
   );
 });
 
+it("retries voice notes without clearing a working dictation action for another agent", async () => {
+  const harness = createTalkMutationHarness({
+    navigate: vi.fn(),
+    schema: {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    },
+    catalogRequest: (_, catalog) => ({
+      ...catalog,
+      transcription: {
+        source: "talk",
+        keyOwnerAgentId: "ops",
+        mediaOwnerAgentId: "writer",
+        activeProvider: "openai",
+        ready: false,
+        providers: [{ id: "openai", label: "OpenAI", configured: false, authRoute: "api-key" }],
+        mediaProviders: [{ id: "openrouter", label: "OpenRouter", configured: false }],
+      },
+    }),
+  });
+  const { page } = harness;
+  const client = page.context.gateway.snapshot.client!;
+  const original = client.request.bind(client);
+  const calls: string[] = [];
+  let release: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let retry = false;
+  vi.spyOn(client, "request").mockImplementation(async (method, params) => {
+    if (method !== "models.authStatus") {
+      return original(method, params);
+    }
+    const id = (params as { agentId: string }).agentId;
+    calls.push(id);
+    if (id === "ops") {
+      return keyEditor("openai");
+    }
+    if (!retry) {
+      throw new Error("unavailable");
+    }
+    await pending;
+    return keyEditor("openrouter");
+  });
+  page.configObject = {
+    talk: { realtime: { mode: "stt-tts" }, transcription: { provider: "openai" } },
+    tools: { media: { audio: { preferredModel: "openrouter/whisper" } } },
+  };
+  const buttons = (key: string) =>
+    [...page.querySelectorAll("button")].filter((b) => b.textContent === key);
+  const open = () => buttons(t("talkPage.transcription.openModels"));
+  const retryButton = () => buttons(t("talkPage.transcription.retryVoiceNotes"))[0];
+  await waitForSolid(() => expect(retryButton()).toBeDefined());
+  expect(open()).toHaveLength(1);
+  calls.length = 0;
+  retry = true;
+  retryButton()!.click();
+  try {
+    await waitForSolid(() => expect(calls).toEqual(["writer"]));
+    expect(open()).toHaveLength(1);
+  } finally {
+    release();
+  }
+  await waitForSolid(() => expect(open()).toHaveLength(2));
+});
+
+it("keeps the working setup action during a delayed and failed same-agent focus refresh", async () => {
+  const { page } = mountTalkWithTranscriptionFallback();
+  const action = () =>
+    [...page.querySelectorAll("button")].find(
+      (button) => button.textContent === t("talkPage.transcription.openModels"),
+    );
+  await waitForSolid(() => expect(action()).toBeDefined());
+  const client = page.context.gateway.snapshot.client!;
+  invalidateModelAuthStatusRequests(client, "writer");
+  const original = client.request.bind(client);
+  let fail: () => void = () => {};
+  const pending = new Promise<never>((_, reject) => {
+    fail = () => reject(new Error("unavailable"));
+  });
+  const lookup = vi.fn(() => pending);
+  vi.spyOn(client, "request").mockImplementation((method, params) =>
+    method === "models.authStatus" && (params as { agentId: string }).agentId === "writer"
+      ? lookup()
+      : original(method, params),
+  );
+  window.dispatchEvent(new Event("focus"));
+  await waitForSolid(() => expect(lookup).toHaveBeenCalledOnce());
+  expect(action()).toBeDefined();
+  fail();
+  await pending.catch(() => undefined);
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  flush();
+  expect(action()).toBeDefined();
+});
+
 it("shows the Talk catalog without waiting for Models", async () => {
   const { page } = createTalkMutationHarness({
     navigate: vi.fn(),
@@ -166,6 +283,7 @@ it.each([
   "checks the picked model against voice-note readiness when Talk streams (media ready: $mediaReady)",
   async ({ mediaReady, warns }) => {
     const { page } = createTalkMutationHarness({
+      modelAuthStatus: keyEditor("deepgram"),
       navigate: vi.fn(),
       catalogRequest: (_index, catalog) => ({
         ...catalog,
@@ -232,6 +350,7 @@ it("does not check the picked model against providers of an unreported path", as
 
 it("does not call an unavailable speech-to-text provider a missing key", async () => {
   const { page } = createTalkMutationHarness({
+    modelAuthStatus: keyEditor("anthropic"),
     navigate: vi.fn(),
     catalogRequest: (_index, catalog) => ({
       ...catalog,
@@ -396,6 +515,7 @@ it("sends the Talk row to AI Agents settings when the voice model chose its prov
 
 it.each([
   { provider: "deepgram", model: "nova-3", label: "Deepgram", inModels: false },
+  { provider: "xai", model: "grok", label: "xAI", inModels: true },
   {
     provider: "openrouter",
     model: "openai/whisper-large-v3-turbo",
@@ -403,7 +523,7 @@ it.each([
     inModels: true,
   },
 ])(
-  "links a voice-notes key to Models only when Models can add it ($provider)",
+  "links voice notes to Models only for interactive setup ($provider)",
   async ({ provider, model, label, inModels }) => {
     const { page } = createTalkMutationHarness({
       navigate: vi.fn(),
@@ -411,7 +531,8 @@ it.each([
         ts: 1,
         providers: [],
         providerCapabilities: [
-          { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+          { provider: "deepgram", apiKeySupported: true, quickApiKeySetup: false },
+          { provider: "xai", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
           { provider: "openrouter", apiKeySupported: true, quickApiKeySetup: true },
         ],
       },
@@ -435,9 +556,12 @@ it.each([
       [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>
         row.textContent?.startsWith(t("talkPage.transcription.voiceNotesTitle")),
       );
-    const hint = inModels
-      ? "talkPage.transcription.providerNotReadyDescription"
-      : "talkPage.transcription.providerKeyOutsideModels";
+    const hint =
+      provider === "xai"
+        ? "talkPage.transcription.providerSignIn"
+        : inModels
+          ? "talkPage.transcription.providerNotReadyDescription"
+          : "talkPage.transcription.providerKeyOutsideModels";
     await waitForSolid(() =>
       expect(voiceNotesRow()?.textContent).toContain(t(hint, { provider: label })),
     );

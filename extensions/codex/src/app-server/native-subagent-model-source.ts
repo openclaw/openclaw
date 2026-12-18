@@ -18,6 +18,7 @@ import type {
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
+import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 
 export const MAX_PENDING_CHILD_ADMISSION_EVIDENCE = 32;
 
@@ -203,6 +204,28 @@ export function retainNativeModelExecution(
       }
     },
   };
+}
+
+// An answer can arrive before its turn becomes current. Record the same
+// outcome before releasing model ownership as we would for a live turn.
+export function resolveNativeModelCompletion(
+  target: ChildState | KnownChild["pendingTurns"][number],
+  observed: CodexNativeSubagentCompletion,
+): CodexNativeSubagentCompletion {
+  const execution = "turnId" in target ? target.modelSource : target.modelExecution;
+  const turnId = "turnId" in target ? target.turnId : target.nativeTurnId;
+  if (
+    execution?.executionOwner.modelExecutionCancelled ||
+    (turnId && target.cancelledModelTurnId === turnId)
+  ) {
+    return {
+      childThreadId: observed.childThreadId,
+      status: "cancelled",
+      statusLabel: "model_authority_revoked",
+      result: "Native model execution authority was revoked.",
+    };
+  }
+  return observed;
 }
 
 export function releaseNativeModelExecution(

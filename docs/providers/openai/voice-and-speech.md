@@ -30,17 +30,13 @@ sidebarTitle: "Voice and speech"
     `tts-1-hd`. Available voices: `alloy`, `ash`, `ballad`, `cedar`, `coral`,
     `echo`, `fable`, `marin`, `onyx`, `nova`, `sage`, `shimmer`, `verse`.
 
-    If Talk is set to `tts-1` or `tts-1-hd`, choosing Ballad, Cedar, Marin, or
-    Verse uses `gpt-4o-mini-tts` for that voice. Choosing Alloy or another
-    supported voice uses your original model again. This does not change your
-    saved model, custom speech endpoints, or realtime calls. See
-    [OpenAI's voice options](https://developers.openai.com/api/docs/guides/text-to-speech/#voice-options)
-    (checked December 3, 2026).
+    With Talk on `tts-1` or `tts-1-hd`, Ballad, Cedar, Marin, and Verse use
+    `gpt-4o-mini-tts` for that voice; your saved model is unchanged. See
+    [OpenAI's voice options](https://developers.openai.com/api/docs/guides/text-to-speech/#voice-options).
 
-    `extraBody` is merged into `/audio/speech` request JSON after OpenClaw's
-    generated fields, so use it for OpenAI-compatible endpoints that require
-    additional keys such as `lang`. Phone calls always request `response_format: "pcm"`.
-    Prototype keys are ignored.
+    `extraBody` is merged into the `/audio/speech` request JSON after generated
+    fields, for compatible endpoints that need keys such as `lang`. Phone calls
+    always request `response_format: "pcm"`.
 
     ```json5
     {
@@ -54,14 +50,10 @@ sidebarTitle: "Voice and speech"
 
     <Note>
     Set `OPENAI_TTS_BASE_URL` to override the TTS base URL without affecting
-    the chat API endpoint. OpenAI TTS requires an OpenAI Platform API key.
-    OAuth-only installs can use Codex-backed chat models and GA Realtime browser
-    Talk over a ChatGPT subscription when the account has access (see the
-    Realtime accordion).
-    OpenAI TTS and GA realtime Voice Call, Gateway relay, and Discord sessions
-    still require a Platform API key. Codex GPT-Live supports ChatGPT OAuth and
-    pasted ChatGPT access-token profiles through the shared Gateway-owned bridge,
-    including Discord and Voice Call.
+    chat. OpenAI TTS and GA realtime Voice Call, Gateway relay, and Discord
+    sessions require a Platform API key. OAuth-only installs can use GA Realtime
+    browser Talk and Codex GPT-Live (including Discord and Voice Call) over a
+    ChatGPT subscription.
     </Note>
 
   </Accordion>
@@ -70,14 +62,11 @@ sidebarTitle: "Voice and speech"
     The bundled `openai` plugin registers batch speech-to-text through
     OpenClaw's media-understanding transcription surface.
 
-    Batch transcription can use the selected OpenAI API-key or ChatGPT OAuth
-    profile on the standard transcription endpoint when the account permits it.
-    Configured models, prompts, and language hints work through the same request
-    path. Access and quota errors are reported without switching credential
-    classes; OAuth support does not imply included or unlimited transcription.
-    Custom endpoints and request overrides require an API-key profile.
-    See [Audio and voice notes](/nodes/audio#openai-transcription-alongside-chatgpt%2Fcodex-oauth)
-    for selecting a separate audio API-key profile when desired.
+    Batch transcription can use the selected API-key or ChatGPT OAuth profile
+    when the account permits it; access and quota errors do not switch
+    credentials. Custom endpoints and request overrides require an API-key
+    profile. See [Audio and voice notes](/nodes/audio#openai-transcription-alongside-chatgpt%2Fcodex-oauth)
+    to use a separate audio API-key profile.
 
     - Default model: `gpt-transcribe`. Earlier models such as `gpt-4o-transcribe`
       still work when configured explicitly.
@@ -108,10 +97,8 @@ sidebarTitle: "Voice and speech"
     }
     ```
 
-    Language and prompt hints are forwarded to OpenAI when supplied by the
-    shared audio media config or per-call transcription request. For
-    `gpt-transcribe`, the language hint is sent as the `languages` list the model
-    expects; other models receive the single `language` field.
+    Language and prompt hints are forwarded (as a `languages` list for
+    `gpt-transcribe`, a single `language` field otherwise).
 
   </Accordion>
 
@@ -129,13 +116,9 @@ sidebarTitle: "Voice and speech"
     | Auth             | `...openai.apiKey`, `OPENAI_API_KEY`, or `openai` API-key profile    | Platform API key required |
 
     <Note>
-    Uses a WebSocket connection to `wss://api.openai.com/v1/realtime` with
-    G.711 u-law (`g711_ulaw` / `audio/pcmu`) audio. For an `openai` API-key
-    profile, the Gateway mints an ephemeral Realtime transcription client
-    secret before opening the WebSocket. This streaming provider is for Voice
-    Call's realtime transcription path; Discord voice records short
-    segments and uses the batch `tools.media.audio` transcription path
-    instead.
+    Uses `wss://api.openai.com/v1/realtime` with G.711 u-law (`g711_ulaw` /
+    `audio/pcmu`) audio. Discord voice uses the batch `tools.media.audio`
+    path instead.
     </Note>
 
   </Accordion>
@@ -157,11 +140,9 @@ sidebarTitle: "Voice and speech"
 
     Available built-in Realtime voices for `gpt-realtime-2.1`: `alloy`, `ash`,
     `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `marin`, `cedar`.
-    OpenAI recommends `marin` and `cedar` for the best Realtime quality. This
-    is a separate set from the Text-to-speech voices above; a TTS-only voice
-    such as `fable`, `nova`, or `onyx` is not valid for Realtime sessions.
-    Set the model explicitly to `gpt-realtime-2.1-mini` when you prefer the
-    smaller, lower-cost Realtime 2.1 variant.
+    OpenAI recommends `marin` and `cedar`. TTS-only voices such as `fable`,
+    `nova`, or `onyx` are not valid here. Set `gpt-realtime-2.1-mini` for the
+    smaller, lower-cost variant.
 
     #### Custom Realtime endpoints
 
@@ -187,62 +168,34 @@ sidebarTitle: "Voice and speech"
     }
     ```
 
-    The default is `wss://api.openai.com/v1/realtime`. The URL's path and
-    query parameters are preserved; OpenClaw sets the `model` query parameter
-    from the selected model. Standard URL parsing applies; use a properly
-    URL-encoded query for signed endpoints. Include the complete endpoint path, not only an
-    API root such as `/v1`. `https:` and `http:` URLs are converted to
-    `wss:` and `ws:` respectively. Prefer TLS outside trusted local networks.
-    URLs with embedded credentials or fragments are rejected.
+    The default is `wss://api.openai.com/v1/realtime`. Give the complete
+    endpoint path, not just `/v1`; path and query are kept, and OpenClaw sets
+    the `model` query parameter. `https:`/`http:` become `wss:`/`ws:`. URLs with
+    embedded credentials or fragments are rejected. Without an explicit model,
+    the GA Realtime default is used rather than GPT-Live.
 
-    The same `baseUrl` option is available in the OpenAI realtime provider
-    block for Voice Call and other Gateway-side voice bridges. It does not
-    change chat, transcription, or TTS endpoints. When a custom endpoint has no
-    explicit model, the GA Realtime default remains in use rather than GPT-Live.
-
-    This is a server-side Realtime WebSocket override, not a general protocol
-    adapter: the service must support OpenClaw's Realtime session events, audio
-    formats, voices, and tools. Provider-specific compatibility, including
-    DashScope, is not implied. The API key stays on the Gateway and authenticates
-    the socket directly; no browser client-secret endpoint is required.
-    Browser WebRTC, GPT-Live, and Azure endpoint/deployment settings cannot be
-    combined with this override. Those combinations fail rather than sending
-    credentials or audio to the default OpenAI endpoint.
+    The same `baseUrl` works in the Voice Call realtime provider block and does
+    not change chat, transcription, or TTS endpoints. The server must speak
+    OpenClaw's Realtime session events, audio formats, voices, and tools (no
+    DashScope compatibility is implied). Browser WebRTC, GPT-Live, and Azure
+    settings cannot be combined with this override and fail instead.
 
     #### Gateway-controlled Realtime call cleanup
 
-    Closing a Gateway-controlled GA Realtime WebRTC session retires its Gateway
-    authority and closes the local sideband before asking OpenAI to hang up the
-    provider call. These are separate events; control closure does not establish
-    provider acknowledgment or recall already queued media.
-
-    If hangup fails, explicit cancellation or cleanup reports the failure. The
-    broker retries automatically after 1 second, then 5 seconds, with the existing
-    30-second timeout for each attempt. After all three attempts fail, the log
-    reports `cleanup INCOMPLETE`. The exact cleanup obligation and its capacity
-    remain reserved, including across plugin replacement: eight sessions globally
-    and two per Gateway client. Restore provider connectivity; a later OpenAI
-    broker/plugin runtime cleanup can retry these retained calls. Repeating End
-    or `talk.client.close` is not that retry boundary because the Gateway session
-    may already be retired.
-
-    Cleanup obligations are in memory only. Gateway exit, crash, or restart can
-    lose them; restarting is not proof that the provider call ended. The
-    adapter's 30-minute active-session lease is not a remote-lifetime guarantee
-    or a fallback after failed hangup.
+    Ending a Gateway-controlled GA Realtime WebRTC session asks OpenAI to hang
+    up the call. If hangup fails, OpenClaw retries after 1 and 5 seconds (30
+    seconds per attempt), then logs `cleanup INCOMPLETE`. Unfinished cleanups
+    count against the limit of eight sessions globally and two per Gateway
+    client until provider connectivity returns. They are held in memory, so a
+    Gateway restart does not prove the provider call ended.
 
     #### GA Realtime browser authentication
 
     Ordinary GA browser Talk tries Platform auth first in this order: the
     configured realtime key, an `openai` API-key profile, then `OPENAI_API_KEY`.
-    When a Platform credential is available, the Gateway mints an ephemeral
-    client secret and the browser performs the SDP exchange directly.
-
-    When no Platform credential source is configured, ordinary GA browser Talk
-    falls back to the OpenClaw ChatGPT OAuth subscription profile. The
-    single-use Gateway offer broker keeps OAuth server-side, exchanges the
-    browser's SDP, and returns only the answer SDP. An explicitly configured but
-    unavailable Platform credential fails instead of falling back to OAuth.
+    With no Platform credential configured, it falls back to the ChatGPT OAuth
+    profile through the Gateway, which keeps OAuth server-side. A configured but
+    unavailable Platform credential fails instead of falling back.
 
     Gateway-controlled GA relay, iOS client-owned WebRTC, GA Voice Call, direct
     backend sockets, and GA Discord realtime voice require Platform auth.
@@ -255,20 +208,11 @@ sidebarTitle: "Voice and speech"
     selects `gpt-live-1-codex` with `cove`. A configured Platform credential
     takes precedence over ChatGPT sign-in, including when that credential needs repair.
 
-    GPT-Live is audio-only, so the Control UI does not offer camera capture with
-    this default. Choose `gpt-realtime-2.1` explicitly to use the camera.
-    `talk.catalog` describes the configured Talk
-    agent's default for its discovery surface; a session scoped to another agent
-    resolves that agent's accounts when it starts.
-
-    Explicit model choices and voices supported by that model stay in effect;
-    an explicit GPT-Live model is audio-only. Requests requiring video or forced
-    agent-consult replies retain `gpt-realtime-2.1` when no model is pinned.
-    Direct tool bridges, Discord and Voice Call without an explicit model, and Azure
-    deployments retain their existing defaults. An explicit GPT-Live model in
-    Discord or Voice Call uses the shared Gateway relay bridge and provider-owned delegation.
-    Installing an update does not rewrite saved configuration or switch an
-    active session.
+    GPT-Live is audio-only; choose `gpt-realtime-2.1` explicitly to use the
+    camera. Without a pinned model, requests needing video or forced
+    agent-consult replies use `gpt-realtime-2.1`, and direct tool bridges,
+    Discord, Voice Call, and Azure keep their defaults. An explicit GPT-Live
+    model in Discord or Voice Call uses the Gateway relay bridge.
 
     Set `talk.realtime.model` explicitly to `gpt-live-1` for the public
     [GPT-Live API](https://developers.openai.com/api/docs/guides/live). GPT-Live
@@ -299,8 +243,7 @@ sidebarTitle: "Voice and speech"
     path. Discord realtime voice and Voice Call with `gpt-live-1` use the same
     Gateway-owned direct WebSocket bridge and native agent delegation.
 
-    iOS uses the same brokered WebRTC path and displays public Live captions.
-    Physical-device voice validation remains pending.
+    iOS uses the same brokered WebRTC path and shows Live captions.
 
     The default voice is `marin`. Supported built-in voices are `alloy`, `ash`,
     `ballad`, `beacon`, `bossa`, `cedar`, `cinder`, `coral`, `delta`, `echo`,
@@ -310,28 +253,12 @@ sidebarTitle: "Voice and speech"
     `cove` belongs to `gpt-live-1-codex`; selecting it with the public
     `gpt-live-1` model falls back to `marin`.
 
-    The public API uses `/v1/live/sessions` for WebRTC creation and primary
-    WebSockets. Direct sockets start with `session.start`; browser sessions
-    start during the SDP exchange. A Gateway sideband handles delegated work
-    while browser media stays on WebRTC. Public Live instructions describe
-    `session.thinking.append` as quiet context and `session.commentary.append`
-    as spoken updates. Custom instructions should preserve that distinction;
-    the Codex route uses its separate commentary/speakable channel contract.
-
-    Both routes instruct the voice model to wait for delegated results instead
-    of repeating the same backend request. New user follow-ups, corrections, and
-    explicit retries remain allowed. These instructions guide model behavior;
-    they do not guarantee that each request executes only once.
-
-    Public transcript events are fragments,
-    not completed turns. The Gateway owns persistence of bounded received-text
-    snapshots; clients display captions without saving another copy. Both live
-    captions and saved snapshots can span several exchanges by the same speaker;
-    they do not reconstruct chronological turns or cross-speaker timing.
-    Overlapping fragments do not identify a completed utterance. Saving text
-    does not establish that speech or playback has finished. See OpenAI's
-    [session guide](https://developers.openai.com/api/docs/guides/live-conversations)
-    for the public session and voice contract.
+    Custom instructions should keep `session.thinking.append` as quiet context
+    and `session.commentary.append` as spoken updates. The voice model is told
+    to wait for delegated results instead of repeating a request, but this does
+    not guarantee single execution. Live transcripts are fragments, not
+    completed turns. See OpenAI's
+    [session guide](https://developers.openai.com/api/docs/guides/live-conversations).
 
     #### Released GPT-Live browser and Gateway relay authentication
 
@@ -356,67 +283,27 @@ sidebarTitle: "Voice and speech"
 
     Voice Call uses this same OAuth-capable bridge when
     `plugins.entries.voice-call.config.realtime.providers.openai.model` is
-    `gpt-live-1-codex`; set `voice: "cove"` in that provider block. Its audio
-    adapter converts carrier G.711 mu-law at 8 kHz to and from the model's
-    24 kHz PCM stream for both WebRTC and direct WebSocket routes. Initial
-    greetings and `voicecall.speak` requests use native session context.
+    `gpt-live-1-codex`; set `voice: "cove"` in that provider block. Carrier
+    G.711 mu-law audio is converted to and from the model's 24 kHz PCM.
 
-    Both GPT-Live routes produce continuous audio and own interruption.
-    Gateway WebSocket PCM and WebRTC use the same sample clock to send microphone
-    input at its recorded rate and supply silence between captures. Public
-    GPT-Live phone input uses the carrier's existing cadence instead: retained
-    mono G.711 capture at 8 kHz drains when the session is ready, and subsequent
-    frames are forwarded without a second clock or injected silence.
-    Discord does not add speaker-start cancellation or wait for a response-done
-    event to play short replies. Explicit Discord `requireWakeName: true` or
-    `consultPolicy: "always"` is rejected because GPT-Live cannot enforce those
-    host policies; its default uses automatic provider delegation. Each
-    speaker's delegated work retains their Discord identity and permissions.
-    The shared OpenClaw agent conversation supplies room context, while each
-    speaker's voice-model connection has separate acoustic conversation history.
-    See [GPT-Live in Discord](/channels/discord/voice-channels#gpt-live-in-discord).
+    GPT-Live owns interruption, so Discord and Voice Call add no speaker-start
+    cancellation. Discord `requireWakeName: true` and `consultPolicy: "always"`,
+    and Voice Call `realtime.consultPolicy: "always"`, are rejected for
+    GPT-Live. Each Discord speaker's delegated work keeps their identity and
+    permissions. In Voice Call, `openclaw_end_call` and custom `realtime.tools`
+    are unavailable on GPT-Live. See
+    [GPT-Live in Discord](/channels/discord/voice-channels#gpt-live-in-discord)
+    and [GPT-Live in Voice Call](/plugins/voice-call/realtime-and-streaming#gpt-live).
 
-    Voice Call also leaves microphone input open during Live playback and
-    does not add host speech-start cancellation. Native delegations use the
-    existing call-owned agent consult, including its tool policy and cancellation
-    lifetime. Explicit `realtime.consultPolicy: "always"` is rejected for
-    GPT-Live. `openclaw_end_call` and custom `realtime.tools` require native
-    function-tool support and remain unavailable on GPT-Live; delegation does
-    not expose them. See [GPT-Live in Voice Call](/plugins/voice-call/realtime-and-streaming#gpt-live).
-
-    Both credential types stay in the Gateway. The single-use offer broker
-    exchanges the browser's SDP and returns only the answer SDP; it does not
-    send an OAuth token, Platform key, or ephemeral client secret to the browser.
-
-    Gateway-relay WebRTC paces microphone audio against a continuous sample
-    clock, so timer delays do not accumulate during longer calls. After a scheduler
-    pause, queued audio resumes at its normal pace while timestamps account for
-    the elapsed gap. Calls conceal
-    malformed incoming audio packets and continue playing later audio. One
-    rejected audio packet send does not end an otherwise connected call. Unusable
-    codec state, unexpected stream changes, and terminal connection states still
-    end the call. Packet-drop diagnostics omit raw error details.
-
-    The enabled OpenAI plugin starts the broker automatically, including when
-    you sign in after the Gateway has started. The broker opens a provider
-    session only when you start a voice session; signing in does not open the
-    microphone or join Discord voice. Returning to the browser after sign-in
-    refreshes the chat microphone's readiness.
+    Credentials never reach the browser; the Gateway exchanges the SDP. The
+    enabled OpenAI plugin starts the broker automatically, and signing in does
+    not open the microphone or join Discord voice.
 
     #### Unlisted and private realtime transport paths
 
-    Unlisted or private browser Talk uses Platform-key client WebRTC with
-    Gateway-owned control. Gateway relay and other direct backend consumers use
-    the Platform-key bidirectional transport. Credentials and provider control
-    remain on the Gateway.
-
-    Use the account-issued realtime model value. Unlisted model values are
-    accepted as free-form Talk config but are not published through catalogs
-    or diagnostics. Opt in explicitly with `talk.realtime.model`; the released
-    model remains the default.
-
-    Current Platform-key sessions accept `marin` and `cedar`. OpenClaw defaults
-    to `marin` and maps unsupported configured voices back to it.
+    Set `talk.realtime.model` to your account-issued realtime model value; it is
+    not listed in catalogs. These sessions accept `marin` (default) and `cedar`;
+    other voices map to `marin`. Credentials stay on the Gateway.
 
     Unlisted or private browser WebRTC prerequisites, in order:
 
@@ -454,8 +341,6 @@ sidebarTitle: "Voice and speech"
     }
     ```
 
-    Browser Talk uses `transport: "webrtc"`.
-
     | Consumer | Unlisted/private route status |
     | --- | --- |
     | Browser Talk | Supported with Platform-key client WebRTC and Gateway-owned sideband |
@@ -465,8 +350,8 @@ sidebarTitle: "Voice and speech"
     | iOS client-owned Talk | Implemented; device live verification pending |
     | Android realtime Talk | Pending an Android device live-proof flip; Android stays on native Talk |
 
-    These rows describe implemented transports, not account entitlement or
-    complete model capability parity. See the [Discord voice policy limits](/channels/discord/voice-channels#voice-channels)
+    These rows describe transports, not account entitlement. See the
+    [Discord voice policy limits](/channels/discord/voice-channels#voice-channels)
     and [Voice Call tool limits](/plugins/voice-call#realtime-voice-conversations) before
     selecting an unlisted or private route for those consumers.
 
@@ -477,35 +362,9 @@ sidebarTitle: "Voice and speech"
     belong to the same Platform project.
     </Warning>
 
-    A `403 Voice session access denied` response is overloaded and does not by
-    itself prove an account entitlement problem: an invalid voice produces the
-    same response. First verify the model and voice against the accepted lists
-    above, then verify the Platform key and configured model against the same
-    project.
-
-    The Codex GPT-Live Gateway-owned WebRTC route uses OAuth first with Platform
-    fallback, routes sideband delegations through the configured OpenClaw
-    agent, and keeps credentials away from relay clients. Unlisted or private
-    browser WebRTC and the direct backend socket remain Platform-only. The
-    direct socket enables Discord voice and Voice Call/telephony; OpenClaw
-    converts G.711 u-law telephony audio to and from the provider's 24 kHz PCM
-    stream. Android's client-side gate stays closed until the Gateway relay
-    path has live proof from an Android device.
-
-    The WebRTC path creates a provider call and joins its sideband. The direct
-    unlisted/private backend path opens one bidirectional session, sends a Frameless
-    `session.update`, then carries PCM audio, transcripts, delegations, and
-    delegation results over that socket.
-
-    Maintainers can exercise the Platform direct path and the separate GA
-    browser OAuth path with the opt-in live tests. The account-issued realtime
-    model is read from `talk.realtime.model`; missing credentials or model config
-    produce sanitized skips, and the tests never print either value:
-
-    ```bash
-    OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_GPT_LIVE=1 node --import tsx scripts/test-live.mts -- extensions/openai/realtime-quicksilver.live.test.ts
-    OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_GPT_LIVE=1 node --import tsx scripts/test-live.mts -- extensions/openai/realtime-quicksilver-gateway-bridge.live.test.ts
-    ```
+    A `403 Voice session access denied` response can also mean an invalid voice.
+    Check the model and voice against the lists above, then check that the key
+    and model belong to the same Platform project.
 
     #### Azure OpenAI Realtime deployments
 
@@ -537,13 +396,9 @@ sidebarTitle: "Voice and speech"
 
     Azure Realtime uses the GA WebSocket route
     `/openai/v1/realtime?model=<realtime-deployment>` and sends the GA
-    `session.update` payload. Authentication uses the Azure `api-key` header.
-    Microsoft deprecated the Preview Realtime API on April 30, 2026 and directs
-    applications to migrate to GA. If `azureApiVersion` is explicitly set, the
-    bridge preserves the preview WebSocket route and matching session payload;
-    remove that setting to use the GA route and session payload instead. The GA
-    session configuration does not send `temperature`; the preview session
-    continues to use `temperature` when configured.
+    `session.update` payload, authenticated with the Azure `api-key` header.
+    Setting `azureApiVersion` uses the deprecated Preview route and payload
+    instead (which also sends `temperature`); remove it to use GA.
 
     `inputTranscriptionModel` selects the Azure deployment used only for input
     transcription. If omitted, Azure defaults to `whisper-1`; the value must
@@ -554,25 +409,13 @@ sidebarTitle: "Voice and speech"
     Realtime voice is selected when the session is created. GA Realtime allows
     most session fields to change later, but the voice cannot be changed after
     the model has emitted audio. GPT-Live fixes its model, voice, audio format,
-    and delegation mode at startup. OpenClaw exposes the
-    built-in Realtime voice ids as strings.
+    and delegation mode at startup.
     </Note>
 
     <Note>
-    Control UI Talk uses browser WebRTC sessions. The Codex GPT-Live
-    browser/Gateway-owned route tries ChatGPT OAuth first through the Gateway
-    offer broker, keeping OAuth server-side. When OAuth is unavailable, it
-    falls back to Platform credentials in this order: configured realtime key,
-    API-key profile, then `OPENAI_API_KEY`. The public `gpt-live-1` API,
-    direct backend sockets, and unlisted
-    or private realtime routes require Platform credentials.
-    Maintainer live verification is available with
-    `OPENAI_API_KEY=... GEMINI_API_KEY=... node --import tsx scripts/dev/realtime-talk-live-smoke.ts`;
-    the OpenAI legs verify the backend WebSocket bridge, a synthesized PCM24
-    speech-to-response audio roundtrip, and the browser WebRTC SDP exchange
-    without logging secrets. Pass `--openai-only` to run those legs without
-    Google credentials. Use `--openai-audio-cycles 3` for a short repeated
-    connect, talkback, and close soak.
+    Control UI Talk uses browser WebRTC. The public `gpt-live-1` API, direct
+    backend sockets, and unlisted or private routes require Platform
+    credentials.
     </Note>
 
   </Accordion>

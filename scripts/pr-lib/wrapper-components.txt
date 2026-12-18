@@ -75,6 +75,7 @@ packages/gateway-protocol/src/schema/worker-turn-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
+packages/gateway-protocol/src/server-capabilities.ts
 packages/gateway-protocol/src/session-agent-status.ts
 packages/gateway-protocol/src/session-communication.ts
 packages/gateway-protocol/src/session-limits.ts
@@ -223,10 +224,12 @@ scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
 scripts/lib/arg-utils.runtime.mjs
+scripts/lib/auto-reply-test-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
 scripts/lib/ci-adaptive-markdown.mjs
+scripts/lib/ci-test-observation-paths.mts
 scripts/lib/ci-test-timings-schema.mts
 scripts/lib/ci-test-timings.mts
 scripts/lib/direct-run.mjs
@@ -256,6 +259,7 @@ scripts/lib/package-lifecycle-marker.mjs
 scripts/lib/pinned-bun.mts
 scripts/lib/plain-gh.mjs
 scripts/lib/plain-gh.sh
+scripts/lib/pnpm-lockfile-documents.mjs
 scripts/lib/record-shared.mjs
 scripts/lib/release-changelog.mjs
 scripts/lib/release-version.mjs
@@ -265,6 +269,7 @@ scripts/lib/test-selector-source-facts.mts
 scripts/lib/test-selector-source-facts.worker.mts
 scripts/lib/test-source-term-matcher.mts
 scripts/lib/test-target-chunks.mts
+scripts/lib/tooling-test-inventory.mts
 scripts/lib/tsdown-declaration-boundary.mts
 scripts/lib/tsgo-core-test-shards.mts
 scripts/lib/tsx-cli-shim.mjs
@@ -385,12 +390,15 @@ src/agents/sandbox/config-contract.ts
 src/agents/sandbox/host-paths.ts
 src/agents/sandbox/network-mode.ts
 src/agents/sandbox/state-owner-path.ts
+src/agents/sanitize-for-prompt.ts
+src/agents/self-hosted-provider-defaults.ts
 src/agents/session-dirs.ts
 src/agents/session-slug.ts
 src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-error-summary.ts
 src/agents/tool-input-error.ts
 src/agents/tool-operation-identity.ts
 src/agents/tool-policy-match.ts
@@ -401,6 +409,7 @@ src/agents/tools/automations-tool-name.ts
 src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
+src/agents/vendor-model-alias.ts
 src/agents/workspace-access.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
@@ -423,7 +432,6 @@ src/agents/worktrees/checkout-git-config.ts
 src/agents/worktrees/checkout-inputs.ts
 src/agents/worktrees/checkout-materialize.ts
 src/agents/worktrees/checkout-policy-key.ts
-src/agents/worktrees/checkout-pool.ts
 src/agents/worktrees/checkout.ts
 src/agents/worktrees/errors.ts
 src/agents/worktrees/eviction.runtime.ts
@@ -512,6 +520,8 @@ src/infra/postgres-sync/protocol.ts
 src/infra/postgres-sync/transaction.ts
 src/infra/sql-connection.ts
 src/infra/sql-query-compiler.ts
+src/memory/memory-artifact-identity.ts
+src/memory/memory-artifact-path.ts
 src/process/supervisor/cleanup-budget.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
@@ -1156,6 +1166,7 @@ src/infra/fixed-window-rate-limit.ts
 src/infra/format-time/duration-units.ts
 src/infra/format-time/format-duration-exact.ts
 src/infra/format-time/format-duration-internal.ts
+src/infra/fs-safe-copy-worker-contract.ts
 src/infra/fs-safe-copy.worker.ts
 src/infra/fs-safe-env.ts
 src/infra/fs-safe-filesystem-worker.ts
@@ -1331,7 +1342,6 @@ src/infra/sqlite-audit-record-store.ts
 src/infra/sqlite-audit-record.kernel.ts
 src/infra/sqlite-backup.ts
 src/infra/sqlite-busy-timeout.ts
-src/infra/sqlite-clean-close-seal.ts
 src/infra/sqlite-commit-receipt.ts
 src/infra/sqlite-database-admission-context.ts
 src/infra/sqlite-database-admission-descriptor.ts
@@ -1339,7 +1349,6 @@ src/infra/sqlite-database-admission-key.ts
 src/infra/sqlite-database-admission-read.ts
 src/infra/sqlite-database-admission-delta.ts
 src/infra/sqlite-database-admission-record.ts
-src/infra/sqlite-database-admission-seal.ts
 src/infra/sqlite-database-admission-turn.ts
 src/infra/sqlite-database-admission-wait.ts
 src/infra/sqlite-database-admission.ts
@@ -1451,6 +1460,7 @@ src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
+src/infra/sqlite-worker-admission-retry.ts
 src/infra/sqlite-worker-broker-admission.ts
 src/infra/sqlite-worker-broker-lifecycle.ts
 src/infra/sqlite-worker-broker-reply.ts
@@ -1614,6 +1624,7 @@ src/infra/worker-postgres-bridge-census.ts
 src/infra/worker-request-delivery-report.runtime.ts
 src/infra/worker-request-diagnostics.ts
 src/infra/worker-request-kind.ts
+src/infra/worker-route-drain.ts
 src/infra/worker-task-capacity.ts
 src/infra/worker-task-host.ts
 src/infra/worker-task-pool-registry.ts
@@ -2017,6 +2028,7 @@ src/plugins/status-dependencies-core.ts
 src/plugins/toggle-config.ts
 src/plugins/update-cohort-artifacts.ts
 src/plugins/web-search-install-catalog.ts
+src/process/bounded-line-framer.ts
 src/process/child-memory.ts
 src/process/child-process-tree.ts
 src/process/child-process.ts
@@ -2025,6 +2037,7 @@ src/process/command-process-identity.ts
 src/process/command-reservation-census.ts
 src/process/command-stdin-file.ts
 src/process/darwin-process-inspection.ts
+src/process/decoded-output.ts
 src/process/exec-output.ts
 src/process/exec-result.ts
 src/process/exec-runner.ts
@@ -2042,8 +2055,10 @@ src/process/linux-exec-cgroup.ts
 src/process/linux-oom-score-spawn.ts
 src/process/linux-oom-score.ts
 src/process/output-drain.ts
+src/process/pipe-output.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
+src/process/release-stdin.ts
 src/process/scoped-child-reaper.ts
 src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
@@ -2061,6 +2076,7 @@ src/process/spawn-broker/host.ts
 src/process/spawn-broker/ipc.ts
 src/process/spawn-broker/pipe.ts
 src/process/spawn-broker/protocol.ts
+src/process/spawn-broker/relay-integration.ts
 src/process/spawn-broker/resource-authority.ts
 src/process/spawn-broker/resource-client.ts
 src/process/spawn-broker/resource-host.ts
@@ -2068,11 +2084,30 @@ src/process/spawn-broker/resource-protocol.ts
 src/process/spawn-broker/resource-socket.ts
 src/process/spawn-broker/socket-directory.ts
 src/process/spawn-diagnostics.ts
+src/process/spawn-secret-input.ts
 src/process/spawn-to-file.ts
 src/process/spawn-utils.ts
+src/process/supervisor/adapters/child-stdin.ts
+src/process/supervisor/adapters/env.ts
+src/process/supervisor/adapters/process-events.ts
 src/process/supervisor/cancellation-policy.ts
 src/process/supervisor/darwin-process-command.ts
+src/process/supervisor/inherited-process-lineage.ts
+src/process/supervisor/service-child-cleanup-deadline.ts
+src/process/supervisor/service-child-cleanup-trace.ts
+src/process/supervisor/service-child-control-reader.ts
+src/process/supervisor/service-child-group-anchor-io.ts
+src/process/supervisor/service-child-group-anchor.ts
 src/process/supervisor/service-child-group-ownership.ts
+src/process/supervisor/service-child-output-relay.ts
+src/process/supervisor/service-child-protocol.ts
+src/process/supervisor/service-child-relay-hand-off.ts
+src/process/supervisor/service-child-relay-host.ts
+src/process/supervisor/service-child-relay-preparation.ts
+src/process/supervisor/service-child-relay-retirement.ts
+src/process/supervisor/service-child-relay.ts
+src/process/supervisor/service-child-stdio.ts
+src/process/supervisor/service-child-windows-job-anchor.ts
 src/process/windows-command-line.ts
 src/process/windows-command.ts
 src/projects/project-checkout.ts
@@ -2122,6 +2157,7 @@ src/security/safe-regex.ts
 src/security/scan-paths.ts
 src/sessions/model-selection-error.ts
 src/sessions/session-chat-type-shared.ts
+src/sessions/session-conversation-scope.ts
 src/sessions/session-controller.cleanup-context.ts
 src/sessions/session-controller.owner-context.ts
 src/sessions/session-controller.target.ts
@@ -2205,7 +2241,6 @@ src/state/agent-creation-claim.ts
 src/state/agent-database-admission-error.ts
 src/state/agent-database-admission.ts
 src/state/agent-database-preparation-context.ts
-src/state/agent-database-startup-integrity.ts
 src/state/agent-database-startup-observation.ts
 src/state/agent-database-startup.ts
 src/state/agent-deletion-cleanup-admission.ts
@@ -2317,6 +2352,7 @@ src/state/openclaw-agent-session-participants-schema.ts
 src/state/openclaw-agent-session-sharing-schema.ts
 src/state/openclaw-agent-session-snapshots-migration.ts
 src/state/openclaw-agent-session-snapshots-schema.ts
+src/state/openclaw-agent-session-window-repair.ts
 src/state/openclaw-agent-session-transcript-archive-schema.ts
 src/state/openclaw-agent-session-usage-schema.ts
 src/state/openclaw-agent-standing-intents-schema.ts
@@ -2342,7 +2378,6 @@ src/state/openclaw-database-preflight-state-path.ts
 src/state/openclaw-database-preflight-targets.ts
 src/state/openclaw-database-preflight.messages.ts
 src/state/openclaw-database-preflight.ts
-src/state/openclaw-database-seal-schema.ts
 src/state/openclaw-quarantine-error.ts
 src/state/openclaw-quarantine-store.ts
 src/state/openclaw-schema-versions.ts
@@ -2487,7 +2522,6 @@ src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
 src/state/openclaw-state-schema.sql
 src/state/openclaw-state-schema.ts
-src/state/openclaw-state-startup-verification.ts
 src/state/openclaw-state-worker-context.capture.ts
 src/state/openclaw-state-worker-context.ts
 src/state/openclaw-state-worker-error-identity.ts
@@ -2506,15 +2540,14 @@ src/state/session-repository-workspaces.kernel.ts
 src/state/session-repository-workspaces.receipts.ts
 src/state/session-watch-cursor-provenance.ts
 src/state/sqlite-table-layout-migration.ts
-src/state/state-database-check-progress.ts
 src/state/worker-operation-registry.ts
 src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
 src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-log.ts
 src/trajectory/runtime-payload.ts
-src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
 src/utils/boolean.ts
@@ -2631,6 +2664,7 @@ src/config/sessions/transcript-snapshot.ts
 src/config/sessions/transcript-tree.ts
 src/shared/chat-message-content.ts
 src/shared/model-fallback-notice.ts
+src/shared/transcript-model-context.ts
 src/shared/transcript-only-openclaw-assistant.ts
 src/shared/transcript-payload-ownership.ts
 src/state/openclaw-agent-execution-work.ts
@@ -2757,6 +2791,7 @@ packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-prewarm.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts
@@ -2775,6 +2810,8 @@ packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts
 packages/ai/src/utils/credential-redaction.ts
 packages/ai/src/utils/deferred-event-buffer.ts
+packages/ai/src/utils/diagnostic-source-pattern.ts
+packages/ai/src/utils/diagnostic-source.ts
 packages/ai/src/utils/diagnostics.ts
 packages/ai/src/utils/event-stream.ts
 packages/ai/src/utils/hash.ts
@@ -2874,6 +2911,7 @@ src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
 src/agents/sandbox-host.ts
+src/agents/sandbox-relay-admission.generated.ts
 src/agents/sandbox-widget-scroll-bridge.ts
 src/agents/sessions/session-manager-append-codec.ts
 src/agents/sessions/tools/tool-contracts.ts
@@ -3130,6 +3168,7 @@ src/sessions/user-turn-media.ts
 src/shared/channel-read-authority.ts
 src/shared/plugin-inline-view.ts
 src/shared/tool-approval-reviews.ts
+src/shared/tool-grant.ts
 src/agents/agent-lifecycle-parent-state.ts
 src/agents/agent-run-terminal-error.ts
 src/agents/agent-run-terminal-outcome.ts

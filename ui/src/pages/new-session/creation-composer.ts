@@ -27,7 +27,7 @@ export type CreationComposerContext = {
   readonly theme?: { readonly settings: Pick<UiPreferences, "chatSendShortcut"> };
 };
 
-export type CreationComposerInput = {
+type CreationComposerInput = {
   id: string;
   text: string;
   mentions?: readonly HumanMention[];

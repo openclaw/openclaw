@@ -9,8 +9,10 @@ import {
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import {
@@ -86,36 +88,38 @@ export function readSessionTranscriptSourcePageFromProjection(
     selectedIds.length > 0 &&
     selectedIds.length <= SOURCE_PAGE_MAX_MESSAGES
   ) {
-    const uncovered = executeSqliteQueryTakeFirstSync(
+    const coverage = executeSqliteQueryTakeFirstSync(
       projection.database.db,
-      db
-        .selectFrom("transcript_events as event")
-        .select("event.seq")
-        .where("event.session_id", "=", sessionId)
-        .where("event.seq", "<=", snapshot.indexedSeq)
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom("transcript_event_identities as identity")
-                .select("identity.seq")
-                .whereRef("identity.session_id", "=", "event.session_id")
-                .whereRef("identity.seq", "=", "event.seq"),
-            ),
-          ),
-        )
-        .limit(1),
+      db.selectNoFrom((eb) => [
+        eb
+          .selectFrom("transcript_events")
+          .select((sub) => sub.fn.countAll<number>().as("count"))
+          .where("session_id", "=", sessionId)
+          .where("seq", "<=", snapshot.indexedSeq)
+          .as("event_count"),
+        eb
+          .selectFrom("transcript_event_identities")
+          .select((sub) => sub.fn.count<number>("seq").distinct().as("count"))
+          .where("session_id", "=", sessionId)
+          .where("seq", "<=", snapshot.indexedSeq)
+          .as("identity_count"),
+      ]),
     );
-    if (uncovered === undefined) {
+    const eventCount = normalizeSqliteNumber(coverage?.event_count ?? null) ?? 0;
+    const identityCount = normalizeSqliteNumber(coverage?.identity_count ?? null) ?? 0;
+    if (identityCount === eventCount) {
+      // Start with the bounded ID list. A large IN list can make SQLite scan the
+      // session's sequence index and fetch every identity to check its event ID.
       matchedSeqs = executeSqliteQuerySync(
         projection.database.db,
         db
-          .selectFrom("transcript_event_identities")
-          .select("seq")
+          .selectFrom(sqliteStringSetEntries(encodeSqliteStringSet(selectedIds)).as("requested"))
+          .crossJoin("transcript_event_identities as identity")
+          .select("identity.seq")
           .distinct()
-          .where("session_id", "=", sessionId)
-          .where("event_id", "in", selectedIds)
-          .where("seq", "<=", snapshot.indexedSeq),
+          .where("identity.session_id", "=", sessionId)
+          .whereRef("identity.event_id", "=", "requested.value")
+          .where("identity.seq", "<=", snapshot.indexedSeq),
       ).rows.map((row) => row.seq);
       remainingMatchedSeqs = new Set(matchedSeqs);
     }

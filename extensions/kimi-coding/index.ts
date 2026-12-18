@@ -72,7 +72,7 @@ export default defineSingleProviderPluginEntry({
           explicitProviderKey === undefined
             ? undefined
             : ctx.config.models?.providers?.[explicitProviderKey];
-        const builtInProvider = buildKimiCodingProvider();
+        const builtInProvider = buildKimiCodingProvider(ctx.manifestModelDefaults);
         const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl) ?? "";
         const explicitHeaders = isRecord(explicitProvider?.headers)
           ? explicitProvider.headers

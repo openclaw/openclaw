@@ -155,7 +155,13 @@ openclaw [--dev] [--profile <name>] <command>
     validate
   database
     prepare-state
+    migration-capture
+      capabilities
+      create
+      restore
     port
+    restore-session-dependencies
+    restore-migration-backup
     preflight
     preflight-agent
     verify-preservation

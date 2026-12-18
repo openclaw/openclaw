@@ -65,6 +65,30 @@ describe("bundled plugin load path repair", () => {
     expect(result.config).toEqual(createPluginLoadPathConfig([customPath]));
   });
 
+  it("removes an updater's bundled path without unlinking a plugin with the same leaf", () => {
+    const pluginId = "memory-core";
+    const packaged = bundledDistPluginRootAt(path.resolve("node_modules/openclaw"), pluginId);
+    const previous = bundledDistPluginRootAt(
+      path.resolve(".pnpm/openclaw@2026.6.35/node_modules/openclaw"),
+      pluginId,
+    );
+    const linked = path.resolve("workspace", "dist", "extensions", pluginId);
+    vi.mocked(bundledSources.resolveBundledPluginSources).mockReturnValue(
+      new Map([[pluginId, { pluginId, localPath: packaged }]]),
+    );
+
+    const cfg = createPluginLoadPathConfig([linked, previous]);
+    const repaired = maybeRepairBundledPluginLoadPaths(cfg);
+    expect(repaired.config.plugins?.load?.paths).toEqual([linked]);
+    expect(repaired.changes).toEqual([
+      `- plugins.load.paths: removed bundled memory-core path alias ${previous}`,
+    ]);
+    expect(maybeRepairBundledPluginLoadPaths(repaired.config)).toEqual({
+      config: repaired.config,
+      changes: [],
+    });
+  });
+
   it("preserves non-string path entries when repairing legacy bundled paths", () => {
     const result = maybeRepairBundledPluginLoadPaths(
       createPluginLoadPathConfig([legacyPath, 42, "/other/path"]),

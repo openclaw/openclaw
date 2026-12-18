@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
+import { parseKeywordQuery } from "./keyword-query.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -80,7 +81,14 @@ export async function openPrivatePartition(
   } else {
     await stores.ensure(signal);
   }
-  const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
+  const principal = memoryPrincipal(
+    context,
+    ctx.agentId,
+    false,
+    "default",
+    stores.grantFor,
+    stores.personGrantFor,
+  );
   if (!principal().sessionPrivate) {
     return undefined;
   }
@@ -88,7 +96,7 @@ export async function openPrivatePartition(
   if (opened.kind !== "ready") {
     return undefined;
   }
-  if (opened.access.scope.visibility !== "private") {
+  if (opened.access.scope.visibility === "conversation") {
     return undefined;
   }
   return { ...opened, access: { ...opened.access, signal } };
@@ -111,6 +119,7 @@ export async function readMemoryIndex(
     binding,
     runtime.vaultId,
     asOf,
+    access.scope,
   ]);
   const pinned = pinnedIndexes.get(key);
   if (pinned !== undefined) {
@@ -139,6 +148,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         ctx.sandboxed ||
         !ctx.workspaceMemoryPath ||
         !Check(SearchInput.properties.query, query) ||
+        !parseKeywordQuery(query) ||
         !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
       ) {
         return undefined;

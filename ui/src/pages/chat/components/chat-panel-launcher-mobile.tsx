@@ -15,7 +15,7 @@ type LauncherDefinition = Pick<
   "slot" | "label" | "icon" | "iconSvg" | "available" | "prepare"
 >;
 
-export type MobilePanelLauncherProps = {
+type MobilePanelLauncherProps = {
   definitions: readonly LauncherDefinition[];
   onScrollPortRef?: RegionProps["onScrollPortRef"];
   onOpen: SidebarRegionCallbacks["openSlot"];

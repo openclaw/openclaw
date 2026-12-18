@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
   addSessionMember,
@@ -9,15 +8,8 @@ import {
 } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { publishSessionCostUsageUpdated } from "../../infra/session-cost-usage-events.js";
 import { compactUsageOverviewFamilies } from "../../infra/session-cost-usage-overview-load.js";
-import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
-import type {
-  PoolFixtureInput,
-  PoolFixtureResult,
-} from "../../infra/worker-task-pool.test-support.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -55,7 +47,12 @@ vi.mock("../../infra/session-cost-usage.js", async () => ({
 
 import { loadSessionUsageOverviewFromCache } from "../../infra/session-cost-usage.js";
 import {
-  createUsageSessionStoreFixture,
+  BASE_USAGE_RANGE,
+  createCapacityFamilies,
+  createUsageConfig,
+  occupyUsageWorkerCapacity,
+} from "./usage.sessions-usage.fixture.test-support.js";
+import {
   createUsageStorePaths,
   freshUsageBatch,
   invokeUsage,
@@ -67,20 +64,7 @@ import {
   type UsageSessionStoreFixture,
 } from "./usage.test-support.js";
 
-let config: OpenClawConfig = {
-  session: {},
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, opus: {} },
-  },
-};
-
-const baseParams = {
-  startDate: "2026-02-01",
-  endDate: "2026-02-02",
-  limit: 10,
-} as const;
+let config = createUsageConfig();
 
 function freshSummaries(sessions: unknown[], tokens = 10) {
   return freshUsageBatch(sessions.map(() => usageTotals(tokens, tokens / 1000)));
@@ -339,8 +323,8 @@ describe("sessions.usage result cache and owner attribution", () => {
         })
         .mockResolvedValueOnce(freshSummaries([{}], 20));
 
-      const partial: SessionsUsageResult = await runSessionsUsage(baseParams);
-      const refreshed: SessionsUsageResult = await runSessionsUsage(baseParams);
+      const partial: SessionsUsageResult = await runSessionsUsage(BASE_USAGE_RANGE);
+      const refreshed: SessionsUsageResult = await runSessionsUsage(BASE_USAGE_RANGE);
 
       expect(partial.totals.totalTokens).toBe(kind === "cold" ? 0 : 10);
       if (kind === "cold") {
@@ -552,7 +536,9 @@ describe("usage creator attribution", () => {
         expect(result.totals.totalTokens).toBe(tokens);
       }
       expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(4);
-      expect(await runSessionsUsage(baseParams, roleConfig, client, "usage.cost")).toMatchObject({
+      expect(
+        await runSessionsUsage(BASE_USAGE_RANGE, roleConfig, client, "usage.cost"),
+      ).toMatchObject({
         code: "FORBIDDEN",
         message: expect.stringContaining("sessions hidden by your operator role"),
       });
@@ -570,50 +556,9 @@ describe("usage creator attribution", () => {
 
 it("returns complete overview family usage while other reports occupy worker input capacity", async () => {
   const backgroundBytes = 265_155_910;
-  const storePath =
-    "/tmp/synthetic-usage-admission/retained-team-shaped-session-cost-usage-fixture/agents/opus/agent/openclaw-agent.sqlite";
-  const families = [
-    { key: "agent:opus:capacity-first", prefix: "capacity-first", count: 6001, tokens: 7 },
-    { key: "agent:opus:capacity-second", prefix: "capacity-second", count: 6000, tokens: 11 },
-  ];
-  mocks.discoverAllSessions.mockResolvedValue(
-    families.flatMap(({ prefix, count }) =>
-      Array.from({ length: count }, (_, index) => ({
-        sessionId: `${prefix}-${index}`,
-        sessionFile: `sqlite:opus:${prefix}-${index}:${storePath}`,
-        mtime: 1000,
-      })),
-    ),
-  );
-  const rows = createUsageSessionStoreFixture(
-    Object.fromEntries(
-      families.map(({ key, prefix, count }) => [
-        key,
-        {
-          sessionId: `${prefix}-0`,
-          updatedAt: 1000,
-          usageFamilyKey: key,
-          usageFamilySessionIds: Array.from({ length: count }, (_, index) => `${prefix}-${index}`),
-        },
-      ]),
-    ),
-    families.map(({ key }) => [key, "opus"] as const),
-  );
-  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
-    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
-    maxWorkers: 2,
-    idleTimeoutMs: 0,
-  });
-  const release = createDeferred();
-  const background = Promise.allSettled([
-    pool.run(
-      async () => {
-        await release.promise;
-        return { label: "background usage reports" };
-      },
-      { inputBytes: backgroundBytes },
-    ),
-  ]);
+  const { rows, projection } = createCapacityFamilies(6001, 6000);
+  mocks.discoverAllSessions.mockResolvedValue(rows);
+  const { pool, close } = occupyUsageWorkerCapacity(backgroundBytes);
   vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async (params) => {
     const descriptors = params.families.map((family) =>
       family.map(({ sessionId, sessionFile }) => ({ sessionId, sessionFile })),
@@ -635,11 +580,11 @@ it("returns complete overview family usage while other reports occupy worker inp
   });
   try {
     const result = (await runSessionsUsage(
-      { ...baseParams, agentId: "opus", groupBy: "family", projection: "overview" },
+      { ...BASE_USAGE_RANGE, agentId: "opus", groupBy: "family", projection: "overview" },
       config,
       undefined,
       "sessions.usage",
-      rows,
+      projection,
     )) as SessionsUsageResult;
     expect(result.partial).toBeUndefined();
     expect(result.totals.totalTokens).toBe(6001 * 7 + 6000 * 11);
@@ -648,8 +593,6 @@ it("returns complete overview family usage while other reports occupy worker inp
     ).toEqual({ "agent:opus:capacity-first": 6001 * 7, "agent:opus:capacity-second": 6000 * 11 });
   } finally {
     mocks.discoverAllSessions.mockReset();
-    release.resolve();
-    await background;
-    await pool.close();
+    await close();
   }
 });

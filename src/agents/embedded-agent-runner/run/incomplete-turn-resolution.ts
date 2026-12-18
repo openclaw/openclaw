@@ -5,9 +5,10 @@ import {
 } from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   formatProviderCyberPolicyText,
-  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
@@ -221,9 +222,15 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? assistantFailureText ?? suppressedReasoningText;
+    const failureText =
+      textToolCallFailureText ??
+      preflightFailureText ??
+      (classifyGatewayStorageFailure(promptError) ? promptFailureText : undefined) ??
+      assistantFailureText ??
+      promptFailureText ??
+      suppressedReasoningText;
     return failureText
-      ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
+      ? withToolSideEffectsNotice(failureText)
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
   }
   if (textToolCallFailureText) {

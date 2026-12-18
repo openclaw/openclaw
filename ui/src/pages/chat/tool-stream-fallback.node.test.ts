@@ -6,6 +6,7 @@ import type { SessionsListResult } from "../../api/types.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import {
@@ -123,6 +124,31 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "run-1", 1, "lifecycle", { ...fallback }, "agent:other:main");
 
     expect(host.fallbackStatus).toBeNull();
+  });
+
+  it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const handoff = { previousModel: "fixture/a", omitted: 3 };
+    const sent = { phase: "model", provider: "fixture", model: "b", contextHandoff: handoff };
+    emitEvent(host, "run-1", 1, "lifecycle", sent);
+    expect(host.chatContextHandoff).toMatchObject({
+      runId: "run-1",
+      route: "fixture/b",
+      ...handoff,
+    });
+    emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
+    emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
+    expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
+    const owner = {
+      sessionKey: host.sessionKey,
+      chatMessages: [],
+      chatContextHandoff: host.chatContextHandoff,
+    };
+    reduceChatSessionProjection(owner, { type: "sessionReset" });
+    expect(owner.chatContextHandoff).toBeNull();
+    emitEvent(host, "run-1", 3, "lifecycle", sent);
+    emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
+    expect(host.chatContextHandoff).toBeNull();
   });
 
   it("keeps the running backup model until the call advances, even without a fallback step", () => {

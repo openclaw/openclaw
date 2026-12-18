@@ -1,11 +1,25 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import * as ts from "typescript/ast";
-import { productionFile, SQL_STATEMENT } from "./database-dialect-inventory.mts";
+import { loadCheckSources } from "./lib/check-sources.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
+
+const excluded =
+  /(?:^|\/)(?:__tests__|__fixtures__|test|tests|test-utils|test-helpers|test-support|test-fixtures|test-harness|fixtures|e2e)(?:\/|$)|(?:^|[/.-])(?:test|spec|e2e|test-support|test-helpers|test-fixtures|test-harness|test-runtime)(?:[.-])/;
+const SQL_STATEMENT =
+  /^[\s(]*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH|CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ATTACH|DETACH|ANALYZE|REINDEX|EXPLAIN)\b/u;
+
+function productionFile(file: string) {
+  return (
+    /^(?:src|extensions|packages)\/.*\.(?:ts|mts|sql)$/u.test(file) &&
+    !excluded.test(file) &&
+    !/^src\/state\/postgres-schema\.generated\/[^/]+\.postgres\.sql$/u.test(file) &&
+    !/^src\/state\/postgres-schema\.generated\/sqlite-(?:state|agent)-catalogs\.ts$/u.test(file)
+  );
+}
 
 type Violation = { line: number; construct: string };
 
@@ -275,7 +289,7 @@ export function main(root = process.cwd(), staged = false): number {
     .filter((file) => productionFile(file) && (staged || fs.existsSync(path.join(root, file))));
   const paths = [...new Set(files)].toSorted();
   const texts = staged
-    ? loadRatchetSources(root, paths)
+    ? loadCheckSources(root, paths)
     : new Map(paths.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
   let count = 0;
   const report = (file: string, issues: Violation[]) => {
@@ -295,9 +309,12 @@ export function main(root = process.cwd(), staged = false): number {
     .map(([fileName, text]) => ({ fileName, text }))
     .filter(({ text }) => /sql|\b(?:fn|agg|max|min|limit|raw|prepare|exec)\b/iu.test(text));
   using parser = createNativeTypeScriptParser({ cwd: root });
-  const sources = parser.parseSourceFiles(candidates);
-  for (const source of sources) {
-    report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+  const batchSize = 32;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const sources = parser.parseSourceFiles(candidates.slice(index, index + batchSize));
+    for (const source of sources) {
+      report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+    }
   }
   console.log(
     `SQL portability: ${count} violations in ${files.length} production files (${candidates.length} parsed).`,
@@ -306,5 +323,6 @@ export function main(root = process.cwd(), staged = false): number {
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  process.exitCode = main(process.cwd(), process.argv.includes("--staged"));
+  const { values } = parseArgs({ options: { staged: { type: "boolean" } } });
+  process.exitCode = main(process.cwd(), values.staged);
 }

@@ -93,6 +93,8 @@ extension ChatSessionSidebarModel {
         merge("lastRunError", \.lastRunError)
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
+        merge("lastRunId", \.lastRunId)
+        merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
         merge("swarmGroupId", \.swarmGroupId)

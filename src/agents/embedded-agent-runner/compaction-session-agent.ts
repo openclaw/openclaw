@@ -120,6 +120,13 @@ async function prepareCompactionSessionAgent(params: {
     undefined,
     {
       modelCallUrgency: params.modelCallUrgency,
+      // Cold summaries build a separate stream. Resolve against this route so
+      // a fallback cannot reuse the previous model's cache preference.
+      cachePreference: params.runtimePlan?.transport.resolveCachePreference?.({
+        provider: params.provider,
+        modelId: params.modelId,
+        model: params.effectiveModel,
+      }),
       ...(preparedRuntimeExtraParams ? { preparedExtraParams: preparedRuntimeExtraParams } : {}),
       auth: params.runtimePlan?.auth.selectedAuthMode
         ? {

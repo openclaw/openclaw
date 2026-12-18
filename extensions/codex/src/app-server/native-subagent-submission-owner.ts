@@ -1,18 +1,25 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readItem } from "./event-projector-values.js";
 import type { CodexNativeSubagentAdmissionCustody } from "./native-subagent-admission-custody.js";
+import type { CodexNativeSubagentAssignmentInventory } from "./native-subagent-assignment-inventory.js";
 import {
   codexNativeSubagentRunId,
   findCodexNativeSuccessorTurn,
   readThreadParentThreadId,
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
-import { readNativeTurnEnd, retainTurnCompletion } from "./native-subagent-history-recovery.js";
+import {
+  readNativeTurnEnd,
+  readTurnCompletion,
+  retainTurnCompletion,
+} from "./native-subagent-history-recovery.js";
 import {
   findNativeChildInteraction,
   releaseNativeModelExecution,
+  resolveNativeModelCompletion,
 } from "./native-subagent-model-source.js";
 import type {
   ParentOwner,
@@ -23,6 +30,7 @@ import type {
   NativeModelSourceRequest,
   NativeModelSourceCapture,
 } from "./native-subagent-monitor-types.js";
+import { isNoFinalCompletion } from "./native-subagent-notification.js";
 import {
   DEFAULT_RECOVERY_POLL_DELAYS_MS,
   logRecoveryFailure,
@@ -59,6 +67,12 @@ type SubmissionCustody = {
   };
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
 };
+type DeferredActivity = {
+  custody: SubmissionCustody;
+  status?: CodexServerNotification;
+  statusSuperseded?: true;
+  wait?: CollaborationWait;
+};
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
   admissionCustody: Pick<CodexNativeSubagentAdmissionCustody, "submissionInteraction" | "entries">;
   isCurrent: (state: ParentState) => boolean;
@@ -77,21 +91,9 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   replay: (notification: CodexServerNotification, mode?: "recovery") => Promise<void>;
   startWait: (child: ChildState, wait: CollaborationWait, project: boolean) => void;
   retain: (state: ParentState, childThreadId: string) => () => void;
-  recordPendingAssignment: (
-    state: ParentState,
-    receipt: CodexNativeSubagentSubmission,
-    nativeParentThreadId: string,
-  ) => void;
+  recordPendingAssignment: CodexNativeSubagentAssignmentInventory["recordSubmission"];
   onSettled: (state: ParentState) => void;
 };
-
-// A queued answer may wait for older turns. Keep its delivery handle without
-// counting that wait as model work or blocking a Gateway drain.
-export function settleQueuedExecution(pending: KnownChild["pendingTurns"][number]): void {
-  pending.admittedOwner = undefined;
-  releaseNativeModelExecution(pending);
-  pending.completionCustody?.settleExecution();
-}
 
 export class CodexNativeSubagentSubmissionOwner {
   private readonly calls = new Map<ParentState, Map<string, SubmissionCall>>();
@@ -99,12 +101,7 @@ export class CodexNativeSubagentSubmissionOwner {
   private readonly writes = new Map<ParentState, Set<Promise<void>>>();
   private readonly deferredStarts = new WeakMap<
     KnownChild,
-    {
-      custody: SubmissionCustody;
-      status?: CodexServerNotification;
-      statusSuperseded?: true;
-      wait?: CollaborationWait;
-    }
+    { current?: string; byTurn: Map<string, DeferredActivity> }
   >();
   readonly modelInputs: ReturnType<typeof createNativeSubagentSubmissionCalls>;
   private disposed = false;
@@ -252,7 +249,7 @@ export class CodexNativeSubagentSubmissionOwner {
   hasSubmission(
     childThreadId: string,
     turnId: string | undefined,
-    includePredecessors = false,
+    interrupted?: ReadonlySet<string>,
   ): boolean {
     const known = this.dependencies.knownChildren.get(childThreadId);
     if (!known || !turnId) {
@@ -266,7 +263,7 @@ export class CodexNativeSubagentSubmissionOwner {
         phase !== "settled" &&
         receipt.childThreadId === childThreadId &&
         (receipt.submissionId === turnId ||
-          (includePredecessors && receipt.predecessorNativeTurnId === turnId))
+          (interrupted?.has(receipt.submissionId) && receipt.predecessorNativeTurnId === turnId))
       ) {
         return true;
       }
@@ -507,33 +504,33 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const turnId =
       isJsonObject(params) && isJsonObject(params.turn) ? readString(params.turn, "id") : undefined;
-    const previous = this.deferredStarts.get(known);
-    if (previous) {
-      if (method === "thread/status/changed") {
-        if (isJsonObject(params) && isJsonObject(params.status)) {
-          previous.status = notification;
-          previous.statusSuperseded = undefined;
-          if (params.status.type !== "active") {
-            previous.wait = undefined;
-          }
-        }
-        return false;
-      }
-      const id = previous.custody.receipt.submissionId;
-      if (method === "item/started" || method === "item/completed") {
-        if (isJsonObject(params) && params.turnId === id) {
-          const wait = readCollaborationWait(readItem(params.item));
-          if (wait && (method === "item/started" || previous.wait?.itemId === wait.itemId)) {
-            // A newer wait event owns the activity, but an earlier system error
-            // still needs its recovery timer when the turn is admitted.
-            previous.statusSuperseded = true;
-            previous.wait = method === "item/started" ? wait : undefined;
-          }
-        }
-        return true;
-      }
-      if (!start && (!completion || !turnId || turnId === id)) {
+    const queued = this.deferredStarts.get(known);
+    if (queued) {
+      if (method === "thread/closed" || method === "thread/started") {
         this.deferredStarts.delete(known);
+      } else if (method === "thread/status/changed" && queued.current) {
+        const activity = queued.byTurn.get(queued.current);
+        if (activity) {
+          if (isJsonObject(params) && isJsonObject(params.status)) {
+            activity.status = notification;
+            activity.statusSuperseded = undefined;
+            if (params.status.type !== "active") {
+              activity.wait = undefined;
+            }
+          }
+          return false;
+        }
+      } else if (method === "item/started" || method === "item/completed") {
+        const activity = queued.byTurn.get(readString(params, "turnId") ?? "");
+        if (activity && isJsonObject(params)) {
+          const wait = readCollaborationWait(readItem(params.item));
+          if (wait && (method === "item/started" || activity.wait?.itemId === wait.itemId)) {
+            activity.statusSuperseded = true;
+            activity.wait = method === "item/started" ? wait : undefined;
+          }
+        }
+      } else if (completion && turnId) {
+        queued.byTurn.delete(turnId);
       }
     }
     if (!start && !completion) {
@@ -542,8 +539,8 @@ export class CodexNativeSubagentSubmissionOwner {
     const target = this.turnTarget(threadId, turnId);
     const newStart = start && turnId && !known.observedTurns.has(turnId);
     if (typeof target === "boolean") {
-      if (target && newStart && previous) {
-        this.deferredStarts.delete(known);
+      if (target && newStart && queued) {
+        queued.current = undefined;
       }
       return completion || target;
     }
@@ -552,13 +549,13 @@ export class CodexNativeSubagentSubmissionOwner {
       return false;
     }
     const wait = custody.deferred ? undefined : this.beginObservation(state, custody);
-    if (
-      newStart &&
-      wait !== false &&
-      !custody.deferred?.completion &&
-      previous?.custody !== custody
-    ) {
-      this.deferredStarts.set(known, { custody });
+    if (newStart && wait !== false && !custody.deferred?.completion) {
+      const starts = queued ?? { byTurn: new Map<string, DeferredActivity>(), current: turnId };
+      if (starts.byTurn.get(turnId)?.custody !== custody) {
+        starts.byTurn.set(turnId, { custody });
+        starts.current = turnId;
+        this.deferredStarts.set(known, starts);
+      }
     }
     if (typeof wait === "boolean") {
       return wait;
@@ -579,18 +576,18 @@ export class CodexNativeSubagentSubmissionOwner {
 
   resumeActivity(child: ChildState): void {
     const known = this.dependencies.knownChildren.get(child.childThreadId);
-    const entry = known && this.deferredStarts.get(known);
+    const queued = known && this.deferredStarts.get(known);
+    if (!known || !queued || !child.nativeTurnId) return;
+    const entry = queued.byTurn.get(child.nativeTurnId);
     if (
-      !known ||
       !entry ||
-      entry.custody.receipt.submissionId !== child.nativeTurnId ||
       this.dependencies.currentChild(child.childThreadId) !== child ||
       child.terminal ||
       child.nativeTurnState !== "active"
     ) {
       return;
     }
-    this.deferredStarts.delete(known);
+    queued.byTurn.delete(child.nativeTurnId);
     const { custody, status, wait } = entry;
     if (
       custody.phase === "settled" ||
@@ -733,6 +730,34 @@ export class CodexNativeSubagentSubmissionOwner {
     );
   }
 
+  settleQueuedExecution(known: KnownChild, pending: KnownChild["pendingTurns"][number]): void {
+    const submission = pending.admittedSubmission;
+    const params = pending.completion?.params;
+    if (
+      submission &&
+      isJsonObject(params) &&
+      isJsonObject(params.turn) &&
+      params.turn.id === submission.submissionId &&
+      this.isCurrent(known.parent)
+    ) {
+      const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
+      const completion = observed && resolveNativeModelCompletion(pending, observed);
+      // Disposal can precede promotion. Save the terminal reply before giving
+      // up execution, but keep waiting for history after an empty notification.
+      if (completion && !isNoFinalCompletion(completion)) {
+        this.dependencies.recordPendingAssignment(
+          known.parent,
+          submission,
+          this.nativeParentThreadId(known.parent, submission.childThreadId),
+          { completion, custody: pending.completionCustody },
+        );
+      }
+    }
+    pending.admittedOwner = undefined;
+    releaseNativeModelExecution(pending);
+    pending.completionCustody?.settleExecution();
+  }
+
   private pauseWhileWaiting(state: ParentState, custody: SubmissionCustody): void {
     if (custody.phase !== "detached" || !custody.timer || custody.resumeExecution) {
       return;
@@ -827,6 +852,14 @@ export class CodexNativeSubagentSubmissionOwner {
     custody.resumeExecution = undefined;
     clearTimeout(custody.timer);
     custody.release();
+  }
+
+  dropInterrupted(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (isDeepStrictEqual(custody.receipt, receipt)) {
+        this.finishCustody(state, custody);
+      }
+    }
   }
 
   settleChild(state: ParentState, child: ChildState): void {
@@ -961,8 +994,9 @@ export class CodexNativeSubagentSubmissionOwner {
   private finishCustody(state: ParentState, custody: SubmissionCustody): void {
     custody.phase = "settled";
     const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);
-    if (known && this.deferredStarts.get(known)?.custody === custody) {
-      this.deferredStarts.delete(known);
+    const queued = known && this.deferredStarts.get(known);
+    if (queued?.byTurn.get(custody.receipt.submissionId)?.custody === custody) {
+      queued.byTurn.delete(custody.receipt.submissionId);
     }
     clearTimeout(custody.timer);
     const entries = this.pending.get(state);
@@ -1035,10 +1069,8 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     // A completion can be the only live observation of an accepted turn.
     // Keep its payload on the same queue as a turn with a visible start.
-    const liveResult =
-      !history &&
-      (nativeState === "completed" || nativeState === "failed") &&
-      Array.isArray(turn.items);
+    const hasTerminalPayload = nativeState !== "active" && Array.isArray(turn.items);
+    const liveResult = !history && hasTerminalPayload;
     if (
       !liveResult &&
       known.assignment.runId !== receipt.predecessorRunId &&
@@ -1134,8 +1166,7 @@ export class CodexNativeSubagentSubmissionOwner {
       // Retiring an interrupted assignment is asynchronous. Keep the observed answer
       // on its own queued turn until the monitor transfers ownership.
       if (
-        (nativeState === "completed" || nativeState === "failed") &&
-        Array.isArray(turn.items) &&
+        hasTerminalPayload &&
         (liveResult ||
           known.pendingTurns.length > 1 ||
           pending.completion ||
@@ -1147,7 +1178,7 @@ export class CodexNativeSubagentSubmissionOwner {
         });
       }
       if (pending.completion) {
-        settleQueuedExecution(pending);
+        this.settleQueuedExecution(known, pending);
       } else if (
         owner &&
         pending.admittedOwner !== owner &&

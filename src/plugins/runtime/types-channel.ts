@@ -70,9 +70,8 @@ export type PluginRuntimeChannel = {
     withReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").withReplyDispatcher;
     settleReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").settleReplyDispatcher;
     /**
-     * @deprecated Prefer `buildChannelInboundEventContext` from
-     * `openclaw/plugin-sdk/channel-inbound` so inbound event metadata is
-     * carried into reply dispatch.
+     * @deprecated Pass normalized facts and the matching channel ingress result
+     * to `runtime.channel.inbound.buildContext`.
      */
     finalizeInboundContext: typeof import("../../auto-reply/reply/inbound-context.js").finalizeInboundContext;
     formatAgentEnvelope: typeof import("../../auto-reply/envelope.js").formatAgentEnvelope;

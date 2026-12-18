@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -42,10 +43,14 @@ function withRetainedSource(
     closeGateway: () => void;
     replaceSource: () => void;
   }) => void | Promise<void>,
+  options?: { duringCapture?: () => void; owner?: "embedded" | "no root" | "offline" },
 ) {
   return withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const context = createContext();
+    if (options?.owner === "embedded" || options?.owner === "no root") {
+      context.localEmbedded = true;
+    }
     const resolver = () => context;
     context.resolveGatewayContext = resolver;
     const scope = createAgentHarnessCompletionScope({
@@ -55,12 +60,21 @@ function withRetainedSource(
     const runId = "native:child";
     const received = vi.fn();
     const stop = onAgentEventForRun(runId, received);
-    const root = tryBeginGatewayRootWorkAdmission("test:native-event")!;
+    const root =
+      options?.owner === "no root"
+        ? undefined
+        : tryBeginGatewayRootWorkAdmission("test:native-event")!;
+    const offline =
+      options?.owner === "offline"
+        ? (
+            await import("../state/openclaw-state-db-async-lifecycle.js")
+          ).createOpenClawDatabaseMaintenanceScope()
+        : undefined;
     let callerCurrent = true;
     let sourceCurrent = true;
     let custody: AgentHarnessCompletionCustody | undefined;
     try {
-      custody = await root.run(() =>
+      const capture = () =>
         withGatewayToolCallerIdentity(
           {
             agentId: "main",
@@ -75,8 +89,11 @@ function withRetainedSource(
             gatewayContextResolver: resolver,
           },
           () => captureAgentHarnessCompletionCustody(scope),
-        ),
-      );
+        );
+      const admit = () => (root ? root.run(capture) : capture());
+      const capturing = offline ? offline.run(admit) : admit();
+      options?.duringCapture?.();
+      custody = await capturing;
       assert.ok(custody, "Expected admitted native completion custody");
       const emit = createAgentHarnessCompletionEventSink({
         scope,
@@ -84,7 +101,7 @@ function withRetainedSource(
         runId,
         isSourceCurrent: () => sourceCurrent,
       });
-      root.release();
+      root?.release();
       callerCurrent = false;
       await run({
         custody,
@@ -99,8 +116,9 @@ function withRetainedSource(
       });
     } finally {
       custody?.release();
-      root.release();
+      root?.release();
       stop();
+      await offline?.close();
     }
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
@@ -191,10 +209,9 @@ it.each(["suspension", "restart fence"] as const)(
       const cancelled = new AbortController();
       const rejected = wait(cancelled.signal);
       cancelled.abort(new Error("Request cancelled"));
-      await expect(rejected).rejects.toMatchObject({
-        name: "AbortError",
-        cause: cancelled.signal.reason,
-      });
+      const cancellation = { name: "AbortError", cause: cancelled.signal.reason };
+      await expect(rejected).rejects.toMatchObject(cancellation);
+      await expect(wait(cancelled.signal)).rejects.toMatchObject(cancellation);
       const ready = vi.fn();
       const pending = wait().then(ready);
       await Promise.resolve();
@@ -213,28 +230,109 @@ it.each(["suspension", "restart fence"] as const)(
     }),
 );
 
+it("wakes current and future waiters on settlement while admission stays closed", () =>
+  withRetainedSource(async ({ custody, scope }) => {
+    const resume = custody.pauseExecution?.();
+    assert.ok(resume);
+    const gate = beginGatewayRestartSignalAdmission();
+    assert.ok(gate);
+    try {
+      const wait = resume();
+      assert.ok(typeof wait === "function");
+      const woke = vi.fn();
+      const pending = wait().then(woke);
+      custody.settleExecution();
+      const later = wait().then(woke);
+      await setImmediate();
+      expect(woke).toHaveBeenCalledTimes(2);
+      await Promise.all([pending, later]);
+      expect(resume()).toBe(false);
+      expect(runWithAgentHarnessCompletionCustody(custody, scope, () => true)).toBe(true);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      gate.rollback();
+    }
+  }));
+
+it("does not attach an old waiter to a new pause", () =>
+  withRetainedSource(async ({ custody }) => {
+    const first = custody.pauseExecution?.();
+    assert.ok(first);
+    const closed = beginGatewayRestartSignalAdmission();
+    assert.ok(closed);
+    const wait = first();
+    assert.ok(typeof wait === "function");
+    expect(closed.rollback()).toBe(true);
+    expect(first()).toBe(true);
+    const second = custody.pauseExecution?.();
+    assert.ok(second);
+    const gate = beginGatewayRestartSignalAdmission();
+    assert.ok(gate);
+    try {
+      const next = second();
+      assert.ok(typeof next === "function");
+      const woke = vi.fn();
+      const old = wait().then(() => woke("first"));
+      const current = next().then(() => woke("second"));
+      await setImmediate();
+      expect(woke).toHaveBeenCalledExactlyOnceWith("first");
+      expect(first()).toBe(false);
+      custody.settleExecution();
+      await Promise.all([old, current]);
+      expect(woke).toHaveBeenLastCalledWith("second");
+      expect(second()).toBe(false);
+    } finally {
+      gate.rollback();
+    }
+  }));
+
+it("keeps the original Gateway generation when reset overlaps requester capture", () =>
+  withRetainedSource(
+    ({ custody }) => {
+      const resume = custody.pauseExecution?.();
+      assert.ok(resume);
+      expect(resume()).toBe(false);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    },
+    { duringCapture: resetGatewayWorkAdmission },
+  ));
+
 it.each(["drain", "reset", "released", "gateway-closed", "settled"] as const)(
   "refuses to resume paused execution after %s",
   (ending) =>
-    withRetainedSource(({ custody, emit, received, closeGateway }) => {
+    withRetainedSource(async ({ custody, emit, received, closeGateway }) => {
       const resume = custody.pauseExecution?.();
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       assert.ok(resume);
-      if (ending === "drain") {
-        markGatewayRestartDraining();
-      } else if (ending === "reset") {
-        resetGatewayWorkAdmission();
-      } else if (ending === "released") {
-        custody.release();
-      } else if (ending === "gateway-closed") {
-        closeGateway();
-      } else {
-        custody.settleExecution();
+      const fence = beginGatewayRestartSignalAdmission();
+      assert.ok(fence);
+      try {
+        const wait = resume();
+        assert.ok(typeof wait === "function");
+        const pending = wait();
+        if (ending === "drain") {
+          markGatewayRestartDraining();
+        } else if (ending === "reset") {
+          resetGatewayWorkAdmission();
+        } else if (ending === "released") {
+          custody.release();
+        } else if (ending === "gateway-closed") {
+          closeGateway();
+        } else {
+          custody.settleExecution();
+        }
+        if (ending === "settled") {
+          await expect(pending).resolves.toBeUndefined();
+        } else {
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        }
+        expect(resume()).toBe(false);
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+        expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
+        expect(received).not.toHaveBeenCalled();
+      } finally {
+        fence.rollback();
       }
-      expect(resume()).toBe(false);
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
-      expect(received).not.toHaveBeenCalled();
     }),
 );
 
@@ -287,3 +385,41 @@ it("keeps a settlement made by the root release listener during pause", () =>
       stop();
     }
   }));
+
+it("checks the captured owner even when a caller cached an earlier currentness result", () =>
+  withRetainedSource(({ custody, closeGateway }) => {
+    const resume = custody.pauseExecution?.();
+    assert.ok(resume);
+    const snapshot = custody.isCurrent();
+    expect(snapshot).toBe(true);
+    closeGateway();
+    expect(custody.isCurrent()).toBe(false);
+    custody.isCurrent = () => snapshot;
+    expect.soft(resume()).toBe(false);
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  }));
+
+it.each(["embedded", "no root", "offline"] as const)(
+  "settles local retries without readmitting work (%s)",
+  (owner) =>
+    withRetainedSource(
+      ({ custody, scope, emit }) => {
+        const sibling = custody.retain();
+        try {
+          const resume = custody.pauseExecution?.();
+          assert.ok(resume);
+          expect(getActiveGatewayRootWorkCount()).toBe(owner === "no root" ? 0 : 1);
+          const retrySibling = sibling.pauseExecution?.();
+          assert.ok(retrySibling);
+          expect(getActiveGatewayRootWorkCount()).toBe(0);
+          expect([resume(), retrySibling(), resume()]).toEqual([false, false, false]);
+          expect(getActiveGatewayRootWorkCount()).toBe(0);
+          expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
+          expect(runWithAgentHarnessCompletionCustody(custody, scope, () => true)).toBe(true);
+        } finally {
+          sibling.release();
+        }
+      },
+      { owner },
+    ),
+);

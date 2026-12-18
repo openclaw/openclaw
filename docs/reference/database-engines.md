@@ -799,9 +799,9 @@ Reusing a retained anchor requires its initialized namespace to match; see
 
 When an agent worker is refused before opening its native writer, the host releases
 its prepared lease after native exit. The original refusal reaches its caller,
-and other logical borrowers can retry. This explicit refusal also preserves
-SQLite's clean-restart seal because no native writer opened. Unknown outcomes
-still invalidate that proof, and native and cleanup failures retain their
+and other logical borrowers can retry. This explicit refusal leaves the closed
+SQLite file untouched because no native writer opened. Unknown outcomes
+still revoke admission, and native and cleanup failures retain their
 existing retirement rules.
 
 PostgreSQL catalog admission captures column types, nullability, exact defaults,
@@ -1079,7 +1079,7 @@ Do not drop namespaces or lower schema markers to force an older build to start.
 The generated shared-state `state.postgres.sql` and `fragment-*.postgres.sql`
 files contain runtime DDL only. Their caller supplies the transaction and
 `search_path`; no second wrapped copy is generated. For manual readiness checks,
-see [applying the generated state DDL](/reference/database-schemas/storage-changes#shared-state-postgresql-schema-generation).
+see [applying the generated state DDL](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#shared-state-postgresql-schema-generation).
 The generated agent DDL likewise leaves the transaction and search path to its owner.
 
 PostgreSQL text cannot contain NUL characters. Values containing NUL fail with an

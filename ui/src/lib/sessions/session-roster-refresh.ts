@@ -13,6 +13,7 @@ import {
   canApplySessionListSnapshot,
   isPrimarySessionListQuery,
   isSameSessionListQuery,
+  negotiatedSessionList,
   prepareSessionRefreshOptions,
   retainSessionPaginationWindow,
   sessionListAgentMatcher,
@@ -77,13 +78,23 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean } = {},
+    options: { foreground?: boolean; readAt?: number } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
       if (entry.key !== excludedKey && matches(entry)) {
         entry.readGeneration += 1;
         if (
+          options.readAt !== undefined &&
+          options.readAt > (entry.snapshot.result?.ts ?? 0) &&
+          entry.scope.unreadAgentsOnly &&
+          !entry.pending &&
+          pageActive &&
+          entry.listeners.size
+        ) {
+          entry.coordinator.absorb();
+          entry.coordinator.wake();
+        } else if (
           options.foreground &&
           !entry.scope.backgroundOnly &&
           pageActive &&
@@ -393,7 +404,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         matches,
         observations.observedRow,
         scope?.epoch ?? null,
-        host.snapshot().selfUser?.id,
+        host.snapshot(),
       );
       return {
         revision,
@@ -412,8 +423,16 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     subscribeList(scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) {
       return primaryWindows.subscribe(managedList(scope), listener, pageActive);
     },
-    observeList: (scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) => {
+    observeList: (
+      scope: SessionListScope,
+      listener: (snapshot: SessionListSnapshot) => void,
+      prefix?: SessionListSnapshot,
+    ) => {
       const entry = managedList(scope);
+      if (prefix?.result && !entry.snapshot.result && !entry.pending) {
+        entry.snapshot = prefix;
+        entry.receivedKeys = new Set(prefix.result.sessions.map(({ key }) => key));
+      }
       return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
         refreshManagedList(
           entry,
@@ -525,7 +544,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         canApplySessionListSnapshot(
           state.result,
           payload,
-          lastListOptions,
+          negotiatedSessionList(lastListOptions, host.snapshot()),
           "updatedAt",
           observations.observedRow,
           host.snapshot().selfUser?.id,
@@ -540,6 +559,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         primarySnapshotApplied?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
+        readAt?: number;
       } = {},
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
@@ -555,7 +575,9 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         eventRefreshCoordinator.schedule();
       }
       if (affected) {
-        scheduleManagedLists((entry) => affected.has(entry));
+        scheduleManagedLists((entry) => affected.has(entry), undefined, {
+          readAt: options.readAt,
+        });
       } else {
         invalidateManagedLists(options.agentId);
       }

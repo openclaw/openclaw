@@ -5,6 +5,7 @@ import { projectSessionResultRows, reconcileRosterPresentationMetadata } from ".
 import { createSessionDescribeReads } from "./session-describe.ts";
 import {
   areUiSessionKeysEquivalent,
+  normalizeDefaultMainSessionAliasForUi,
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
@@ -295,7 +296,11 @@ export function createSessionRosterObservations(
         observeReadRow(row, issuedRevision, agentId);
       }
     }
-    const offered = registeredRows.size ? [...indexRows(rows, agentId).values()] : [];
+    const offered = registeredRows.size
+      ? Map.groupBy(indexRows(rows, agentId).values(), (row) =>
+          normalizeDefaultMainSessionAliasForUi(row.key),
+        )
+      : undefined;
     const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
     const qualified = [...keys].every((key) => key.startsWith("agent:"));
     return stageManagedResults(
@@ -315,7 +320,9 @@ export function createSessionRosterObservations(
         return merge(current, managed ? rows : [], entry.snapshot.agentId, agentId);
       },
       (entry) => {
-        const matching = offered.find((row) => matchesTarget(row, entry.target));
+        const matching = offered
+          ?.get(normalizeDefaultMainSessionAliasForUi(entry.target.key))
+          ?.find((row) => matchesTarget(row, entry.target));
         return {
           row: matching
             ? entry.row && entry.row.sessionId === matching.sessionId

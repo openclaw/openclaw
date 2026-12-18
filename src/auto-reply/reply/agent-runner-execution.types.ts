@@ -28,7 +28,13 @@ export type CompletedAgentAuthSelection = Pick<
 
 export type RuntimeFallbackAttempt = Pick<
   FallbackAttempt,
-  "provider" | "model" | "error" | "errorIsProviderDiagnostic" | "status" | "code"
+  | "provider"
+  | "model"
+  | "error"
+  | "errorIsProviderDiagnostic"
+  | "status"
+  | "code"
+  | "authProfileReason"
 > & {
   reason: FailoverReason;
 };

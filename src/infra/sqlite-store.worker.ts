@@ -27,6 +27,7 @@ import {
 import { currentSqliteOperationTiming, withSqliteReaderOwner } from "./sqlite-reader-lifecycle.js";
 import { SQLITE_WORKER_SOURCE_FENCE } from "./sqlite-source-fence-contract.js";
 import { runSqliteSourceFence } from "./sqlite-source-fence.js";
+import { sqliteWalCheckpointOverlapMs } from "./sqlite-wal-checkpoint.js";
 import {
   assertSqliteWorkerBackend,
   loadSqliteWorkerBackendModule as loadBackendModule,
@@ -192,8 +193,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       (continuation?.requestId === request.id && continuation.actor === request.actor
         ? continuation.timing
         : undefined);
-    if (timing) {
-      timing.received ??= performance.now();
+    if (timing && timing.received === undefined) {
+      timing.received = performance.now();
+      if (timing.posted !== undefined) {
+        const overlap = sqliteWalCheckpointOverlapMs(timing.posted, timing.received);
+        if (overlap !== undefined) {
+          timing.walCheckpointOverlapMs = overlap;
+        }
+      }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
     let loadedModules = false;

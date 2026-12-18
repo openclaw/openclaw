@@ -380,7 +380,7 @@ it("renders the exact complete pending system-agent evidence before canonical ap
   const { page } = await createPage(request, operator(), systemId);
   await waitForSolid(() =>
     expect(text(page, "[data-system-agent-evidence]")).toBe(
-      "  " + "x".repeat(700) + "\\\\u{202E}\\u{202E}\\u{D}\nEND  ",
+      "  " + "x".repeat(700) + "\\u{202E}\\u202e\\u000d\nEND  ",
     ),
   );
   expect(decision(page).disabled).toBe(false);
@@ -393,6 +393,19 @@ it("renders the exact complete pending system-agent evidence before canonical ap
     }),
   );
   await waitForSolid(() => expect(page.querySelector("[data-system-agent-evidence]")).toBeNull());
+});
+
+it("renders configuration JSON without adding backslash escapes", async () => {
+  const value = { command: "C:\\tools\\runner.exe", args: ["--token", "<redacted>"] };
+  const full = `set config mcp.servers.docs to ${JSON.stringify(value)}`;
+  const request = vi.fn<GatewayRequestHandler>(async (method) =>
+    method === "openclaw.approval.list" ? [fullSystemRecord(full)] : get(systemPending()),
+  );
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() => expect(text(page, "[data-system-agent-evidence]")).toBe(full));
+  const rendered = text(page, "[data-system-agent-evidence]") ?? "";
+  expect(JSON.parse(rendered.slice("set config mcp.servers.docs to ".length))).toEqual(value);
+  expect(decision(page).disabled).toBe(false);
 });
 
 it.each(["missing", "id", "kind", "hash", "denied"] as const)(

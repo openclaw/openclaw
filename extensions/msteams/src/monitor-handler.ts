@@ -198,6 +198,11 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
         }
         deps.runtime.error(`msteams handler failed: ${formatUnknownError(err)}`);
       }
+    } else if (
+      activity?.type === "messageUpdate" &&
+      activity.channelData?.eventType === "editMessage"
+    ) {
+      return handleTeamsMessage(context);
     } else if (activity?.type === "conversationUpdate") {
       await handleMembersAdded(context);
     } else if (activity?.type === "messageReaction") {

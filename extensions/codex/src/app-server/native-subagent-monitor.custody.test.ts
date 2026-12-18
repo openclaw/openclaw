@@ -985,6 +985,149 @@ async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTu
   return { ...fixture, capture, expectDelivered };
 }
 
+it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
+  "keeps status on the exact deferred submission (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let closed = false;
+    const wait = vi.fn(() => open.promise);
+    const custody = createCustody(() => (closed ? wait : true));
+    const { client, runtime, submissionStore, consume, holds } = await queueFollowups(custody.root);
+    const emit = vi.fn<ReturnType<typeof runtime.createAgentHarnessCompletionEventSink>>();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    const status = (type: "systemError" | "idle" | "active", activeFlags: string[] = []) =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type, activeFlags } },
+      });
+    const mail = (turnId: string) =>
+      client.notify({
+        method: "item/started",
+        params: {
+          threadId: "child-thread",
+          turnId,
+          item: collabItem("wait", [], {
+            senderThreadId: "child-thread",
+            id: "wait-" + turnId,
+            status: "inProgress",
+          }),
+        },
+      });
+    closed = true;
+    await startTurn(client, "turn-b");
+    if (mode === "wait-activity") await mail("turn-b");
+    else await status("systemError");
+    if (mode === "in-order") await status("active");
+    await startTurn(client, "turn-c");
+    await status("active", ["waitingOnApproval"]);
+    if (mode === "late-B") await completeTurn(client, "turn-b", "result B");
+    expect(wait).toHaveBeenCalledTimes(2);
+    expect(custody.executions.size).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
+    closed = false;
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(7_000);
+    const calls = () =>
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]);
+    const failed = mode === "partial";
+    if (failed) {
+      expect(holds.parent).toBe(1);
+      expect(calls()).toEqual([]);
+      expect((await submissionStore.read()).map((item) => item.submissionId)).toEqual([
+        "turn-b",
+        "turn-c",
+      ]);
+    }
+    if (mode === "in-order" || mode === "wait-activity") {
+      expect(calls()).toEqual([]);
+      const fromB = emit.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.stream === "execution" && event.data.executionId === "turn-b");
+      const last = fromB.at(-1);
+      expect(last?.data).toMatchObject({ executionId: "turn-b", state: "unknown" });
+      expect(fromB.slice(0, -1)).toContainEqual({
+        stream: "execution",
+        data: expect.objectContaining({
+          executionId: "turn-b",
+          ...(mode === "in-order"
+            ? { state: "running" }
+            : { state: "waiting", wait: { kind: "agent_messages" } }),
+        }),
+      });
+      expect(emit).toHaveBeenLastCalledWith(last);
+      await completeTurn(client, "turn-b", "result B");
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(emit).toHaveBeenLastCalledWith({
+      stream: "execution",
+      data: expect.objectContaining({
+        executionId: "turn-c",
+        state: "waiting",
+        wait: { kind: "approval" },
+      }),
+    });
+    await completeTurn(client, "turn-c", "result C");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls()).toEqual([
+      [followupRunId, failed ? "Subagent runtime reported a system error." : "result B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+    expect(holds.parent).toBe(0);
+  },
+);
+it.each(["single", "duplicate", "stale error", "missed start"])(
+  "settles a queued interrupted successor (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, runtime, submissionStore, readWorkerStatus } = await queueFollowups(
+      custody.root,
+    );
+    const status = (type: "systemError" | "idle" | "active") =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type } },
+      });
+    const snapshot = async () => ({
+      deliveries: runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+      status: readWorkerStatus(),
+      executions: custody.executions.size,
+      ids: (await submissionStore.read()).map((item) => item.submissionId),
+    });
+    await startTurn(client, "turn-b");
+    if (mode !== "missed start") await startTurn(client, "turn-c");
+    await status("idle");
+    await client.notify(
+      childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }),
+    );
+    if (mode === "duplicate") await startTurn(client, "turn-c");
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+    const expected = {
+      deliveries: [[followupRunId, "result B"]],
+      status: "interrupted",
+      executions: 0,
+      ids: ["turn-c"],
+    };
+    const before = await snapshot();
+    expect(before).toEqual(expected);
+    if (mode === "stale error" || mode === "missed start") await status("systemError");
+    await vi.advanceTimersByTimeAsync(20000);
+    const later = await snapshot();
+    expect(later).toEqual(expected);
+  },
+);
+
 it.each(["during cleanup", "between attempts"] as const)(
   "hands off the queued result only after a successful Stop retry (%s)",
   async (timing) => {

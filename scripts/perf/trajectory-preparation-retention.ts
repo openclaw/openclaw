@@ -6,6 +6,7 @@ import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -75,13 +76,7 @@ const recorders: Awaited<ReturnType<typeof makeRecorder>>[] = [];
 for (let index = 0; index < count; index++) {
   recorders.push(await makeRecorder(`synthetic-${index}`));
 }
-async function collect() {
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
-await collect();
+await collectGarbage(3);
 await nextTurn();
 await nextTurn();
 const heapBefore = process.memoryUsage().heapUsed;
@@ -141,7 +136,7 @@ const flush = async () => {
 if (values.phase === "flushed") {
   await flush();
 }
-await collect();
+await collectGarbage(3);
 const observedHeap = process.memoryUsage().heapUsed;
 const profile =
   values.mode === "timing"

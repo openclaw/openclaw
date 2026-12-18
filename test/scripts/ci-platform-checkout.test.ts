@@ -327,7 +327,7 @@ syncFixtureBuiltinExports();
             `+${"a".repeat(40)}:refs/remotes/origin/${linux ? "ci-target" : "checkout"}`,
           );
           expect(
-            candidateFetch.args.includes(`+${"c".repeat(40)}:refs/remotes/origin/ci-ratchet-base`),
+            candidateFetch.args.includes(`+${"c".repeat(40)}:refs/remotes/origin/ci-check-base`),
           ).toBe(linux && scenario === "early-leader-exit");
           if (linux) {
             expect(

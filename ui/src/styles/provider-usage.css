@@ -186,10 +186,6 @@
     display: none;
   }
 
-  .provider-usage__row .oc-menu-panel-usage-value {
-    overflow-wrap: anywhere;
-  }
-
   .provider-usage__trend .oc-sparkline {
     display: none;
   }

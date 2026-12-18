@@ -4,6 +4,8 @@ metadata:
   namespace: openclaw
   name: elevenlabs-realtime-transcription
   sources:
+    - uri: https://github.com/openclaw/openclaw/blob/3cd085a294242a9227c5aa3aba56c5bd783ce182/extensions/elevenlabs/realtime-transcription-provider-factory.ts#L152
+      revision: 3cd085a294242a9227c5aa3aba56c5bd783ce182
     - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/elevenlabs/realtime-transcription-provider-factory.ts
       revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
 extends: openclaw/base
@@ -17,5 +19,9 @@ spec:
     behavior:
       transcription:
         mode: streaming
+        inputAudio:
+          encoding: g711_ulaw
+          sampleRateHz: 8000
+          channels: 1
         segmentation:
           mode: server-vad

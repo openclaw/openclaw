@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 const baseline = "821e5c206fb7775ce25ff4e34dc3c7e8a435958e";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const unknown = "UNKNOWN";
+const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 function readManifests(git, revision) {
   const paths = git(["ls-tree", "-r", "--name-only", revision, "--", "extensions"])
@@ -174,9 +175,45 @@ function coverageTask(row, modelIndex, pluginId) {
     facts: {
       ...pick(facts, "status", "replacedBy", "upstreamModel", "family", "input", "reasoning"),
       chat: facts.inference?.chat,
+      ...(task === "chat"
+        ? {
+            ...pick(
+              facts.compat,
+              "defaultThinkingLevel",
+              "thinkingLevels",
+              "thinkingRequired",
+              "adaptiveThinking",
+              "thinkingFormat",
+              "supportsReasoningEffort",
+              "supportedReasoningEfforts",
+              "requiresReasoningContentOnAssistantMessages",
+              "codeMode",
+              "supportsPromptCacheKey",
+              "supportsLongCacheRetention",
+            ),
+            thinkingLevelMap: pick(facts.thinkingLevelMap, ...thinkingLevels),
+            thinkingLevelLabels: pick(facts.compat?.thinkingLevelLabels, ...thinkingLevels),
+            // Provider effort maps also use the none and adaptive keys.
+            // Keep them distinct from nullable model-level wire mappings.
+            reasoningEffortMap: pick(
+              facts.compat?.reasoningEffortMap,
+              ...thinkingLevels,
+              "none",
+              "adaptive",
+            ),
+          }
+        : {}),
       decisionInput: decision?.input,
       decisionReasoning: pick(decision?.reasoning, "modes", "default"),
-      ...pick(limits, "maxInputTokens", "inputTokenScope"),
+      ...pick(
+        limits,
+        "maxQuestions",
+        "maxRequestTokens",
+        "maxStateAndQuestionTokens",
+        "maxInputTokens",
+        "inputTokenScope",
+      ),
+      decisionImage: pick(limits?.image, "maxBytes", "mimeTypes", "remoteUrls"),
       questionTypes: decision?.questions
         ? Object.keys(decision.questions)
         : facts.capabilities?.questionTypes,
