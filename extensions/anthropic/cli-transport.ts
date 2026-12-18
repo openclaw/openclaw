@@ -20,6 +20,10 @@ export type ClaudeCliTransport = {
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  request(
+    request: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined>;
 };
 
 export async function createClaudeCliTransport({
@@ -58,6 +62,7 @@ export async function createClaudeCliTransport({
     throw error;
   }
   const requests = new Map<string, AbortController>();
+  const replies = new Map<string, (reply?: Record<string, unknown>) => void>();
   const initializeId = randomUUID();
   const {
     promise: ready,
@@ -118,6 +123,9 @@ export async function createClaudeCliTransport({
     }
     closed = true;
     rejectReady(new Error("Claude CLI closed before initialization completed."));
+    for (const settle of replies.values()) {
+      settle();
+    }
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -267,6 +275,9 @@ export async function createClaudeCliTransport({
         } else {
           throw new Error("Claude CLI initialization failed.");
         }
+      } else if (isRecord(response) && typeof response.request_id === "string") {
+        const reply = response.subtype === "success" ? response.response : undefined;
+        replies.get(response.request_id)?.(isRecord(reply) ? reply : undefined);
       }
     } else if (message.type === "control_request") {
       if (typeof message.request_id !== "string" || !isRecord(message.request)) {
@@ -397,6 +408,26 @@ export async function createClaudeCliTransport({
         request: { subtype: "initialize", ...initialize },
       });
       return await ready;
+    },
+    async request(request, signal) {
+      signal.throwIfAborted();
+      const id = randomUUID();
+      const reply = createDeferred<Record<string, unknown> | undefined>();
+      const cancel = () => {
+        reply.reject(signal.reason);
+        void send({ type: "control_cancel_request", request_id: id }).catch(() => {});
+      };
+      replies.set(id, reply.resolve);
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        void send({ type: "control_request", request_id: id, request }).catch(() =>
+          reply.resolve(undefined),
+        );
+        return await reply.promise;
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        replies.delete(id);
+      }
     },
   };
 }

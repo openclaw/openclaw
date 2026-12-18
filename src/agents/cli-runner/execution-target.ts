@@ -21,6 +21,7 @@ export function attachCliReplyBackend(
   cancel: () => void,
   capabilities?: Pick<
     ReplyBackendHandle,
+    | "askSideQuestion"
     | "messageInjectionV2"
     | "supportsTranscriptCommitWait"
     | "turnStatus"

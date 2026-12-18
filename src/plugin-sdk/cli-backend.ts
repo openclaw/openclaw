@@ -26,6 +26,7 @@ export type {
   CliBackendPrepareExecutionContext,
   CliBackendResolveExecutionArgs,
   CliBackendResolveExecutionArgsContext,
+  CliBackendSideQuestion,
   CliBackendSideQuestionToolMode,
   CliBackendToolAvailability,
   CliBackendToolAvailabilityEnforcement,

@@ -864,6 +864,29 @@ export async function* executeClaudeCli(
           sessionId: context.sessionId,
         }),
       );
+      context.registerSideQuestion?.(async (question, signal) => {
+        if (activeTurn(session) !== turn || turn.sawTerminalResult) {
+          return undefined;
+        }
+        let reply: Record<string, unknown> | undefined;
+        try {
+          reply = await session.transport?.request(
+            { subtype: "side_question", question },
+            AbortSignal.any([signal, turn.controller.signal]),
+          );
+        } catch (error) {
+          if (!signal.aborted && turn.controller.signal.aborted) {
+            return undefined;
+          }
+          throw error;
+        }
+        return activeTurn(session) === turn &&
+          !turn.sawTerminalResult &&
+          reply?.synthetic === false &&
+          typeof reply.response === "string"
+          ? reply.response
+          : undefined;
+      });
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,

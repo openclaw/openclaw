@@ -365,6 +365,10 @@ tool result, or with `"source_reply"` after a confirmed final `message` reply to
 current conversation when no sibling tool is still running. It suppresses subsequent
 reply text and drops the registration when the run closes.
 
+A runtime that can answer tool-free side questions mid-turn may call
+`ctx.registerSideQuestion(ask)`; returning `undefined` declines so OpenClaw falls back,
+and aborting rejects.
+
 A transport may optionally register `ctx.registerTurnStatus({ capture })` for a
 read-only assessment before the session watchdog recovers a silent model attempt.
 `capture()` returns an exact native input/generation-bound `{ isCurrent, assess }`

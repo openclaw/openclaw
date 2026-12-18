@@ -182,6 +182,11 @@ export type CliBackendTurnInterrupt = {
   interrupt(reason: "yield" | "source_reply"): Promise<void>;
 };
 
+export type CliBackendSideQuestion = (
+  question: string,
+  signal: AbortSignal,
+) => Promise<string | undefined>;
+
 export type CliBackendPromptContext = {
   prependContext?: string;
   appendContext?: string;
@@ -212,6 +217,7 @@ export type CliBackendExecuteContext = {
   registerMessageInjection?: (injection: CliBackendMessageInjection) => void;
   registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt) => void;
   registerTurnStatus?: (status: CliBackendTurnStatus) => void;
+  registerSideQuestion?: (ask: CliBackendSideQuestion) => void;
   requestToolPermission: (
     request: CliBackendToolPermissionRequest,
   ) => Promise<CliBackendToolPermissionResult>;

@@ -284,6 +284,13 @@ export type ReplyBackendHandle = {
   isAbortable?: () => boolean;
   recoverStalledModelCall?: () => boolean;
   readonly turnStatus?: ReplyBackendTurnStatus;
+  readonly askSideQuestion?: (request: {
+    provider: string;
+    model: string;
+    readonly authProfileId?: string;
+    question: string;
+    signal: AbortSignal;
+  }) => Promise<string | undefined>;
   /** @deprecated Compatibility for shipped embedded handles. Use messageInjection. */
   queueMessage?: ReplyBackendMessageInjection["queueMessage"];
   isCompacting?: () => boolean;
