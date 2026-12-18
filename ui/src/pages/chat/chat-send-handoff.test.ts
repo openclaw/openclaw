@@ -417,6 +417,61 @@ it("keeps legacy Retry busy state on its requesting conversation", async () => {
   expect(host.chatSending).toBe(false);
 });
 
+it.each(["ok", "error", "rejection"] as const)(
+  "keeps automatic legacy %s settlement off a case-distinct conversation",
+  async (status) => {
+    const selected = "agent:main:main:thread:$Ab";
+    const stored = "agent:main:main:thread:$ab";
+    const ack = createDeferred<{ status: string; runId: string; messageSeq?: number }>();
+    const host = chat.makeChatHost({
+      sessionKey: selected,
+      currentSessionId: "selected-session",
+      chatMessage: "Unrelated draft",
+      chatError: "Unrelated error",
+      requestHandlers: { "chat.send": () => ack.promise },
+    });
+    const item = queued("automatic-legacy", "Automatic legacy input", 1, "waiting-reconnect", {
+      sessionKey: stored,
+      agentId: "main",
+      sendAttempts: 1,
+      sendRunId: "legacy-run",
+      sessionId: "legacy-session",
+    });
+    const admission = captureChatOutboxAdmission(host, stored, "main");
+    expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
+    const sending = sendQueuedChatMessage(host, item.id);
+    onTestFinished(async () => {
+      ack.resolve({ status: "ok", runId: "legacy-run", messageSeq: 1 });
+      await sending;
+    });
+    await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(chat.findChatSendPayload(host)).toMatchObject({
+      sessionKey: stored,
+      sessionId: "legacy-session",
+    });
+    expect(host.chatSending).toBe(false);
+    const { syncChatSending } = await import("./chat-send-state.ts");
+    host.sessionKey = stored;
+    syncChatSending(host);
+    expect(host.chatSending).toBe(true);
+    host.sessionKey = selected;
+    syncChatSending(host);
+    expect(host.chatSending).toBe(false);
+    if (status === "rejection") {
+      ack.reject(new Error("Synthetic legacy transport failure"));
+    } else {
+      ack.resolve({ status, runId: "legacy-run", messageSeq: status === "ok" ? 1 : undefined });
+    }
+    await sending;
+    expect(host).toMatchObject({
+      chatSending: false,
+      chatMessage: "Unrelated draft",
+      chatRunId: null,
+      chatError: "Unrelated error",
+    });
+  },
+);
+
 async function overlappingSends(second: string) {
   const first = "agent:main:main:thread:$Ab";
   const firstAck = createDeferred<{ status: string; runId: string }>();
