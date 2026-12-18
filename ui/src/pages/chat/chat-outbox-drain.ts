@@ -85,6 +85,7 @@ type StoredChatOutboxDrainLane = {
   rerun: boolean;
   waitingForVisibleOwner?: Set<string>;
   commandLoad?: { isVisible: (host: ChatHost) => boolean; isCurrent: () => boolean };
+  deferredWakes?: Map<ChatHost, () => Promise<QueuedChatSendResult | undefined> | undefined>;
 };
 
 const observedOutboxEvents = new WeakMap<GatewayBrowserClient, WeakSet<GatewayEventFrame>>();
@@ -340,6 +341,8 @@ async function drainStoredChatOutbox(
         // Loading cannot consume admission or claim a command. Re-read the queue and all gates.
         continue;
       }
+      const commandOwnerIsCurrent = captureChatConnectionOwner(host);
+      const commandOwnerKey = outboxOwnerKey(host);
       const result = await executeQueuedCommand(
         host,
         outbox,
@@ -348,7 +351,12 @@ async function drainStoredChatOutbox(
         dependencies.sendQueuedChatMessage,
         () => reconcileStoredChatOutboxHead(host, outbox, item, dependencies),
       );
-      if (result === "stop") {
+      // Deferral may outlive its account; never continue the scan in a replacement owner.
+      if (
+        !commandOwnerIsCurrent() ||
+        outboxOwnerKey(host) !== commandOwnerKey ||
+        result === "stop"
+      ) {
         return;
       }
       if (result === "blocked") {
@@ -487,29 +495,45 @@ export async function scheduleStoredChatOutboxDrain(
     if (itemId) {
       existing.freshAdmissions.add(itemId);
     }
-    if (!itemId && existing.pendingOptions.size) {
-      return undefined;
-    }
     const isCurrent = captureChatConnectionOwner(host);
     const ownerKey = outboxOwnerKey(host);
+    const continueWaiting = () => {
+      if (
+        !itemId &&
+        existing.waitingForVisibleOwner?.size &&
+        isCurrent() &&
+        outboxOwnerKey(host) === ownerKey &&
+        ownsScope(host)
+      ) {
+        return scheduleStoredChatOutboxDrain(
+          host,
+          scope,
+          dependencies,
+          undefined,
+          undefined,
+          changed,
+          reconcileActiveRun,
+        );
+      }
+      return undefined;
+    };
+    if (!itemId && existing.pendingOptions.size) {
+      // Admission can await this callback. Retain one latest wake per pane without self-waiting.
+      if (!existing.deferredWakes) {
+        const wakes: NonNullable<StoredChatOutboxDrainLane["deferredWakes"]> = new Map();
+        existing.deferredWakes = wakes;
+        void existing.promise.then(
+          () => Promise.allSettled([...wakes.values()].map(async (wake) => wake())),
+          () => undefined,
+        );
+      }
+      existing.deferredWakes.set(host, continueWaiting);
+      return undefined;
+    }
     await existing.promise;
-    if (
-      !itemId &&
-      existing.waitingForVisibleOwner?.size &&
-      isCurrent() &&
-      outboxOwnerKey(host) === ownerKey &&
-      ownsScope(host)
-    ) {
-      // Another visible command can finish first; this frame still owes its waiting pane a turn.
-      return scheduleStoredChatOutboxDrain(
-        host,
-        scope,
-        dependencies,
-        undefined,
-        undefined,
-        changed,
-        reconcileActiveRun,
-      );
+    const continuing = continueWaiting();
+    if (continuing) {
+      return continuing;
     }
     return itemId ? existing.outcomes.get(itemId) : undefined;
   }

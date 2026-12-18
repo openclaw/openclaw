@@ -313,7 +313,7 @@ export async function executeQueuedChatCommand(
     if (!initialAccess.allowed) {
       setCommandState("failed", initialAccess.reason);
       setChatError(host, initialAccess.reason);
-      return "stop";
+      return "blocked";
     }
     const confirmation = await confirmConversationResetForCurrentSession(host, {
       sessionKey: route,
@@ -321,7 +321,7 @@ export async function executeQueuedChatCommand(
     });
     if (confirmation === "deferred") {
       setCommandState("waiting-idle");
-      return "stop";
+      return "blocked";
     }
     if (confirmation === "cancelled") {
       if (!chatOutboxOwner(host).remove(host, item.id)) {
@@ -333,7 +333,7 @@ export async function executeQueuedChatCommand(
     if (!currentAccess.allowed) {
       setCommandState("failed", currentAccess.reason);
       setChatError(host, currentAccess.reason);
-      return "stop";
+      return "blocked";
     }
     state.pendingOptions.set(item.id, {
       ...state.pendingOptions.get(item.id),
@@ -348,7 +348,7 @@ export async function executeQueuedChatCommand(
     state.outcomes.set(item.id, result);
     state.pendingOptions.delete(item.id);
     if (result !== "sent") {
-      return "stop";
+      return "blocked";
     }
     return "continue";
   }
@@ -379,7 +379,7 @@ export async function executeQueuedChatCommand(
     return "blocked";
   }
   if (holdReason(host, route, false, outbox.agentId)) {
-    return "stop";
+    return "blocked";
   }
   const claimed = setCommandState("executing-command");
   if (!claimed) {
@@ -406,7 +406,7 @@ export async function executeQueuedChatCommand(
     );
     if (dispatchResult === "deferred") {
       setCommandState("waiting-idle");
-      return "stop";
+      return "blocked";
     }
     if (dispatchResult === "failed") {
       const commandStillCurrent = commandScopeIsCurrent();
@@ -419,7 +419,7 @@ export async function executeQueuedChatCommand(
         capturedCommandKey,
       );
       failCommand(error, !commandStillCurrent && paneHidden);
-      return "stop";
+      return "blocked";
     }
     if (dispatchResult === "uncertain") {
       const currentOutbox = readChatOutboxLane(host, outbox);
@@ -460,7 +460,7 @@ export async function executeQueuedChatCommand(
       return "stop";
     }
     if (dispatchResult === "uncertain") {
-      return "stop";
+      return "blocked";
     }
     if (commandScopeIsCurrent()) {
       setChatError(host, null);

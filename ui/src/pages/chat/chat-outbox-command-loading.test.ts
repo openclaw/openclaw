@@ -117,6 +117,148 @@ it.each(
   },
 );
 
+it("wakes commands from one shared frame received during an explicit retry", async () => {
+  const started = createDeferred();
+  const ready = createDeferred();
+  onTestFinished(() => ready.resolve());
+  const host = makeChatHost({
+    sessionKey: first,
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+    requestHandlers: {},
+    chatQueue: [
+      {
+        id: "retry",
+        text: "Retry me",
+        createdAt: 1,
+        routingSessionKey: first,
+        sendState: "failed",
+      },
+      {
+        ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: second }),
+        routingSessionKey: second,
+        sendState: "waiting-idle",
+      },
+    ],
+  });
+  admitHostQueueItems(host);
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const confirm = vi.fn(async () => true);
+  const peer = makeChatHost({
+    client: host.client,
+    sessionKey: second,
+    agentsList: host.agentsList,
+    confirmConversationReset: confirm,
+  });
+  onTestFinished(owner.subscribe(peer));
+  const send = vi.fn(async (currentHost: ChatHost, id: string) => {
+    expect(currentHost).toBe(id === "retry" ? host : peer);
+    if (id === "retry") {
+      started.resolve();
+      await ready.promise;
+    }
+    expect(owner.remove(currentHost, id)).toMatchObject({ id });
+    return "sent" as const;
+  });
+  const dependencies = { sendQueuedChatMessage: send };
+  const outbox = expectDefined(listStoredChatOutboxes(host)[0], "retry outbox");
+  const draining = scheduleStoredChatOutboxDrain(host, outbox, dependencies, "retry", {});
+  try {
+    await awaitGateBeforeSettlement(started.promise, draining, "retry did not start");
+    const frame = { type: "event" as const, event: "sessions.changed", payload: { key: second } };
+    // These callbacks must return while Retry is outstanding; waiting here would deadlock it.
+    await Promise.all([
+      resumeStoredChatOutboxes(peer, dependencies, frame),
+      resumeStoredChatOutboxes(host, dependencies, frame),
+      resumeStoredChatOutboxes(peer, dependencies, frame),
+    ]);
+    expect(send).toHaveBeenCalledOnce();
+    ready.resolve();
+    await draining;
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls.map(([, id]) => id)).toEqual(["retry", "peer-command"]);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(owner.locate(host, "peer-command")).toBeUndefined();
+  } finally {
+    ready.resolve();
+    await draining;
+  }
+});
+
+it.each(["route", "client", "epoch", "gateway"] as const)(
+  "wakes commands from one shared frame after another route defers its confirmation (%s)",
+  async (change) => {
+    const started = createDeferred();
+    const ready = createDeferred<boolean>();
+    onTestFinished(() => ready.resolve(true));
+    const host = makeChatHost({
+      sessionKey: first,
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      requestHandlers: {},
+      confirmConversationReset: async () => {
+        started.resolve();
+        return ready.promise;
+      },
+      chatQueue: [first, second].map((sessionKey, index) => ({
+        ...createQueuedLocalCommand(`command-${index}`, "/reset", { sessionKey }),
+        routingSessionKey: sessionKey,
+        sendState: "waiting-idle",
+      })),
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const confirm = vi.fn(async () => true);
+    const peer = makeChatHost({
+      client: host.client,
+      sessionKey: second,
+      agentsList: host.agentsList,
+      confirmConversationReset: confirm,
+    });
+    onTestFinished(owner.subscribe(peer));
+    const send = vi.fn(async (currentHost: ChatHost, id: string) => {
+      expect(currentHost).toBe(peer);
+      expect(id).toBe("command-1");
+      expect(owner.remove(currentHost, id)).toMatchObject({ id });
+      return "sent" as const;
+    });
+    const dependencies = { sendQueuedChatMessage: send };
+    const frame = { type: "event" as const, event: "sessions.changed", payload: { key: first } };
+    const draining = resumeStoredChatOutboxes(host, dependencies, frame);
+    const joining = resumeStoredChatOutboxes(peer, dependencies, frame);
+    const settings = host.settings;
+    try {
+      await awaitGateBeforeSettlement(started.promise, draining, "confirmation did not start");
+      if (change === "route") {
+        host.sessionKey = "agent:main:another";
+      } else if (change === "client") {
+        host.client = makeChatHost({ requestHandlers: {} }).client;
+      } else if (change === "epoch") {
+        host.connectionEpoch += 1;
+      } else {
+        host.settings = { ...settings, gatewayUrl: "ws://replacement-command.test" };
+      }
+      ready.resolve(true);
+      await Promise.all([draining, joining]);
+      host.settings = settings;
+      expect(confirm).toHaveBeenCalledTimes(change === "route" ? 1 : 0);
+      expect(send).toHaveBeenCalledTimes(change === "route" ? 1 : 0);
+      expect(owner.locate(host, "command-0")?.item.sendState).toBe(
+        change === "client" || change === "epoch" ? "failed" : "waiting-idle",
+      );
+      if (change === "route") {
+        expect(owner.locate(host, "command-1")).toBeUndefined();
+      } else {
+        expect(owner.locate(host, "command-1")?.item.sendState).toBe("waiting-idle");
+      }
+    } finally {
+      host.settings = settings;
+      ready.resolve(true);
+      await Promise.all([draining, joining]);
+    }
+  },
+);
+
 it.each([
   "current",
   "route",
