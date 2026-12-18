@@ -11,7 +11,7 @@ scenario:
   objective: Verify a plain-text chat reply can answer a multi-question ask_user prompt with numbered lines, and that a reply naming one question keeps the prompt open.
   successCriteria:
     - The model calls ask_user once with three questions and the run stays blocked.
-    - A one-line reply "1. Production" is rejected as incomplete and the question stays pending.
+    - A one-line follow-up "1. Production" is rejected as incomplete and the question stays pending.
     - Numbered lines for all three questions resolve the question with the declared option values.
     - The waiting run resumes and the model receives those values in the ask_user result.
   docsRefs:
@@ -23,7 +23,7 @@ scenario:
     - extensions/qa-lab/src/providers/mock-openai/mock-openai-tooling.ts
   execution:
     kind: flow
-    summary: Ask three structured questions over chat.send, reject a one-line numbered reply, then resolve them with one numbered line per question.
+    summary: Ask three structured questions over chat.send, reject a one-line numbered follow-up, then resolve them with one numbered follow-up line per question.
     config:
       requiredProviderMode: mock-openai
       promptNeedle: Where should this deploy?
@@ -86,15 +86,14 @@ flow:
               expr: "`ask_user question shape drifted: ${JSON.stringify(pendingQuestion.questions)}`"
         - set: incompleteSend
           value:
-            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.incompleteReply, deliver: false, idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
-        - call: waitForCondition
-          saveAs: incompleteNotice
-          args:
-            - lambda:
-                async: true
-                expr: "((await env.gateway.call('chat.history', { sessionKey, limit: 100, maxChars: 131072 })).messages ?? []).find((message) => typeof message?.content === 'string' && message.content.includes(config.incompleteNotice))"
-            - expr: liveTurnTimeoutMs(env, 30000)
-            - 100
+            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.incompleteReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
+        - set: incompleteWait
+          value:
+            expr: "await env.gateway.call('agent.wait', { runId: incompleteSend.runId, timeoutMs: liveTurnTimeoutMs(env, 30000) }, { timeoutMs: liveTurnTimeoutMs(env, 35000) })"
+        - assert:
+            expr: "incompleteWait?.status === 'error' && String(incompleteWait.error ?? '').includes(config.incompleteNotice)"
+            message:
+              expr: "`an incomplete reply must be rejected: ${JSON.stringify({ incompleteSend, incompleteWait })}`"
         - set: openQuestion
           value:
             expr: "await env.gateway.call('question.get', { id: pendingQuestion.id })"
@@ -104,7 +103,7 @@ flow:
               expr: "`an incomplete reply must keep the question open: ${JSON.stringify({ incompleteSend, question: openQuestion.question })}`"
         - set: completeSend
           value:
-            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.completeReply, deliver: false, idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
+            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.completeReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
         - set: waited
           value:
             expr: "await env.gateway.call('agent.wait', { runId: started.runId, timeoutMs: liveTurnTimeoutMs(env, 45000) }, { timeoutMs: liveTurnTimeoutMs(env, 50000) })"
@@ -122,4 +121,4 @@ flow:
             expr: "waited?.status === 'ok' && config.expectedToolOutputLines.every((line) => String(resumedRequest?.toolOutput ?? '').includes(line))"
             message:
               expr: "`the resumed run did not receive the declared answers: ${JSON.stringify({ waited: waited?.status, toolOutput: String(resumedRequest?.toolOutput ?? '').slice(0, 600) })}`"
-      detailsExpr: "JSON.stringify({ incompleteNotice: incompleteNotice.content, answers: terminalQuestion.question.answers, waited: waited?.status })"
+      detailsExpr: "JSON.stringify({ incompleteNotice: incompleteWait.error, answers: terminalQuestion.question.answers, waited: waited?.status })"
