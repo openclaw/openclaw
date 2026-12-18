@@ -562,10 +562,14 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const { state, custody } = target;
     const wait = deferred ? undefined : this.beginObservation(state, custody);
-    if (newStart && wait !== false) {
+    const missedStart =
+      completion &&
+      typeof wait === "function" &&
+      !(queued?.current && queued.byTurn.has(queued.current));
+    if (turnId && ((newStart && wait !== false) || missedStart)) {
       const starts = queued ?? { byTurn: new Map<string, DeferredActivity>(), current: turnId };
       if (starts.byTurn.get(turnId)?.custody !== custody) {
-        starts.byTurn.set(turnId, { custody });
+        starts.byTurn.set(turnId, { custody, completed: completion || undefined });
         starts.current = turnId;
         this.deferredStarts.set(known, starts);
       }
@@ -1190,13 +1194,7 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
-      if (
-        hasTerminalPayload &&
-        (liveResult ||
-          known.pendingTurns.length > 1 ||
-          pending.completion ||
-          this.dependencies.currentChild(receipt.childThreadId)?.nativeTurnState === "interrupted")
-      ) {
+      if (hasTerminalPayload) {
         retainTurnCompletion(pending, {
           method: "turn/completed",
           params: { threadId: receipt.childThreadId, turn },

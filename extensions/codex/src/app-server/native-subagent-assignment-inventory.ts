@@ -387,7 +387,7 @@ export class CodexNativeSubagentAssignmentInventory {
     answer?: { completion: CodexNativeSubagentCompletion; custody?: AgentHarnessCompletionCustody },
   ): Promise<void> | undefined {
     if (!state.historyOwner || !state.assignmentStore || answer?.custody?.isCurrent() === false) {
-      return;
+      return undefined;
     }
     const assignment: CodexNativeSubagentPendingAssignment = {
       runId: codexNativeSubagentRunId(submission.childThreadId, submission.submissionId),
