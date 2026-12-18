@@ -4,6 +4,7 @@ import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -374,6 +375,28 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
   );
 }
 
+// A clone can fail its final checks after copying the template's Git marker.
+async function hasCopiedTemplateMarker(destination: string, source: string) {
+  const directory = await lstatIfExists(destination, "ENOENT");
+  if (!directory) {
+    return false;
+  }
+  if (directory.isDirectory()) {
+    const marker = path.join(destination, ".git");
+    const copied = await lstatIfExists(marker, "ENOENT");
+    if (!copied) {
+      return false;
+    }
+    if (copied.isFile() && copied.nlink === 1) {
+      const expected = await fs.readFile(path.join(source, ".git"));
+      if (copied.size === expected.length && expected.equals(await fs.readFile(marker))) {
+        return true;
+      }
+    }
+  }
+  throw new Error("Worktree clone marker changed; preserve the checkout for recovery.");
+}
+
 export async function addManagedWorktree(input: CheckoutOptions): Promise<CheckoutResult> {
   const existingBranch = typeof input.branch === "object" ? input.branch.name : undefined;
   const createdBranch = typeof input.branch === "string" ? input.branch : undefined;
@@ -466,7 +489,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     throw new Error("Worktree registration changed during creation; preserve it for recovery.");
   }
   const options = { ...input, base: commit };
-  let preserve = Boolean(existingBranch);
+  let preserve = false;
   let materializationStarted = false;
   const assertRegistration = async (
     commandOptions: Parameters<typeof requireGit>[2] = gitOptions(options),
@@ -668,22 +691,38 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       materializationStarted = true;
       await options.requireSpace(cloneBytes);
       const { backend, record } = template;
-      await timeWorktreePreparationPhase("templateApply", () => {
-        assertOwned(options);
-        return backend.cloneTemplate(record.path, options.destination, options);
-      });
-      const cloneCompletedAtMs = Date.now();
+      const restoreMarker = async (guard: () => void) => {
+        guard();
+        await fs.unlink(markerPath);
+        guard();
+        await fs.writeFile(markerPath, marker, { flag: "wx" });
+      };
+      let cloneCompletedAtMs: number;
       try {
-        await assertRegistration();
-      } finally {
-        // A completed copy points to the template. Restore the destination marker even on a changed HEAD.
-        assertOwned(options);
-        await timeWorktreePreparationPhase("checkoutMarker", async () => {
-          await fs.unlink(markerPath);
+        await timeWorktreePreparationPhase("templateApply", () => {
           assertOwned(options);
-          await fs.writeFile(markerPath, marker);
+          return backend.cloneTemplate(record.path, options.destination, options);
         });
+        cloneCompletedAtMs = Date.now();
+        await assertRegistration();
+      } catch (error) {
+        if (hasWorktreeUnknownOutcome(error)) {
+          throw error;
+        }
+        try {
+          rollbackGuard();
+          if (await hasCopiedTemplateMarker(options.destination, record.path)) {
+            await restoreMarker(rollbackGuard);
+          }
+        } catch (repairError) {
+          preserve = true;
+          throw repairError;
+        }
+        throw error;
       }
+      await timeWorktreePreparationPhase("checkoutMarker", () =>
+        restoreMarker(() => assertOwned(options)),
+      );
       const publishPrompt = async () => {
         if (!options.deferGitCheckout && options.onPromptReady) {
           promptPublished = true;
@@ -738,7 +777,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         await publishPrompt();
       }
     } catch (error) {
-      if (promptPublished || hasWorktreeUnknownOutcome(error)) {
+      if (promptPublished || preserve || hasWorktreeUnknownOutcome(error)) {
         throw error;
       }
       rollbackGuard();
@@ -816,6 +855,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   const failures = "error" in outcome ? [outcome.error] : [];
   if (
     ("error" in outcome || outcome.result.code !== 0) &&
+    !existingBranch &&
     !preserve &&
     !("error" in outcome && hasWorktreeUnknownOutcome(outcome.error))
   ) {
