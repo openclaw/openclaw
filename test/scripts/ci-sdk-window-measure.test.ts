@@ -19,9 +19,28 @@ import {
   sdkBudgetRoot,
   sdkBudgetRestoreProperties,
   sdkBudgetSampleMatchesJob,
+  sdkWorkDeadline,
   windowPaths,
 } from "../../scripts/perf/ci-sdk-window-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+test("companion phases reuse their fixed deadline while original SDK jobs ignore it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sdk-deadline-"));
+  try {
+    const sample = "sdk-consumer-central-exact";
+    const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
+    fs.mkdirSync(output, { recursive: true });
+    const deadline = Date.now() - 1;
+    fs.writeFileSync(path.join(output, "deadline.txt"), String(deadline));
+    assert.equal(sdkWorkDeadline(root, sample), deadline);
+    assert.equal(sdkWorkDeadline(root, sample), deadline);
+    assert.equal(sdkWorkDeadline(root, "sdk-cold-1"), undefined);
+    fs.writeFileSync(path.join(output, "deadline.txt"), "unknown");
+    assert.throws(() => sdkWorkDeadline(root, sample), /Invalid SDK work deadline/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("budget sample admission is limited to original stripes and named companion jobs", () => {
   for (const cohort of ["absent", "exact"]) {

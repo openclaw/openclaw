@@ -50,6 +50,9 @@ it.skipIf(process.platform === "win32")(
         path.join(root, "scripts/lib/managed-child-process.mts"),
         `
 export async function runManagedCommand(options) {
+  if (process.env.SDK_FIXTURE_OUTCOME === 'expired-consumer') {
+    throw new Error('expired consumer must not spawn a native command');
+  }
   if (process.env.SDK_FIXTURE_OUTCOME === 'boundary-timeout') {
     if (options.timeoutMs !== 2400000 ||
         JSON.stringify(options.args.slice(-3)) !== JSON.stringify(['pnpm', 'run', 'test:extensions:package-boundary:compile'])) {
@@ -94,9 +97,16 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
       for (const [outcome, phase, status, nativeStatus] of [
         ["timeout", "key", 124, null],
         ["boundary-timeout", "boundary-compile", 124, null],
+        ["expired-consumer", "extensions", 124, null],
         ["killed", "restore", 137, 137],
         ["diagnostic", "core", 125, 1],
       ] as const) {
+        const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
+        if (outcome === "expired-consumer") {
+          const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
+          mkdirSync(output, { recursive: true });
+          writeFileSync(path.join(output, "deadline.txt"), String(Date.now() - 1));
+        }
         // This isolates the owner's failure contract; it is not native Linux timing proof.
         const result = spawnSync(
           resolveTestNodeExecPath(),
@@ -106,7 +116,7 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
             `
 Object.defineProperty(process, 'platform', { value: 'linux' });
 const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
-process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.stringify(outcome)}]);
+process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.stringify(sample)}]);
 `,
           ],
           {
@@ -120,7 +130,7 @@ process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.
         expect(result.status, result.stderr).toBe(status);
         const report = JSON.parse(
           readFileSync(
-            path.join(root, ".artifacts/ci-sdk-benchmark", outcome, `${phase}.json`),
+            path.join(root, ".artifacts/ci-sdk-benchmark", sample, `${phase}.json`),
             "utf8",
           ),
         );

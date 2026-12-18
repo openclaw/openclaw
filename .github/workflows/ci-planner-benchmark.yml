@@ -161,7 +161,7 @@ jobs:
           OPENCLAW_VITEST_RUNTIME: node
         run: |
           set -euo pipefail
-          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
+          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts test/scripts/ci-workflow-guards.test.ts --maxWorkers=1 --reporter=verbose
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs scripts/lib/ci-static-check-evidence.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
           pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs scripts/lib/ci-static-check-evidence.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
@@ -290,7 +290,7 @@ jobs:
           OPENCLAW_VITEST_RUNTIME: node
         run: |
           set -euo pipefail
-          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
+          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts test/scripts/ci-workflow-guards.test.ts --maxWorkers=1 --reporter=verbose
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs scripts/lib/ci-static-check-evidence.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
           pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs scripts/lib/ci-static-check-evidence.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-static-check-evidence.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
@@ -664,7 +664,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark == 'sdk-consumers'
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -687,6 +687,12 @@ jobs:
       NARROW_CHECK_PATHS_JSON: ""
       OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: "16"
     steps:
+      - &sdkc_deadline
+        name: Record consumer job work deadline
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Leave nominal teardown headroom; runner preparation before this step is external.
+          printf '%s\n' "$(( $(date +%s) * 1000 + 50 * 60 * 1000 ))" > "$RUNNER_TEMP/sdk-job-deadline.txt"
       - &sdkc_0
         name: Validate SDK workload selection
         id: selection
@@ -781,6 +787,14 @@ jobs:
           set -euo pipefail
           mkdir -p ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE"
           date -u +%Y-%m-%dT%H:%M:%S.%NZ > ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/window-start.txt"
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const root = `.artifacts/ci-sdk-benchmark/${process.env.SDK_SAMPLE}`;
+          const started = Date.parse(readFileSync(`${root}/window-start.txt`, 'utf8').trim());
+          const jobDeadline = Number(readFileSync(`${process.env.RUNNER_TEMP}/sdk-job-deadline.txt`, 'utf8').trim());
+          if (!Number.isFinite(started) || !Number.isSafeInteger(jobDeadline)) throw new Error('Invalid SDK deadline input');
+          writeFileSync(`${root}/deadline.txt`, String(Math.min(started + 40 * 60_000, jobDeadline)), { flag: 'wx', mode: 0o600 });
+          NODE
           node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-window watch "$SDK_SAMPLE" </dev/null > ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/window-monitor.log" 2>&1 &
           node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-window ready "$SDK_SAMPLE"
 
@@ -847,16 +861,20 @@ jobs:
           set -euo pipefail
           harness="$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts"
           case "$SDK_CONSUMER" in
-            central)
-              node "$harness" --sdk-phase extensions 6 "$SDK_SAMPLE"
-              node "$harness" --sdk-phase scripts 6 "$SDK_SAMPLE"
-              ;;
-            boundary)
-              node "$harness" --sdk-phase boundary-compile 1 "$SDK_SAMPLE"
-              node "$harness" --sdk-phase boundary-canary 1 "$SDK_SAMPLE"
-              ;;
+            central) phases=(extensions scripts); stripe=6 ;;
+            boundary) phases=(boundary-compile boundary-canary); stripe=1 ;;
             *) exit 1 ;;
           esac
+          failure=0
+          for phase in "${phases[@]}"; do
+            set +e
+            node "$harness" --sdk-phase "$phase" "$stripe" "$SDK_SAMPLE"
+            status=$?
+            set -e
+            if (( status >= 124 )); then exit "$status"; fi
+            if (( status != 0 && failure == 0 )); then failure=$status; fi
+          done
+          exit "$failure"
 
       - &sdkc_18
         name: Stop consumer resource window
@@ -955,7 +973,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark == 'sdk-consumers'
     needs: sdk-producer
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -984,6 +1002,7 @@ jobs:
       NARROW_CHECK_PATHS_JSON: ""
       OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: "16"
     steps:
+      - *sdkc_deadline
       - *sdkc_0
       - *sdkc_1
       - *sdkc_2

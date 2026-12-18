@@ -771,6 +771,31 @@ function validateConsumerReceipt(name, text, selection) {
     `Failed native consumer receipt in ${name}`,
   );
   if (name === "scripts") {
+    const wrapperLines = [
+      "> node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
+      "Control UI controller guard OK.",
+      "Control UI setting IDs OK.",
+      "Control UI test selectors: every absence assertion targets a rendered selector.",
+    ];
+    const lines = text.split(/\r?\n/u);
+    let previous = -1;
+    for (const line of wrapperLines) {
+      const position = lines.indexOf(line);
+      requireFact(
+        position > previous && lines.lastIndexOf(line) === position,
+        "Missing full scripts lint wrapper evidence",
+      );
+      previous = position;
+    }
+    const i18n = lines.findIndex((line) =>
+      /^control-ui-i18n: source: keys=[1-9]\d* literal_references=\d+ template_prefix_references=\d+$/u.test(
+        line,
+      ),
+    );
+    requireFact(
+      i18n > previous && i18n < lines.findIndex((line) => line.startsWith("[ci-static:oxlint:")),
+      "Missing scripts lint localization evidence",
+    );
     const frames = text.split(/\r?\n/u).filter((line) => line.startsWith("[ci-static:oxlint:"));
     requireFact(
       isCompleteStaticPhaseSuccess(frames.join("\n"), "oxlint", [
@@ -930,6 +955,18 @@ export function summarizeSdkConsumers(entries, expected) {
     requireFact(
       emissions.length === (s.cohort === "exact" ? 0 : 1),
       `Unexpected SDK compilation in ${id}`,
+    );
+    const consumingPhase = producer
+      ? "prepare"
+      : s.consumer === "central"
+        ? "extensions"
+        : "boundary-compile";
+    const consumption = entry.phases[consumingPhase];
+    requireFact(
+      s.cohort === "exact"
+        ? Number.isSafeInteger(consumption.sdkFreshChecks) && consumption.sdkFreshChecks > 0
+        : consumption.sdkEmits.length === 1,
+      `Missing native SDK consumption in ${id}/${consumingPhase}`,
     );
     validateCacheClients(
       entry.window,

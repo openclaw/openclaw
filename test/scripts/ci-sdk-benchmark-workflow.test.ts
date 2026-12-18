@@ -32,7 +32,7 @@ describe("SDK companion consumers", () => {
       expect(job.if).toContain("inputs.benchmark == 'sdk-consumers'");
       expect(job.if).toContain("github.repository == 'openclaw/openclaw'");
       expect(job["runs-on"]).toBe("ubuntu-24.04");
-      expect(job["timeout-minutes"]).toBe(40);
+      expect(job["timeout-minutes"]).toBe(60);
       expect(job.env.FORMAT_CHECK).toBe("false");
       expect(job.env.NARROW_CHECK_PATHS_JSON).toBe("");
       expect(job.env.OPENCLAW_CI_SHARED_SDK).toBeUndefined();
@@ -66,14 +66,12 @@ describe("SDK companion consumers", () => {
     expect(admission.run).toContain('test "$CACHE_HIT" = true');
     expect(admission.run).toContain('--sdk-phase restore "$SDK_STRIPE" "$SDK_SAMPLE"');
     const native = requiredWorkflowStep(steps, "Measure complete scheduled consumer");
-    for (const command of [
-      "extensions 6",
-      "scripts 6",
-      "boundary-compile 1",
-      "boundary-canary 1",
-    ]) {
-      expect(native.run).toContain(`--sdk-phase ${command}`);
-    }
+    expect(native.run).toContain("phases=(extensions scripts); stripe=6");
+    expect(native.run).toContain("phases=(boundary-compile boundary-canary); stripe=1");
+    expect(native.run).toContain("status >= 124");
+    expect(requiredWorkflowStep(steps, "Mark SDK workload start").run).toContain(
+      "started + 40 * 60_000",
+    );
     for (const name of [
       "Stop consumer resource window",
       "Restore SDK runner memory settings",
@@ -82,6 +80,50 @@ describe("SDK companion consumers", () => {
       expect(requiredWorkflowStep(steps, name).if).toContain("always()");
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps sibling measurements after diagnostics and stops on recorder failures",
+    () => {
+      const step = requiredWorkflowStep(
+        workflow.jobs["sdk-consumer"].steps,
+        "Measure complete scheduled consumer",
+      );
+      const root = mkdtempSync(path.join(tmpdir(), "sdk-sibling-status-"));
+      try {
+        writeFileSync(
+          path.join(root, "node"),
+          '#!/bin/bash\nprintf "%s\\n" "$3" >> "$TRACE"\ncase "$3" in extensions|boundary-compile) exit "$FIRST_EXIT" ;; esac\n',
+          { mode: 0o755 },
+        );
+        for (const consumer of ["central", "boundary"]) {
+          for (const status of [0, 1, 2, 124, 125, 137]) {
+            const trace = path.join(root, `${consumer}-${status}`);
+            const result = runWorkflowShellScript(step.run!, {
+              cwd: root,
+              env: {
+                PATH: `${root}:${process.env.PATH}`,
+                TRACE: trace,
+                FIRST_EXIT: String(status),
+                SDK_CONSUMER: consumer,
+                SDK_SAMPLE: "fixture",
+                GITHUB_WORKSPACE: root,
+              },
+            });
+            expect(result.status).toBe(status);
+            const phases =
+              consumer === "central"
+                ? ["extensions", "scripts"]
+                : ["boundary-compile", "boundary-canary"];
+            expect(readFileSync(trace, "utf8").trim().split("\n")).toEqual(
+              status >= 124 ? phases.slice(0, 1) : phases,
+            );
+          }
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "fails the effective result when a boundary phase is missing",

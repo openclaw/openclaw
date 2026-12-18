@@ -21,8 +21,11 @@ frozen scheduled plan assigns formatting to its docs job, so central lint has
 `pnpm lint --only=scripts --threads=1`, preserving the additional lint guards.
 Full package-boundary measurements use `boundary-compile 1` followed by
 `boundary-canary 1`, through their native package scripts with a 40-minute
-phase ceiling. The owning job must still bound their combined execution to its
-40-minute budget. The owning CI environment must still select the full scope;
+phase ceiling. Both phases share a 40-minute work deadline, clipped to 50 minutes
+after the first job step. The 60-minute outer job leaves nominal teardown time;
+runner preparation before the first step is outside that local clock. Ordinary
+diagnostics preserve the sibling measurement; recorder failures and timeouts stop
+it. The owning CI environment must still select the full scope;
 these commands do not supply changed-path selectors or qualify those consumers.
 The sample name contains lowercase
 letters, digits, underscores, or hyphens. Each phase can run once per sample.

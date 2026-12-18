@@ -12,6 +12,23 @@ const SCHEMA = "openclaw-ci-sdk-window.v1";
 export const SDK_MEMORY_BYTES = 15 * 1024 ** 3;
 const SDK_RUNNER_UNIT = "hosted-compute-agent.service";
 export const SDK_RUNNER_GROUP = `/system.slice/${SDK_RUNNER_UNIT}`;
+
+/** @param {string} root @param {string} sample */
+export function sdkWorkDeadline(root, sample) {
+  if (!/^sdk-(?:producer-1|consumer-(?:central|boundary)-(?:absent|exact))$/u.test(sample)) {
+    return undefined;
+  }
+  const file = path.join(root, ".artifacts/ci-sdk-benchmark", sample, "deadline.txt");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32) {
+    throw new Error("Invalid SDK work deadline");
+  }
+  const deadline = Number(fs.readFileSync(file, "utf8").trim());
+  if (!Number.isSafeInteger(deadline) || deadline <= 0) {
+    throw new Error("Invalid SDK work deadline");
+  }
+  return deadline;
+}
 /** @typedef {{pid:number,ppid:number,startTicks:string,comm:string,rssBytes:number,cacheOperation?:"restore"|"save",cgroup?:string}} ProcessRow */
 /** @typedef {{pid:number,startTicks:string,exe:string}} RunnerRoot */
 /** @typedef {{rows:ProcessRow[],rootExe:string,bootId:string,hostCpu:Record<string,number>,cgroups:unknown,swapMax?:string}} WindowObservation */
@@ -853,6 +870,7 @@ export async function runSdkWindow(args) {
       swapMax: fs.readFileSync(`/sys/fs/cgroup${SDK_RUNNER_GROUP}/memory.swap.max`, "utf8").trim(),
     };
   };
+  const deadline = sdkWorkDeadline(rootPath, sample);
   return monitorSdkWindow({
     sample,
     sourceSha,
@@ -861,6 +879,11 @@ export async function runSdkWindow(args) {
     paths,
     clockTicks,
     read,
+    ...(deadline === undefined
+      ? {}
+      : {
+          deadlineMs: Math.max(1, deadline - Date.now()),
+        }),
     image: { os: process.env.ImageOS, version: process.env.ImageVersion },
   });
 }

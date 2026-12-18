@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { readProcessFamilyRss } from "./ci-sdk-window-measure.mjs";
+import { readProcessFamilyRss, sdkWorkDeadline } from "./ci-sdk-window-measure.mjs";
 export { processFamilyRss } from "./ci-sdk-window-measure.mjs";
 
 /** @param {unknown} error */
@@ -218,6 +218,11 @@ export async function measureSdkPhase(args) {
   });
   try {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
+    const deadline = sdkWorkDeadline(root, sample);
+    const remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
+    if (remaining <= 0) {
+      throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
+    }
     status = await runManagedCommand({
       bin: "/usr/bin/time",
       args: ["-f", "%e %U %S %M", "-o", timePath, command.bin, ...command.args],
@@ -225,7 +230,7 @@ export async function measureSdkPhase(args) {
       env: { ...process.env, LC_ALL: "C" },
       stdio: ["ignore", "pipe", "pipe"],
       requireProcessTreeExit: true,
-      timeoutMs: command.timeoutMs,
+      timeoutMs: Math.min(command.timeoutMs, remaining),
       signal: abort.signal,
       onReady(child) {
         const pid = child.pid;

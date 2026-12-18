@@ -288,6 +288,8 @@ function consumerFixture() {
             startedAt: stamp(20 + phaseIndex * 100),
             finishedAt: stamp(30 + phaseIndex * 100),
             sdkRestores: name === "restore" ? 1 : 0,
+            sdkFreshChecks:
+              cohort === "exact" && (name === "extensions" || name === "boundary-compile") ? 1 : 0,
             sdkEmits: cohort !== "exact" && phaseIndex === 1 ? [15362] : [],
           },
         ]),
@@ -355,6 +357,13 @@ test("requires a producer and all four fresh SDK consumer cases", () => {
       rows[3]!.nativeEvidence["boundary-compile"].compiled = 0;
     },
     (rows: typeof entries) => {
+      rows[2]!.phases.extensions!.sdkFreshChecks = 0;
+    },
+    (rows: typeof entries) => {
+      rows[1]!.phases.key!.sdkEmits = rows[1]!.phases.extensions!.sdkEmits;
+      rows[1]!.phases.extensions!.sdkEmits = [];
+    },
+    (rows: typeof entries) => {
       rows[4]!.window.finishedAt = at(4000 + 40 * 60_000 + 11);
       rows[4]!.selection.finishedAt = at(4000 + 40 * 60_000 + 50);
     },
@@ -394,6 +403,15 @@ function nativeLintLog(name: string, stripe: number) {
       ? ["config/tsconfig/oxlint.scripts.json", "config/oxlint/resource-safety.json"]
       : [name === "core" ? "config/tsconfig/oxlint.core.json" : "extensions/tsconfig.json"];
   return [
+    ...(name === "scripts"
+      ? [
+          "> node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
+          "Control UI controller guard OK.",
+          "Control UI setting IDs OK.",
+          "Control UI test selectors: every absence assertion targets a rendered selector.",
+          "control-ui-i18n: source: keys=1 literal_references=0 template_prefix_references=0",
+        ]
+      : []),
     ...configs.flatMap((config, index) => [
       stdout,
       `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: `${id}:${index}`, config, exitCode: 0, stdout, stderr: "" })}`,
@@ -500,6 +518,20 @@ test("consumer collection requires full compile and canary evidence despite succ
     const report = await collectSdkConsumers(root, identity);
     assert.deepEqual(report.boundaryPackages, ["fixture-plugin"]);
     assert.equal(report.consumers.boundary.exact.sdkEmissions, 0);
+    const central = path.join(
+      root,
+      `sdk-consumer-benchmark-${identity.runId}-1-consumer-central-exact`,
+    );
+    const scriptsLog = readFileSync(path.join(central, "scripts.log"), "utf8");
+    replaceRawFile(
+      central,
+      "scripts",
+      "log",
+      scriptsLog.replace("Control UI controller guard OK.\n", ""),
+      true,
+    );
+    await assert.rejects(collectSdkConsumers(root, identity), /full scripts lint wrapper evidence/);
+    replaceRawFile(central, "scripts", "log", scriptsLog, true);
     const artifact = path.join(
       root,
       `sdk-consumer-benchmark-${identity.runId}-1-consumer-boundary-exact`,
