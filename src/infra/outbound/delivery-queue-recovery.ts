@@ -1047,8 +1047,14 @@ async function processQueuedRecovery(
         sessionKey: entry.session?.key,
         // Most channels only check the destination. Project the batch only
         // when the original payload is required for the recovery decision.
-        get payloads() {
-          return preparedOutboundPayloads(entry.preparedBatch);
+        get entries() {
+          return acceptedPreparedOutboundEntries(entry.preparedBatch).map(
+            ({ payload, replyHookChanged, messageHookChanged }) => ({
+              payload,
+              replyHookChanged,
+              messageHookChanged,
+            }),
+          );
         },
       },
     },

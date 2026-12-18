@@ -50,6 +50,27 @@ beforeEach(() => {
 });
 
 describe("Telegram conversation fork", () => {
+  it("binds forum recaps to the received endpoint and refuses non-message rewrites", async () => {
+    const prepared = await prepareTelegramConversationFork(params());
+    if (!prepared.ok || !prepared.bindRecapDelivery) {
+      throw new Error("Missing Telegram recap delivery owner");
+    }
+    const bind = prepared.bindRecapDelivery;
+    const data = bind({
+      text: "Edited",
+      channelData: {
+        telegram: { expectedBotUserId: 654321, expectedApiEndpointId: "other" },
+      },
+    });
+    expect(data.telegram).toMatchObject({ expectedApiEndpointId: "telegram", linkPreview: false });
+    expect(data.telegram).not.toHaveProperty("expectedBotUserId", 654321);
+    expect(() => bind({ location: { latitude: 1, longitude: 2 } })).toThrow(/locations/);
+    expect(() => bind({ channelData: { telegram: { reaction: { emoji: "👍" } } } })).toThrow(
+      /reactions/,
+    );
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it("creates a sibling topic then binds its exact identity as an ordinary session", async () => {
     const request = params();
     const prepared = await prepareTelegramConversationFork({ ...request, title: "Branch" });

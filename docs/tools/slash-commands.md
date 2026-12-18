@@ -101,43 +101,36 @@ do not rewrite transcript history.
 
 ## Fork a conversation
 
-Use `/fork [title]` inside a Telegram forum topic or your own private bot topic.
-The new topic stays in the same chat. In a supergroup, everyone who can see the
-new topic can read its recap. In a private chat, you must be the bot's direct
-conversation partner and bot topics must be enabled. Channel inboxes and
-unthreaded chats cannot use this command.
+In Telegram, use `/fork [title]` in a forum topic or your own private bot topic.
+OpenClaw creates a sibling topic in the same chat. **Everyone who can see the
+new topic can read its recap.** Channel inboxes and unthreaded chats cannot fork.
 
-Enable thread bindings and allow `actions.createForumTopic` for the account.
-In a supergroup the bot also needs **Manage Topics**. The original topic keeps
-its session. Replies in the new topic use the copied session.
+Enable thread bindings and `actions.createForumTopic` for the account.
+In supergroups, the bot needs **Manage Topics**. In private chats, enable bot
+topics and run the command as the bot's direct conversation partner.
 
-A new fork of a group or channel session records that room; scheduled runs the
-fork owns use the room's tool policy.
+The original session stays intact. Replies in the new topic use a copy through
+the last completed turn. The recap quotes up to three recent visible text
+messages. It omits tool output and hidden reasoning. Copied mentions do not
+notify people, and links have no previews. The session inherits the full
+conversation snapshot. Scheduled runs owned by a group or channel fork
+use the source room's tool policy. Forking leaves the workspace and external
+changes intact.
 
-The new topic starts with a literal recap of the last three available visible
-text messages. This recap is not the context limit: the session fork inherits the
-existing conversation snapshot. Hidden reasoning and tool output are not posted.
-Links and mentions in copied excerpts do not notify people or expand previews.
-A busy source forks through its last completed turn, not an in-flight partial
-answer. A fork does not clone the workspace or undo file and external effects.
+OpenClaw checks the Bot API endpoint before creating the topic and binding
+the session. Changing `apiRoot` cannot redirect a queued recap. Recovery
+skips older forum recaps without a verified endpoint and logs a warning,
+including when a hook rewrites the message but retains the recap header.
 
-Telegram checks the receiving Bot API endpoint before it creates the new topic
-and before it binds the session. A queued recap stays on that endpoint. If
-recovery finds a forum recap from an older version without an endpoint, it
-skips delivery and logs a warning. Check the new topic and its copied session
-before sharing any history. Switching `apiRoot` does not move the conversation.
+The command reports which steps succeeded. A copied session or new topic
+survives a later failure. Check the result and thread list before retrying.
+If recap delivery is uncertain, inspect the new topic and copied session
+before sharing history.
 
-In the Control UI, typed `/fork [title]` uses the same operation as **Fork
-conversation** and selects the new session. Inherited messages already appear in
-history, so the UI does not insert a duplicate recap. **Fork from here** remains
-the separate message-level action that cuts before the selected user message.
-
-Session ancestry and the exact inherited history cut use the existing session
-fork records. Channel setup and recap delivery can fail independently: the
-command reports whether the copied session, native thread, and recap were
-confirmed. A known copied session or created thread is retained after a later
-failure. Check that outcome and the thread list before retrying; do not assume a
-failed acknowledgment means nothing was created.
+In the Control UI, `/fork [title]` and **Fork conversation** select the new
+session. History already shows inherited messages, so the UI omits the recap.
+**Fork from here** copies history up to, but excluding, the selected user
+message.
 
 <a id="config" />
 

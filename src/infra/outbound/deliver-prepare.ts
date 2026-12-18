@@ -208,6 +208,9 @@ export async function prepareStructuredOutboundPayloadBatch(
       throwIfPreparationAborted(params.abortSignal);
       modifierBoundaryEntered = true;
     }
+    // Hooks may replace the whole payload. Capture the channel's authority
+    // before handing over the data and apply it only to accepted content.
+    const bindDelivery = getReplyPayloadMetadata(payload)?.bindDeliveryChannelData;
     const changes = { replyHookChanged: false, messageHookChanged: false };
     let postHookPayload = payload;
     for (const modifier of modifiers) {
@@ -255,6 +258,9 @@ export async function prepareStructuredOutboundPayloadBatch(
       continue;
     }
     const compactPayload = compactPreparedPayload(preparedPayload);
+    if (bindDelivery) {
+      compactPayload.channelData = bindDelivery(compactPayload);
+    }
     entries.push({
       sourceIndex,
       status: "accepted",

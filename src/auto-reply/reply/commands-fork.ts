@@ -328,6 +328,11 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       if (!plan) {
         throw new Error("Could not prepare the fork recap");
       }
+      if (prepared.bindRecapDelivery) {
+        setReplyPayloadMetadata(plan.payload, {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+      }
       const sent = await routePreparedReply({
         plan,
         channel: conversation.channel,

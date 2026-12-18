@@ -217,12 +217,18 @@ url is a continuation link, not an invitation; notice explains an explicit
 audience restriction. formatRecap may encode provider-native literal text and
 disable mentions/unfurls; it must not select different history or add media.
 
-Carry the receiving account and endpoint through preparation. Store the native
-delivery identity in the formatted payload so recovery can verify it after a
-restart. During recovery, `message.durableFinal.admitDeferredDelivery` can check
-`threadId`, `queued.sessionKey`, and the original `queued.payloads` before
-the first send. Return `permanent_rejection` with an actionable reason when the
-delivery cannot be safely resumed.
+Carry the receiving account and endpoint through preparation. If a recap
+depends on that identity, return `bindRecapDelivery(payload)` from `prepareFork`.
+It runs after reply hooks, before the queue accepts the final payload. Return
+the channel data to persist. Preserve presentation changes and restore the
+routing fields from the original request. A cancelled reply never reaches
+this step.
+
+During recovery, `message.durableFinal.admitDeferredDelivery` can check
+`threadId`, `queued.sessionKey`, and `queued.entries` before the first send.
+Each accepted entry includes its `payload`, `replyHookChanged`, and
+`messageHookChanged`. Return `permanent_rejection` with an actionable reason
+when delivery cannot be safely resumed.
 
 Retain the supplied `assertCurrent` and call it after awaited preparation and
 immediately before native creation and binding publication. Respect cancellation

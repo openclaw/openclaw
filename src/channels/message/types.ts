@@ -299,7 +299,11 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   /** Original routing and prepared content, available when recovering an existing delivery. */
   queued?: {
     readonly sessionKey?: string;
-    readonly payloads: readonly ReplyPayload[];
+    readonly entries: readonly {
+      readonly payload: ReplyPayload;
+      readonly replyHookChanged: boolean;
+      readonly messageHookChanged: boolean;
+    }[];
   };
 };
 

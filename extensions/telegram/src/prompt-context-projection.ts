@@ -203,24 +203,25 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
 // v2026.12.15 forum forks queued this fenced header without an endpoint.
 // A response prefix or a longer fence may precede it. Never infer ownership
 // from the destination, fork session, or disabled previews alone.
-function isUnattributedForkRecap(payload: ReplyPayload) {
+function isUnattributedForkRecap(payload: ReplyPayload, rewritten: boolean) {
   const data = payload.channelData?.telegram;
   const text = payload.text;
-  if (
-    !isRecord(data) ||
-    data.linkPreview !== false ||
-    data.expectedApiEndpointId !== undefined ||
-    !text
-  ) {
+  if (!text || (isRecord(data) && data.expectedApiEndpointId !== undefined)) {
     return false;
+  }
+  const header =
+    "Forked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\n";
+  // A hook can append a footer or replace the wrapper entirely. With a recorded
+  // rewrite, a remaining copy of this header is ambiguous and needs a human check.
+  if (rewritten) {
+    return text.includes(header);
   }
   const fence = text.slice(text.lastIndexOf("\n") + 1);
   return (
+    isRecord(data) &&
+    data.linkPreview === false &&
     /^`{3,}$/u.test(fence) &&
-    text.includes(
-      fence +
-        "\nForked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\n",
-    )
+    text.includes(fence + "\n" + header)
   );
 }
 
@@ -232,7 +233,9 @@ export const telegramDurableFinalPolicy = {
       threadId != null &&
       queued &&
       /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
-      queued.payloads.some(isUnattributedForkRecap)
+      queued.entries.some(({ payload, replyHookChanged, messageHookChanged }) =>
+        isUnattributedForkRecap(payload, replyHookChanged || messageHookChanged),
+      )
     ) {
       return {
         status: "permanent_rejection",
