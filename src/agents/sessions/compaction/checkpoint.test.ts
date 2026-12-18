@@ -783,6 +783,7 @@ describe("checkpoint compaction", () => {
   async function sendCold(
     messages: AgentMessage[],
     options: {
+      api?: "openai-completions" | "anthropic-messages";
       compat?: Record<string, unknown>;
       tools?: string[];
       parameters?: Record<string, Record<string, unknown>>;
@@ -817,7 +818,7 @@ describe("checkpoint compaction", () => {
     const cold = createColdCheckpointRequest({
       pathEntries,
       model: {
-        api: "openai-completions",
+        api: options.api ?? "openai-completions",
         provider: "fixture",
         id: "fixture",
         compat: options.compat,
@@ -849,6 +850,17 @@ describe("checkpoint compaction", () => {
     content: [{ type: "text", text }],
     isError: false,
     timestamp,
+  });
+
+  it("keeps other transport history in recorded order", async () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "Read the file.", timestamp: 1 },
+      toolCall("read", 2),
+      { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+      toolOutput("read", "COMPLETED_OUTPUT", 4),
+    ];
+    const sent = await sendCold(history, { api: "anthropic-messages" });
+    expect(sent.slice(0, -1)).toEqual(history);
   });
 
   it.each([

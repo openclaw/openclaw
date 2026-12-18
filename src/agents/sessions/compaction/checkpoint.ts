@@ -659,7 +659,7 @@ function nativeToolNames(
   deferred: ReadonlySet<string> | undefined,
 ): NativeToolReplay | undefined {
   if (model.api !== "openai-completions") {
-    return () => true;
+    return undefined;
   }
   const compat = isRecord(model.compat) ? model.compat : undefined;
   if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
