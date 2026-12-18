@@ -22,7 +22,9 @@ export function resolveSqliteBrokerWorkerCount(): number {
   return 2;
 }
 
-export const SESSION_TRANSCRIPT_FOREGROUND_WORKERS = resolveWorkerPoolSize("reader");
+// Transcript isolates retain their module graph plus up to eight SQLite readers.
+// One foreground worker per lane keeps the aggregate bounded on busy hosts.
+export const SESSION_TRANSCRIPT_FOREGROUND_WORKERS = 1;
 
 const POSTGRES_SESSION_HISTORY_WORKERS = 4;
 
@@ -30,7 +32,7 @@ export function resolveSessionHistoryWorkerCount(
   selection: DatabaseEngineSelection | undefined,
 ): number {
   if (selection?.effectiveEngines.agent !== "postgres") {
-    return resolveWorkerPoolSize("reader");
+    return SESSION_TRANSCRIPT_FOREGROUND_WORKERS;
   }
   return Math.min(POSTGRES_SESSION_HISTORY_WORKERS, 2 * resolveWorkerComputeLimit());
 }

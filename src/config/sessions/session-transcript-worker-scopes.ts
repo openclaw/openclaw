@@ -21,7 +21,9 @@ import type {
   SessionTranscriptWorkerSuccess,
 } from "./session-transcript-worker.types.js";
 
-const MAX_RETAINED_HISTORY_DATABASES = 64;
+// Each retained scope pins an open SQLite connection and its prepared-statement cache.
+// Keep one worker's retained database set small when many agents share its lane.
+export const MAX_RETAINED_HISTORY_DATABASES = 8;
 const log = createSubsystemLogger("sqlite/transaction");
 type HistoryScope = {
   database: SessionTranscriptHistoryWorkerInput["database"];
