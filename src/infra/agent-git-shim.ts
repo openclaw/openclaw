@@ -107,6 +107,7 @@ is_probe() {
         projection_fetch=1
         case $fetch_remote in https://github.com/*|git@github.com:*|ssh://git@github.com/*) filter_fetch=1 ;; esac
         return 1 ;;
+      commit) command=$1; return 1 ;;
       cat-file)
         prepare_history=1
         shift
@@ -165,6 +166,8 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
+    object_dir) "$git" "$@" rev-parse --path-format=absolute --git-path objects 2>/dev/null ;;
+    pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
       for linked in "$common"/worktrees/*/gitdir; do
@@ -710,6 +713,44 @@ run_history_with_miss_handler() {
     GIT_ALLOW_PROTOCOL= "$git" "$@"
   finish_content_search "$?"
 }
+is_lazy_blob_fetch() {
+  case $#:\${10:-} in 9:|10:--quiet) ;; *) return 1 ;; esac
+  case $1:$2:$3:$5:$6:$7:$8:$9 in
+    -c:fetch.negotiationAlgorithm=noop:fetch:--no-tags:--no-write-fetch-head:--recurse-submodules=no:--filter=blob:none:--stdin) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+handle_prefetch_git() {
+  objects=$GIT_EXEC_PATH/.objects-$PPID
+  PATH=\${PATH#"$GIT_EXEC_PATH":}
+  unset GIT_EXEC_PATH
+  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
+    chunk=$(
+      count=0
+      while [ "$count" -le 2048 ] && IFS= read -r oid; do
+        printf '%s\\n' "$oid"
+        count=$((count + 1))
+      done
+      printf .
+    ) || exit 1
+    chunk=\${chunk%.}
+    first=\${chunk%%'
+'*}
+    if [ "\${#chunk}" -le 131072 ] &&
+      [ -f "$objects/\${first%"\${first#??}"}/\${first#??}" ] &&
+      expected=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
+        NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
+        { print $0, "blob" }
+      ') && [ -n "$expected" ] &&
+      local_objects=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) &&
+      [ "$expected" = "$local_objects" ]; then
+      exit 0
+    fi
+    { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
+    exit $?
+  fi
+  exec "$git" "$@"
+}
 handle_history_fetch() {
   history_scratch=$GIT_EXEC_PATH
   read_history_value exec-path || exit 1
@@ -717,20 +758,16 @@ handle_history_fetch() {
   read_history_value path || exit 1
   PATH=$value
   export GIT_EXEC_PATH PATH
-  case $1:$2:$3:$5:$6:$7:$8:$9 in
-    -c:fetch.negotiationAlgorithm=noop:fetch:--no-tags:--no-write-fetch-head:--recurse-submodules=no:--filter=blob:none:--stdin)
-      case $#:\${10:-} in
-        9:|10:--quiet)
-          if mkdir "$history_scratch/attempted" 2>/dev/null; then
-            cat > "$history_scratch/request" || exit 1
-            prepare_history_on_miss
-            missing=$(cat "$history_scratch/request") || exit 1
-            global_count=0
-            if pending=$(query_repository missing_blobs) && [ -z "$pending" ]; then exit 0; fi
-          fi
-          exit 1 ;;
-      esac ;;
-  esac
+  if is_lazy_blob_fetch "$@"; then
+    if mkdir "$history_scratch/attempted" 2>/dev/null; then
+      cat > "$history_scratch/request" || exit 1
+      prepare_history_on_miss
+      missing=$(cat "$history_scratch/request") || exit 1
+      global_count=0
+      if pending=$(query_repository missing_blobs) && [ -z "$pending" ]; then exit 0; fi
+    fi
+    exit 1
+  fi
   exec "$git" "$@"
 }
 case $0 in
@@ -906,6 +943,43 @@ finish_content_search() {
   echo 'OpenClaw: content search could not finish within the shared partial-clone blob budget; command stopped without lazy fetching. Add a narrower pathspec after --, use git grep on specific revisions, or set a --since bound (a revision range for blame), then retry.' >&2
   exit 2
 }
+prepare_prefetch_helpers() {
+  native_exec_path=$("$git" --exec-path) || return 1
+  case $native_exec_path in /|*:*) return 1 ;; /*) ;; *) return 1 ;; esac
+  helper_dir=$(command -p mktemp -d "\${TMPDIR:-/tmp}/openclaw-prefetch.XXXXXXXX") || return 1
+  trap 'command -p rm -rf -- "$helper_dir"' 0
+  trap 'exit 1' HUP INT TERM
+  case $helper_dir in *:*) return 1 ;; /*) ;; *) return 1 ;; esac
+  if [ -d "$native_exec_path" ]; then
+    command -p ln -s "$native_exec_path"/* "$helper_dir/" || return 1
+    if [ -L "$helper_dir/git" ]; then command -p rm "$helper_dir/git" || return 1; fi
+  fi
+  command -p ln -s "$0" "$helper_dir/git"
+}
+check_local_prefetch() {
+  [ -z "$custom_exec_path$no_lazy_fetch\${GIT_EXEC_PATH-}\${GIT_NO_LAZY_FETCH-}" ] || return 0
+  case $0 in /*/git) ;; *) return 0 ;; esac
+  shared_blobless_repository "$@" || return 0
+  if [ "$command" = commit ]; then
+    hook=$(query_repository pre_commit_hook "$@") && [ -f "$hook" ] && [ -x "$hook" ] || return 0
+  fi
+  objects=$(query_repository object_dir "$@") || return 0
+  if prepare_prefetch_helpers; then
+    GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
+      /bin/sh -c '
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        shift
+        exec "$@"
+      ' sh "$objects" "$git" "$@"
+  else
+    "$git" "$@"
+  fi
+  exit "$?"
+}
+case $0 in
+  */openclaw-prefetch.????????/git)
+    if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
+esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ]; then
     log_repository=
@@ -935,6 +1009,7 @@ core.packedgitlimit '*) ;;
       finish_content_search "$?"
     fi
   fi
+  case $command in commit|rebase) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
