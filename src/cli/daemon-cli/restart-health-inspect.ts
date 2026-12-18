@@ -197,7 +197,7 @@ export async function inspectGatewayRestart(params: {
     if (identity && (identity.port === undefined || identity.port === params.port)) {
       hasOwner = true;
       fileOwnerPid = identity.pid;
-      if (portUsage.status === "free") {
+      if (portUsage.status === "free" && identity.role !== "agent-embedded") {
         startupPhase ??= "startup migration";
       }
     }
