@@ -105,6 +105,28 @@ function terminalRun(
 
 describe("readDescendantSubagentFallbackReply", () => {
   it.each([
+    [["alert", "", "", "", ""], "alert"],
+    [["A", "B", "C", "D", null], "A\n\nB\n\nC\n\nD"],
+    [["A", "B", "C", "D", "E"], "B\n\nC\n\nD\n\nE"],
+  ] as const)("keeps the latest four visible child replies from %j", async (results, expected) => {
+    listRuns.mockResolvedValue(
+      results.map((text, index) =>
+        createDescendantRun({
+          runId: `run-${index}`,
+          childSessionKey: `child-${index}`,
+          endedAt: 2000 + index,
+          ...(text
+            ? { resultText: text }
+            : text === null
+              ? { resultText: null }
+              : { completion: { required: true, terminalReply: { disposition: "silent" } } }),
+        }),
+      ),
+    );
+    await expect(fallbackReply()).resolves.toBe(expected);
+  });
+
+  it.each([
     ["visible", [terminalRun({ disposition: "visible", text: "brief" }, "full")], "brief"],
     ["silent", [terminalRun({ disposition: "silent" })], undefined],
     ["empty", [terminalRun({ disposition: "empty" })], undefined],
