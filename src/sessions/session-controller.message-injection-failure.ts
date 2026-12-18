@@ -40,7 +40,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "runId"
   >,
   options?: ReplyMessageInjectionOptions,
-  authority?: { toolAuthorityFingerprint?: string },
+  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
     return "guarded_injection_unsupported";
@@ -73,7 +73,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     return "reply_expectation_mismatch";
   }
   const media = promptInputMedia(options);
-  if (media.audio && backend.supportsQueueMessageAudio !== true) {
+  if (media.audio && (authority?.directTurn || backend.supportsQueueMessageAudio !== true)) {
     return "audio_input_unsupported";
   }
   if (media.image && backend.supportsQueueMessageImages !== true) {

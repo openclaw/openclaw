@@ -542,7 +542,7 @@ describe("ClawRouter plugin", () => {
       );
       expect(await prepare()).toMatchObject({
         input: ["text"],
-        endpointInput: {
+        [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
           api: "openai-responses",
           baseUrl: "https://clawrouter.openclaw.ai/v1",
           modalities: input,

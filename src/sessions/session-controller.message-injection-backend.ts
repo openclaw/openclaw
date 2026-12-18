@@ -5,7 +5,7 @@ import {
   createLegacyToolAuthorityQueuePreflight,
 } from "../agents/harness/tool-authority-preparation.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
-import { promptAnswerMediaKind } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyMessageInjectionTarget,
@@ -72,6 +72,7 @@ function resolveReplyBackendMessageInjection(
 
 export function resolveReplyBackendMessageInjectionRejection(params: {
   sessionId: string;
+  directTurn?: boolean;
   backend: ReplyBackendHandle | undefined;
   canInject: () => boolean;
   toolAuthorityFingerprint?: string;
@@ -178,7 +179,10 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
         reason: mismatch,
         backend,
         cancelPendingUserInput:
-          mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized
+          (mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized) &&
+          (mismatch !== "tool_authority_mismatch" ||
+            pendingInputAuthorityProven ||
+            !promptInputMedia(params.options).audio)
             ? injection.cancelPendingUserInput
             : undefined,
       }

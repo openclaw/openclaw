@@ -12,6 +12,7 @@ type PromptInput = {
   images?: readonly unknown[];
   imageOrder?: readonly PromptImageOrderEntry[];
   media?: readonly MediaFact[];
+  inputAttachmentMedia?: readonly MediaFact[];
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
 };
 
@@ -19,7 +20,9 @@ export function promptInputMedia(input?: PromptInput) {
   const message = input?.userTurnTranscriptRecorder?.message;
   const recorded = message ? readPersistedMediaFacts(message) : undefined;
   const audio = Boolean(
-    input?.media?.some((fact) => fact.nativeAudio) || recorded?.some((fact) => fact.nativeAudio),
+    input?.media?.some((fact) => fact.nativeAudio) ||
+    input?.inputAttachmentMedia?.some((fact) => fact.nativeAudio) ||
+    recorded?.some((fact) => fact.nativeAudio),
   );
   const needsImageBytes = (fact: MediaFact) =>
     isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
