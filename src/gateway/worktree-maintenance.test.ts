@@ -171,6 +171,7 @@ function maintenanceFixture(config: OpenClawConfig = {}) {
     scheduler,
     getRuntimeConfig: () => config,
     onComplete: vi.fn(),
+    onPressureWait: vi.fn(),
     onError: vi.fn(),
   };
   const owners: ReturnType<typeof startWorktreeMaintenance>[] = [];
@@ -767,7 +768,7 @@ it.each([
   expect(removed).toHaveBeenCalledTimes(outcome === "recover" ? 1 : 0);
 });
 
-it("records host pressure removal waits on the receipt and reports an hour-long wait once", async () => {
+it.each([12, 13])("reports one hour of pressure even when backoff %i clears it", async (count) => {
   const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
   await using fixture = maintenanceFixture();
@@ -785,22 +786,27 @@ it("records host pressure removal waits on the receipt and reports an hour-long 
   expect(formatWorktreeGcResult(waiting)).toContain(
     "removal waited 0 s across 1 host IO pressure backoffs, waiting now",
   );
-  for (let waits = 2; waits <= 13; waits++) {
+  for (let waits = 2; waits <= count; waits++) {
     await fixture.clock.advanceBy(300_000);
     await vi.waitFor(() => expect(owner.request({ jobId }).removalPressure?.waits).toBe(waits));
   }
-  expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(
-    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0 so far, pressure waits 13",
-  );
+  expect(fixture.onPressureWait).toHaveBeenCalledTimes(count > 12 ? 1 : 0);
   probe.mockResolvedValue(false);
   await fixture.clock.advanceBy(300_000);
   await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
   const result = fixture.onComplete.mock.calls[0]![0];
-  expect(result.removalPressure).toEqual({ waits: 13, waitedMs: 3_900_000, waitingSince: null });
+  expect(result.removalPressure).toEqual({
+    waits: count,
+    waitedMs: count * 300_000,
+    waitingSince: null,
+  });
   expect(formatWorktreeGcResult(result)).toContain(
-    "removal waited 3900 s across 13 host IO pressure backoffs",
+    `removal waited ${count * 300} s across ${count} host IO pressure backoffs`,
   );
-  expect(fixture.onError).toHaveBeenCalledOnce();
+  expect(fixture.onPressureWait).toHaveBeenCalledExactlyOnceWith(
+    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0 so far, pressure waits 12",
+  );
+  expect(fixture.onError).not.toHaveBeenCalled();
 });
 
 const suspend = (requestId: string) =>

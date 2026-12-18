@@ -80,6 +80,7 @@ export function startWorktreeMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
   onComplete: (result: ManagedWorktreeGcResult) => void;
+  onPressureWait?: (message: string) => void;
   onError: (message: string) => void;
 }): MaintenanceOwner {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
@@ -137,28 +138,30 @@ export function startWorktreeMaintenance(params: {
   ) => {
     let reported = false;
     const pressureWait = async (delayMs: number) => {
-      const pausedAt = scheduler.now();
-      if (progress) {
-        const pressure = (progress.removalPressure ??= {
-          waits: 0,
-          waitedMs: 0,
-          waitingSince: null,
-        });
-        pressure.waits += 1;
-        pressure.waitingSince ??= pausedAt;
-        if (!reported && pausedAt - pressure.waitingSince >= PRESSURE_WAIT_REPORT_MS) {
-          reported = true;
-          params.onError(
-            `Managed worktree removal has waited ${Math.round((pausedAt - pressure.waitingSince) / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length} so far, pressure waits ${pressure.waits}`,
-          );
-        }
+      if (!progress) {
+        await pause(delayMs, wake);
+        return;
       }
+      const pausedAt = scheduler.now();
+      const pressure = (progress.removalPressure ??= {
+        waits: 0,
+        waitedMs: 0,
+        waitingSince: null,
+      });
+      pressure.waits += 1;
+      pressure.waitingSince ??= pausedAt;
       try {
         await pause(delayMs, wake);
       } finally {
-        if (progress?.removalPressure) {
-          progress.removalPressure.waitedMs += scheduler.now() - pausedAt;
-        }
+        pressure.waitedMs += Math.max(0, scheduler.now() - pausedAt);
+      }
+      // Pressure may clear on the first probe after the hour.
+      const elapsed = scheduler.now() - pressure.waitingSince;
+      if (!reported && elapsed >= PRESSURE_WAIT_REPORT_MS) {
+        reported = true;
+        (params.onPressureWait ?? params.onError)(
+          `Managed worktree removal has waited ${Math.round(elapsed / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length} so far, pressure waits ${pressure.waits}`,
+        );
       }
     };
     try {
