@@ -318,7 +318,10 @@ function flushBootRecord(): void {
         return { ...agent, identity };
       }),
     };
-    const json = JSON.stringify({ ...record, agents });
+    let json = JSON.stringify({ ...record, agents });
+    if (record.theme && new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
+      json = JSON.stringify({ ...record, agents, theme: undefined });
+    }
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {

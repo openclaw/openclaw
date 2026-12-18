@@ -2,6 +2,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
+import { normalizeThemePalette } from "../app/theme-palette.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -256,6 +259,69 @@ async function checkStartup({
 }
 
 suite.define(() => {
+  it("keeps the restored canvas visible while warm chat content is held", async () => {
+    let releaseAppScripts = () => {};
+    const appScriptsReady = new Promise<void>((resolve) => {
+      releaseAppScripts = resolve;
+    });
+    await suite.withPage(
+      { ...browserOptions, colorScheme: "light", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
+        const palette = normalizeThemePalette(
+          "light",
+          createThemePaletteFixture({ background: "#ffeecc" }),
+        );
+        const customTheme = {
+          sourceUrl: "https://example.test/theme",
+          themeId: "warm-canvas",
+          label: "Warm canvas",
+          importedAt: "2026-12-01T00:00:00.000Z",
+          light: palette,
+          dark: palette,
+        };
+        await page.addInitScript(
+          (entries) => {
+            for (const [key, value] of entries) {
+              localStorage.setItem(key, value);
+            }
+          },
+          [
+            [
+              `openclaw.control.settings.v1:${gatewayUrl}`,
+              JSON.stringify({ gatewayUrl, theme: "custom", themeMode: "light", customTheme }),
+            ],
+            [
+              `openclaw.control.bootRecord.v1:${gatewayUrl}`,
+              JSON.stringify(makeBootRecord(gatewayUrl)),
+            ],
+          ],
+        );
+        const appAssets = new URL("assets/", suite.server.baseUrl);
+        await page.route(
+          (url) =>
+            url.origin === appAssets.origin &&
+            url.pathname.startsWith(appAssets.pathname) &&
+            url.pathname.endsWith(".js"),
+          async (route) => {
+            await appScriptsReady;
+            await route.fallback();
+          },
+        );
+        await page.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
+        await page.waitForFunction(() => document.body !== null);
+        expect(
+          await page.evaluate(() => ({
+            canvas: getComputedStyle(document.documentElement).backgroundColor,
+            contentOpacity: getComputedStyle(document.body).opacity,
+            hold: document.documentElement.getAttribute("data-openclaw-warm-frame"),
+          })),
+        ).toEqual({ canvas: "rgb(255, 238, 204)", contentOpacity: "0", hold: "holding" });
+      },
+      async () => releaseAppScripts(),
+    );
+  });
+
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(
       { colorScheme: "light", viewport: { width: 1280, height: 900 } },

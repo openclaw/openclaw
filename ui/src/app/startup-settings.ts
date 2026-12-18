@@ -4,7 +4,6 @@ import {
 } from "@openclaw/gateway-protocol/client-info";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import {
   CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM,
@@ -13,14 +12,15 @@ import {
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { inferBasePathFromPathname, sessionRouteNamespaceFromPath } from "../app-route-paths.ts";
+import { resolveControlUiPaths } from "./browser.ts";
 import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
-import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   resolveGatewayCredentialsForUrlEdit,
   resolvePageGatewaySettings,
   type UiSettings,
 } from "./settings.ts";
+import { projectApplicationStartup } from "./startup-location.ts";
 
 type NativeControlAuth = {
   gatewayUrl?: string | null;
@@ -43,32 +43,12 @@ declare global {
   }
 }
 
-export function normalizeLegacyTerminalViewLocation(
-  location: RouteLocation,
-  basePath: string,
-): RouteLocation {
-  const applicationRoot = basePath ? `${basePath}/` : "/";
-  if (location.pathname !== applicationRoot) {
-    return location;
-  }
-  const searchParams = new URLSearchParams(location.search);
-  if (searchParams.get("view") !== "terminal") {
-    return location;
-  }
-  searchParams.delete("view");
-  const search = searchParams.toString();
-  return {
-    pathname: buildControlUiFocusPath({ kind: "terminal" }, basePath),
-    search: search ? `?${search}` : "",
-    hash: location.hash,
-  };
-}
-
 export function resolveApplicationStartupSettings(
   initialSettings: UiSettings,
   location: RouteLocation,
+  projection = projectApplicationStartup(location, resolveControlUiPaths(location.pathname)[0]),
 ) {
-  const remoteIngress = isRemoteControlUiIngress();
+  const { remoteIngress } = projection;
   let settings = remoteIngress
     ? { ...resolvePageGatewaySettings(initialSettings), token: "" }
     : initialSettings;
@@ -179,23 +159,11 @@ export function resolveApplicationStartupSettings(
     };
   }
 
-  const url = new URL(
-    `${location.pathname}${location.search}${location.hash}`,
-    "http://openclaw.local",
-  );
-  const params = new URLSearchParams(url.search);
-  const hashParams = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash);
-  const gatewayUrlRaw = remoteIngress
-    ? null
-    : (params.get("gatewayUrl") ?? hashParams.get("gatewayUrl"));
-  const nextGatewayUrl = normalizeOptionalString(gatewayUrlRaw) ?? "";
+  const { url, params, hashParams, nextGatewayUrl, token, bootstrapToken } = projection;
   const gatewayUrlChanged = Boolean(nextGatewayUrl && nextGatewayUrl !== settings.gatewayUrl);
   const queryToken = params.get("token");
-  const hashToken = hashParams.get("token");
-  const hasTokenParam = hashToken != null || queryToken != null;
-  const token = remoteIngress ? undefined : normalizeOptionalString(hashToken ?? queryToken);
+  const hasTokenParam = hashParams.has("token") || params.has("token");
   const hasBootstrapTokenParam = !remoteIngress && hashParams.has("bootstrapToken");
-  const bootstrapToken = normalizeOptionalString(hashParams.get("bootstrapToken"));
   const bootstrapProfile = normalizeOptionalString(
     hashParams.get(CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM),
   );
@@ -232,7 +200,7 @@ export function resolveApplicationStartupSettings(
     });
   }
 
-  if (gatewayUrlRaw != null) {
+  if (!remoteIngress && (params.has("gatewayUrl") || hashParams.has("gatewayUrl"))) {
     pendingGatewayUrl = gatewayUrlChanged ? nextGatewayUrl : null;
     if (!gatewayUrlChanged || pendingBootstrapToken) {
       pendingGatewayToken = null;

@@ -1,5 +1,4 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
-import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
@@ -10,11 +9,9 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
-import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import { readCredentialBootRecord, type BootRecord } from "./boot-record.ts";
 import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
-import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   loadGatewaySessionSelection,
   loadSettings,
@@ -23,8 +20,9 @@ import {
 } from "./settings.ts";
 import {
   normalizeLegacyTerminalViewLocation,
-  resolveApplicationStartupSettings,
-} from "./startup-settings.ts";
+  projectApplicationStartup,
+} from "./startup-location.ts";
+import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
 function prewarmBootChat(
   record: BootRecord,
@@ -74,12 +72,13 @@ export function prepareApplicationStartup() {
   const [basePath, resourceBasePath] = resolveControlUiPaths(
     startupLocation.pathname || globalThis.location?.pathname || "/",
   );
-  const documentMode = resolveControlUiDocumentMode(startupLocation.pathname, basePath);
+  const projection = projectApplicationStartup(startupLocation, basePath);
+  const { documentMode } = projection;
   const persistedSettings = loadSettings();
   const initialSettings = documentMode
     ? resolvePageGatewaySettings(persistedSettings)
     : persistedSettings;
-  const startup = resolveApplicationStartupSettings(initialSettings, startupLocation);
+  const startup = resolveApplicationStartupSettings(initialSettings, startupLocation, projection);
   const startupTargetSelection =
     gatewayOriginScope(startup.settings.gatewayUrl) ===
     gatewayOriginScope(initialSettings.gatewayUrl)
@@ -103,10 +102,10 @@ export function prepareApplicationStartup() {
   if (applicationLocation !== startup.location) {
     history.replace(applicationLocation);
   }
-  const focusLocation = parseControlUiFocusLocation(applicationLocation, basePath);
-  const startsApplicationRouter = documentMode === null && focusLocation === null;
-  const ownsWarmBoot =
-    startsApplicationRouter && !isRemoteControlUiIngress() && !hasEmbedderTransport();
+  const { focusLocation, startsApplicationRouter, ownsWarmBoot } = projectApplicationStartup(
+    applicationLocation,
+    basePath,
+  );
   const hasPendingGateway = startup.pendingGatewayUrl !== null;
   const readStartupBootRecord = () =>
     ownsWarmBoot && !hasPendingGateway

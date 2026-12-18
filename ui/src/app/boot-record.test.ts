@@ -28,6 +28,7 @@ import {
 import { makeBootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { createGatewayStoreTestStore, createGatewayEvent } from "./gateway-store.test-support.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
+import { normalizeThemePalette } from "./theme-palette.ts";
 
 const credential = () => "test-token";
 const recordScope = "https://gateway.example";
@@ -259,6 +260,20 @@ describe("Control UI boot record", () => {
         authMethod ? { authMethod, credential: "9d17676d" } : null,
       );
     }
+  });
+
+  it("keeps the base record when only the optional palette exceeds the byte limit", async () => {
+    const saved = record();
+    saved.sectionOrder = ["x".repeat(64 * 1024 - JSON.stringify(saved).length - 100)];
+    const palette = normalizeThemePalette("light", createThemePaletteFixture());
+    const withPalette = {
+      ...saved,
+      theme: { id: "user/large" as const, palette: { light: palette, dark: palette } },
+    };
+    expect(new TextEncoder().encode(JSON.stringify(saved)).length).toBeLessThan(64 * 1024);
+    expect(new TextEncoder().encode(JSON.stringify(withPalette)).length).toBeGreaterThan(64 * 1024);
+    await write(withPalette);
+    expect(readBootRecord(recordScope, credential)).toEqual(saved);
   });
 
   it.each([

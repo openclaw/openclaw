@@ -112,12 +112,33 @@ it.each([
   "wrong-selection",
   "unsafe-palette",
   "single-mode",
+  "focus",
+  "legacy-terminal",
+  "empty-token",
+  "empty-gateway",
+  "same-gateway",
 ])("restores only an eligible paired-browser palette before first paint: %s", (kind) => {
   const page = new JSDOM(themeHtml, {
-    url: "https://gateway.example/settings/appearance",
+    url:
+      "https://gateway.example" +
+      (kind === "focus"
+        ? "/focus/terminal"
+        : kind === "legacy-terminal"
+          ? "/?view=terminal"
+          : "/settings/appearance" +
+            (kind === "empty-token"
+              ? "?token=ignored#token="
+              : kind === "empty-gateway"
+                ? "?gatewayUrl=%20"
+                : kind === "same-gateway"
+                  ? "#gatewayUrl=wss://gateway.example"
+                  : "")),
     runScripts: "dangerously",
     beforeParse(window) {
       Reflect.set(window, "TextEncoder", TextEncoder);
+      if (kind === "empty-token") {
+        window.sessionStorage.setItem(`openclaw.control.token.v1:${scope}`, "test-token");
+      }
       window.localStorage.setItem(
         settingsKey,
         JSON.stringify({
@@ -155,7 +176,7 @@ it.each([
         `openclaw.control.bootRecord.v1:${scope}`,
         JSON.stringify(
           makeBootRecord(scope, {
-            authMethod: "device-token",
+            authMethod: kind === "empty-token" ? "token" : "device-token",
             profileId: "viewer",
             savedAt: kind === "expired" ? 0 : Date.now(),
             theme: {
@@ -175,7 +196,13 @@ it.each([
     },
   });
   try {
-    const eligible = kind === "paired" || kind === "single-mode";
+    const eligible = [
+      "paired",
+      "single-mode",
+      "empty-token",
+      "empty-gateway",
+      "same-gateway",
+    ].includes(kind);
     expect(page.window.document.documentElement.dataset.theme).toBe(
       eligible ? (kind === "single-mode" ? "custom" : "custom-light") : "light",
     );

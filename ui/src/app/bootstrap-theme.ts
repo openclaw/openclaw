@@ -7,7 +7,6 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { BootRecord } from "./boot-record.ts";
-import { subscribeWarmBootConnection } from "./bootstrap-warm-boot.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
@@ -96,7 +95,7 @@ export function createApplicationTheme(
   initialSettings: UiSettings,
   gateway: ApplicationGateway,
   bootRecord?: BootRecord | null,
-): ApplicationTheme & { dispose: () => void } {
+): ApplicationTheme & { rejectBootRecord: () => void; dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
   const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
@@ -125,7 +124,7 @@ export function createApplicationTheme(
         }
       : undefined;
   const selectedTheme = (id: UiPreferences["theme"]) =>
-    catalog ? catalog.theme(id) : bootTheme?.id === id ? bootTheme.value : undefined;
+    catalog?.theme(id) ?? (bootTheme?.id === id ? bootTheme.value : undefined);
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
@@ -186,7 +185,6 @@ export function createApplicationTheme(
       catalog ||
       catalogLoading ||
       gateway.snapshot.phase !== "connected" ||
-      (bootTheme && gateway.snapshot.selfUser === undefined) ||
       (!catalogRequested && !presentationPreferences().theme.includes("/"))
     ) {
       return;
@@ -198,6 +196,9 @@ export function createApplicationTheme(
         catalog = createThemeCatalog(
           gateway,
           () => {
+            if (bootTheme && catalog?.theme(bootTheme.id) === null) {
+              bootTheme = undefined;
+            }
             if (settings.theme.includes("/")) {
               publish();
             } else {
@@ -205,9 +206,7 @@ export function createApplicationTheme(
             }
           },
           listeners.publish,
-          bootTheme,
         );
-        bootTheme = undefined;
         catalogLoadError = undefined;
       }
     } catch (error) {
@@ -283,15 +282,6 @@ export function createApplicationTheme(
       refresh();
     }
   });
-  const stopWarmBoot =
-    bootRecord && bootTheme
-      ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-          bootTheme = undefined;
-          catalog?.dispose();
-          catalog = undefined;
-          publish();
-        })
-      : undefined;
   syncSystemThemeListener();
   publish();
   void loadCatalog();
@@ -322,6 +312,12 @@ export function createApplicationTheme(
     get appliedPalette() {
       return appliedPalette;
     },
+    rejectBootRecord() {
+      if (bootTheme) {
+        bootTheme = undefined;
+        publish();
+      }
+    },
     recordServerSelection: listeners.publish,
     setMode(mode: ThemeMode) {
       patchSettings({ themeMode: mode });
@@ -337,7 +333,6 @@ export function createApplicationTheme(
       stopPreferences();
       stopStorage?.();
       stopGateway();
-      stopWarmBoot?.();
       presentationGeneration += 1;
       detachSystemThemeListener();
       chromeBreakpointCleanup();

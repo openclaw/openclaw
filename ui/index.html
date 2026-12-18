@@ -279,7 +279,10 @@
         color-scheme: inherit;
       }
 
-      html[data-openclaw-warm-frame="holding"],
+      html[data-openclaw-warm-frame="holding"]:not(
+          [data-theme="custom"],
+          [data-theme="custom-light"]
+        ),
       html[data-openclaw-warm-frame="holding"] body {
         background: transparent !important;
       }

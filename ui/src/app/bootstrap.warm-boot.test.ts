@@ -1,6 +1,7 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import { createPageState } from "../pages/chat/chat-state-page.ts";
@@ -15,7 +16,8 @@ import { bootstrapApplication as createApplication } from "./bootstrap.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
-import { loadSettings, persistSessionToken } from "./settings.ts";
+import { loadSettings, persistSessionToken, patchSettings } from "./settings.ts";
+import { normalizeThemePalette } from "./theme-palette.ts";
 
 let activeRuntime: ReturnType<typeof createApplication> | undefined;
 let previousUrl: string;
@@ -70,6 +72,28 @@ describe("warm boot profile validation", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it.each([
+    ["/focus/terminal", false],
+    ["/?view=terminal", false],
+    ["/settings/appearance?token=ignored#token=", true],
+    ["/settings/appearance?gatewayUrl=%20", true],
+    ["/settings/appearance#gatewayUrl=" + encodeURIComponent(loadSettings().gatewayUrl), true],
+  ] as const)(
+    "keeps runtime palette admission aligned with document startup at %s",
+    (url, admitted) => {
+      window.history.replaceState({}, "", url);
+      patchSettings({ theme: "user/saved", themeMode: "light" });
+      const palette = normalizeThemePalette("light", createThemePaletteFixture());
+      seedBootRecord({ theme: { id: "user/saved", palette: { light: palette, dark: palette } } });
+      const runtime = bootstrapApplication();
+      expect(runtime.context.gateway.connection.token).toBe("test-token");
+      expect(runtime.warmBoot).toBe(admitted);
+      expect(runtime.context.theme.appliedPalette?.catalogTheme?.id).toBe(
+        admitted ? "user/saved" : undefined,
+      );
+    },
+  );
 
   it("admits a previously signed-in trusted-proxy account before server connection", async () => {
     window.history.replaceState({}, "", "/chat/main");
@@ -144,12 +168,18 @@ describe("warm boot profile validation", () => {
 
   it("does not revive warm admission after pairing rejection followed by network loss", () => {
     window.history.replaceState({}, "", "/chat");
-    const { scope } = seedBootRecord({ profileId: null });
+    patchSettings({ theme: "user/saved", themeMode: "light" });
+    const palette = normalizeThemePalette("light", createThemePaletteFixture());
+    const { scope } = seedBootRecord({
+      profileId: null,
+      theme: { id: "user/saved", palette: { light: palette, dark: palette } },
+    });
     sessionStorage.setItem("retained-draft", "Keep this draft");
     const fixture = createGatewayStoreTestStore();
     vi.spyOn(gatewayStore, "createApplicationGateway").mockReturnValue(fixture.gateway);
     const runtime = bootstrapApplication();
     expect(runtime.warmBoot).toBe(true);
+    expect(runtime.context.theme.appliedPalette?.catalogTheme?.id).toBe("user/saved");
     fixture.gateway.connect();
     fixture.current().testOptions.onClose?.({
       code: 4008,
@@ -163,6 +193,7 @@ describe("warm boot profile validation", () => {
       .testOptions.onClose?.({ code: 1006, reason: "network unavailable", willRetry: true });
     expect(fixture.gateway.snapshot.lastErrorCode).toBeNull();
     expect(runtime.warmBoot).toBe(false);
+    expect(runtime.context.theme.appliedPalette?.catalogTheme).toBeUndefined();
     expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
     expect(sessionStorage.getItem("retained-draft")).toBe("Keep this draft");
   });
@@ -259,6 +290,7 @@ describe("warm boot profile validation", () => {
       publish("connected");
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
       if (clears > 0) {
+        expect(runtime.context.theme.appliedPalette?.catalogTheme).toBeUndefined();
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
         expect(clearSnapshots).toHaveBeenCalledWith(
           `scope:${JSON.stringify([scope, "cached-account"])}\u0000`,

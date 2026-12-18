@@ -2,11 +2,10 @@ import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
-import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { readCredentialBootRecord } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./custom-theme.ts";
-import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
+import { projectApplicationStartup } from "./startup-location.ts";
 import { parseThemeSelection, resolveTheme } from "./theme.ts";
 
 export function readSettings(pageUrl: string) {
@@ -39,17 +38,13 @@ export function readSettings(pageUrl: string) {
 }
 
 export function restore(gatewayUrl: string, settings: Record<string, unknown> | undefined) {
-  const hash = new URLSearchParams(location.hash.slice(1));
-  const query = new URLSearchParams(location.search);
   const [basePath] = resolveControlUiPaths(location.pathname);
+  const startup = projectApplicationStartup(location, basePath);
   if (
-    isRemoteControlUiIngress() ||
-    hasEmbedderTransport() ||
-    resolveControlUiDocumentMode(location.pathname, basePath) ||
+    !startup.ownsWarmBoot ||
     window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] ||
-    hash.has("nativeControlAuth") ||
-    query.has("gatewayUrl") ||
-    hash.has("gatewayUrl")
+    startup.hashParams.has("nativeControlAuth") ||
+    (startup.nextGatewayUrl && startup.nextGatewayUrl !== gatewayUrl)
   ) {
     return;
   }
@@ -58,8 +53,7 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
     return;
   }
   const token =
-    hash.get("token") ??
-    query.get("token") ??
+    startup.token ??
     sessionStorage.getItem(CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + gatewayOriginScope(gatewayUrl)) ??
     "";
   const saved =
@@ -68,7 +62,7 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
       : readCredentialBootRecord({
           gatewayUrl,
           token,
-          bootstrapToken: hash.get("bootstrapToken") ?? "",
+          bootstrapToken: startup.bootstrapToken ?? "",
           password: "",
         })?.theme;
   const palette =

@@ -152,12 +152,6 @@ export function bootstrapApplication(
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
-  const stopWarmBootConnection = ownsWarmBoot
-    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-        warmBoot = false;
-        finishBootFrame();
-      })
-    : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
@@ -231,6 +225,13 @@ export function bootstrapApplication(
     }
   });
   const theme = createApplicationTheme(settings, gateway, bootRecord);
+  const stopWarmBootConnection = ownsWarmBoot
+    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
+        warmBoot = false;
+        theme.rejectBootRecord();
+        finishBootFrame();
+      })
+    : undefined;
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,
