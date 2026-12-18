@@ -1,4 +1,5 @@
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
+export const CHAT_SEND_REQUIRE_IDLE = "chat.send.requireIdle";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
@@ -9,6 +10,7 @@ export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
+  CHAT_SEND_REQUIRE_IDLE,
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
