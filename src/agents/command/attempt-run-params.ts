@@ -83,6 +83,7 @@ export function buildCommonCommandRunParams(
     oneShotCliRun: params.opts.oneShotCliRun,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,
