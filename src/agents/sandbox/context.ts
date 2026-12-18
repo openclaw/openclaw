@@ -355,7 +355,6 @@ async function resolveSandboxContextWithAuthority(
           ownedParams.assertCurrent?.();
 
           phases.mark("attempt.setup.sandbox.browser");
-          // Tool-free inference scopes do not activate the optional browser runtime.
           const browserEnabled = resolvedCfg.browser.enabled && ownedParams.disableTools !== true;
           const resolvedBrowserConfig = browserEnabled
             ? resolveBrowserConfig(ownedParams.config?.browser, ownedParams.config)
