@@ -29,6 +29,7 @@ export type SkillRootInstallFiles = {
   workspaceDir: string;
   slug: string;
   extractedRoot: string;
+  sourceInputPath?: string;
   mode: "install" | "update";
   timeoutMs?: number;
   logger?: ArchiveLogger;

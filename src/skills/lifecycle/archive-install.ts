@@ -268,6 +268,7 @@ export async function applyExtractedSkillRoot(
     let replacementBlocked: string | undefined;
     const installParams: Parameters<typeof installPackageDir>[0] = {
       sourceDir: params.extractedRoot,
+      sourceInputPath: params.sourceInputPath,
       targetDir,
       mode: effectiveMode,
       timeoutMs: params.timeoutMs ?? 120_000,
@@ -354,6 +355,7 @@ export async function installSkillArchiveFromPath(params: {
         workspaceDir: params.workspaceDir,
         slug: params.slug,
         extractedRoot: rootDir,
+        sourceInputPath: params.archivePath,
         mode: params.force ? "update" : "install",
         timeoutMs: params.timeoutMs,
         logger: params.logger,
