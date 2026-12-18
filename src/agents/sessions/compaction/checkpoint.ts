@@ -618,7 +618,9 @@ function dropSupersededPlaceholders(
     }
     const frame = fact.id
       ? undefined
-      : frames.find(({ frame }) => frame.startIndex < index && index < frame.endIndex)?.frame;
+      : frames.find(
+          ({ frame: candidate }) => candidate.startIndex < index && index < candidate.endIndex,
+        )?.frame;
     const id = resolveLegacyToolResultId(fact.id, fact.name, frame?.occurrences ?? []);
     return !id || !settled.has(id);
   });
@@ -656,10 +658,15 @@ function pairNativeToolResults(
   if (!moved.size) {
     return paired;
   }
-  return paired.flatMap((message, index) => [
-    ...(moved.has(index) ? [] : [message]),
-    ...(placed.get(index) ?? []).toSorted((a, b) => a - b).map((result) => paired[result]!),
-  ]);
+  return paired.flatMap((message, index) => {
+    const results = (placed.get(index) ?? [])
+      .toSorted((a, b) => a - b)
+      .map((result) => paired[result]!);
+    if (!moved.has(index)) {
+      results.unshift(message);
+    }
+    return results;
+  });
 }
 
 function nativeToolNames(
