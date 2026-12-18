@@ -34,7 +34,7 @@ function tableNames(db: Database): string[] {
   return db
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all()
-    .map((row) => row.name);
+    .map((row) => String(row.name));
 }
 
 function seedStandingIntent(db: Database): void {
