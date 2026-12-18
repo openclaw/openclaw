@@ -188,7 +188,15 @@ export function createBrowserPanelPresentation(
     browser.input.paintOverlay();
     notifyPanelHostedTabsChanged(element, [
       browser.activeTargetId,
-      browser.tabs.map((tab) => [tab.id, tab.kind, tab.title, tab.url, tab.favicon]),
+      browser.tabs.map((tab) => [
+        tab.id,
+        tab.kind,
+        tab.title,
+        tab.url,
+        tab.favicon,
+        tab.muted,
+        tab.audible,
+      ]),
     ]);
   }
 
@@ -326,6 +334,7 @@ export function createBrowserPanelPresentation(
         browser.tabs,
         element.ownerDocument,
         (id) => void browser.selectTab(id, undefined, { focusBrowserTab: true }),
+        browser.muteTab,
       );
     },
     get activeHostedTabId() {
