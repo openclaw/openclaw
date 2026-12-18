@@ -361,6 +361,7 @@ export async function executePreparedCliRun(
         : undefined;
     let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
+    let replySessionId: string | undefined;
     let runError: unknown;
     let runFailed = false;
     const recordRunError = (error: unknown) => {
@@ -652,21 +653,30 @@ export async function executePreparedCliRun(
         logOutputText,
         cliTurnStartedAt,
         observeForkSuccessor,
+        onNativeReplySession: (id) => {
+          replySessionId = id;
+        },
         options,
       });
-      // A rejected attempt has no new prefix. A fork can only update its
-      // successor's prompt, even if the backend falls back to the parent ID.
-      if (!nodePlacement && sendSystemPrompt && !params.controlOperation) {
+    } catch (error) {
+      recordRunError(error);
+    } finally {
+      // Output can reach a resumed session before its stream fails. Keep that
+      // prefix, but never replace one for a rejected launch or a fork parent.
+      if (
+        !nodePlacement &&
+        sendSystemPrompt &&
+        !params.controlOperation &&
+        (runOutput || replySessionId || events.hasObservedCliActivity())
+      ) {
+        const outputSessionId = runOutput?.sessionId ?? replySessionId;
         const sessionId = forkResumeClaimed
-          ? (forkSuccessorSessionId ?? resolveForkSuccessor(runOutput.sessionId))
-          : (runOutput.sessionId ?? resolvedSessionId);
+          ? (forkSuccessorSessionId ?? resolveForkSuccessor(outputSessionId))
+          : (outputSessionId ?? resolvedSessionId);
         if (sessionId) {
           rememberNativeSessionSystemPrompt(backendResolved.id, sessionId, sendSystemPrompt);
         }
       }
-    } catch (error) {
-      recordRunError(error);
-    } finally {
       await toolTracking.finishDeliveryTracking({
         useManagedClaudeLiveSession,
         recordRunError,

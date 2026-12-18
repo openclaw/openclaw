@@ -62,11 +62,13 @@ const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const onExecute = vi.fn<() => Promise<void>>();
+const afterAssistant = vi.fn<() => void>();
 const forkSessionId = vi.fn(() => "fork-successor");
 
 beforeEach(() => {
   sent.length = 0;
   onExecute.mockReset();
+  afterAssistant.mockReset();
   forkSessionId.mockReset();
   grantContexts.length = 0;
   const backend = buildAnthropicCliBackend();
@@ -104,6 +106,7 @@ beforeEach(() => {
               session_id: sessionId,
               message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
             };
+            afterAssistant();
             yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
           },
         }),
@@ -463,6 +466,20 @@ it("compacts with the last delivered prefix after a failed profile change", asyn
   expect(sent[0]?.systemPrompt).toContain("ACCEPTED-GUIDANCE");
   expect(sent[1]?.systemPrompt).toContain("REJECTED-GUIDANCE");
   expect((await runCompaction(config))?.systemPrompt).toBe(sent[0]?.systemPrompt);
+});
+
+it("keeps the delivered prefix if the stream fails after assistant output", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  await run(config, { prompt: "first", extraSystemPrompt: "EARLIER-GUIDANCE" });
+  afterAssistant.mockImplementationOnce(() => {
+    throw new Error("CLI stream interrupted");
+  });
+  await expect(
+    run(config, { prompt: "second", extraSystemPrompt: "DELIVERED-GUIDANCE" }),
+  ).rejects.toThrow("CLI stream interrupted");
+  expect(sent[1]?.systemPrompt).toContain("DELIVERED-GUIDANCE");
+  expect((await runCompaction(config))?.systemPrompt).toBe(sent[1]?.systemPrompt);
 });
 
 it("reads the accepted prefix when a queued compaction reaches the session", async () => {
