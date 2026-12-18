@@ -322,4 +322,6 @@ state and makes no manual recovery copy.
 
 ## Retired Dreaming data
 
+This cleanup applies to unreleased `main` builds, not stable `2026.12.15` or beta `2026.12.18-beta.1`. See [Dreaming release applicability and guides](/concepts/memory#existing-dreaming-data).
+
 On startup, OpenClaw removes recognized Dreaming files under `memory/.dreams/` (generated session excerpts, `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json`, `phase-signals.json`) and obsolete SQLite records. Editable diaries and reports are preserved. If cleanup stops, restart OpenClaw or run `openclaw doctor --fix`; don't delete the shared database or workspace. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data).
