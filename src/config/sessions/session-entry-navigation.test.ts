@@ -23,18 +23,20 @@ it("resolves indexed and absent boundaries without reading unrelated history", (
   );
   const { nodes } = scanSessionTranscriptTree([...entries, message("kept", "63")]);
   let reads = 0;
-  const navigation = nodes.map((node) => ({
-    ...node,
-    get entry() {
-      reads++;
-      return node.entry;
-    },
-  }));
+  for (const node of nodes) {
+    const entry = node.entry;
+    Object.defineProperty(node, "entry", {
+      get() {
+        reads++;
+        return entry;
+      },
+    });
+  }
   const branch = [
     compaction("kept"),
     { type: "reset", id: "reset", reason: "new", firstKeptEntryId: "absent" },
   ];
-  const result = normalizeSessionContextEntryBoundaries(branch, navigation);
+  const result = normalizeSessionContextEntryBoundaries(branch, nodes);
   expect(result).not.toBe(branch);
   expect(result).toEqual(branch);
   expect(reads).toBe(1);
