@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -7,6 +8,7 @@ import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
+  resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
@@ -18,6 +20,8 @@ import {
   isChatHistoryToolActivityBlock,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
+import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
+import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
 function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefined {
   const message = asOptionalRecord(row);
@@ -58,6 +62,12 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   if (message.role === "toolResult" || message.role === "tool") {
     return projectPluginInlineView(message.details, message) ? "visible" : "activity";
   }
+  if (message.role === "custom") {
+    const nested = readNestedToolActivity(message)?.details;
+    if (nested) {
+      return projectPluginInlineView(nested.result.details, nested) ? "visible" : "activity";
+    }
+  }
   if (message.role !== "assistant") {
     return message.role === "user" &&
       blocks?.length &&
@@ -73,6 +83,9 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
     isOpenClawDeliveryMirrorAssistantMessage(message)
   ) {
     return "visible";
+  }
+  if (message.stopReason === "toolUse" || resolveAssistantMessagePhase(message) === "commentary") {
+    return "activity";
   }
   const finished = message.stopReason === "stop" || message.stopReason === "end_turn";
   if (finished && message.display !== false) {
@@ -110,9 +123,6 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   ) {
     return "activity";
   }
-  if (message.stopReason === "toolUse" || message.phase === "commentary") {
-    return "activity";
-  }
   if (
     message.display !== false &&
     (extractAssistantTextForSilentCheck(message)?.trim() ||
@@ -121,6 +131,14 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
     return "visible";
   }
   return undefined;
+}
+
+export function chatTurnRunId(message: unknown): string | undefined {
+  return (
+    readSessionTranscriptRunId(message) ??
+    readSessionTranscriptFailureRunId(message) ??
+    readNestedToolActivity(message)?.details.runId
+  );
 }
 
 export class ChatTurnVisibility {
@@ -137,10 +155,7 @@ export class ChatTurnVisibility {
   }
 
   observeRun(message: unknown): void {
-    this.observe(
-      readSessionTranscriptRunId(message) ?? readSessionTranscriptFailureRunId(message),
-      message,
-    );
+    this.observe(chatTurnRunId(message), message);
   }
 
   observeNative(message: unknown): void {
@@ -158,4 +173,28 @@ export class ChatTurnVisibility {
 export function isChatTurnActivity(message: unknown): boolean {
   const kind = turnRowKind(message);
   return kind === "activity";
+}
+
+export function isSilentChatTurnEnd(message: unknown): boolean {
+  const stop = asOptionalRecord(message)?.stopReason;
+  return (
+    (stop === "stop" || stop === "end_turn") &&
+    Boolean(readSessionTranscriptRunId(message)) &&
+    turnRowKind(message) === "silent"
+  );
+}
+
+export function markSilentTurnActivity(messages: unknown[]): unknown[] {
+  if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
+    return messages;
+  }
+  const turns = new ChatTurnVisibility();
+  for (const message of messages) {
+    turns.observeRun(message);
+  }
+  return mapChatDisplayMessages(messages, (message) =>
+    turns.outcome(chatTurnRunId(message)) === "silent" && isChatTurnActivity(message)
+      ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
+      : message,
+  );
 }
