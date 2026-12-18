@@ -4,9 +4,10 @@ export type AttachmentInputKind = "file" | "photo" | "camera" | "media";
 type AttachmentInputBindings = {
   inputs: Partial<Record<AttachmentInputKind, HTMLInputElement>>;
   camera?: { show(): void };
+  audio?: { show(): void };
 };
 
-export function createChatAttachmentInputHandle() {
+export function createChatAttachmentInputHandle(audioDisabled = () => false) {
   let bindings: AttachmentInputBindings | undefined;
   let anchor: HTMLElement | undefined;
   let releaseInputAnchor = () => {};
@@ -22,6 +23,7 @@ export function createChatAttachmentInputHandle() {
     }
   };
   return {
+    audioDisabled,
     bindInputs(next: AttachmentInputBindings) {
       bindings = next;
       return () => {
@@ -40,20 +42,26 @@ export function createChatAttachmentInputHandle() {
         }
       };
     },
-    open(kind: AttachmentInputKind, dismiss?: () => boolean) {
-      if (kind !== "camera") {
+    open(kind: AttachmentInputKind | "audio", dismiss?: () => boolean) {
+      if (kind === "audio" && audioDisabled()) {
+        return false;
+      }
+      if (kind !== "camera" && kind !== "audio") {
         const input = bindings?.inputs[kind];
         if (!input || !input.isConnected || input.disabled) {
           return false;
         }
-      } else if (!bindings?.camera) {
+      } else if (!bindings?.[kind]) {
         return false;
       }
       if (dismiss && !dismiss()) {
         return false;
       }
-      if (kind === "camera") {
-        bindings?.camera?.show();
+      if (kind === "audio") {
+        anchor?.focus({ preventScroll: true });
+      }
+      if (kind === "camera" || kind === "audio") {
+        bindings?.[kind]?.show();
       } else {
         openNative(kind);
       }

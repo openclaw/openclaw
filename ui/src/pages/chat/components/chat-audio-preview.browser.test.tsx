@@ -3,10 +3,12 @@ import { page, userEvent } from "vitest/browser";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
+import { projectMessageMedia, extractMessageMediaText } from "./chat-message-media-projection.ts";
 import type { AssistantAttachmentItem } from "./chat-message-media.ts";
 import "../../../styles/base.css";
 import "../../../styles/chat/layout.css";
 import "../../../styles/chat/message-layout.css";
+import "../../../styles/chat/grouped.css";
 
 function audioFixture(): Blob {
   const samples = 16_000;
@@ -76,3 +78,49 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
     delete document.documentElement.dataset.themeMode;
   }
 });
+
+it.each([390, 1100])(
+  "keeps the user clip playable beside its plain-text transcript at %s px",
+  async (width) => {
+    await page.viewport(width, 500);
+    const url = URL.createObjectURL(audioFixture());
+    const audioCaption = "Bring the <map> for tomorrow’s hike.";
+    const message = {
+      role: "user",
+      content: "Typed message",
+      __openclaw: {
+        media: [
+          {
+            url,
+            fileName: "Trail plan.wav",
+            contentType: "audio/wav",
+            nativeAudio: true,
+            audioCaption,
+          },
+        ],
+      },
+    };
+    try {
+      const { attachments } = projectMessageMedia(message, []);
+      expect(extractMessageMediaText(message)).toBe("Trail plan.wav");
+      const view = mountSolid(() => (
+        <div class="chat-group user">
+          <AssistantAttachments attachments={attachments} options={{}} inlinePlayback={false} />
+        </div>
+      ));
+      const play = page.getByRole("button", { name: "Play", exact: true });
+      await expect.element(play).toBeVisible();
+      const media = view.container.querySelector("audio")!;
+      await waitForSolid(() => expect(media.duration).toBe(2));
+      await page.screenshot({ path: `.artifacts/audio-preview/${width}-caption.png` });
+      await expect.element(page.getByText(audioCaption)).toBeVisible();
+      await userEvent.click(play);
+      await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0));
+      await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
+      expect(media.paused).toBe(true);
+    } finally {
+      cleanupSolid();
+      URL.revokeObjectURL(url);
+    }
+  },
+);

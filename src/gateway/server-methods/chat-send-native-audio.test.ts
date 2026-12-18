@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { expect, it, vi } from "vitest";
+import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
+import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
+import { selectAttachments } from "../../media-understanding/attachments.select.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { persistInboundImagesForTranscript } from "../chat-attachments.js";
+import {
+  attachmentConfig,
+  attachmentParams,
+  prepareAttachmentFixture,
+} from "./chat-send-attachments.test-support.js";
+
+const wav = Buffer.from(
+  "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+  "hex",
+);
+
+it.each(["audio", "file"])(
+  "routes a %s WAV to native input or ordinary file understanding, never both",
+  async (type) => {
+    await withOpenClawTestState({ label: "native-chat-audio" }, async (state) => {
+      const params = attachmentParams("native-audio", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { mimeType: "audio/wav", type });
+      const logGateway = createSubsystemLogger("test/native-audio");
+      const loadGatewayModelCatalog = vi.fn(async () => [
+        {
+          provider: "fixture",
+          id: "fixture",
+          name: "Audio",
+          api: "openai-responses" as const,
+          input: ["text" as const, "audio" as const],
+        },
+      ]);
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg: attachmentConfig(state, { mode: "off" }) },
+        context: { logGateway, loadGatewayModelCatalog },
+      });
+      if (!result.ok) {
+        throw new Error("Expected audio admission");
+      }
+      const { mediaPathOffloads, offloadedRefs, parsedImages } = result.value;
+      const selected = selectAttachments({
+        capability: "audio",
+        attachments: normalizeAttachments(mediaPathOffloads),
+      }).selected;
+      if (type === "file") {
+        expect(selected).toHaveLength(1);
+        expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+        expect(offloadedRefs[0]?.nativeAudio).toBeUndefined();
+        return;
+      }
+      expect(selected).toHaveLength(0);
+      expect(result.value.parsedMessage).toBe("");
+      const projection = buildInboundMediaNoteProjection({ media: mediaPathOffloads });
+      expect(projection.text).toBeUndefined();
+      expect(projection.media[0]?.nativeAudio).toBe(true);
+      const mixed = buildInboundMediaNoteProjection({
+        media: [...mediaPathOffloads, { kind: "document", path: "other.pdf" }],
+      });
+      expect(mixed.text).toContain("other.pdf");
+      expect(mixed.text).not.toContain("clip.wav");
+      expect(mixed.mediaIndexes).toEqual([0, 1]);
+      const { entries } = await persistInboundImagesForTranscript({
+        images: parsedImages,
+        offloadedRefs,
+        log: logGateway,
+        logContext: "audio fixture",
+      });
+      assert(entries[0]);
+      entries[0].fact.audioCaption = "DISPLAY ONLY";
+      const saved = buildPersistedUserTurnMessage({
+        text: "",
+        media: entries.map(({ fact }) => fact),
+      });
+      expect(JSON.stringify(saved)).not.toContain(wav.toString("base64"));
+      expect(JSON.stringify(saved)).toContain("DISPLAY ONLY");
+      const context = { messages: [saved], systemPrompt: "system", tools: [] };
+      const input = { context, workspaceDir: state.workspaceDir, supportsNativeAudio: true };
+      const provider = await materializeProviderContext(input);
+      expect(provider.messages[0]?.content).toEqual([
+        { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
+      ]);
+      expect(JSON.stringify(provider)).not.toContain("DISPLAY ONLY");
+      await expect(
+        materializeProviderContext({ ...input, supportsNativeAudio: false }),
+      ).rejects.toThrow(/audio input/i);
+      const later = await materializeProviderContext({
+        ...input,
+        context: {
+          ...context,
+          messages: [saved, { role: "user", content: "again", timestamp: 2 }],
+        },
+      });
+      expect(later.messages[0]).toEqual(provider.messages[0]);
+      expect(later.messages[1]?.content).toBe("again");
+    });
+  },
+);
+
+it("rejects a recording before dispatch rather than substituting text", async () => {
+  await withOpenClawTestState({ label: "unsupported-chat-audio" }, async (state) => {
+    const params = attachmentParams("unsupported-audio", "clip.wav", wav, { message: "" });
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], { type: "audio", mimeType: "audio/wav" });
+    const { result, respond } = await prepareAttachmentFixture({
+      params,
+      session: { cfg: attachmentConfig(state) },
+      abortCleanup: () => {},
+      context: {
+        logGateway: createSubsystemLogger("test/native-audio"),
+        loadGatewayModelCatalog: async () => [
+          { id: "fixture", provider: "fixture", name: "text", input: ["text"] },
+        ],
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
+    );
+  });
+});

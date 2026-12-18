@@ -140,6 +140,14 @@ The Context panel shows remaining space and reserve when a prompt budget is know
 
 When the provider reports a prompt cache lifetime, the Usage table shows **Prompt cache**: `warm for 2:30`, `warm until 2:31 PM` (over five minutes left), `expired`, or `—` during a run. `/usage` reports the same.
 
+### Send a recording
+
+Choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recording stops at the attachment size limit.
+
+Choose a model whose Responses endpoint accepts audio input. The model receives the WAV file and any text you type, not a transcript. If you select a voice note transcriber, the chat can show a caption with the clip. You can send a recording without a transcriber.
+
+To send editable text instead, use the microphone for dictation.
+
 ### Voice dictation
 
 Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.

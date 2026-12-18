@@ -120,6 +120,7 @@ export function readTranscriptMediaEntries(message: unknown) {
             path,
             mediaType: fact.contentType ?? fact.kind,
             fileName: fact.fileName,
+            ...(fact.nativeAudio && fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
             ...(fact.origin ? { origin: fact.origin } : {}),
             ...(fact.sizeBytes !== undefined ? { sizeBytes: fact.sizeBytes } : {}),
             ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),

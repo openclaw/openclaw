@@ -25,6 +25,30 @@ it.each([
   },
 );
 
+it("requires native audio only for recorded WAVs, including after draft recovery", () => {
+  const wav = {
+    origin: "file" as const,
+    fileName: "recording-123.wav",
+    mimeType: "audio/wav",
+    dataUrl: "data:audio/wav;base64,UklGRg==",
+  };
+  const submitted = buildChatApiAttachments([
+    { ...wav, id: "recorded", recordedAudio: true },
+    { ...wav, id: "uploaded" },
+  ]);
+  const payload = {
+    origin: "file",
+    fileName: wav.fileName,
+    mimeType: wav.mimeType,
+    content: "UklGRg==",
+  };
+  expect(submitted).toEqual([
+    { ...payload, type: "audio" },
+    { ...payload, type: "file" },
+  ]);
+  expect(buildChatApiAttachments(restoreChatApiAttachments(submitted))).toEqual(submitted);
+});
+
 it("preserves a headerless CSV through upload serialization and draft recovery", () => {
   const submitted = buildChatApiAttachments([
     {

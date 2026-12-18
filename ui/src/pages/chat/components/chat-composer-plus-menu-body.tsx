@@ -328,6 +328,7 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         previous.values.every((value, index) => Object.is(value, next.values[index])),
     },
   );
+  const audioDisabled = createMemo(() => props.menu.inputHandle.audioDisabled());
   const attachmentMode = createMemo(() => {
     const { attachments } = props.menu;
     return !uploadsEnabled(attachments.uploadConfig)
@@ -356,7 +357,11 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     { keyed: ([id]) => id },
   );
   const root = () =>
-    rootItems(rootInputs().menu, plugins(), composerAttachmentMenuItems(attachmentMode()));
+    rootItems(
+      rootInputs().menu,
+      plugins(),
+      composerAttachmentMenuItems(attachmentMode(), audioDisabled()),
+    );
   const items = createMemo(
     (): MenuEntry[] => {
       if (!props.view.startsWith("plugin:")) {

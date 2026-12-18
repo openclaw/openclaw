@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
-import { resolveProviderContext, type ProviderContext } from "@openclaw/ai/provider-types";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+  type ProviderStreamOptions,
+} from "@openclaw/ai/provider-types";
 import { describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { bindStreamLlmRuntime } from "../../../llm/model-runtime-binding.js";
@@ -10,6 +15,10 @@ import {
   type ProviderRuntimePluginHandle,
 } from "../../../plugins/provider-hook-runtime.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import {
+  model as configuredModel,
+  providerConfig,
+} from "../../model-catalog-fixtures.test-support.js";
 import type { StreamFn } from "../../runtime/index.js";
 import {
   createAssistant,
@@ -24,13 +33,21 @@ const { createFixture } = await vi.hoisted(
 );
 
 describe("embedded provider image handoff", () => {
-  it("keeps images within the configured imageMaxDimensionPx", async () => {
+  it("keeps image limits and forwards declared Responses audio in a mixed turn", async () => {
     await withOpenClawTestState({ label: "provider-image-limits" }, async (testState) => {
       const image = createSolidPngBuffer(1600, 8, { r: 0, g: 0, b: 255 });
       const imagePath = path.join(testState.workspaceDir, "wide.png");
       await fs.writeFile(imagePath, image);
+      const audioPath = path.join(testState.workspaceDir, "clip.wav");
+      const audio = Buffer.from(
+        "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+        "hex",
+      );
+      await fs.writeFile(audioPath, audio);
       let provider: ProviderContext | undefined;
+      let providerOptions: ProviderStreamOptions | undefined;
       const providerStream: StreamFn = async (_model, context, options) => {
+        providerOptions = options;
         provider = await resolveProviderContext(context, options);
         return createAssistantResultStream(createAssistant(model, "ok"));
       };
@@ -49,7 +66,14 @@ describe("embedded provider image handoff", () => {
       );
       const fixture = await createFixture({ exerciseTerminalMerges: false });
       Object.assign(fixture.input.attempt, {
-        config: { agents: { defaults: { imageMaxDimensionPx: 2400 } } },
+        config: {
+          ...providerConfig(model.provider, {
+            api: "openai-responses",
+            baseUrl: model.baseUrl,
+            models: [configuredModel(model.id, model.name, { input: ["text", "image", "audio"] })],
+          }),
+          agents: { defaults: { imageMaxDimensionPx: 2400 } },
+        },
         model,
         modelId: model.id,
         provider: model.provider,
@@ -79,10 +103,21 @@ describe("embedded provider image handoff", () => {
         role: "user" as const,
         content: "describe the attachment",
         timestamp: 1,
-        __openclaw: { media: [{ path: imagePath, contentType: "image/png" }] },
+        __openclaw: {
+          media: [
+            { path: imagePath, contentType: "image/png" },
+            { path: audioPath, contentType: "audio/wav", nativeAudio: true },
+          ],
+        },
       };
       await (await session.agent.streamFn!(model, { messages: [message] }, {})).result();
 
+      expect(providerOptions?.[PROVIDER_MODEL_INPUT]).toEqual(["text", "image", "audio"]);
+      expect(provider?.messages[0]?.content).toContainEqual({
+        type: "audio",
+        data: audio.toString("base64"),
+        mimeType: "audio/wav",
+      });
       expect(provider?.messages[0]?.content).toContainEqual({
         type: "image",
         data: image.toString("base64"),

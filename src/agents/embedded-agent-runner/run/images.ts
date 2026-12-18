@@ -1,6 +1,6 @@
 import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -564,6 +564,7 @@ type PromptMediaOptions = {
   localRoots?: readonly string[] | (() => readonly string[]);
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
+  supportsNativeAudio?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -579,6 +580,37 @@ const VIDEO_OMISSION = {
   invalid: "(video omitted: invalid video MIME type)",
   limit: "(video omitted: native video byte limit exceeded)",
 } as const;
+
+async function materializeAudioFact(
+  fact: MediaFact,
+  options: PromptMediaOptions,
+  current: boolean,
+): Promise<ModelInputContent | undefined> {
+  if (!options.supportsNativeAudio) {
+    if (current) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
+    return undefined;
+  }
+  const ref = resolveMediaFactLocalRef(fact);
+  const loaded =
+    ref &&
+    (await loadMediaFromRef(
+      { ...ref, workspaceDir: fact.workspaceDir },
+      { ...options, maxBytes: MAX_AUDIO_BYTES },
+      "Native audio",
+      true,
+    ));
+  options.signal?.throwIfAborted();
+  const mimeType = normalizeMimeType(loaded?.contentType);
+  if (loaded?.kind !== "audio" || (mimeType !== "audio/wav" && mimeType !== "audio/mpeg")) {
+    if (current) {
+      throw new Error("Unable to load the recording. Attach a WAV or MP3 file and try again.");
+    }
+    return undefined;
+  }
+  return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
 
 async function materializeVideoFact(
   fact: MediaFact,
@@ -661,7 +693,8 @@ async function materializePromptMediaMessages(
       const projected: ModelInputContent[] = content.filter(
         (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
       );
-      if (!resolvedMedia.some(isVideoMediaFact)) {
+      const nativeAudio = options.provider && resolvedMedia.some((fact) => fact.nativeAudio);
+      if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
       const imagesByFact = new Map<number, ImageContent[]>();
@@ -677,6 +710,11 @@ async function materializePromptMediaMessages(
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
+        } else if (nativeAudio && fact.nativeAudio) {
+          const audio = await materializeAudioFact(fact, options, index === activeUserIndex);
+          if (audio) {
+            projected.push(audio);
+          }
         } else if (isVideoMediaFact(fact)) {
           projected.push(
             options.provider
@@ -686,7 +724,9 @@ async function materializePromptMediaMessages(
         }
       }
       projected.push(...factlessImages);
-      return projected;
+      return nativeAudio
+        ? projected.filter((part) => part.type !== "text" || part.text.trim())
+        : projected;
     })();
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {

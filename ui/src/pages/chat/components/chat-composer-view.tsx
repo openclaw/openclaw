@@ -91,7 +91,9 @@ export function renderChatComposerView(
   let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
-  const inputHandle = createChatAttachmentInputHandle();
+  const inputHandle = createChatAttachmentInputHandle(() =>
+    Boolean(props.realtimeTalkActive || context().dictation?.active),
+  );
   let shell: HTMLDivElement | undefined;
   let placeholderElement: HTMLSpanElement | undefined;
   const { mobileEditing, mobileResting, keyboardNavigation, lifecycle } =

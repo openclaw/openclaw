@@ -1,9 +1,12 @@
-import { For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import type { AttachmentInputKind, ChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 import { appendChatAttachmentFiles } from "./chat-attachments.ts";
 import type { OpenClawChatCameraCapture } from "./chat-camera-capture.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+
+const AudioRecorder = lazy(() => import("./chat-audio-recorder.tsx"), { export: "AudioRecorder" });
 
 export function ChatAttachmentInputs(
   props: ChatAttachmentControlsProps & { inputHandle: ChatAttachmentInputHandle },
@@ -18,17 +21,36 @@ export function ChatAttachmentInputs(
       {(_enabled) => {
         const inputs: Partial<Record<AttachmentInputKind, HTMLInputElement>> = {};
         let camera: OpenClawChatCameraCapture | undefined;
-        onSettled(() => props.inputHandle.bindInputs({ inputs, camera }));
+        const scope = () => props.readSignal ?? props.attachmentReads?.readSignal;
+        const audioScope = createMemo(() =>
+          props.disabled ||
+          props.imagesOnly ||
+          props.inputHandle.audioDisabled() ||
+          props.cameraActive === false
+            ? false
+            : (scope() ?? true),
+        );
+        const [recording, setRecording] = createSignal(() => {
+          audioScope();
+          return false;
+        });
+        const close = () => setRecording(false);
+        const audio = { show: () => setRecording(Boolean(audioScope()) && !scope()?.aborted) };
+        onSettled(() => props.inputHandle.bindInputs({ inputs, camera, audio }));
         return (
           <>
-            {}
+            <Show when={recording()}>
+              <ChatLazyBoundary onClose={close}>
+                <AudioRecorder controls={props} onClose={close} />
+              </ChatLazyBoundary>
+            </Show>
             <openclaw-chat-camera-capture
               ref={(element) => {
                 camera = element;
               }}
               style={{ display: "contents" }}
               prop:disabled={Boolean(props.disabled) || props.cameraActive === false}
-              prop:readSignal={props.readSignal ?? props.attachmentReads?.readSignal}
+              prop:readSignal={scope()}
               prop:onCapture={(file: File) => {
                 if (!props.disabled) {
                   appendChatAttachmentFiles([file], props);
@@ -41,7 +63,6 @@ export function ChatAttachmentInputs(
               {(kind) => {
                 let pickScope: { signal: AbortSignal | undefined } | undefined;
                 let cancelled = false;
-                const scope = () => props.readSignal ?? props.attachmentReads?.readSignal;
                 return (
                   <input
                     ref={(element) => {
