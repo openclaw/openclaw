@@ -9110,24 +9110,117 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     chmodSync(trustedFinalizer, 0o755);
 
     const digest = (contents: Buffer) => createHash("sha256").update(contents).digest("hex");
-    const pluginSource = Buffer.from(
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'if [[ ${1:-} == "--appimage-offset" ]]; then',
-        "  printf '16\\n'",
-        "  exit 0",
-        "fi",
-        '[[ "$1" == "--appdir" && -d "$2" ]]',
-        '[[ "${ARCH:?}" == "${EXPECTED_ARCH:?}" ]]',
-        '[[ -f "${LDAI_RUNTIME_FILE:?}" ]]',
-        'printf "executed\\n" > "$PLUGIN_SENTINEL"',
-        'cat "$LDAI_RUNTIME_FILE" > "$LDAI_OUTPUT"',
-        `printf '\\n#!/bin/sh\\nexit 0\\n' >> "$LDAI_OUTPUT"`,
-        'chmod +x "$LDAI_OUTPUT"',
-        "",
-      ].join("\n"),
-    );
+    // The pinned linuxdeploy AppImage plugin is itself an AppImage, so its
+    // runtime prefix advertises the plugin's own update information in the ELF
+    // section .upd_info. This fixture reproduces that shape: a synthetic ELF64
+    // image carrying the inherited value, followed by a shell body. execve
+    // rejects ET_REL with ENOEXEC, so bash re-runs the file as a shell script;
+    // e_ident keeps the first line free of NUL bytes and no later ELF byte is
+    // shell syntax, which keeps the fixture executable for --appimage-offset
+    // and --appdir.
+    const inheritedUpdateInformation =
+      "gh-releases-zsync|linuxdeploy|linuxdeploy-plugin-appimage|continuous|linuxdeploy-plugin-appimage-x86_64.AppImage";
+    const nameTableSize = 48;
+    const updateInformationSize = 1024;
+    const elfHeaderSize = 64;
+    const updateInformationOffset = elfHeaderSize + nameTableSize;
+    const sectionHeaderSize = 64;
+    const sectionHeaderCount = 3;
+    const runtimeSize =
+      updateInformationOffset + updateInformationSize + sectionHeaderSize * sectionHeaderCount;
+    const pluginSource = (() => {
+      const u16 = (value: number) => {
+        const field = Buffer.alloc(2);
+        field.writeUInt16LE(value);
+        return field;
+      };
+      const u32 = (value: number) => {
+        const field = Buffer.alloc(4);
+        field.writeUInt32LE(value);
+        return field;
+      };
+      const u64 = (value: number) => {
+        const field = Buffer.alloc(8);
+        field.writeBigUInt64LE(BigInt(value));
+        return field;
+      };
+      const sectionHeader = (name: number, type: number, offset: number, size: number) =>
+        Buffer.concat([
+          u32(name),
+          u32(type),
+          u64(0),
+          u64(0),
+          u64(offset),
+          u64(size),
+          u32(0),
+          u32(0),
+          u64(1),
+          u64(0),
+        ]);
+      const nameTable = Buffer.alloc(nameTableSize);
+      Buffer.from("\0.shstrtab\0.upd_info\0", "latin1").copy(nameTable);
+      const updateInformation = Buffer.alloc(updateInformationSize);
+      Buffer.from(inheritedUpdateInformation, "latin1").copy(updateInformation);
+      // e_ident is 16 bytes and every remaining ELF64 header field is 48 bytes.
+      const identPaddingSize = elfHeaderSize - 10 - 48;
+      const sectionHeadersOffset = updateInformationOffset + updateInformationSize;
+      const elf = Buffer.concat([
+        Buffer.concat([
+          // ELF magic, ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_LINUX,
+          // ABI version, then a newline that ends the shell's first line.
+          Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x03, 0x01, 0x0a]),
+          Buffer.alloc(identPaddingSize),
+          u16(1), // e_type = ET_REL: never loadable, so bash runs it as a script
+          u16(183), // e_machine: 0xb7 keeps this field free of shell syntax
+          u32(1), // e_version
+          u64(0), // e_entry
+          u64(0), // e_phoff
+          u64(sectionHeadersOffset), // e_shoff
+          u32(0), // e_flags
+          u16(elfHeaderSize),
+          u16(0),
+          u16(0),
+          u16(sectionHeaderSize),
+          u16(sectionHeaderCount),
+          u16(1), // e_shstrndx
+        ]),
+        nameTable,
+        updateInformation,
+        sectionHeader(0, 0, 0, 0),
+        sectionHeader(1, 3, elfHeaderSize, nameTableSize),
+        sectionHeader(11, 1, updateInformationOffset, updateInformationSize),
+      ]);
+      expect(elf.length, "ELF fixture length").toBe(runtimeSize);
+      const shellSyntaxBytes = new Set([
+        0x0a, 0x22, 0x24, 0x26, 0x27, 0x28, 0x29, 0x3b, 0x3c, 0x3e, 0x5c, 0x60,
+      ]);
+      expect(
+        [...elf.subarray(10)].filter((byte) => shellSyntaxBytes.has(byte)),
+        "ELF fixture bytes must stay free of shell syntax",
+      ).toEqual([]);
+      return Buffer.concat([
+        elf,
+        Buffer.from(
+          [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            'if [[ ${1:-} == "--appimage-offset" ]]; then',
+            `  printf '%s\\n' "${runtimeSize}"`,
+            "  exit 0",
+            "fi",
+            '[[ "$1" == "--appdir" && -d "$2" ]]',
+            '[[ "${ARCH:?}" == "${EXPECTED_ARCH:?}" ]]',
+            '[[ -f "${LDAI_RUNTIME_FILE:?}" ]]',
+            'printf "executed\\n" > "$PLUGIN_SENTINEL"',
+            'cat "$LDAI_RUNTIME_FILE" > "$LDAI_OUTPUT"',
+            `printf '\\n#!/bin/sh\\nexit 0\\n' >> "$LDAI_OUTPUT"`,
+            'chmod +x "$LDAI_OUTPUT"',
+            "",
+          ].join("\n"),
+          "latin1",
+        ),
+      ]);
+    })();
     const createToolFixtures = (
       arch: "x86_64" | "aarch64",
       sourceDir: string,
@@ -9244,7 +9337,27 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       toolSources.get("linuxdeploy-plugin-appimage.AppImage"),
       "AppImage plugin source",
     );
-    expect(readFileSync(runtime)).toEqual(appImagePlugin.subarray(0, 16));
+    const derivedRuntime = readFileSync(runtime);
+    expect(derivedRuntime.length, "derived runtime length").toBe(runtimeSize);
+    expect(
+      derivedRuntime.subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      Buffer.concat([
+        derivedRuntime.subarray(0, updateInformationOffset),
+        derivedRuntime.subarray(updateInformationOffset + updateInformationSize),
+      ]),
+      "every derived runtime byte outside .upd_info must match the pinned plugin",
+    ).toEqual(
+      Buffer.concat([
+        appImagePlugin.subarray(0, updateInformationOffset),
+        appImagePlugin.subarray(updateInformationOffset + updateInformationSize, runtimeSize),
+      ]),
+    );
     expect(statSync(runtime).mode & 0o777).toBe(0o444);
     const rejectedStaleCache = runTools(["prepare"]);
     expect(rejectedStaleCache.status).not.toBe(0);
@@ -9319,13 +9432,48 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       library: true,
       executed: false,
     });
-    writeFileSync(runtime, appImagePlugin.subarray(0, 16), { mode: 0o644 });
+    writeFileSync(runtime, derivedRuntime, { mode: 0o644 });
+    chmodSync(runtime, 0o444);
+
+    resetBundle();
+    const inheritedRuntime = Buffer.from(derivedRuntime);
+    Buffer.from(inheritedUpdateInformation, "latin1").copy(
+      inheritedRuntime,
+      updateInformationOffset,
+    );
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, inheritedRuntime);
+    chmodSync(runtime, 0o444);
+    const rejectedInheritedUpdateInformation = runFinalizer();
+    expect(
+      rejectedInheritedUpdateInformation.status,
+      `${rejectedInheritedUpdateInformation.stdout}${rejectedInheritedUpdateInformation.stderr}`,
+    ).not.toBe(0);
+    expect(bundle.state(pluginSentinel)).toMatchObject({
+      bytes: Buffer.from("pre-finalized"),
+      library: true,
+      executed: false,
+    });
+    expect(readFileSync(`${appImage}.sig`, "utf8")).toBe("stale-signature");
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
     chmodSync(runtime, 0o444);
 
     resetBundle();
     expectProcessExit(runFinalizer());
     expect(readFileSync(appImage).subarray(0, 16)).toEqual(appImagePlugin.subarray(0, 16));
     expect(readFileSync(appImage, "utf8")).toContain("#!/bin/sh");
+    expect(
+      readFileSync(appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized AppImage must not advertise the plugin's update information",
+    ).toBe(false);
+    expect(
+      readFileSync(appImage).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "finalized AppImage .upd_info must stay empty",
+    ).toEqual(Buffer.alloc(updateInformationSize));
     expect(bundle.state(pluginSentinel)).toMatchObject({
       signature: false,
       library: false,
@@ -9379,6 +9527,17 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     expect(readFileSync(armBundle.appImage).subarray(0, 16)).toEqual(
       appImagePlugin.subarray(0, 16),
     );
+    expect(
+      readFileSync(path.join(armToolsDir, ".appimage-runtime-aarch64")).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived aarch64 runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      readFileSync(armBundle.appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized aarch64 AppImage must not advertise the plugin's update information",
+    ).toBe(false);
 
     const writeSigningToolFixtures = (root: string) => {
       const bin = path.join(root, "bin");
