@@ -216,9 +216,7 @@ docs/plugins/tool-plugins.md	45
 docs/plugins/voice-call/realtime-and-streaming.md	40
 docs/plugins/workboard.md	91
 docs/providers/anthropic.md	73
-docs/providers/clawrouter.md	59
-docs/providers/google.md	47
-docs/providers/llmman.md	58
+docs/providers/llmman.md	37
 docs/providers/openai/models.md	36
 docs/providers/openai/voice-and-speech.md	36
 docs/providers/openrouter.md	34
@@ -267,7 +265,7 @@ docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
-docs/web/control-ui/panels.md	59
+docs/web/control-ui/panels.md	60
 docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	59
 docs/web/dashboard-architecture.md	59
