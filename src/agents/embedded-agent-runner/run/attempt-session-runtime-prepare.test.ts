@@ -418,7 +418,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       ["openai-completions", bounded],
     ] as const) {
       input.attempt.model = { ...input.attempt.model, api };
-      const history = createDeferredCore<void>();
+      const history = createDeferredCore();
       const rendered = createDeferredCore<Awaited<ReturnType<typeof render>>>();
       mocks.prepareSessionManager.mockImplementationOnce(async (sessionInput) => {
         await history.promise;
@@ -937,7 +937,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     };
     input.toolBase.toolSearchCatalogRef = toolSearchCatalogRef;
     input.attempt.contextTokenBudget = 7_680;
-    const contextReady = createDeferredCore<void>();
+    const contextReady = createDeferredCore();
     input.setup = createAttemptSetupFixture({
       recordPrepWait: (stage) => {
         if (stage === "system-prompt.context") {
@@ -962,7 +962,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         toolSearchCatalogRef,
         toolSearchRuntimeConfig: input.attempt.config,
       });
-    const historyReady = createDeferredCore<void>();
+    const historyReady = createDeferredCore();
     const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
     mocks.prepareSessionManager.mockImplementationOnce(async (sessionInput) => {
       await historyReady.promise;
