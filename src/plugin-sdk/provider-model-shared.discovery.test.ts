@@ -195,6 +195,21 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     });
     expect(limited?.compat?.thinkingLevels).toBeUndefined();
     expect(limited?.thinkingLevelMap).toBeUndefined();
+    for (const maxTokens of [1024, 65536]) {
+      const declaration = {
+        ...onboarded,
+        models: onboarded.models.map((model) => ({ ...model, maxTokens })),
+      };
+      const source = {
+        ...declaration,
+        models: declaration.models.map(({ contextWindow: _window, ...model }) => model),
+      };
+      const [bounded] = mergeProviderModels(refreshed.provider, declaration, {
+        providerId: id,
+        sourceModelFields: buildSourceModelFields({ [id]: source }),
+      }).models;
+      expect(bounded?.maxTokens).toBe(Math.min(maxTokens, 32768));
+    }
     const other = mergeProviderModels(
       refreshed.provider,
       { ...onboarded, baseUrl: defaultBaseUrl },

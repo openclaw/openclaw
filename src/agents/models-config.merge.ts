@@ -22,6 +22,7 @@ import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
 } from "./model-thinking-compat.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -188,30 +189,38 @@ export function mergeProviderModels(
       configuredRoute,
       options?.owners,
     );
+    const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
+    const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
     const input =
-      sourceFields?.inputOmitted && catalogRouteMatches && implicitModel.input !== undefined
+      sourceFields?.inputOmitted && (!alias || useListing) && implicitModel.input !== undefined
         ? implicitModel.input
-        : (explicitModel.input ?? implicitModel.input);
+        : "input" in explicitModel
+          ? explicitModel.input
+          : implicitModel.input;
     const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
     const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
     const contextWindow =
-      sourceFields?.contextWindowOmitted && catalogRouteMatches && listedWindow
+      sourceFields?.contextWindowOmitted && useListing && listedWindow
         ? listedWindow
         : (configuredWindow ?? listedWindow);
     const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
     const contextTokens =
       asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      (inheritedTokens && contextWindow
-        ? Math.min(inheritedTokens, contextWindow)
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
         : inheritedTokens);
     const listedLimit = asPositiveFiniteNumber(implicitModel.maxTokens);
     const useListedLimit =
       explicitMaxTokens === undefined ||
       (sourceFields?.maxTokensOmitted &&
-        catalogRouteMatches &&
+        useListing &&
         listedLimit !== undefined &&
         listedLimit < explicitMaxTokens);
-    const maxTokens = useListedLimit ? listedLimit : explicitMaxTokens;
+    const selectedLimit = useListedLimit ? listedLimit : explicitMaxTokens;
+    const maxTokens =
+      useListing && contextWindow && selectedLimit
+        ? Math.min(contextWindow, selectedLimit)
+        : selectedLimit;
     const maxTokensSource = useListedLimit
       ? implicitModel.maxTokensSource
       : explicitModel.maxTokensSource;
@@ -270,11 +279,11 @@ export function mergeProviderModels(
         input,
         cost,
         reasoning:
-          sourceFields?.reasoningOmitted &&
-          catalogRouteMatches &&
-          implicitModel.reasoning !== undefined
+          sourceFields?.reasoningOmitted && useListing && implicitModel.reasoning !== undefined
             ? implicitModel.reasoning
-            : (explicitModel.reasoning ?? implicitModel.reasoning),
+            : "reasoning" in explicitModel
+              ? explicitModel.reasoning
+              : implicitModel.reasoning,
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
