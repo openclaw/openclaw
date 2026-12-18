@@ -18,7 +18,6 @@ const GOOGLE_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 // Voice Call and the Talk relay stream G.711 mu-law at 8 kHz; Gemini Live takes PCM16.
 const GOOGLE_REALTIME_TRANSCRIPTION_SAMPLE_RATE = 8_000;
-// After audioStreamEnd, Gemini closes the current utterance in well under a second.
 const GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS = 2_500;
 
 type GoogleLiveTranscriptionEvent = {
@@ -46,12 +45,10 @@ function normalizeProviderConfig(
       value: google.apiKey ?? cfg?.models?.providers?.google?.apiKey,
       path: "plugins.entries.voice-call.config.streaming.providers.google.apiKey",
     }),
-    model: normalizeOptionalString(google.model),
+    model: normalizeOptionalString(google.model)?.replace(/^models\//u, ""),
   };
 }
 
-// The SDK codec is only exported with the realtime-voice runtime, too heavy for
-// a provider the capability catalog builds at startup.
 const MULAW_TO_PCM16 = Int16Array.from({ length: 256 }, (_, byte) => {
   const inverted = ~byte & 0xff;
   const magnitude = (((inverted & 0x0f) << 3) + 0x84) << ((inverted & 0x70) >> 4);
@@ -84,13 +81,9 @@ export function buildGoogleRealtimeTranscriptionProvider({
     id: "google",
     label: "Gemini Live Transcription",
     defaultModel: GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
-    // After every other bundled provider: setups that already have one of
-    // their keys keep it when Google also finds a Gemini key.
     autoSelectOrder: 50,
     resolveConfig: ({ cfg, rawConfig }) => normalizeProviderConfig(rawConfig, cfg),
     isConfigured,
-    // A key saved for Google counts only for the provider that config or the
-    // request names, as for Deepgram.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -124,8 +117,11 @@ export function buildGoogleRealtimeTranscriptionProvider({
           const error = new Error(
             normalizeOptionalString(event.error.message) ?? "Gemini Live transcription error",
           );
-          if (transport.isReady()) {
+          if (ending || transport.isReady()) {
             req.onError?.(error);
+            if (ending) {
+              finish(transport);
+            }
           } else {
             transport.failConnect(error);
           }
@@ -153,8 +149,12 @@ export function buildGoogleRealtimeTranscriptionProvider({
         providerId: "google",
         callbacks: req,
         url: GOOGLE_LIVE_URL,
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
+          if (model !== GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL) {
+            throw new Error(
+              `Google streaming transcription requires ${GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL}. Set streaming.providers.google.model or remove the override.`,
+            );
+          }
           const apiKey =
             directApiKey ||
             (await resolveProviderAuthProfileApiKey({
@@ -163,7 +163,9 @@ export function buildGoogleRealtimeTranscriptionProvider({
               profileTypes: ["api_key"],
             }));
           if (!apiKey) {
-            throw new Error("Gemini API key missing");
+            throw new Error(
+              "Gemini API key missing. Set GEMINI_API_KEY or configure a Google API key.",
+            );
           }
           return { "x-goog-api-key": apiKey };
         },

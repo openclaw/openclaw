@@ -498,10 +498,10 @@ Runtime behavior:
 
 <Tabs>
   <Tab title="Google">
-    Defaults: API key `streaming.providers.google.apiKey`,
-    `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`;
-    model `gemini-transcribe-live-1`. Gemini's voice activity detection ends
-    each utterance; there is no endpointing setting.
+    Set the API key in `streaming.providers.google.apiKey`,
+    `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`.
+    Streaming transcription requires `gemini-transcribe-live-1`. Omit the
+    model to use it automatically. Gemini detects the end of each utterance.
 
     ```json5
     {

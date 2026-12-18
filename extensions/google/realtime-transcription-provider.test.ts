@@ -7,7 +7,6 @@ import { buildGoogleRealtimeTranscriptionProvider } from "./realtime-transcripti
 
 type Event = Parameters<NonNullable<RealtimeTranscriptionWebSocketSessionOptions["onMessage"]>>[0];
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 let lastOptions: RealtimeTranscriptionWebSocketSessionOptions | undefined;
 const provider = buildGoogleRealtimeTranscriptionProvider({
@@ -68,7 +67,7 @@ afterEach(() => {
 
 it("asks Gemini Live for input transcription and is ready on setupComplete", async () => {
   const { options, transport, sent, receive } = createScenario({
-    providers: { google: { apiKey: "fixture-key", model: "gemini-custom-transcribe" } },
+    providers: { google: { apiKey: "fixture-key", model: "models/gemini-transcribe-live-1" } },
   });
   expect(options.url).toMatch(/^wss:\/\/generativelanguage\.googleapis\.com\/ws\//);
   expect(await (options.headers as () => Promise<object>)()).toEqual({
@@ -76,16 +75,22 @@ it("asks Gemini Live for input transcription and is ready on setupComplete", asy
   });
   options.onOpen?.(transport);
   expect(sent).toEqual([
-    { setup: { model: "models/gemini-custom-transcribe", inputAudioTranscription: {} } },
+    { setup: { model: "models/gemini-transcribe-live-1", inputAudioTranscription: {} } },
   ]);
   expect(transport.markReady).not.toHaveBeenCalled();
   receive({ setupComplete: {} });
   expect(transport.markReady).toHaveBeenCalledOnce();
 });
 
+it("rejects conversational models before opening a transcription socket", async () => {
+  const { options } = createScenario({ apiKey: "fixture-key", model: "gemini-live-1" });
+  await expect((options.headers as () => Promise<object>)()).rejects.toThrow(
+    "Google streaming transcription requires gemini-transcribe-live-1",
+  );
+});
+
 it("sends relay mu-law as 8 kHz PCM16", () => {
   const { options, transport, sent } = createScenario();
-  // 0xff and 0x7f are the two mu-law zeros, 0x00 and 0x80 the extremes.
   options.sendAudio(Buffer.from([0xff, 0x7f, 0x00, 0x80]), transport);
   const audio = (sent[0] as { realtimeInput: { audio: { mimeType: string; data: string } } })
     .realtimeInput.audio;
@@ -157,6 +162,20 @@ it("closes without a transcript when Gemini never confirms an interim result", (
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 
+it("reports a drain error after the shared transport clears readiness", () => {
+  vi.useFakeTimers();
+  const { options, transport, receive, onError, onTranscript } = createScenario();
+  receive({ setupComplete: {} }, interim("Allume la"));
+  transport.isReady = () => false;
+  options.onClose?.(transport);
+  receive({ error: { message: "finalization failed" } });
+  expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("finalization failed"));
+  expect(transport.failConnect).not.toHaveBeenCalled();
+  expect(onTranscript).not.toHaveBeenCalled();
+  vi.runAllTimers();
+  expect(transport.closeNow).toHaveBeenCalledOnce();
+});
+
 it("fails the connection on a setup error and reports later errors", () => {
   const { transport, onError, receive } = createScenario();
   receive({ error: { message: "model not found" } });
@@ -173,7 +192,6 @@ it.each([
   vi.stubEnv("GEMINI_API_KEY", envKey);
   vi.stubEnv("GOOGLE_API_KEY", "");
   savedKey.mockResolvedValue("saved-key");
-  // Unnamed, as a candidate of automatic selection, the saved key does not count.
   expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig })).toBe(
     apiKey !== "saved-key",
   );
@@ -191,7 +209,5 @@ it("reports a missing key when connecting", async () => {
   vi.stubEnv("GOOGLE_API_KEY", "");
   expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig: {} })).toBe(false);
   const { options } = createScenario({});
-  await expect((options.headers as () => Promise<object>)()).rejects.toThrow(
-    /^Gemini API key missing$/,
-  );
+  await expect((options.headers as () => Promise<object>)()).rejects.toThrow("Set GEMINI_API_KEY");
 });
