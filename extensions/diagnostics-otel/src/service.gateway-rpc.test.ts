@@ -887,6 +887,22 @@ test("nests request phases and SQLite worker requests under the live Gateway RPC
   ).toEqual([undefined, undefined, undefined, "true", undefined]);
 });
 
+test("uses the observed RPC timestamps across a millisecond boundary", async () => {
+  await startOtelService({ traces: true });
+  await waitForDiagnosticEventsDrained();
+  const request = createDiagnosticTraceContext();
+  const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
+  const received = { ...rpc, phase: "received", observedAtMs: 1_797_622_773_113.75 } as const;
+  emit(received);
+  emit({ ...rpc, ...dispatched(0.625), observedAtMs: 1_797_622_773_114.375 });
+  await waitForDiagnosticEventsDrained();
+
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  expect(dispatch.startTime).toEqual([1_797_622_773, 113_750_000]);
+  expect(dispatch.endTime).toEqual([1_797_622_773, 114_375_000]);
+});
+
 test("keeps dispatch and handler span durations equal to the measured RPC timings", async () => {
   await startOtelService({ traces: true });
   await waitForDiagnosticEventsDrained();

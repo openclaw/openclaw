@@ -124,6 +124,8 @@ describe("dedicated worker RPC", () => {
     try {
       await gate.entered;
       now = 140;
+      const wallReceivedAt = Date.now() + 3_600_000;
+      vi.spyOn(Date, "now").mockImplementation(() => wallReceivedAt + now - 140);
       harness.sendRequest("worker.inference.start", INFERENCE_START, "inference-request");
       expect(harness.service.startInference).not.toHaveBeenCalled();
       now = 180;
@@ -131,11 +133,12 @@ describe("dedicated worker RPC", () => {
       await settled(events, 2);
       const inference = events.filter((event) => event.method === "worker.inference.start");
       expect(inference).toMatchObject([
-        { phase: "received" },
-        { phase: "response", outcome: "ok", durationMs: 40 },
+        { phase: "received", ts: wallReceivedAt },
+        { phase: "response", outcome: "ok", durationMs: 40, ts: wallReceivedAt + 40 },
         { phase: "handler", admissionMs: 40, durationMs: 30, outcome: "returned" },
         {
           phase: "dispatch",
+          ts: wallReceivedAt + 70,
           queueWaitMs: 40,
           durationMs: 70,
           outcome: "returned",

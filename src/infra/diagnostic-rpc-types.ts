@@ -21,6 +21,7 @@ type SessionsListAttribution = {
 type DiagnosticGatewayRpcFields = {
   type: "gateway.rpc";
   method: string;
+  observedAtMs?: number;
 } & (
   | {
       phase: "received";
