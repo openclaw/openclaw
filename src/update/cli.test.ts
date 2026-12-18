@@ -10,7 +10,7 @@ import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
-import type { CallGatewayOptions } from "../gateway/call-options.js";
+import type { CallGatewayOptions, GatewayRequestFunction } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
@@ -180,8 +180,20 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
         : { runId: null, ok: false, message: "refused for the test" };
     }
     if (request.method === "update.runs.get" && runsGet.length) {
-      const { run } = runsGet.shift()!();
-      return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      const read = () => {
+        const next = runsGet.shift();
+        if (!next) {
+          throw new Error("unexpected update.runs.get");
+        }
+        const { run } = next();
+        return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      };
+      const first = read();
+      if (request.onResponse) {
+        const poll = (async () => read()) as GatewayRequestFunction;
+        await request.onResponse(poll, new AbortController().signal, first);
+      }
+      return first;
     }
     throw new Error(`unexpected ${request.method}`);
   },

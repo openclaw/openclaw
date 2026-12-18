@@ -1,5 +1,6 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -55,6 +56,7 @@ import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
+const PROGRESS_POLL_TIMEOUT_MS = 10_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
 const UPDATE_TIMEOUT_MESSAGE =
   "The update did not finish in time. Run `openclaw update status` to see it.";
@@ -78,6 +80,7 @@ async function callGatewayBeforeDeadline<T>(
   request: CallGatewayOptions,
 ): Promise<T> {
   const remaining = requireUpdateBudget(deadline);
+  const timeout = request.timeoutMs;
   const controller = new AbortController();
   const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
     controller.abort(deadline.expired),
@@ -85,7 +88,7 @@ async function callGatewayBeforeDeadline<T>(
   try {
     return await callGateway<T>({
       ...request,
-      timeoutMs: Math.min(request.timeoutMs ?? remaining, remaining),
+      timeoutMs: timeout === null ? null : Math.min(timeout ?? remaining, remaining),
       signal: AbortSignal.any([controller.signal, request.signal ?? controller.signal]),
       assertDispatchCurrent: () => {
         requireUpdateBudget(deadline);
@@ -649,6 +652,21 @@ async function requestGatewayUpdate(
   }
 }
 
+type UpdateRunResponse = { run: UpdateRunRecord | null };
+
+function isRestartingUpdatePollError(error: unknown): boolean {
+  return (
+    isGatewayTransportError(error) ||
+    error instanceof GatewayClientRequestTimeoutError ||
+    (error instanceof GatewayClientRequestError
+      ? error.gatewayCode === "UNAVAILABLE" &&
+        (error.retryable ||
+          error.message ===
+            "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT")
+      : error instanceof Error && error.message.startsWith("gateway closed ("))
+  );
+}
+
 async function followRun(
   runId: string,
   connection: RestartConnection,
@@ -668,28 +686,59 @@ async function followRun(
   };
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
   return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
-    while (remainingUpdateBudget(deadline) > 0) {
+    const budget = () => remainingUpdateBudget(deadline);
+    const pollDelay = () =>
+      sleep(Math.min(POLL_MS, budget()), undefined, { signal }).catch(() =>
+        signal.throwIfAborted(),
+      );
+    while (budget() > 0) {
+      const firstPollTimeout = AbortSignal.timeout(PROGRESS_POLL_TIMEOUT_MS);
       try {
-        const { run } = await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+        await callGatewayBeforeDeadline<UpdateRunResponse>(deadline, {
           ...connection,
           method: "update.runs.get",
           params: { runId },
-          timeoutMs: 10_000,
-          signal,
+          // Keep the authenticated client open after its first response; every later poll carries its own timeout.
+          timeoutMs: null,
+          signal: AbortSignal.any([signal, firstPollTimeout]),
+          onResponse: async (request, connectionSignal, firstResult) => {
+            let result = firstResult as UpdateRunResponse;
+            while (true) {
+              record = result.run ?? prepared;
+              if (record) {
+                logProgress(record);
+              }
+              if (record && record.status !== "running") {
+                return;
+              }
+              await pollDelay();
+              if (budget() === 0) {
+                return;
+              }
+              result = await request<UpdateRunResponse>(
+                "update.runs.get",
+                { runId },
+                {
+                  timeoutMs: Math.min(PROGRESS_POLL_TIMEOUT_MS, budget()),
+                  signal: connectionSignal,
+                },
+              );
+            }
+          },
         });
-        record = run ?? prepared;
+        if (record && record.status !== "running") {
+          return record;
+        }
+        if (budget() === 0) {
+          break;
+        }
       } catch (error) {
         signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
-          isGatewayTransportError(error) ||
-          (error instanceof GatewayClientRequestError &&
-            error.gatewayCode === "UNAVAILABLE" &&
-            (error.retryable ||
-              error.message ===
-                "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
+          isRestartingUpdatePollError(error) || (firstPollTimeout.aborted && isAbortError(error));
         if (!restarting) {
           throw error;
         }
@@ -703,15 +752,7 @@ async function followRun(
           );
         }
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
-      }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal,
-      }).catch(() => signal.throwIfAborted());
+      await pollDelay();
     }
     await readTrialPhase();
     if (record && rollback) {

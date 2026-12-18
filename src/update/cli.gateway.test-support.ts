@@ -59,6 +59,9 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       json: unknown[];
       tokenReads: () => number;
       releaseCustody: () => void;
+      progressConnections: () => number;
+      openProgressConnections: () => number;
+      progressConnectionsAtPoll: number[];
     }) => Promise<void>,
   ) {
     const restartMethod = options.restartMethod ?? "update.run";
@@ -76,6 +79,8 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       createListener: createServer,
     });
     const wss = new WebSocketServer({ server: listener });
+    const progressSockets = new Set<WebSocket>();
+    const progressConnectionsAtPoll: number[] = [];
     try {
       const configPath = path.join(home.home, "openclaw.json");
       vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
@@ -127,6 +132,10 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           } else {
             requests.push(method);
             receipts.push({ method, params });
+            if (method === "update.runs.get") {
+              progressSockets.add(ws);
+              progressConnectionsAtPoll.push(progressSockets.size);
+            }
             if (method === restartMethod) {
               restartDispatched = true;
             }
@@ -155,6 +164,10 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         releaseCustody: () => {
           restartDispatched = false;
         },
+        progressConnections: () => progressSockets.size,
+        openProgressConnections: () =>
+          [...progressSockets].filter((ws) => ws.readyState !== WebSocket.CLOSED).length,
+        progressConnectionsAtPoll,
       });
     } finally {
       vi.useRealTimers();
@@ -176,9 +189,107 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         expect(peer.tokenReads()).toBe(1);
         expect(peer.json).toEqual([peer.output]);
         expect(process.exitCode).toBe(0);
+        await waitForFast(() => expect(peer.openProgressConnections()).toBe(0));
       });
     },
   );
+
+  it("reuses one authenticated progress connection across running update polls", async () => {
+    const running = createUpdateRunRecordFixture("run-wire", {
+      status: "running",
+      phase: "staging",
+      finishedAtMs: null,
+    });
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get" || ++polls > 2) {
+            return false;
+          }
+          sendMinimalGatewayResponse(request.ws, request.id, { run: running });
+          return true;
+        },
+      },
+      async (peer) => {
+        const { setTimeout: actualSleep } =
+          await vi.importActual<typeof import("node:timers/promises")>("node:timers/promises");
+        vi.mocked(sleep).mockImplementation(async () => undefined);
+        try {
+          await peer.update();
+        } finally {
+          vi.mocked(sleep).mockImplementation(actualSleep);
+        }
+        expect(polls).toBe(3);
+        expect(peer.requests).toEqual([
+          "update.run",
+          "update.runs.get",
+          "update.runs.get",
+          "update.runs.get",
+        ]);
+        expect(peer.progressConnectionsAtPoll).toEqual([1, 1, 1]);
+        expect(peer.progressConnections()).toBe(1);
+        expect(peer.tokens).toEqual(["wire-test-token", "wire-test-token"]);
+        expect(peer.tokenReads()).toBe(1);
+        expect(peer.json).toEqual([peer.output]);
+        expect(process.exitCode).toBe(0);
+        await waitForFast(() => expect(peer.openProgressConnections()).toBe(0));
+      },
+    );
+  });
+
+  it("reconnects once after losing the progress connection and keeps following the run", async () => {
+    const running = createUpdateRunRecordFixture("run-wire", {
+      status: "running",
+      phase: "staging",
+      finishedAtMs: null,
+    });
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          polls += 1;
+          if (polls === 2) {
+            request.ws.close(1012, "gateway restart");
+            return true;
+          }
+          if (polls === 4) {
+            return false;
+          }
+          sendMinimalGatewayResponse(request.ws, request.id, { run: running });
+          return true;
+        },
+      },
+      async (peer) => {
+        const { setTimeout: actualSleep } =
+          await vi.importActual<typeof import("node:timers/promises")>("node:timers/promises");
+        vi.mocked(sleep).mockImplementation(async () => undefined);
+        try {
+          await peer.update();
+        } finally {
+          vi.mocked(sleep).mockImplementation(actualSleep);
+        }
+        expect(polls).toBe(4);
+        expect(peer.requests).toEqual([
+          "update.run",
+          "update.runs.get",
+          "update.runs.get",
+          "update.runs.get",
+          "update.runs.get",
+        ]);
+        expect(peer.progressConnectionsAtPoll).toEqual([1, 1, 2, 2]);
+        expect(peer.progressConnections()).toBe(2);
+        expect(peer.tokens).toEqual(["wire-test-token", "wire-test-token", "wire-test-token"]);
+        expect(peer.tokenReads()).toBe(1);
+        expect(peer.json).toEqual([peer.output]);
+        expect(process.exitCode).toBe(0);
+        await waitForFast(() => expect(peer.openProgressConnections()).toBe(0));
+      },
+    );
+  });
 
   it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
     signal,
@@ -248,6 +359,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         const polls = peer.requests.length;
         await sleep(100);
         expect(peer.requests).toHaveLength(polls);
+        await waitForFast(() => expect(peer.openProgressConnections()).toBe(0));
         expect(log.mock.calls.flat().join("\n")).not.toContain("OpenClaw updated");
       } finally {
         peer.output.status = "succeeded";
@@ -337,10 +449,9 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
                 return wait;
               });
               sendMinimalGatewayResponse(request.ws, request.id, { run: running });
-              await withinTest(heldClosed.promise, signal);
+              const { wait } = await withinTest(registered.promise, signal);
               await nextEventLoopTurn();
               await vi.advanceTimersByTimeAsync(0);
-              const { wait } = await withinTest(registered.promise, signal);
               await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
               expect(
                 await Promise.race([wait, Promise.resolve("pending")]),
