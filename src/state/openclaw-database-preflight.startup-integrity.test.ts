@@ -134,7 +134,7 @@ it("cold-loads a cleanly closed agent without integrity checks or snapshots", as
   rejectSnapshot(agentPath, "No space for a full agent database snapshot");
   const onAgentInspection = vi.fn();
   await expect(
-    fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+    withLiveStateReads(() => fixture.ready(undefined, "gateway-startup", { onAgentInspection })),
   ).resolves.toBeUndefined();
   expect(onAgentInspection).toHaveBeenLastCalledWith(
     expect.objectContaining({ schemaSnapshotCount: 0 }),
