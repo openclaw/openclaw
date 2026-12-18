@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { CliNativeReply } from "./cli-output-contracts.js";
 import {
   createClaudeParser,
   claudeStopHookFeedback,
@@ -6,6 +7,7 @@ import {
   claudeTextDelta,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 
 function claudePartialSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content, stop_reason: null } };
@@ -142,33 +144,133 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Hi there");
   });
 
-  it("keeps commentary, tools, and later assistant text in their lanes", () => {
+  it("keeps same-response server-tool commentary separate from the final answer", () => {
     const commentary: string[] = [];
     const tools: string[] = [];
+    const phases = new Map<string, string | undefined>();
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
       onAssistantDelta: ({ text, delta }) => deltas.push({ text, delta }),
       onCommentaryText: (text) => commentary.push(text),
       onToolUseStart: (tool) => tools.push(tool.name),
+      onNativeReply: ({ externalId, phase }) => phases.set(externalId, phase),
+      onNativeReplyPhase: (ids, phase) => {
+        for (const id of ids) {
+          phases.set(id, phase);
+        }
+      },
+    });
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      ...claudePartialSnapshot("msg", content),
+      session_id: "native",
+      uuid,
     });
 
     parser.push(
       joinJsonlFrames(
-        claudePartialSnapshot("msg-before-tool", [{ type: "text", text: "Inspecting now." }]),
-        claudePartialSnapshot("msg-before-tool", [
-          { type: "text", text: "Inspecting now." },
-          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+        snapshot("note", [{ type: "text", text: "Inspecting now." }]),
+        snapshot("tool", [
+          { type: "server_tool_use", id: "tool-1", name: "web_search", input: {} },
         ]),
-        claudePartialSnapshot("msg-after-tool", [{ type: "text", text: "Done." }]),
+        snapshot("tool-result", [
+          { type: "web_search_tool_result", tool_use_id: "tool-1", content: [] },
+        ]),
+        snapshot("answer", [{ type: "text", text: "Done." }]),
         { type: "result", subtype: "success", result: "Done." },
       ),
     );
     parser.finish();
 
     expect(commentary).toEqual(["Inspecting now."]);
-    expect(tools).toEqual(["Read"]);
+    expect(tools).toEqual(["web_search"]);
     expect(deltas).toEqual([{ text: "Done.", delta: "Done." }]);
     expect(parser.getOutput()?.text).toBe("Done.");
+    expect(phases).toEqual(
+      new Map([
+        ["note", "commentary"],
+        ["answer", "final_answer"],
+      ]),
+    );
+  });
+
+  it("keeps the full result after a completed snapshot replaces a partial native snapshot", () => {
+    const parser = createClaudeParser();
+    const snapshot = {
+      ...claudePartialSnapshot("msg", [{ type: "text", text: "Hel" }]),
+      session_id: "native",
+      uuid: "reply",
+    };
+    parser.push(
+      joinJsonlFrames(
+        snapshot,
+        {
+          ...snapshot,
+          message: {
+            ...snapshot.message,
+            stop_reason: "end_turn",
+            content: [{ type: "text", text: "Hello" }],
+          },
+        },
+        { type: "result", subtype: "success", result: "Hello" },
+      ),
+    );
+    parser.finish();
+    expect(parser.getOutput()?.text).toBe("Hello");
+  });
+
+  it.each([false, true])("keeps held reply ownership across acknowledgments (%s)", (native) => {
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
+      onNativeReplyPhase: (ids, phase) => {
+        for (const reply of replies) {
+          if (ids.includes(reply.externalId)) {
+            reply.phase = phase;
+          }
+        }
+      },
+    });
+    parser.push(
+      joinJsonlFrames(
+        {
+          ...claudePartialSnapshot("note-response", [{ type: "text", text: "Checking." }]),
+          session_id: "native",
+          uuid: "note",
+        },
+        claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+        claudeStreamEvent({ type: "message_start", message: { id: "answer-response" } }),
+        ...(native
+          ? [
+              {
+                ...claudePartialSnapshot("answer-response", [{ type: "text", text: "Answer." }]),
+                session_id: "native",
+                uuid: "answer",
+              },
+            ]
+          : []),
+        { type: "result", subtype: "success", result: "Answer.", openclaw_interim_result: true },
+        { type: "result", subtype: "success", result: "Answer." },
+      ),
+    );
+    parser.finish();
+    const output = parser.getOutput();
+    if (!output) {
+      throw new Error("Expected completed CLI output");
+    }
+    const rows = resolveCliAssistantRows({
+      output,
+      cliSessionId: "native",
+      nativeReplies: replies,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.text).toBe("Answer.");
+    expect(rows.nativeIdentity).toEqual(
+      native ? { cliSessionId: "native", externalId: "answer" } : undefined,
+    );
+    expect(rows.nativeReplies).toMatchObject([
+      { text: "Checking.", externalId: "note", phase: "commentary" },
+      ...(native ? [{ text: "Answer.", externalId: "answer", phase: "final_answer" }] : []),
+    ]);
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {

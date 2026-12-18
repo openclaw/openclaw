@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   asOptionalObjectRecord,
   asOptionalRecord as transcriptEventRecord,
@@ -16,15 +17,24 @@ import {
   applySessionEntryTargetOperation,
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
-import { rewritePreparedAssistantTranscriptMessageForRun } from "../../config/sessions/session-message-rewrite.js";
+import {
+  rewritePreparedAssistantTranscriptMessageForRun,
+  rewritePreparedTranscriptMessageAtAnchor,
+} from "../../config/sessions/session-message-rewrite.js";
 import { withPreparedTranscriptCorrection } from "../../config/sessions/session-transcript-correction.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
-import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import {
+  applyAssistantDeliveryDirectives,
+  recordAssistantManagedMediaUrls,
+} from "../../config/sessions/transcript-assistant-delivery.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
+import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
@@ -739,26 +749,64 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   responseUsageLine?: string;
   mediaUrls: readonly string[];
   runId: string;
+  source?: { anchor: TranscriptEntryAnchor; message: Record<string, unknown> };
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
   readSource?: CapturedSessionEntryReadSource;
 }): Promise<{ messageId: string } | null> {
+  const rewriteMessage = (message: Record<string, unknown>) => ({
+    ...buildAssistantDisplayRewrite({
+      message,
+      displayContent: params.content,
+      mediaBySource: params.mediaBySource,
+      responseUsageLine: params.responseUsageLine,
+      managedMediaUrls: params.mediaUrls,
+      retainOriginalText: true,
+    }),
+    content: message.content,
+  });
+  const source = params.source;
+  if (source) {
+    return await rewritePreparedTranscriptMessageAtAnchor(
+      source.anchor,
+      (value) => {
+        const message = transcriptEventRecord(value);
+        if (
+          message?.role !== "assistant" ||
+          readSessionTranscriptRunId(message) !== params.runId ||
+          !isDeepStrictEqual(message, source.message)
+        ) {
+          return undefined;
+        }
+        return Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
+          ? recordAssistantManagedMediaUrls(
+              {
+                ...message,
+                [ASSISTANT_DISPLAY_CONTENT_FIELD]: [
+                  ...readAssistantDisplayContent(message),
+                  ...params.content,
+                ],
+              },
+              [
+                ...filterStringEntries(transcriptEventRecord(message.openclawDelivery)?.mediaUrls),
+                ...params.mediaUrls,
+              ],
+            )
+          : rewriteMessage(message);
+      },
+      {
+        active: "sequence",
+        expectedEntry: { lifecycleRevision: params.expectedLifecycleRevision },
+        assertCurrent: captureOwnedTranscriptWriteAssertion(params.scope),
+      },
+    );
+  }
   return await rewritePreparedAssistantTranscriptMessageForRun({
     scope: params.scope,
     readSource: params.readSource,
     runId: params.runId,
     expectedLifecycleRevision: params.expectedLifecycleRevision,
-    rewriteMessage: (message) => ({
-      ...buildAssistantDisplayRewrite({
-        message,
-        displayContent: params.content,
-        mediaBySource: params.mediaBySource,
-        responseUsageLine: params.responseUsageLine,
-        managedMediaUrls: params.mediaUrls,
-        retainOriginalText: true,
-      }),
-      content: message.content,
-    }),
+    rewriteMessage,
   });
 }
 

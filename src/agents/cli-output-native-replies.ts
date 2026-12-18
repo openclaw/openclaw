@@ -55,7 +55,7 @@ export function createClaudeNativeReplies(
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
       if (messageId && !responseAborted) {
-        if (responseStopReason === "tool_use" || responseHasTools) {
+        if (responseStopReason === "tool_use" || (responseHasTools && !responseStopReason)) {
           setPhase("commentary");
         } else if (responseHasText) {
           resultScopeAmbiguous = true;
@@ -78,6 +78,15 @@ export function createClaudeNativeReplies(
   };
   return {
     startSegment,
+    startToolSegment() {
+      responseHasTools = true;
+      if (!responseAborted) {
+        setPhase("commentary");
+      }
+      responseIds?.clear();
+      responsePhase = undefined;
+      startSegment();
+    },
     reset() {
       resetResponse();
       messageId = undefined;

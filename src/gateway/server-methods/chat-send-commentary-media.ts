@@ -70,6 +70,7 @@ export function createAssistantCommentaryMediaCustody(
 ) {
   let preparingTranscript = false;
   let lastRewrite: CommentaryMediaRewrite | undefined;
+  let observer: ReturnType<typeof observeChatSendCommentaryMedia> | undefined;
   const prepareAssistantTranscriptMessage: PrepareAssistantTranscriptMessage = (
     message,
     sourceText,
@@ -88,15 +89,20 @@ export function createAssistantCommentaryMediaCustody(
     get lastRewrite() {
       return lastRewrite;
     },
+    async getCliReplyIds(sessionId: string): Promise<string[]> {
+      return observer ? observer.getCliReplyIds(sessionId) : [];
+    },
     async run<T>(this: void, operation: () => Promise<T>): Promise<T> {
       lastRewrite = undefined;
       preparingTranscript = true;
-      const observer = observeChatSendCommentaryMedia(params);
+      const activeObserver = observeChatSendCommentaryMedia(params);
+      observer = activeObserver;
       try {
         return await operation();
       } finally {
         preparingTranscript = false;
-        lastRewrite = await observer.close();
+        observer = undefined;
+        lastRewrite = await activeObserver.close();
       }
     },
   };
@@ -104,6 +110,8 @@ export function createAssistantCommentaryMediaCustody(
 
 function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
   const { session } = params;
+  const runId = params.getRunId();
+  const cliReplyIds = new Map<string, Set<string>>();
   const seen = new Set<string>();
   let pending = Promise.resolve();
   let uncertainRewrite = false;
@@ -123,9 +131,20 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       target.agentId !== session.agentId ||
       !messageId ||
       message?.role !== "assistant" ||
-      readSessionTranscriptRunId(message) !== params.getRunId() ||
+      readSessionTranscriptRunId(message) !== runId ||
+      params.getRunId() !== runId ||
       !params.isCurrent() ||
-      uncertainRewrite ||
+      params.abortSignal?.aborted ||
+      uncertainRewrite
+    ) {
+      return;
+    }
+    if (message.api === "cli") {
+      const ids = cliReplyIds.get(target.sessionId) ?? new Set<string>();
+      ids.add(messageId);
+      cliReplyIds.set(target.sessionId, ids);
+    }
+    if (
       !Array.isArray(message.content) ||
       Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ) {
@@ -161,7 +180,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       return;
     }
     seen.add(key);
-    const runId = params.getRunId();
     const scope = {
       ...target,
       storePath:
@@ -363,10 +381,21 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     ).catch(reportPreparationFailure);
   });
   return {
+    async getCliReplyIds(sessionId: string) {
+      if (!cliReplyIds.has(sessionId)) {
+        return [];
+      }
+      await pending;
+      return [...(cliReplyIds.get(sessionId) ?? [])];
+    },
     async close() {
       unsubscribe();
-      await pending;
-      return lastRewrite;
+      try {
+        await pending;
+        return lastRewrite;
+      } finally {
+        cliReplyIds.clear();
+      }
     },
   };
 }

@@ -328,7 +328,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       nativeReplies.startSegment();
     }
     segmentStart = assistantText.length;
-    currentMessageStart = segmentStart;
+    currentMessageStart = completed ? segmentStart : Math.min(currentMessageStart, segmentStart);
     preserveFrom = segmentStart;
     pendingMessageSeparator = false;
     sawToolUseSinceText = false;
@@ -409,6 +409,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       );
       if (nativeSource) {
         pendingNativeText = "";
+        if (!nativeTextBlock) {
+          nativeSnapshotEnd = 0;
+        }
       }
       params.onAssistantMessage?.(assistant);
       params.onObservedModel?.(assistant.model);
@@ -455,6 +458,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
     const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
     if (result) {
+      const pendingBeforeResult = pendingNativeText;
       const completedResponse = claudeStreamJson
         ? nativeReplies.complete(parsed, !result.errorText && !result.terminalFailure)
         : undefined;
@@ -464,7 +468,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         nativeSnapshotEnd > 0 &&
         nativeSnapshotEnd === currentClaudeMessageText.length
       ) {
-        result.text = currentClaudeMessageText.trimEnd();
+        result.text = finalStreamedMessageText();
       }
       const finalNativeReplyId = completedResponse?.finalNativeReplyId;
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
@@ -524,6 +528,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
+      if (completedResponse && !finalNativeReplyId && params.onNativeReplyPhase) {
+        pendingNativeText = completedText ? finalMessageText : pendingBeforeResult;
+      }
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
@@ -681,7 +688,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             });
           }
           coveredThrough = assistantText.length;
-          nativeReplies.startSegment();
+          nativeReplies.startToolSegment();
         }
         const followsText =
           atToolBoundary &&

@@ -131,7 +131,11 @@ export function dispatchAgentRunWithMedia(
           return;
         }
         const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-        await finalizeAgentRunMedia(mediaParams, reply, plan);
+        await finalizeAgentRunMedia(
+          { ...mediaParams, cliReplyIds: await commentary.getCliReplyIds(reply.sessionId) },
+          reply,
+          plan,
+        );
       },
     };
   };

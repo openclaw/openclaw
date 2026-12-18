@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
@@ -264,6 +265,12 @@ it.each([
       ? ["PARENT_DONE", "CHILD_DONE"]
       : ["PARENT_COMPLETE", "CHILD_COMPLETE"];
     expect(result.payloads?.map((payload) => payload.text)).toEqual(texts);
+    for (const payload of result.payloads ?? []) {
+      expect(getReplyPayloadMetadata(payload)).toMatchObject({
+        assistantTranscriptOwned: true,
+        assistantTranscriptIdempotencyKey: "cli-assistant:held-answer-run",
+      });
+    }
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
     expect(history).toHaveLength(2);
     for (const [i, text] of texts.entries()) {
