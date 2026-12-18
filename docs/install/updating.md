@@ -49,7 +49,7 @@ The new release checks its own configuration and plugin surfaces with
 Before those checks, the new release compares its bundled dependencies with
 the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
 let npm replace those packages with registry copies. The release then restores
-the changed files from `dist/bundled-content-repair.json.gz` in the staged package,
+the changed files from `dist/bundled-content-repair.v1.zst` in the staged package,
 verifying their original hashes before replacing them. This does not fetch the
 release again or require it to be published. If restoration fails, the update is
 refused and the current version keeps running.
