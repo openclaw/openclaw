@@ -592,13 +592,19 @@ describe("ci workflow guards", () => {
         matrix: { adaptive_observations: true },
       };
       expect(evaluateWorkflowCondition(upload.if, context)).toBe(expected);
+      expect(evaluateWorkflowCondition(upload.if, { ...context, failed: true })).toBe(expected);
       expect(evaluateWorkflowCondition(evaluate.if, { ...context, failed: true })).toBe(expected);
-      expect(
-        evaluateWorkflowCondition(evaluate.if, {
-          ...context,
-          matrix: { adaptive_observations: false },
-        }),
-      ).toBe(false);
+      for (const matrix of [{ adaptive_observations: false }, {}]) {
+        const unobserved = { ...context, matrix, failed: true };
+        for (const step of [upload, evaluate, reports]) {
+          expect(evaluateWorkflowCondition(step.if, unobserved)).toBe(false);
+        }
+        expect(
+          Boolean(
+            evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, unobserved),
+          ),
+        ).toBe(false);
+      }
       expect(
         Boolean(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, context)),
       ).toBe(expected);
@@ -607,6 +613,7 @@ describe("ci workflow guards", () => {
     expect(upload["continue-on-error"]).toBe(true);
     expect(evaluate["continue-on-error"]).toBe(true);
     expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(upload.if).toContain("always()");
     expect(evaluate.if).toContain("always()");
     expect(reports.if).toBe(evaluate.if);
     expect(reports["continue-on-error"]).toBe(true);
