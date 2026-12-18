@@ -107,6 +107,19 @@ is_probe() {
         projection_fetch=1
         case $fetch_remote in https://github.com/*|git@github.com:*|ssh://git@github.com/*) filter_fetch=1 ;; esac
         return 1 ;;
+      bundle)
+        [ "$#" -ge 3 ] && [ "$2" = verify ] || return 1
+        shift 2
+        bundle_separator=
+        for arg do
+          case $bundle_separator:$arg in
+            *:-|*:/dev/stdin|*:/dev/fd/*|*:/proc/self/fd/*) command=; return 1 ;;
+            :--) bundle_separator=1 ;;
+            :-*) ;;
+            *) command=bundle ;;
+          esac
+        done
+        return 1 ;;
       commit) command=$1; return 1 ;;
       cat-file)
         prepare_history=1
@@ -553,7 +566,7 @@ prepare_content_search() {
     finish_content_search "$?"
   fi
 }
-run_wide_log() {
+run_shared_walk() {
   log_wait=30
   if command -p -v flock >/dev/null 2>&1; then
     command -p flock -x -w "$log_wait" 9 2>/dev/null || return 1
@@ -561,7 +574,7 @@ run_wide_log() {
     command -p lockf -s -t "$log_wait" 9 2>/dev/null || return 1
   fi
   export OPENCLAW_GIT_LOG_ACTIVE=1
-  prepare_content_search "$@"
+  if [ "$command" = log ]; then prepare_content_search "$@"; fi
   exec "$git" "$@"
 }
 shared_blobless_repository() {
@@ -831,7 +844,7 @@ revision_roots() {
       log:--source) continue ;;
       log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
       log:--do-walk) log_tips=; continue ;;
-      log:--all) log_all=1; continue ;;
+      log:--all) wide_walk=1; continue ;;
       log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
       log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
       checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
@@ -1007,12 +1020,12 @@ case $0 in
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
 esac
 if ! is_probe "$@"; then
-  if [ "$prepare_history" = 1 ]; then
+  if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
     log_repository=
-    log_all=
+    wide_walk=
     log_direct=
     log_tips=
-    if [ "$command" = log ]; then
+    if [ "$command" = log ] || [ "$command" = bundle ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         case $remote_settings in *'
@@ -1027,10 +1040,15 @@ core.packedgitlimit '*) ;;
         log_repository=other
       fi
     fi
-    prepare_commits "$@" || exit 2
-    if [ "$log_repository" = shared ] && [ "$log_all" = 1 ] &&
+    if [ "$command" = bundle ]; then
+      verb=bundle
+      wide_walk=1
+    else
+      prepare_commits "$@" || exit 2
+    fi
+    if [ "$log_repository" = shared ] && [ "$wide_walk" = 1 ] &&
         [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then
-      run_wide_log "$@" 9<"$common"
+      run_shared_walk "$@" 9<"$common"
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
