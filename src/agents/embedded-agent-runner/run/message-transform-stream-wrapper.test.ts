@@ -291,6 +291,28 @@ describe("direct provider context handoff", () => {
     },
   );
 
+  it("skips unsupported video reads on audio-capable text follow-ups", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const input = {
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: {
+        messages: [persistedVideo(), { role: "user" as const, content: "continue", timestamp: 2 }],
+      },
+      supportsNativeAudio: true,
+      supportsNativeVideo: false,
+    };
+    const audioRoute = await materializeProviderContext(input);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(audioRoute.messages[0]?.content).toEqual([
+      text("inspect"),
+      text("(video omitted: provider does not support native video)"),
+    ]);
+    const videoRoute = await materializeProviderContext({ ...input, supportsNativeVideo: true });
+    expect(videoRoute.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
+    expect(readFile).toHaveBeenCalledOnce();
+  });
+
   it("applies one aggregate byte budget to persisted videos before reading", async () => {
     const readFile = vi.fn(async () => MP4);
     const bridge = sandboxBridge(readFile);

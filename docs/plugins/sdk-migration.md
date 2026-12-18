@@ -18,6 +18,34 @@ guide](/plugins/sdk-migration/sqlite-async). The final compatibility day is
 a Plugin SDK major version. The tables cover every affected member and its
 awaited or prepared replacement.
 
+## Audio input in provider plugins
+
+`ProviderModel["input"]` and user content in `ProviderContext` from
+`openclaw/plugin-sdk/llm` now include `"audio"` alongside `"text"`, `"image"`, and
+`"video"`. The standard `Model` and `Context` types are unchanged.
+
+If your plugin handles every content type in a `switch`, add an `audio` case.
+If it uses a lookup table keyed by input type, add an `audio` entry even if the
+transport cannot send audio. For example, a transport that only sends text and
+images can declare its limits explicitly:
+
+```ts
+import type { ProviderModel } from "openclaw/plugin-sdk/llm";
+
+const supported: Record<ProviderModel["input"][number], boolean> = {
+  text: true,
+  image: true,
+  video: false,
+  audio: false,
+};
+```
+
+An `AudioContent` block carries base64 audio in `data` and its media type in
+`mimeType` (`audio/wav` or `audio/mpeg`). Only send it when both the selected
+model and transport accept audio. Otherwise reject the turn before sending any
+accompanying text. A [recording caption](/web/control-ui/chat#send-a-recording)
+is for display, not a replacement for the audio.
+
 ## Memory flush model selection
 
 Remove `model` from plans returned by `flushPlanResolver` or

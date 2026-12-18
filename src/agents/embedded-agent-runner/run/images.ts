@@ -562,6 +562,7 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
+  supportsNativeVideo?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -756,7 +757,7 @@ async function materializePromptMediaMessages(
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           projected.push(
-            options.provider
+            options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
               : { type: "text", text: VIDEO_OMISSION.unsupported },
           );
