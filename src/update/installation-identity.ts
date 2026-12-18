@@ -41,7 +41,7 @@ import {
   updateRunLastActivity,
 } from "../infra/update-run-activity.js";
 import { getUpdateRun } from "../infra/update-run-reader.js";
-import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
+import { ABANDONED_UPDATE_RUN_MS, UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { finishUpdateRun } from "../infra/update-run-write.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -52,14 +52,24 @@ import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } 
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
-async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
+async function resolveUpdateGitCommonDir(
+  root: string,
+  checkDeadline?: () => number,
+  signal?: AbortSignal,
+) {
+  const kind = await resolveUpdateInstallKind(root, {
+    timeoutMs: checkDeadline ? Math.min(UPDATE_RUNNER_TIMEOUT_MS, checkDeadline()) : undefined,
+    signal,
+  });
+  checkDeadline?.();
+  if (kind !== "git") {
     return undefined;
   }
   const git = await runCommandWithTimeout(
     ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
+    { timeoutMs: Math.min(10_000, checkDeadline?.() ?? 10_000), signal },
   ).catch(ignoreMissingPath);
+  checkDeadline?.();
   return git?.code === 0 ? git.stdout.trim() : undefined;
 }
 
@@ -86,8 +96,10 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
 export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => number,
+  signal?: AbortSignal,
 ): Promise<CheckoutIdentity> {
-  const dir = await resolveUpdateGitCommonDir(root);
+  const dir = await resolveUpdateGitCommonDir(root, checkDeadline, signal);
   if (dir) {
     return { gitCommonDir: await fs.realpath(dir) };
   }
@@ -105,8 +117,15 @@ export async function updateInstallationMismatch(
   checkout: CheckoutIdentity,
   installedRoot: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => number,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
+  const installed = await resolveUpdateInstallationIdentity(
+    installedRoot,
+    env,
+    checkDeadline,
+    signal,
+  );
   if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
@@ -279,7 +298,14 @@ export async function checkUpdateInstallationSlot(
   await inspectInstallationOwner(root, env);
 }
 
-async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
+async function inspectInstallationOwner(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  forPin = false,
+  signal?: AbortSignal,
+  checkDeadline?: () => number,
+) {
+  const readTimeout = () => Math.min(10_000, checkDeadline?.() ?? 10_000);
   const prefix = resolvePrefix(env);
   const target = await fs
     .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
@@ -290,7 +316,10 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
     installedRoots.push(target);
   } else {
     const command = await resolveGatewayService()
-      .readCommand(env, { requireEffective: true })
+      .readCommand(env, {
+        requireEffective: true,
+        ...(checkDeadline ? { checkDeadline: readTimeout, timeoutMs: readTimeout() } : {}),
+      })
       .catch(ignoreNonCleanupCommandError);
     const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
     const serviceEnv = mergeGatewayServiceEnv(env, command);
@@ -305,13 +334,20 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
     owner = await readActiveGatewayLockIdentity({
       env,
       requireInspection: true,
-      timeoutMs: 10_000,
+      timeoutMs: readTimeout(),
+      signal,
     });
     if (owner) {
       const argv =
         owner.pid === process.pid
           ? process.argv
-          : readGatewayLockProcessCmdline(owner.pid, process.platform, 10_000, undefined, env);
+          : readGatewayLockProcessCmdline(
+              owner.pid,
+              process.platform,
+              readTimeout(),
+              undefined,
+              env,
+            );
       const entry = classifyOpenClawArgv(argv ?? [], {
         requirePackageIdentity: true,
         pid: owner.pid,
@@ -327,9 +363,15 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
   if (!servingRoot) {
     return undefined;
   }
-  const checkout = await resolveUpdateInstallationIdentity(root, env);
+  const checkout = await resolveUpdateInstallationIdentity(root, env, checkDeadline, signal);
   for (const installedRoot of installedRoots) {
-    const mismatch = await updateInstallationMismatch(checkout, installedRoot, env);
+    const mismatch = await updateInstallationMismatch(
+      checkout,
+      installedRoot,
+      env,
+      checkDeadline,
+      signal,
+    );
     if (mismatch) {
       throw new Error(mismatch);
     }
@@ -349,10 +391,13 @@ export async function readGitPinInstallation(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
+  checkDeadline?: () => number,
 ) {
   signal?.throwIfAborted();
-  const installation = await inspectInstallationOwner(root, env, true);
+  checkDeadline?.();
+  const installation = await inspectInstallationOwner(root, env, true, signal, checkDeadline);
   signal?.throwIfAborted();
+  checkDeadline?.();
   if (!installation) {
     return undefined;
   }

@@ -341,6 +341,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         sha: kind === "git" ? opts.sha : undefined,
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      }).catch((error: unknown) => {
+        requireUpdateBudget(deadline);
+        throw error;
       });
       const controller = new AbortController();
       const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
@@ -349,18 +352,22 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       try {
         const owner =
           kind === "git"
-            ? await readGitPinInstallation(opts.runningRoot, undefined, controller.signal).catch(
-                (error: unknown) => {
-                  if (
-                    error instanceof UnverifiedForegroundUpdateOwnerError &&
-                    opts.restart &&
-                    !prepareLocally
-                  ) {
-                    return { version: null };
-                  }
-                  throw error;
-                },
-              )
+            ? await readGitPinInstallation(
+                opts.runningRoot,
+                undefined,
+                controller.signal,
+                opts.timeoutMs === undefined ? undefined : () => requireUpdateBudget(deadline),
+              ).catch((error: unknown) => {
+                requireUpdateBudget(deadline);
+                if (
+                  error instanceof UnverifiedForegroundUpdateOwnerError &&
+                  opts.restart &&
+                  !prepareLocally
+                ) {
+                  return { version: null };
+                }
+                throw error;
+              })
             : undefined;
         requireUpdateBudget(deadline);
         const currentVersion = owner ? owner.version : VERSION;

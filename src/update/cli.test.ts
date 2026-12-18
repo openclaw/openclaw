@@ -11,6 +11,7 @@ import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
@@ -34,7 +35,7 @@ import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
-import type * as TargetModule from "./target.js";
+import * as TargetModule from "./target.js";
 
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -1154,14 +1155,15 @@ it.each([
   },
 );
 
-it.each(["confirmation", "version inspection"] as const)(
+it.each(["confirmation", "version inspection", "target resolution"] as const)(
   "bounds downgrade %s by the overall update timeout",
   async (stage) => {
     vi.useFakeTimers();
-    install.kind = stage === "confirmation" ? "package" : "git";
+    install.kind = stage === "version inspection" ? "git" : "package";
     packageTarget.version = "2000.1.1";
     const started = Promise.withResolvers<void>();
     let signal: AbortSignal | undefined;
+    let inspectionTimeout: number | undefined;
     let finish: (() => void) | undefined;
     const waitForAbort = (incoming?: AbortSignal) => {
       signal = incoming;
@@ -1176,13 +1178,23 @@ it.each(["confirmation", "version inspection"] as const)(
         await waitForAbort(params.signal);
         return "cancelled";
       });
+    } else if (stage === "version inspection") {
+      vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(async (options) => {
+          inspectionTimeout = options?.timeoutMs;
+          await waitForAbort(options?.signal);
+          return undefined;
+        });
     } else {
-      vi.spyOn(installationIdentity, "readGitPinInstallation").mockImplementationOnce(
-        async (_root, _env, incoming) => {
-          await waitForAbort(incoming);
-          return { root, version: VERSION };
-        },
-      );
+      vi.spyOn(TargetModule, "resolveTarget").mockImplementationOnce(async () => {
+        started.resolve();
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+          setTimeout(resolve, 5_000);
+        });
+        throw new Error("Git lookup failed after exhausting its budget");
+      });
     }
     const outcome = runReleaseUpdateCli({
       json: false,
@@ -1201,7 +1213,13 @@ it.each(["confirmation", "version inspection"] as const)(
       ]);
       expect(entered).toBe(true);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(signal?.aborted).toBe(true);
+      if (stage !== "target resolution") {
+        expect(signal?.aborted).toBe(true);
+      }
+      if (stage === "version inspection") {
+        expect(inspectionTimeout).toBeGreaterThan(0);
+        expect(inspectionTimeout).toBeLessThanOrEqual(5_000);
+      }
       expect(await outcome).toMatchObject({
         message: expect.stringContaining("did not finish in time"),
       });
