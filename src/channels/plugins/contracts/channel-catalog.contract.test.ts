@@ -129,16 +129,49 @@ it.each([
   ["inherited", "oc_shared", ["read", "write"], undefined],
   ["default", "oc_shared", ["read", "write"], undefined],
   [undefined, "oc_shared", ["read", "write"], undefined],
-  ["work", "oc_team", ["read", "edit"], { Work: { groups: {} } }],
+  ["work", "oc_team", ["read", "edit"], { accounts: { Work: { groups: {} } } }],
   [
     "work",
     "oc_mention",
     ["read", "write"],
-    { Work: { groups: { oc_mention: { requireMention: true } } } },
+    { accounts: { Work: { groups: { oc_mention: { requireMention: true } } } } },
+  ],
+  [
+    "work",
+    "oc_parent:topic:om_topic",
+    ["read"],
+    {
+      groups: undefined,
+      accounts: {
+        Work: {
+          groups: {
+            oc_parent: { tools: { allow: ["read"] } },
+            "*": { tools: { allow: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "work",
+    "oc_parent:topic:om_topic:sender:ou_sender",
+    ["read"],
+    {
+      groups: undefined,
+      accounts: {
+        Work: {
+          groups: {
+            "oc_parent:topic:om_topic": { tools: { allow: ["read"] } },
+            oc_parent: { tools: { allow: ["write"] } },
+            "*": { tools: { allow: ["edit"] } },
+          },
+        },
+      },
+    },
   ],
 ] as const)(
   "limits Feishu coding tools for account %s in %s to %j",
-  async (accountId, groupId, expectedTools, accounts) => {
+  async (accountId, groupId, expectedTools, overrides) => {
     const cfg: OpenClawConfig = {
       ...config,
       tools: { allow: ["read", "write", "edit"] },
@@ -149,7 +182,7 @@ it.each([
             "*": { tools: { allow: ["read", "write"] } },
             OC_TEAM: { tools: { deny: ["write"] } },
           },
-          accounts: accounts ?? {
+          accounts: {
             Work: {
               groups: {
                 oc_shared: { tools: { allow: ["read"] } },
@@ -160,6 +193,7 @@ it.each([
             personal: { groups: { oc_shared: { tools: { allow: ["write"] } } } },
             inherited: {},
           },
+          ...overrides,
         },
       },
     };

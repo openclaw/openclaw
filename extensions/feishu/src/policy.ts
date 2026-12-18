@@ -16,6 +16,7 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import type { ChannelGroupContext } from "../runtime-api.js";
 import { resolveFeishuAccount } from "./accounts.js";
 import { getFeishuRuntime } from "./runtime.js";
+import { resolveFeishuSessionConversation } from "./session-conversation.js";
 import { detectIdType } from "./targets.js";
 import type { FeishuConfig } from "./types.js";
 
@@ -259,13 +260,18 @@ export function hasExplicitFeishuGroupConfig(params: {
 }
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
+  const cfg = {
+    groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
+  };
+  const conversation = params.groupId
+    ? resolveFeishuSessionConversation({ kind: "group", rawId: params.groupId })
+    : null;
+  const groupId =
+    [params.groupId, conversation?.id, ...(conversation?.parentConversationCandidates ?? [])].find(
+      (candidate) => resolveFeishuExplicitGroupConfigKey({ cfg, groupId: candidate }),
+    ) ?? params.groupId;
   return (
-    resolveFeishuGroupConfig({
-      cfg: {
-        groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
-      },
-      groupId: params.groupId,
-    })?.tools ??
+    resolveFeishuGroupConfig({ cfg, groupId })?.tools ??
     resolveFeishuGroupConfig({
       cfg: params.cfg.channels?.feishu,
       groupId: params.groupId,
