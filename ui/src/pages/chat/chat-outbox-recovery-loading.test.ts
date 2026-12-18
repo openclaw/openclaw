@@ -150,8 +150,11 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
     onRestored: retiredView.restored,
   });
 
-  const retiredReceipts: Array<{ host: ReturnType<typeof createHost>["host"]; record: string }> =
-    [];
+  const retiredReceipts: Array<{
+    host: ReturnType<typeof createHost>["host"];
+    record: string;
+    view: ReturnType<typeof mountRecovery>;
+  }> = [];
   for (const reason of ["removed", "reconnect"] as const) {
     const expired = createHost(`recovery-expired-${reason}`);
     seedRecovery(expired.host, "Retain this receipt", true);
@@ -164,8 +167,14 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
     await waitForSolid(() =>
       expect(expiredView.view.container.querySelector(".chat-outbox-recovery")).not.toBeNull(),
     );
+    await waitForSolid(() =>
+      expect(recoveryIo.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ gatewayOwner: expired.host.settings.gatewayUrl }),
+      ),
+    );
     retiredReceipts.push({
       host: expired.host,
+      view: expiredView,
       record: JSON.stringify(readChatOutboxRecovery(expired.host)),
     });
     if (reason === "removed") {
@@ -175,6 +184,11 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
     }
   }
   mutationsLoading.resolve();
+  await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+  for (const { host, record, view } of retiredReceipts) {
+    expect(JSON.stringify(readChatOutboxRecovery(host))).toBe(record);
+    view.view.dispose();
+  }
   const delivered = createHost("recovery-delivered");
   seedRecovery(delivered.host, "Already delivered input", true);
   const deliveredView = mountRecovery(delivered.host);
@@ -190,9 +204,6 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
   ];
   chatRunPresentation(delivered.host).publish();
   await waitForSolid(() => expect(readChatOutboxRecovery(delivered.host).entries).toEqual([]));
-  for (const { host, record } of retiredReceipts) {
-    expect(JSON.stringify(readChatOutboxRecovery(host))).toBe(record);
-  }
 
   const current = createHost("recovery-current");
   current.host.chatMessage = "Keep this composer draft";

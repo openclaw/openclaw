@@ -126,36 +126,61 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     }
     try {
       let recovery = host ? readChatOutboxRecovery(host) : null;
-      let retirementError = "";
+      let storageFailed = false;
+      const publishError = () => {
+        if (isCurrent()) {
+          setError(
+            storageFailed
+              ? t("chat.outboxRecoveryStorageFailed")
+              : recovery?.blocked
+                ? t("chat.outboxRecoveryFull")
+                : "",
+          );
+        }
+      };
       setEntries(recovery?.entries ?? []);
+      // Independent storage owners must still discover drafts if retirement cannot load.
+      const preparingDrafts = (async () => {
+        try {
+          const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
+          if (!isCurrent()) {
+            return;
+          }
+          if (result.status === "storage-failed") {
+            storageFailed = true;
+          } else {
+            setDrafts(result.entries);
+          }
+        } catch {
+          storageFailed = true;
+        }
+        publishError();
+      })();
       if (
         host &&
         recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
       ) {
-        // Receipt retirement must not wait for the optional recovery view to load.
-        const { retireDeliveredChatOutboxRecovery } =
-          await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
-        if (!isCurrent()) {
-          return;
-        }
-        const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
-        if (result !== "unchanged") {
-          recovery = readChatOutboxRecovery(host);
-        }
-        if (result === "storage-failed") {
-          retirementError = t("chat.outboxRecoveryStorageFailed");
+        try {
+          // Receipt retirement must not wait for the optional recovery view to load.
+          const { retireDeliveredChatOutboxRecovery } =
+            await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+          if (!isCurrent()) {
+            return;
+          }
+          const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
+          if (result !== "unchanged") {
+            recovery = readChatOutboxRecovery(host);
+          }
+          storageFailed ||= result === "storage-failed";
+        } catch {
+          storageFailed = true;
         }
       }
-      setEntries(recovery?.entries ?? []);
-      const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
-      if (!isCurrent()) {
-        return;
+      if (isCurrent()) {
+        setEntries(recovery?.entries ?? []);
+        publishError();
       }
-      if (result.status === "storage-failed") {
-        throw new Error("storage-failed");
-      }
-      setDrafts(result.entries);
-      setError(retirementError || (recovery?.blocked ? t("chat.outboxRecoveryFull") : ""));
+      await preparingDrafts;
     } catch {
       if (!isCurrent()) {
         return;

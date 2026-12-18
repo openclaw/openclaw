@@ -849,6 +849,7 @@ it.each([true, false])(
     const selected = same ? source : sibling;
     const host = makeChatHost({
       settings: { gatewayUrl: "ws://quarantined-command.test" },
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
       sessionKey: selected,
       currentSessionId: "current-physical",
       requestHandlers: {

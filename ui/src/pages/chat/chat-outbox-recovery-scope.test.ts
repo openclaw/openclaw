@@ -489,7 +489,7 @@ it.each([
         sessionId: "source-physical",
         sendRunId: "source-run",
       });
-      expect(saved?.routingSessionKey).toBe(route);
+      expect(saved?.routingSessionKey).toBe(route ?? destination);
       expect(requireRecord(sends[0]?.[1], "same recovery send").idempotencyKey).toBe("source-run");
     }
   },
