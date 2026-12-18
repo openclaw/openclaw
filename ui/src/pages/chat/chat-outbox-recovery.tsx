@@ -8,13 +8,11 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
 import "../../styles/chat/outbox-recovery.css";
 import {
-  captureChatOutboxRecoveryDestination,
   readChatOutboxRecovery,
   retireDeliveredChatOutboxRecovery,
   type ChatOutboxRecoveryEntry,
@@ -24,37 +22,19 @@ import {
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import type { RecoveryMutation } from "./chat-outbox-recovery-content.tsx";
+import type {
+  RecoveryEntry,
+  RecoveryHost,
+  RecoveryMutation,
+} from "./chat-outbox-recovery-contract.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-export type RecoveryEntry = ChatOutboxRecoveryEntry | DurableComposerRecoveryEntry;
-export type RecoveryHost = Parameters<typeof captureChatOutboxRecoveryDestination>[0] &
-  Required<
-    Pick<
-      Parameters<typeof captureChatOutboxRecoveryDestination>[0],
-      "sessionKey" | "chatAttachments" | "chatQueue" | "chatMessages"
-    >
-  > & {
-    settings: { gatewayUrl: string };
-    sessionsResult?: SessionsListResult | null;
-  };
-
 let draftStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
 const loadDraftStore = () =>
   (draftStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
-
-export type RecoveryMutationContext = {
-  entry: RecoveryEntry;
-  operation: "restore" | "discard";
-  host: RecoveryHost;
-  owner: { gatewayOwner: string; recoveryScope: string };
-  isCurrent: () => boolean;
-  setError: (error: string) => void;
-  loadDraftStore: typeof loadDraftStore;
-};
 
 const ChatOutboxRecoveryContent = lazy(() => import("./chat-outbox-recovery-content.tsx"), {
   export: "ChatOutboxRecoveryContent",
@@ -167,7 +147,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     entry: RecoveryEntry,
     operation: "restore" | "discard",
     executeMutation: RecoveryMutation,
-  ) {
+  ): ReturnType<RecoveryMutation> {
     const host = props.host;
     const owner = readOwner();
     if (!host || !owner || changeInFlight || !isConnected()) {

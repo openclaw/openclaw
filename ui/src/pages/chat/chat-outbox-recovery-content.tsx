@@ -17,12 +17,12 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import type {
   RecoveryEntry,
   RecoveryHost,
+  RecoveryMutation,
   RecoveryMutationContext,
-} from "./chat-outbox-recovery.tsx";
+} from "./chat-outbox-recovery-contract.ts";
 
 registerEnglishCatalog(registerChatOutboxRecoveryEnglish);
 
-export type RecoveryMutation = typeof executeRecoveryMutation;
 type RecoveryContentProps = {
   rows: RecoveryEntry[];
   host: RecoveryHost | undefined;
@@ -35,7 +35,7 @@ type RecoveryContentProps = {
   ) => Promise<void>;
 };
 
-function* executeRecoveryMutation(context: RecoveryMutationContext) {
+function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<RecoveryMutation> {
   const { entry, operation, host, owner, isCurrent, setError, loadDraftStore } = context;
   const restoring = operation === "restore";
   if (!restoring) {
