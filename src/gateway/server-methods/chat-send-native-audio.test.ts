@@ -18,13 +18,21 @@ import {
 import { normalizeChatSendRequest } from "./chat-send-request.js";
 import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
-it.each([false, true])(
-  "refuses an empty recording instead of sending the rest (sibling: %s)",
-  async (sibling) => {
+it.each(
+  [undefined, "data:audio/wav;base64,  "].flatMap((content) =>
+    [false, true].map((sibling) => ({ content, sibling })),
+  ),
+)(
+  "refuses an empty recording instead of sending the rest (sibling: $sibling, content: $content)",
+  async ({ sibling, content }) => {
     const params = attachmentParams("missing-recording", "note.txt", "kept", { message: "Listen" });
     const attachments = [
       ...(sibling ? params.attachments : []),
-      { type: "native-audio", mimeType: "audio/wav" },
+      {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        ...(content === undefined ? {} : { content }),
+      },
     ];
     expect(
       resolveSessionCreateInitialTurn({
@@ -55,6 +63,15 @@ const wav = Buffer.from(
   "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
   "hex",
 );
+
+it("accepts a nonempty recording data URL in an initial turn", () => {
+  const content = `data:audio/wav;base64,${wav.toString("base64")}`;
+  expect(
+    resolveSessionCreateInitialTurn({
+      attachments: [{ type: "native-audio", mimeType: "audio/wav", content }],
+    }),
+  ).toMatchObject({ hasInitialTurn: true, attachments: [{ content }] });
+});
 
 it("rejects a new recording before offload when Labs is off", async () => {
   await withOpenClawTestState({ label: "recording-disabled" }, async (state) => {

@@ -32,6 +32,7 @@ import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
+import { normalizeAttachmentBase64 } from "./server-methods/attachment-normalize.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -304,11 +305,7 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
   if (typeof content !== "string") {
     throw new Error(`attachment ${label}: content must be base64 string`);
   }
-  let base64 = content.trim();
-  const commaIndex = base64.startsWith("data:") ? base64.indexOf(",") : -1;
-  if (commaIndex >= 0 && /^data:[^;,]+;base64$/.test(base64.slice(0, commaIndex))) {
-    base64 = base64.slice(commaIndex + 1);
-  }
+  const base64 = normalizeAttachmentBase64(content);
   return { label, mime, base64 };
 }
 

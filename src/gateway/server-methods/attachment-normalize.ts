@@ -16,12 +16,21 @@ export function recordingAdmissionError(
     : undefined;
 }
 
+export function normalizeAttachmentBase64(content: string): string {
+  let base64 = content.trim();
+  const commaIndex = base64.startsWith("data:") ? base64.indexOf(",") : -1;
+  if (commaIndex >= 0 && /^data:[^;,]+;base64$/.test(base64.slice(0, commaIndex))) {
+    base64 = base64.slice(commaIndex + 1);
+  }
+  return base64;
+}
+
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
   return normalizedAttachments.some(
     (item) =>
       item.type === "native-audio" &&
       (typeof item.content !== "string" ||
-        !item.content.trim() ||
+        !normalizeAttachmentBase64(item.content) ||
         item.videoUploadId !== undefined),
   );
 }
