@@ -59,7 +59,7 @@ it("does not mark a helper that finishes after restart selection", () =>
     );
     const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
     const select = restartSelection.selectLiveRestartResumeSessions;
-    using selection = vi
+    using _selection = vi
       .spyOn(restartSelection, "selectLiveRestartResumeSessions")
       .mockImplementationOnce(async (...args) => {
         const selected = await select(...args);
