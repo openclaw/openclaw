@@ -24,6 +24,9 @@ import {
 } from "../infra/sqlite-lifecycle-errors.js";
 import * as sqliteReadonlyLocation from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
@@ -306,22 +309,36 @@ describe("external shared-state ownership", () => {
     },
   );
 
-  it("preserves typed malformed metadata refusal from the native ownership worker", async () => {
+  it.for([
+    "direct",
+    ...(process.platform === "linux" && supportsSpawnBrokerCommandTransport()
+      ? (["broker"] as const)
+      : []),
+  ] as const)("preserves typed malformed metadata refusal through the %s route", async (route) => {
     const root = tempDirs.make("ownership-native-malformed-");
     const databasePath = path.join(root, "state.sqlite");
     const database = new (requireNodeSqlite().DatabaseSync)(databasePath);
     database.exec(
       "PRAGMA journal_mode=WAL; CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY,value_json TEXT); INSERT INTO config_machine_state VALUES('gateway.supervision','not-json');",
     );
+    const broker = route === "broker" ? createSpawnBrokerHost() : undefined;
     try {
-      const admission = assertOpenClawStateWriteAllowedAtPath({ databasePath });
+      await broker?.ready();
+      const spawn = broker && vi.spyOn(broker, "spawnExeca");
+      const admission = runWithSpawnBroker(broker, () =>
+        assertOpenClawStateWriteAllowedAtPath({ databasePath }),
+      );
       await expect(admission).rejects.toBeInstanceOf(OpenClawStateOwnershipMetadataError);
       await expect(admission).rejects.toThrow("reserved value is not valid JSON");
       expect(
         database.prepare("SELECT value_json FROM config_machine_state").get()?.value_json,
       ).toBe("not-json");
+      if (spawn) {
+        expect(spawn).toHaveBeenCalledTimes(1);
+      }
     } finally {
       database.close();
+      await broker?.close();
     }
   });
 

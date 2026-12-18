@@ -202,8 +202,16 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
       },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
-      { args: ["--all", "-n-1"], locked: true },
-      { args: ["--all", "-1", "--max-count=-1"], locked: true },
+      {
+        args: ["--all", "-n-1"],
+        locked: true,
+        checkSibling: ["for-each-ref", "--sort=-committerdate"],
+      },
+      {
+        args: ["--all", "-1", "--max-count=-1"],
+        locked: true,
+        checkSibling: ["fetch", "--filter=blob:none", "origin", "main"],
+      },
       { args: ["--all", "-n", "-1"], locked: true },
       { args: ["--all", "--max-count=-1", "-1"], locked: false },
       { args: ["--all", "-n", "1", "--grep=history"], locked: true },
@@ -289,6 +297,90 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
         }
       }
       expect(await probe()).toBe(0);
+    }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
+  withHistoryFixture(async ({ root, reader, git, env, shim }) => {
+    const { linked } = await reader();
+    const tip = git(linked, ["rev-parse", "HEAD"]).trim();
+    const sorted = ["for-each-ref", "--format=%(refname)", "--sort=-committerdate"];
+    const fetch = [
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--filter=blob:none",
+    ];
+    const supportsRefStdin =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
+    const supportsRefExclude =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--exclude=refs/tags/*", "--no-exclude"], {
+        env,
+        input: "",
+      }).status === 0;
+    const cases = [
+      { args: sorted, paced: true },
+      ...(supportsRefExclude
+        ? [
+            { args: [...sorted, "--exclude=refs/tags/*"], paced: false },
+            {
+              args: [
+                ...sorted,
+                "--exclude",
+                "refs/tags/*",
+                "--exclude=refs/remotes/*",
+                "--no-exclude",
+                "--count=1",
+              ],
+              paced: true,
+            },
+            { args: [...sorted, "--no-exclude", "--exclude=refs/heads/*"], paced: false },
+          ]
+        : []),
+      { args: ["for-each-ref", "--sort=-version:committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=v:*committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=version:refname"], paced: false },
+      { args: [...sorted, "--form=%(refname)", "--coun=1"], paced: true },
+      {
+        args: ["for-each-ref", "--fo", "%(refname)", "--cou", "1", "--sort=taggerdate"],
+        paced: true,
+      },
+      { args: [...sorted, "--", "refs/heads/"], paced: false },
+      { args: ["for-each-ref", "--sor=-committerdate", "--count=1"], paced: true },
+      { args: ["for-each-ref", "--so", "creatordate"], paced: true },
+      { args: ["for-each-ref", "--sort=-*committerdate", "--color=never", "--"], paced: true },
+      { args: [...sorted, "--no-sort"], paced: false },
+      { args: [...sorted, "--stdin", "--no-stdin"], paced: true },
+      { args: ["for-each-ref", "--sort", "authordate:unix", "--count=1"], paced: true },
+      { args: [...sorted, "refs/heads/"], paced: false },
+      { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
+      { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: [...fetch, "--negotiation-tip=" + tip, "origin", "refs/heads/main"], paced: true },
+      { args: [...fetch, "--stdin", "--no-stdin", "origin", "main"], paced: true },
+      { args: [...fetch, "--stdin", "origin"], input: "refs/heads/main\n", paced: false },
+      { args: ["fetch", "--no-tags", "origin", "main"], paced: false },
+    ];
+    for (const [index, { args, input, paced }] of cases.entries()) {
+      if (!supportsRefStdin && args[0] === "for-each-ref" && args.includes("--stdin")) {
+        continue;
+      }
+      const trace = path.join(root, `ref-walk-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, ...args], {
+        input: input ?? "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args[0] === "for-each-ref") {
+        expect(result.stdout).toBe(git(linked, args, input));
+      }
     }
   }),
 );
