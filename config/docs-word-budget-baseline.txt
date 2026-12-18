@@ -201,7 +201,7 @@ docs/plugins/sdk-provider-plugins.md	57
 docs/plugins/sdk-provider-plugins/model-catalogs.md	50
 docs/plugins/sdk-provider-plugins/runtime-hooks.md	43
 docs/plugins/sdk-provider-plugins/voice-and-audio.md	39
-docs/plugins/sdk-runtime.md	106
+docs/plugins/sdk-runtime.md	49
 docs/plugins/sdk-runtime/agent.md	95
 docs/plugins/sdk-runtime/background-work.md	54
 docs/plugins/sdk-runtime/config-and-utilities.md	49
