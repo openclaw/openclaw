@@ -624,6 +624,22 @@ describe("chat pane catalog", () => {
     },
   );
 
+  it("does not keep another conversation busy while a catalog continuation is pending", async () => {
+    const { pane, state, continued, pending } = await startContinuation();
+    onTestFinished(async () => {
+      continued.resolve({ sessionKey: "agent:main:stale-continuation" });
+      await pending;
+    });
+    expect(state.chatSending).toBe(true);
+    pane.sessionKey = "agent:main:different-conversation";
+    pane.synchronizeInputs({ sessionKey: true });
+    expect(state.sessionKey).toBe("agent:main:different-conversation");
+    expect(state.chatSending).toBe(false);
+    continued.resolve({ sessionKey: "agent:main:stale-continuation" });
+    await pending;
+    expect(state.chatSending).toBe(false);
+  });
+
   it("does not clear a newer scoped send when a stale catalog continuation resolves", async () => {
     const { pane, state, continued, pending } = await startContinuation();
     state.sessionKey = "agent:main:different-conversation";

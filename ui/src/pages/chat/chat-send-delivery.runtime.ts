@@ -244,9 +244,11 @@ export async function sendPreparedChatQueueItem(
           },
           "complete",
         );
-      let finishSending = () => {};
+      const finishSending = beginChatSending(host, {
+        sessionKey: route,
+        agentId: prepared.agentId,
+      });
       if (isVisible()) {
-        finishSending = beginChatSending(host, scope);
         if (!host.chatRunId) {
           resetToolStream(host);
           host.providerPolicyNotice = null;

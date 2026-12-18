@@ -30,6 +30,7 @@ import {
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import {
@@ -459,6 +460,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   protected synchronizeSessionObservation(options: { eventSessionId?: string | null } = {}) {
     const state = this.state;
+    if (state) {
+      syncChatSending(state);
+    }
     const sessions = this.context.sessions;
     if (!state?.connected || !state.sessionKey.trim() || parseCatalogSessionKey(state.sessionKey)) {
       this.retireSessionObservation();

@@ -375,9 +375,8 @@ it.each(["started", "ok", "error", "rejection"] as const)(
   },
 );
 
-it("keeps a newer same-bucket send busy when the hidden request settles", async () => {
+async function overlappingSends(second: string) {
   const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const firstAck = createDeferred<{ status: string; runId: string }>();
   const secondAck = createDeferred<{ status: string; runId: string }>();
   const host = chat.makeChatHost({
@@ -389,14 +388,18 @@ it("keeps a newer same-bucket send busy when the hidden request settles", async 
           : secondAck.promise,
     },
   });
-  const firstItem = queued("first-input", "First input", 1, undefined, {
-    sessionKey: first,
-    routingSessionKey: first,
-    agentId: "main",
-  });
-  const firstAdmission = captureChatOutboxAdmission(host, first, "main");
-  expect(admitStoredChatComposerQueueItemResult(host, firstAdmission, firstItem)).toBe("admitted");
-  const firstSend = sendQueuedChatMessage(host, firstItem.id, { allowActiveRunSend: true });
+  const firstSessionId = host.currentSessionId;
+  const admit = (id: string, text: string) => {
+    const item = queued(id, text, 1, undefined, {
+      sessionKey: host.sessionKey,
+      routingSessionKey: host.sessionKey,
+      agentId: "main",
+    });
+    const admission = captureChatOutboxAdmission(host, host.sessionKey, "main");
+    expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
+    return sendQueuedChatMessage(host, item.id, { allowActiveRunSend: true });
+  };
+  const firstSend = admit("first-input", "First input");
   let secondSend: Promise<unknown> | undefined;
   onTestFinished(async () => {
     firstAck.resolve({ status: "started", runId: "first-run" });
@@ -404,24 +407,75 @@ it("keeps a newer same-bucket send busy when the hidden request settles", async 
     await Promise.all([firstSend, secondSend]);
   });
   await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+  const firstScope = host.chatSendingScopeKey;
   host.sessionKey = second;
-  host.currentSessionId = "matrix-second";
-  const item = queued("newer-input", "Second input", 2, undefined, {
-    sessionKey: second,
-    routingSessionKey: second,
-    agentId: "main",
-  });
-  const admission = captureChatOutboxAdmission(host, second, "main");
-  expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
-  secondSend = sendQueuedChatMessage(host, item.id, { allowActiveRunSend: true });
+  host.currentSessionId = "second-session";
+  secondSend = admit("second-input", "Second input");
   await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(2));
-  const newerScope = host.chatSendingScopeKey;
-  firstAck.resolve({ status: "started", runId: "first-run" });
-  await firstSend;
-  expect(host.chatSending).toBe(true);
-  expect(host.chatSendingScopeKey).toBe(newerScope);
-  secondAck.resolve({ status: "started", runId: "second-run" });
-  await secondSend;
+  const requests = chat.requestCalls(host.request, "chat.send");
+  expect(
+    requests.map(([, params]) => chat.requireRecord(params, "chat.send params").sessionKey),
+  ).toEqual([first, second]);
+  expect(
+    new Set(
+      requests.map(([, params]) => chat.requireRecord(params, "chat.send params").idempotencyKey),
+    ).size,
+  ).toBe(2);
+  return {
+    host,
+    first,
+    second,
+    firstSessionId,
+    firstScope,
+    secondScope: host.chatSendingScopeKey,
+    firstAck,
+    secondAck,
+    firstSend,
+    secondSend,
+  };
+}
+
+it.each(
+  ["agent:main:main:thread:$ab", "agent:main:another"].flatMap((second) =>
+    (["older-hidden", "newer-hidden", "selected-first"] as const).map((order) => ({
+      second,
+      order,
+    })),
+  ),
+)("projects overlapping sends independently ($second, $order)", async ({ second, order }) => {
+  const pending = await overlappingSends(second);
+  const { host, first, firstSessionId, firstAck, secondAck, firstSend, secondSend } = pending;
+  if (order === "older-hidden") {
+    firstAck.resolve({ status: "started", runId: "first-run" });
+    await firstSend;
+    expect(host.chatSending).toBe(true);
+    expect(host.chatSendingScopeKey).toBe(pending.secondScope);
+    secondAck.resolve({ status: "started", runId: "second-run" });
+    await secondSend;
+  } else {
+    host.sessionKey = first;
+    host.currentSessionId = firstSessionId;
+    if (order === "newer-hidden") {
+      secondAck.resolve({ status: "started", runId: "second-run" });
+      await secondSend;
+      expect(host.chatSending).toBe(true);
+      expect(host.chatSendingScopeKey).toBe(pending.firstScope);
+      firstAck.resolve({ status: "started", runId: "first-run" });
+      await firstSend;
+    } else {
+      firstAck.resolve({ status: "started", runId: "first-run" });
+      await firstSend;
+      expect(host.chatSending).toBe(false);
+      host.sessionKey = second;
+      host.currentSessionId = "second-session";
+      const { syncChatSending } = await import("./chat-send-state.ts");
+      syncChatSending(host);
+      expect(host.chatSending).toBe(true);
+      expect(host.chatSendingScopeKey).toBe(pending.secondScope);
+      secondAck.resolve({ status: "started", runId: "second-run" });
+      await secondSend;
+    }
+  }
   expect(host.chatSending).toBe(false);
   expect(host.chatSendingScopeKey).toBeNull();
 });
