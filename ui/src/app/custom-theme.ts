@@ -190,20 +190,16 @@ export function parseSavedThemePalette(
   }
 }
 
-export function parseCustomThemePalette(
+function parseCustomThemePalette(
   value: unknown,
 ): Pick<ImportedCustomTheme, "light" | "dark"> | null {
   const record = readThemeRecord(value);
   if (!record) {
     return null;
   }
-  try {
-    const light = normalizeStoredTokenMap(readThemeRecord(record.light) ?? undefined);
-    const dark = normalizeStoredTokenMap(readThemeRecord(record.dark) ?? undefined);
-    return light && dark ? { light, dark } : null;
-  } catch {
-    return null;
-  }
+  const light = normalizeStoredTokenMap(readThemeRecord(record.light) ?? undefined);
+  const dark = normalizeStoredTokenMap(readThemeRecord(record.dark) ?? undefined);
+  return light && dark ? { light, dark } : null;
 }
 
 export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | null {

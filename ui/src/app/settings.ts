@@ -529,7 +529,7 @@ export function readSavedThemePalette(
 ): SavedThemePalette | null {
   try {
     const source = readSettingsForGateway(getSafeLocalStorage(), gatewayUrl);
-    return source?.parsed.theme === theme
+    return source && source.parsed.theme === theme
       ? parseSavedThemePalette(source.parsed.appliedTheme, theme)
       : null;
   } catch {

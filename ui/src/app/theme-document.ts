@@ -102,11 +102,7 @@ export function restore(
     ) {
       const saved = parseSavedThemePalette(settings.appliedTheme, theme);
       palette =
-        theme === "custom"
-          ? parseImportedCustomTheme(settings.customTheme)
-          : saved?.id === theme
-            ? saved.palette
-            : undefined;
+        theme === "custom" ? parseImportedCustomTheme(settings.customTheme) : saved?.palette;
       if (palette) {
         mode = saved?.mode ?? mode;
       }

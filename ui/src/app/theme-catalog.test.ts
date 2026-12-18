@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -292,7 +293,7 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     }
   }
   const html = await inlineControlUiDocumentTheme(
-    await readFile(new URL("../../index.html", import.meta.url), "utf8"),
+    await readFile(path.basename(process.cwd()) === "ui" ? "index.html" : "ui/index.html", "utf8"),
   );
   const reload = new JSDOM(html, {
     url: location.href,
