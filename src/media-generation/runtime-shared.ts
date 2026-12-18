@@ -335,6 +335,12 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   const add = (raw: string | undefined, useProviderMetadata: boolean) => {
     const candidate = resolveCandidate(raw, useProviderMetadata);
     if (!candidate) {
+      const name = normalizeOptionalString(raw);
+      if (params.capability === "video" && name) {
+        throw new Error(
+          `Unknown configured model: ${name}. Use a provider/model reference or a model listed by a provider.`,
+        );
+      }
       return;
     }
     const key = `${candidate.provider}/${candidate.model}`;
@@ -363,13 +369,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   for (const fallback of fallbacks) {
     add(fallback, resolveNames);
   }
-  const configured = primary ?? fallbacks.find((entry) => entry.trim().length > 0);
-  const allowAuto = params.autoProviderFallback ?? !(video && configured);
-  if (video && !allowAuto && configured && candidates.length === 0) {
-    throw new Error(
-      `Unknown configured model: ${configured}. Use a provider/model reference or a model listed by a provider.`,
-    );
-  }
+  const allowAuto = params.autoProviderFallback ?? (!video || candidates.length === 0);
   return {
     candidates,
     add,

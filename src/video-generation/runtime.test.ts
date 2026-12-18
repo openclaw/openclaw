@@ -118,6 +118,23 @@ it("requires a unique saved or requested name even without a configured primary"
   expect(requests).toHaveLength(1);
 });
 
+it("rejects unlisted saved names before trying a paid fallback", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  for (const video of [
+    { primary: "missing", fallbacks: ["video-plugin/alt"] },
+    { primary: "video-plugin/alt", fallbacks: ["missing"] },
+    { primary: "missing" },
+  ]) {
+    await expect(
+      runGenerateVideo({ cfg: videoConfig(video), autoProviderFallback: true }),
+    ).rejects.toThrow("Unknown configured model: missing");
+  }
+  expect(requests).toEqual([]);
+});
+
 it("does not append another credentialed provider to a saved model", async () => {
   const requests = useCapturingProvider({
     defaultModel: "alt",
