@@ -183,6 +183,8 @@ describe("meta provider", () => {
     [CATALOG_CAP_MODEL_ID, 0, 131072, undefined, undefined],
     ["muse-wonder-1.0", 4096, 4096, "off", "minimal"],
     ["muse-wonder-1.0", 4096, 4096, "max", "max"],
+    ["muse-spark-1.2", 4096, 4096, "high", "high"],
+    ["muse-spark-1.2", 4096, 4096, "off", "minimal"],
   ] as const)(
     "sends %s with cap %s (wire %s), reasoning %s (wire %s)",
     async (modelId, cap, expectedCap, level, effort) => {
@@ -292,4 +294,50 @@ describe("meta provider", () => {
       resolveProfile({ provider: "meta", modelId: "muse-spark-1.2", reasoning: false }),
     ).toBeUndefined();
   });
+});
+
+it("honors mapped profile defaults only for exact embedded Spark Responses routes", () => {
+  const resolve = captureThinkingResolver();
+  const ctx = {
+    provider: "meta",
+    modelId: "muse-spark-1.2",
+    agentRuntime: "openclaw",
+    api: "openai-responses",
+    modelProfileDefaultThinkingLevel: "off",
+  } as const;
+  for (const modelId of [
+    "muse-spark-1.3-contributor",
+    "muse-spark-1.2",
+    "muse-spark-1.2-contributor",
+    "muse-spark-1.1",
+  ]) {
+    expect(resolve({ ...ctx, modelId })).toMatchObject({
+      defaultLevel: "high",
+      requestedDefaultLevel: "off",
+    });
+  }
+  expect(
+    resolve({
+      ...ctx,
+      modelProfileDefaultThinkingLevel: "low",
+      compat: { supportedReasoningEfforts: ["high"], reasoningEffortMap: { low: "high" } },
+    })?.requestedDefaultLevel,
+  ).toBe("low");
+  for (const overrides of [
+    { provider: "other" },
+    { modelId: "muse-spark-1.3" },
+    { modelId: "account-only", reasoning: true },
+    { api: "openai-completions" },
+    { agentRuntime: "other" },
+    { params: { canonicalModelId: "other" } },
+    { compat: { supportsReasoningEffort: false } },
+    { thinkingLevelMap: { off: null } },
+    { compat: { reasoningEffortMap: { off: "unsupported" } } },
+  ]) {
+    expect(resolve({ ...ctx, ...overrides })?.requestedDefaultLevel).toBeUndefined();
+  }
+  expect(
+    resolve({ ...ctx, agentRuntime: "muse", modelProfileDefaultThinkingLevel: "low" })
+      ?.requestedDefaultLevel,
+  ).toBe("low");
 });

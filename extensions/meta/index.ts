@@ -1,3 +1,4 @@
+import { resolveOpenAIReasoningEffortMapping } from "openclaw/plugin-sdk/llm";
 import type { ProviderThinkingProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
@@ -13,6 +14,13 @@ const META_REASONING_MODELS = new Map(
     model,
   ]),
 );
+
+const META_EMBEDDED_SPARK_MODELS = new Set([
+  "muse-spark-1.3-contributor",
+  "muse-spark-1.2",
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.1",
+]);
 
 const META_THINKING_LEVEL_IDS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
 
@@ -65,14 +73,29 @@ export default defineSingleProviderPluginEntry({
         context.thinkingLevelMap?.max !== null && efforts?.includes("max")
           ? META_MAX_THINKING_PROFILE
           : META_THINKING_PROFILE;
-      const requestedDefaultLevel =
-        context.agentRuntime === "muse" && context.modelProfileDefaultThinkingLevel !== undefined
+      const embeddedSpark =
+        context.agentRuntime === "openclaw" &&
+        context.provider === PROVIDER_ID &&
+        context.compat?.supportsReasoningEffort !== false &&
+        (!context.api || context.api === "openai-responses") &&
+        (context.params?.canonicalModelId === undefined ||
+          context.params.canonicalModelId === context.modelId) &&
+        META_EMBEDDED_SPARK_MODELS.has(context.modelId);
+      const requested =
+        (context.agentRuntime === "muse" || embeddedSpark) &&
+        context.modelProfileDefaultThinkingLevel !== undefined
           ? profile.levels.find(({ id }) => id === context.modelProfileDefaultThinkingLevel)?.id
           : undefined;
-      return requestedDefaultLevel !== undefined &&
-        context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
-        efforts?.some((effort) => effort === requestedDefaultLevel)
-        ? { ...profile, requestedDefaultLevel }
+      if (requested === undefined || context.thinkingLevelMap?.[requested] === null) {
+        return profile;
+      }
+      const requestedEffort = embeddedSpark
+        ? (resolveOpenAIReasoningEffortMapping(requested, context.compat?.reasoningEffortMap) ??
+          context.thinkingLevelMap?.[requested] ??
+          (requested === "off" ? catalogModel?.thinkingLevelMap.off : requested))
+        : requested;
+      return efforts?.some((effort) => effort === requestedEffort)
+        ? { ...profile, requestedDefaultLevel: requested }
         : profile;
     },
   },
