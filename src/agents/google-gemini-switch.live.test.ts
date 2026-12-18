@@ -11,7 +11,7 @@ const LIVE = isLiveTestEnabled(["GEMINI_LIVE_TEST"]);
 const describeLive = LIVE && GEMINI_KEY ? describe : describe.skip;
 
 describeLive("gemini live switch", () => {
-  const googleModels = ["gemini-3.1-pro-preview", "gemini-2.5-flash"] as const;
+  const googleModels = ["gemini-3.1-pro-preview", "gemini-3.5-flash-lite"] as const;
 
   for (const modelId of googleModels) {
     it(`handles unsigned tool calls from Antigravity when switching to ${modelId}`, async () => {
@@ -79,7 +79,26 @@ describeLive("gemini live switch", () => {
       if (modelId.includes("preview") && res.stopReason === "error") {
         return;
       }
-      expect(res.stopReason).not.toBe("error");
+      // Provider messages can echo credentials or request data. Only report known statuses.
+      const status = (value: string | undefined) =>
+        [
+          "INVALID_ARGUMENT",
+          "UNAUTHENTICATED",
+          "PERMISSION_DENIED",
+          "NOT_FOUND",
+          "RESOURCE_EXHAUSTED",
+          "INTERNAL",
+          "UNAVAILABLE",
+          "DEADLINE_EXCEEDED",
+          "google_prompt_blocked",
+          "google_incomplete_stream",
+          "google_generation_failed",
+        ].find((known) => known === value) ?? "unknown";
+      const code = /^[45]\d{2}$/.test(res.errorCode ?? "") ? res.errorCode : status(res.errorCode);
+      expect(
+        res.stopReason,
+        `gemini provider error (${modelId}): code=${code} type=${status(res.errorType)}`,
+      ).not.toBe("error");
     }, 20000);
   }
 });
