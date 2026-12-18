@@ -1044,6 +1044,8 @@ When cleanup recaptures a workspace created by an older build, current Git eligi
 
 A rejected local workspace checkpoint or archive overlay is terminal for automatic application. Accepted checkpoints can accumulate more data than one archive overlay permits; that rejection also preserves the checkout and records the byte count, limit, and largest new paths. Idle cleanup preserves its result reservation, any saved Git ref, and guest files, and records a cleanup deferral instead of retrying removal on a timer. The cleanup summary (`openclaw worktrees gc --json` or `worktrees.gc`) names the reserved result and guest path. Reduce the change and checkpoint the corrected workspace, or recover the files manually, then run `openclaw worktrees gc --retry-deferred`. The existing result byte and path limits remain enforced; an explicit retry does not reapply the rejected result.
 
+If a pending guest checkpoint contains an unsafe path, idle cleanup preserves the worktree and reports the reserved result. A directory name with a literal backslash on a POSIX guest can trigger this check. Rename the invalid entry in the guest workspace, checkpoint the corrected changes, then run `openclaw worktrees gc --retry-deferred`.
+
 If removal reports a pending integration, finish the original `github_publish prepare_pr` or `refresh_base` action before archiving. If it names a file above the 64 MiB workspace result limit, move the file outside the workspace or reduce its size before retrying. Use `openclaw sandbox recover` when the error gives you the command for an eligible guest file.
 
 Missing or corrupt Git objects and permission failures defer only the checkout that failed; they retry after two hours, then four hours, and stop after the third failed attempt. Nested Git repositories stop automatic retries immediately: the outer snapshot cannot preserve the inner repository losslessly. The checkout remains on disk, with its typed refusal reason and attempt count in the existing cleanup receipt. Terminal preservation survives restarts and skips further snapshot work. It does not reclaim the retained disk space.
@@ -1084,11 +1086,11 @@ or 8 MiB of apparent file bytes. An individual larger file occupies its own batc
 file sizes do not measure physical space reclaimed from shared extents. Between
 batches, the existing host pressure probe checks sustained I/O stalls and current
 or recent slow btrfs commits. On Linux, a current or newly observed commit taking
-at least 500 ms yields the pass even when PSI is low. Deletion also checks the retired
-root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
-20 GiB, allowing delayed-reference work to drain even when commits remain fast.
-Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
-that reaches its 30-second time budget rejoins the back of the deletion queue.
+at least 500 ms yields the pass even when PSI is low. Deletion pauses at 40 GiB of
+Btrfs metadata reservations. From 20 GiB it also pauses when reservations reach
+the unused metadata allocation on the retired volume, if measurable. It resumes
+below 20 GiB. A Linux pass that reaches its 30-second budget rejoins the back
+of the deletion queue.
 If a recursive pass sees I/O pressure, a newly retired checkout waits 30 seconds
 outside the deletion queue before retrying. A checkout found by a sweep defers
 recursive deletion until the next sweep. A resumed pass in the same deletion attempt

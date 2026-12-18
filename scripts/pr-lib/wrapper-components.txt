@@ -1460,6 +1460,7 @@ src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
+src/infra/sqlite-worker-admission-retry.ts
 src/infra/sqlite-worker-broker-admission.ts
 src/infra/sqlite-worker-broker-lifecycle.ts
 src/infra/sqlite-worker-broker-reply.ts
@@ -2767,6 +2768,7 @@ packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-prewarm.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts
