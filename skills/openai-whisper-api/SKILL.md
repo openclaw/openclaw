@@ -63,8 +63,10 @@ Set `OPENAI_API_KEY`, or configure it in the active OpenClaw config file (`$OPEN
 ```json5
 {
   skills: {
-    "openai-whisper-api": {
-      apiKey: "OPENAI_KEY_HERE",
+    entries: {
+      "openai-whisper-api": {
+        apiKey: "OPENAI_KEY_HERE",
+      },
     },
   },
 }
