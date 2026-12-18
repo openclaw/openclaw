@@ -28,12 +28,12 @@ type BrowserPanelInvocation = {
   readonly client: BrowserRequestClient;
   epoch: number;
   readonly id: number;
+  readonly snapshotOrder: number;
   isCurrent(): boolean;
 };
 
 export type BrowserPanelSnapshotOutcome = "accepted" | "rejected" | "failed";
 
-/** Synchronous admission for tab snapshots, navigation, capture and input operations. */
 export function createBrowserPanelOperations(host: BrowserPanelHost) {
   let lifecycleEpoch = 0;
   let route: BrowserRoute | undefined;
@@ -46,6 +46,8 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       }
     | undefined;
   let requestedMutation = 0;
+  let requestedSnapshot = 0;
+  let minimumSnapshotOrder = 0;
   let requestedCapture = 0;
   let requestedInspection = 0;
   let capturePending = false;
@@ -93,7 +95,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
             host.isConnected &&
             host.browserPanelIsOpen(),
           host.dashboardTarget,
-          // References change the list scope, not ownership of captures or streams.
           sessionKey
             ? () => ({
                 sessionKey,
@@ -135,15 +136,12 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
     },
 
     beginMutation(client: BrowserRequestClient): BrowserPanelInvocation {
-      // A mutation owns loading before its remote tab or new document exists.
-      // Invalidate the previous capture without discarding its visible screenshot.
       requestedCapture += 1;
       capturePending = false;
       requestedMutation += 1;
       return operations.beginSnapshot(client);
     },
 
-    /** A committed document still needs its first owner-authoritative screenshot. */
     hasUnreconciledNavigation(
       client: BrowserRequestClient | null,
       targetId: string | null,
@@ -218,7 +216,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
           );
     },
 
-    /** Remote navigations for one gateway tab must commit in user-intent order. */
     async queueNavigation<T>(
       client: BrowserRequestClient,
       targetId: string,
@@ -244,16 +241,24 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       }
     },
 
-    /** Passive refreshes never revoke ownership of an in-flight navigation. */
     beginSnapshot(client: BrowserRequestClient): BrowserPanelInvocation {
       const invocation: BrowserPanelInvocation = {
         client,
         epoch: lifecycleEpoch,
         id: requestedMutation,
+        snapshotOrder: ++requestedSnapshot,
         isCurrent: () =>
           operations.isLive(invocation.epoch, client) && invocation.id === requestedMutation,
       };
       return invocation;
+    },
+
+    invalidateSnapshots(): void {
+      minimumSnapshotOrder = requestedSnapshot + 1;
+    },
+
+    isSupersededSnapshot(invocation: BrowserPanelInvocation): boolean {
+      return invocation.snapshotOrder < minimumSnapshotOrder;
     },
 
     acceptSnapshot(
@@ -262,26 +267,14 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       snapshotTargetId: string | null,
     ): boolean {
       if (
+        operations.isSupersededSnapshot(invocation) ||
         !operations.isLive(invocation.epoch, invocation.client) ||
         (!invocation.isCurrent() && snapshotTargetId !== currentTargetId)
       ) {
         return false;
       }
-      // Same-tab refreshes are best effort; input still checks the live document at dispatch.
+      minimumSnapshotOrder = invocation.snapshotOrder;
       return true;
-    },
-
-    /** A superseded open may reconcile its created tab, but never own the selected view. */
-    survivingInvocation(
-      superseded: BrowserPanelInvocation,
-      client: BrowserRequestClient,
-    ): () => boolean {
-      const epoch = lifecycleEpoch;
-      const invocationId = requestedMutation;
-      return () =>
-        operations.isLive(epoch, client) &&
-        invocationId === requestedMutation &&
-        (invocationId !== superseded.id || epoch !== superseded.epoch);
     },
 
     beginCapture(

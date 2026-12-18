@@ -9,12 +9,13 @@ import {
   buildConfiguredAcpSessionKey,
   normalizeText,
   type ConfiguredAcpBindingSpec,
+  type ConfiguredAcpTarget,
   type ResolvedConfiguredAcpBinding,
 } from "./persistent-bindings.types.js";
 
-function sessionStructurallyMatchesConfiguredBinding(params: {
+function sessionStructurallyMatchesConfiguredTarget(params: {
   cfg: OpenClawConfig;
-  spec: ConfiguredAcpBindingSpec;
+  spec: ConfiguredAcpTarget;
   meta: SessionAcpMeta;
 }): boolean {
   if (params.meta.state === "error") {
@@ -57,7 +58,19 @@ export async function ensureConfiguredAcpBindingSession(params: {
   cfg: OpenClawConfig;
   spec: ConfiguredAcpBindingSpec;
 }): Promise<{ ok: true; sessionKey: string } | { ok: false; sessionKey: string; error: string }> {
-  const sessionKey = buildConfiguredAcpSessionKey(params.spec);
+  return await ensureConfiguredAcpSession({
+    ...params,
+    sessionKey: buildConfiguredAcpSessionKey(params.spec),
+  });
+}
+
+export async function ensureConfiguredAcpSession(params: {
+  assertActive?: () => void;
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  spec: ConfiguredAcpTarget;
+}): Promise<{ ok: true; sessionKey: string } | { ok: false; sessionKey: string; error: string }> {
+  const { sessionKey } = params;
   const acpManager = getAcpSessionManager();
   const runtimeOptions = {
     ...(params.spec.model ? { model: params.spec.model } : {}),
@@ -73,14 +86,12 @@ export async function ensureConfiguredAcpBindingSession(params: {
     params.assertActive?.();
     if (
       resolution.kind === "ready" &&
-      sessionStructurallyMatchesConfiguredBinding({
+      sessionStructurallyMatchesConfiguredTarget({
         cfg: params.cfg,
         spec: params.spec,
         meta: resolution.meta,
       })
     ) {
-      // Apply before persisting: rejected controls must not overwrite accepted options.
-      // Model precedes effort; omission retains the selection because ACP has no unset.
       let currentOptions = resolution.meta.runtimeOptions;
       for (const key of ["model", "thinking"] as const) {
         const value = runtimeOptions[key];
@@ -96,7 +107,6 @@ export async function ensureConfiguredAcpBindingSession(params: {
               value,
             });
           } catch (error) {
-            // A configured thinking level the adapter will not accept keeps the accepted one.
             if (key !== "thinking" || !isRejectedConfigOptionValue(error)) {
               throw error;
             }
@@ -144,9 +154,7 @@ export async function ensureConfiguredAcpBindingSession(params: {
     };
   } catch (error) {
     const message = formatErrorMessage(error);
-    logVerbose(
-      `acp-configured-binding: failed ensuring ${params.spec.channel}:${params.spec.accountId}:${params.spec.conversationId} -> ${sessionKey}: ${message}`,
-    );
+    logVerbose(`acp-configured-session: failed ensuring ${sessionKey}: ${message}`);
     return {
       ok: false,
       sessionKey,

@@ -17,7 +17,7 @@ scenario:
     - The provider is called exactly three times and neither transcript contains duplicate canonical turns.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/server-methods/agent-session-prepare.ts
     - src/agents/embedded-agent-runner/history.ts

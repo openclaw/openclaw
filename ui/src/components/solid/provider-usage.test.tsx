@@ -143,7 +143,6 @@ describe("ProviderUsagePanel", () => {
     expect(premium?.querySelector(".provider-usage__window-value")?.textContent).toBe("0% left");
     const reset = view.container.querySelector(".provider-usage__window .provider-usage__reset");
     expect(reset?.textContent).toMatch(/^Resets .+ · in 3h$/u);
-    // A window with no reported reset says nothing rather than guessing.
     expect(view.container.querySelectorAll(".provider-usage__reset")).toHaveLength(1);
   });
 

@@ -145,6 +145,7 @@ function runDependencyGuard(
         [`GET ${statusPath}`]: [],
         [`GET ${pullPath}/files`]: [{ filename: "pnpm-workspace.yaml" }],
         [`GET ${comparisonPath}`]: comparison(),
+        [`GET ${contentsPath}/pnpm-lock.yaml`]: { httpError: 404 },
         [`GET ${issuePath}/comments`]: [],
         [`GET ${issuePath}/labels`]: [],
         [`GET ${contributorPermission}`]: { role_name: "write" },
@@ -351,6 +352,406 @@ describe("dependency guard script", () => {
       });
       expectGuard(result, ["pending", "success"], 0, { field, before, after });
       expect(result.writes).toEqual([]);
+      expect(result.calls.some((call) => call.path === `${contentsPath}/pnpm-lock.yaml`)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("allows Maintain authors to reuse a direct dependency from the merge base", () => {
+    for (const test of [
+      { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
+      { name: "two-document lockfile", twoDocuments: true },
+      { name: "development to runtime", target: "package.json", field: "dependencies" },
+      { name: "root to plugin", target: "extensions/example/package.json", source: "." },
+      { name: "semver update", version: "^0.2.0", field: "optionalDependencies" },
+      { name: "same alias", before: "npm:@example/package@1", version: "npm:@example/package@2" },
+      { name: "same manifest section move", source: ".", field: "peerDependencies", move: true },
+      { name: "large lockfile blob", blob: true },
+      { name: "shared source manifest", multiple: true },
+    ]) {
+      const target = test.target ?? "package.json";
+      const importer = test.source ?? "ui";
+      const source = importer === "." ? "package.json" : `${importer}/package.json`;
+      const base = { devDependencies: { libdeflate: test.before ?? "0.1.0", other: "1" } };
+      const files = [{ filename: target }, { filename: "pnpm-lock.yaml" }];
+      let lockfile = JSON.stringify({
+        importers: { [importer]: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
+      });
+      if (test.twoDocuments) {
+        lockfile = `---\nlockfileVersion: '9.0'\nimporters: {}\n---\n${lockfile}`;
+      }
+      const blob = `${repoPath}/git/blobs/${cleanupSha}`;
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: contentFile("{}"),
+        [`GET ${contentsPath}/${source}?ref=${mergeBaseSha}`]: contentFile(JSON.stringify(base)),
+        [`GET ${contentsPath}/${target}?ref=${headSha}`]: contentFile(
+          JSON.stringify({
+            [test.field ?? "devDependencies"]: {
+              libdeflate: test.version ?? "0.1.0",
+              ...(test.multiple ? { other: "2" } : {}),
+            },
+          }),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${mergeBaseSha}`]: test.blob
+          ? { type: "file", encoding: "none", content: "", sha: cleanupSha }
+          : contentFile(lockfile),
+        [`GET ${blob}`]: contentFile(lockfile),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: "libdeflate" }],
+      });
+      expectGuard(result, ["pending", "success"], 0, test.name);
+      expect(result.stdout).toContain("reuse of existing direct dependencies");
+      expect(result.writes).toEqual([]);
+      expect(result.calls.filter((call) => call.path === `${contentsPath}/${source}`)).toHaveLength(
+        source === target ? 2 : 1,
+      );
+      if (test.move) {
+        expect(result.calls.some((call) => call.path === `${contentsPath}/pnpm-lock.yaml`)).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("does not treat transitive, unverified, or newly introduced dependencies as existing", () => {
+    const base = { devDependencies: { libdeflate: "0.1.0" } };
+    const index = {
+      importers: { ui: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
+    };
+    const cases: Array<{
+      name: string;
+      role?: string;
+      commenter?: boolean;
+      index?: object;
+      source?: object | null;
+      version?: string;
+      extra?: boolean;
+      policy?: boolean;
+      added?: boolean;
+      raw?: string;
+    }> = [
+      { name: "transitive only", index: { importers: {}, packages: { "libdeflate@0.1.0": {} } } },
+      { name: "missing base declaration", source: {} },
+      { name: "missing source manifest", source: null },
+      { name: "new in head or advanced main only", index: { importers: {} } },
+      {
+        name: "different alias target",
+        source: { devDependencies: { libdeflate: "npm:other@1" } },
+      },
+      { name: "changed to alias", version: "npm:other@1" },
+      { name: "new tag", version: "latest" },
+      { name: "new non-registry source", version: "git+https://example.com/package.git" },
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "new dependency alongside reuse", extra: true },
+      { name: "age exception alongside reuse", policy: true },
+      { name: "new manifest", added: true },
+      { name: "invalid lockfile", raw: "importers: [" },
+      { name: "invalid document framing", raw: `---\n${JSON.stringify(index)}` },
+      {
+        name: "environment-only declaration",
+        raw: `---\n${JSON.stringify(index)}\n---\nimporters: {}\n`,
+      },
+      { name: "duplicate lockfile key", raw: "importers: {}\nimporters: {}\n" },
+    ];
+    for (const test of cases) {
+      const files = [
+        { filename: "package.json", status: test.added ? "added" : "modified" },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.policy ? [{ filename: "pnpm-workspace.yaml", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: test.added
+          ? { httpError: 404 }
+          : contentFile("{}"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({
+            devDependencies: {
+              libdeflate: test.version ?? "0.1.0",
+              ...(test.extra ? { added: "1" } : {}),
+            },
+          }),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${mergeBaseSha}`]: contentFile(
+          test.raw ?? JSON.stringify(test.index ?? index),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${headSha}`]: contentFile(JSON.stringify(index)),
+        [`GET ${contentsPath}/ui/package.json?ref=${mergeBaseSha}`]:
+          test.source === null
+            ? { httpError: 404 }
+            : contentFile(JSON.stringify(test.source ?? base)),
+        [`GET ${contentsPath}/ui/package.json?ref=${headSha}`]: contentFile(JSON.stringify(base)),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          "minimumReleaseAge: 10080\n",
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          "minimumReleaseAge: 10080\nminimumReleaseAgeExclude: [libdeflate]\n",
+        ),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: "libdeflate" }],
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+    }
+  });
+
+  it("allows Maintain authors to update existing workspace override versions", () => {
+    const selector = "@agentclientprotocol/codex-acp@2.3.0>@openai/codex";
+    const removed = "patches/example.patch";
+    for (const test of [
+      { name: "Codex refresh", before: "0.177.3", after: "0.178.0", manifest: true },
+      { name: "override only", before: "^1.0.0", after: "~2.0.0-beta.1" },
+      { name: "same alias", before: "npm:@example/package@1", after: "npm:@example/package@2" },
+      { name: "with patch removal", before: "1", after: "2", patch: true },
+    ]) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        ...(test.manifest
+          ? [
+              { filename: "package.json", status: "modified" },
+              { filename: "pnpm-lock.yaml", status: "modified" },
+            ]
+          : []),
+        ...(test.patch ? [{ filename: removed, status: "removed" }] : []),
+      ];
+      const workspace = (version: string, patch = false) =>
+        JSON.stringify({
+          minimumReleaseAge: 10080,
+          overrides: { [selector]: version, unchanged: "link:local" },
+          ...(patch ? { patchedDependencies: { "example@1": removed } } : {}),
+        });
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          workspace(test.before, test.patch),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          workspace(test.after),
+        ),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: manifestContent(test.before),
+        [`GET ${manifestPath}?ref=${headSha}`]: manifestContent(test.after),
+      });
+      expectGuard(result, ["pending", "success"], 0, test.name);
+      expect(result.stdout).toContain("override version updates");
+      if (test.patch) {
+        expect(result.stdout).toContain("These dependency patches were removed:");
+        expect(result.stdout).toContain("example@1");
+      }
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("keeps override additions, removals, source changes, and mixed policy edits gated", () => {
+    const base = { minimumReleaseAge: 10080, overrides: { example: "1" } };
+    const head = { ...base, overrides: { example: "2" } };
+    const cases: Array<{
+      name: string;
+      role?: string;
+      commenter?: boolean;
+      base?: object;
+      head?: object;
+      manifest?: boolean;
+    }> = [
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "new override", head: { ...head, overrides: { ...head.overrides, added: "1" } } },
+      { name: "removed override", head: { ...head, overrides: {} } },
+      { name: "renamed selector", head: { ...head, overrides: { "parent>example": "2" } } },
+      ...[
+        "latest",
+        "git+https://example.com/package.git",
+        "file:../package",
+        "npm:other@2",
+        "-",
+        "$example",
+      ].map((version) => ({
+        name: `source changed to ${version}`,
+        head: { ...head, overrides: { example: version } },
+      })),
+      {
+        name: "source changed from Git",
+        base: { ...base, overrides: { example: "git+https://example.com/package.git" } },
+      },
+      {
+        name: "alias target changed",
+        base: { ...base, overrides: { example: "npm:original@1" } },
+        head: { ...head, overrides: { example: "npm:replacement@2" } },
+      },
+      { name: "age policy", head: { ...head, minimumReleaseAge: 0 } },
+      { name: "age exception", head: { ...head, minimumReleaseAgeExclude: ["example"] } },
+      { name: "invalid mapping", head: { ...head, overrides: [] } },
+      { name: "new declaration", manifest: true },
+    ];
+    for (const test of cases) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.manifest ? [{ filename: "package.json", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${staleSha}`]: contentFile(
+          JSON.stringify(test.base ?? base),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          JSON.stringify(test.head ?? head),
+        ),
+        [`GET ${manifestPath}?ref=${staleSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ devDependencies: { example: "2", added: "1" } }),
+        ),
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("allows Maintain authors to remove patches against the PR merge base", () => {
+    const removed = "patches/example.patch";
+    const retained = "patches/retained.patch";
+    for (const companion of [
+      "none",
+      "deleted patch",
+      "lockfile",
+      "dependency update",
+      "last patch",
+    ]) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        ...(["deleted patch", "dependency update", "last patch"].includes(companion)
+          ? [{ filename: removed, status: "removed" }]
+          : []),
+        ...(["lockfile", "dependency update"].includes(companion)
+          ? [{ filename: "pnpm-lock.yaml", status: "modified" }]
+          : []),
+        ...(companion === "dependency update" ? [{ filename: "package.json" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          `minimumReleaseAge: 10080\npatchedDependencies:\n  example@1.0.0: ${removed}\n${companion === "last patch" ? "" : `  retained@1.0.0: ${retained}\n`}`,
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          companion === "last patch"
+            ? "minimumReleaseAge: 10080\n"
+            : `patchedDependencies:\n  retained@1.0.0: ${retained}\nminimumReleaseAge: 10080\n`,
+        ),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: manifestContent("2"),
+      });
+      expectGuard(result, ["pending", "success"], 0, companion);
+      expect(result.stdout).toContain("patch removals");
+      expect(result.stdout).toContain("example@1.0.0");
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("keeps approval requirements for patch additions, edits, and mixed policy changes", () => {
+    const removed = "patches/example.patch";
+    const retained = "patches/retained.patch";
+    const base = {
+      minimumReleaseAge: 10080,
+      patchedDependencies: { "example@1.0.0": removed, "retained@1.0.0": retained },
+    };
+    const head = { ...base, patchedDependencies: { "retained@1.0.0": retained } };
+    const workspaceFile = { filename: "pnpm-workspace.yaml", status: "modified" };
+    const cases = [
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "age policy", head: { ...head, minimumReleaseAge: 0 } },
+      { name: "age exception", head: { ...head, minimumReleaseAgeExclude: ["example"] } },
+      {
+        name: "new registration",
+        head: { ...head, patchedDependencies: { ...head.patchedDependencies, "added@1": removed } },
+      },
+      {
+        name: "retained registration edited",
+        head: { ...head, patchedDependencies: { "retained@1.0.0": "patches/changed.patch" } },
+      },
+      { name: "no registration removed", head: base },
+      { name: "patch edited", extra: { filename: removed, status: "modified" } },
+      { name: "patch added", extra: { filename: "patches/added.patch", status: "added" } },
+      { name: "retained patch edited", extra: { filename: retained, status: "modified" } },
+      { name: "unrelated patch deleted", extra: { filename: retained, status: "removed" } },
+      {
+        name: "patch renamed",
+        extra: { filename: "archived.patch", previous_filename: removed, status: "renamed" },
+      },
+      {
+        name: "shared patch deleted",
+        base: {
+          ...base,
+          patchedDependencies: { ...base.patchedDependencies, "example@2": removed },
+        },
+        head: {
+          ...head,
+          patchedDependencies: { ...head.patchedDependencies, "example@2": removed },
+        },
+        extra: { filename: removed, status: "removed" },
+      },
+      { name: "invalid YAML", source: "patchedDependencies: [" },
+      { name: "invalid patch mapping", head: { ...head, patchedDependencies: [] } },
+      {
+        name: "duplicate YAML key",
+        source: `minimumReleaseAge: 10080\npatchedDependencies: {}\npatchedDependencies:\n  retained@1.0.0: ${retained}\n`,
+      },
+      {
+        name: "aliased YAML",
+        base: { ...base, overrides: { a: "1", b: "1" } },
+        source: `minimumReleaseAge: 10080\noverrides:\n  a: &version '1'\n  b: *version\npatchedDependencies:\n  retained@1.0.0: ${retained}\n`,
+      },
+      { name: "deleted workspace", workspaceStatus: "removed" },
+      { name: "renamed workspace", workspacePrevious: "old-pnpm-workspace.yaml" },
+      { name: "new dependency", dependencyAdded: true },
+    ];
+    for (const test of cases) {
+      const files = [
+        {
+          ...workspaceFile,
+          status: test.workspaceStatus ?? workspaceFile.status,
+          previous_filename: test.workspacePrevious,
+        },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.extra ? [test.extra] : []),
+        ...(test.dependencyAdded ? [{ filename: "package.json", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${staleSha}`]: contentFile(
+          JSON.stringify(test.base ?? base),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          test.source ?? JSON.stringify(test.head ?? head),
+        ),
+        [`GET ${manifestPath}?ref=${staleSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ devDependencies: { example: "2", added: "1" } }),
+        ),
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
     }
   });
 
@@ -391,14 +792,6 @@ describe("dependency guard script", () => {
         },
       },
       { name: "openclaw floor added", base: { version: base.version } },
-      {
-        name: "dependency moved to another section",
-        head: {
-          ...aligned,
-          peerDependencies: { openclaw: ">=2026.11.4" },
-          devDependencies: { example: "2" },
-        },
-      },
       { name: "non-release version", head: { ...aligned, version: "1.2.3" } },
       { name: "invalid old version", base: { ...base, version: "1.2.3" } },
       {

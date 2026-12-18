@@ -16,7 +16,6 @@ export type SlashMenuCurrentValues = Partial<Record<string, { value: string; lab
 
 export type SlashMenuModel = Parameters<typeof ChatPaneModelControl>[0]["model"];
 
-/** Retain catalog preparation across unrelated composer frames. */
 export function createSlashMenuCurrentValues(readModel: Accessor<SlashMenuModel | undefined>) {
   const snapshot = createMemo(() => readModel()?.snapshot);
   const sessionKey = createMemo(() => readModel()?.sessionKey ?? "");

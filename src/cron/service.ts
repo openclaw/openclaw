@@ -1,4 +1,3 @@
-/** Stateful CronService facade around the locked service operation helpers. */
 import type { CronEventRunOptions } from "./event-source.js";
 import type {
   CronServiceContract,
@@ -29,7 +28,6 @@ import type { DeferredHookWake } from "./wake-contract.js";
 
 export type { CronEvent } from "./types.js";
 
-/** Public cron service facade that owns mutable scheduler state and delegates to locked ops. */
 export class CronService implements CronServiceContract {
   stopAndDrain?: () => Promise<void>;
   private readonly state;
@@ -92,12 +90,10 @@ export class CronService implements CronServiceContract {
     lifecycleOps.stop(this.state);
   }
 
-  /** A reload handover stops scheduling; runs already executing finish and publish their results. */
   handOver() {
     lifecycleOps.handOver(this.state);
   }
 
-  /** Joins stopped timer generations from outside their callbacks. */
   async waitForIdle(): Promise<void> {
     await this.state.schedulerDrain;
   }
@@ -192,8 +188,6 @@ export class CronService implements CronServiceContract {
   ): Promise<CronServiceRunResult> {
     const result = await runOps.enqueueRun(this.state, id, mode, opts);
     if (result.ok && "runnable" in result) {
-      // ops.enqueueRun resolves runnable dispositions before crossing the
-      // public facade; leaking one would expose an internal scheduler detail.
       throw new Error("cron enqueueRun returned unresolved runnable disposition");
     }
     return result;
@@ -207,7 +201,6 @@ export class CronService implements CronServiceContract {
     return this.state.store?.jobs.find((job) => job.id === id);
   }
 
-  /** Whether this Gateway would save and run `script` as the job's payload. */
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
     return acceptsCronScriptPayload(job, script, {
       cronConfig: this.state.deps.cronConfig,
@@ -216,18 +209,15 @@ export class CronService implements CronServiceContract {
     });
   }
 
-  /** Prepare the selected partition without loading jobs for diagnostics. */
   async prepareStoreKey() {
     await prepareCronServiceStore(this.state);
     return this.getStoreKey();
   }
 
-  /** Selected opaque partition after a service read prepares the store. */
   getStoreKey() {
     return this.state.deps.storeKey;
   }
 
-  /** In-memory job snapshot; undefined until the store is loaded. */
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
   }
@@ -287,6 +277,11 @@ export class CronService implements CronServiceContract {
       streamScheduleKey,
       streamSourceIdentity,
     );
+  }
+
+  /** Records an automation review; an offer survives only while the job keeps that definition. */
+  async recordReview(id: string, review: NonNullable<CronJob["state"]["review"]>): Promise<void> {
+    await streamOps.recordReview(this.state, id, review);
   }
 
   async updateExternalCounters(

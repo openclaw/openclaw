@@ -65,8 +65,6 @@ describe("Codex tool response fidelity", () => {
     return projector;
   }
 
-  // Provider responses differ from raw stdout and may still be truncated before model input.
-
   it("preserves structured text boundaries without moving private media into plaintext", async () => {
     const text = " \r\n" + "x".repeat(34_766) + "TAIL\r\n ";
     const projector = await projectExec(
@@ -389,7 +387,6 @@ describe("streamed-output-echo", () => {
     expect(onToolResult.mock.calls[0]?.[0].text).toContain(
       "OpenClaw truncated Codex native tool output",
     );
-    // More than the former signature FIFO capacity; a trailing newline must not change matching.
     const chunks = Array.from(
       { length: 40 },
       (_, i) => `${"s".repeat(300)}${String(i).padStart(2, "0")}\n`,

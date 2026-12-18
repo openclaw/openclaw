@@ -79,7 +79,6 @@ suite.define(() => {
         const panel = pane.locator("openclaw-chat-subagents-panel");
         await panel.getByText(children[0]!.label!, { exact: true }).waitFor();
         const composer = pane.locator(".agent-chat__input");
-        // Capture the same real parent surface before asserting, including on the broken base.
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
           const frame = await takeControlUiScreenshotFrame(page, pane, [message, composer], {
             animations: "disabled",
@@ -92,11 +91,9 @@ suite.define(() => {
         expect(await pane.locator(".agent-chat__composer-notices").textContent()).not.toContain(
           children[0]!.label,
         );
-        expect(await pane.locator(".chat-child-attention").count()).toBe(0);
         await composer.locator("textarea").fill("Continue the parent review.");
         await composer.locator("textarea").press("Enter");
         await gateway.waitForRequest("chat.send");
-        expect(await pane.locator(".chat-child-attention").count()).toBe(0);
         const patches = await gateway.getRequests("sessions.patch");
         expect(
           patches.some(

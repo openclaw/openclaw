@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   createPublicationActionFixture,
@@ -236,7 +235,6 @@ describe("session PR actions through the agent tool and registered Gateway metho
 
   it("reports uncertain re-reviews without retrying the POST", async () => {
     const f = await fixture();
-    // The fixture's lost-response switch is one-way, so exercise it last.
     for (const failure of ["rejected", "invalid receipt", "lost response"]) {
       f.writes.length = 0;
       f.reviewResponse(
@@ -604,6 +602,60 @@ describe("session PR actions through the agent tool and registered Gateway metho
       expect(original).toMatchObject({ sandbox: "required", createdActor: { id: f.guestProfile } });
     },
   );
+
+  it("keeps published commit credit beside the landing session's participants", async () => {
+    const f = await fixture("repository");
+    f.state.draft = false;
+    f.commits.push(
+      {
+        type: "User",
+        id: 42,
+        name: "roboclaw-bot",
+        email: "42+roboclaw-bot@users.noreply.github.com",
+        message: [
+          "fix: publish work",
+          "",
+          "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+          "Co-authored-by: alice <7+Alice@users.noreply.github.com>",
+          "Co-authored-by: ci[bot] <9+ci[bot]@users.noreply.github.com>",
+          "Co-authored-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
+          "Co-authored-by: Project <42+project@example.org>",
+        ].join("\n"),
+      },
+      {
+        type: "User",
+        id: 11,
+        name: "Bob",
+        email: "bob@example.test",
+        message:
+          "fix: follow-up\n\n\nCo-authored-by: Carol <carol@example.test>\nSigned-off-by: Bob\n  continued",
+      },
+      {
+        type: "Bot",
+        id: 12,
+        name: "renovate[bot]",
+        email: "12+renovate[bot]@users.noreply.github.com",
+        message: "Co-authored-by: Subject <subject@example.test>",
+      },
+      {
+        type: null,
+        id: null,
+        name: "unlinked",
+        email: "unlinked@example.test",
+        message: "docs: example\n\nUsage:\nCo-authored-by: Prose <prose@example.test>",
+      },
+    );
+    await f.action("writer", "merge", { mergeMethod: "squash" });
+    expect(f.writes.at(-1)?.input.commit_message).toBe(
+      [
+        "Co-authored-by: alice <7+alice@users.noreply.github.com>",
+        "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+        "Co-authored-by: Project <42+project@example.org>",
+        "Co-authored-by: Bob <bob@example.test>",
+        "Co-authored-by: Carol <carol@example.test>",
+      ].join("\n"),
+    );
+  });
 
   it.each(["local", "repository"] as const)(
     "closes a %s PR without merging or changing saved work, including repeated requests",

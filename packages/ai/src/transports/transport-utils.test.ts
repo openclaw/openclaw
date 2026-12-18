@@ -47,7 +47,6 @@ describe("Anthropic Messages error snippet cancellation", () => {
           expect(cancelReason).toBe(outcome?.error);
         }
       } finally {
-        // Drain the fixture even on the baseline, whose observation still awaits cancellation.
         cancellation.resolve();
         await pending;
       }

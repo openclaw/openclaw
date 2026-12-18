@@ -12,12 +12,10 @@ import type { PluginsPageDetail } from "./plugins-page-model.ts";
 
 type PluginMcpAccounts = NonNullable<PluginsPageDetail["inspection"]>["mcpAuth"];
 
-/** Binds operator sign-in and sign-out to the selected plugin and live Gateway. */
 export function createPluginMcpLogin(
   gateway: Pick<GatewayPageBinding, "client" | "snapshot" | "capture" | "isCurrent">,
   options: {
     getDetail: () => Pick<PluginsPageDetail, "pluginId" | "inspection"> | null;
-    /** Catalog cards have no inspection: the plugin list carries and refreshes their accounts. */
     list?: {
       accounts: (pluginId: string) => PluginMcpAccounts;
       refresh: () => Promise<void>;
@@ -33,14 +31,12 @@ export function createPluginMcpLogin(
   let currentSelection: {
     pluginId: string;
     scope: GatewayConnectionScope;
-    /** Started from a catalog card, which stays in place with no plugin selected. */
     listed: boolean;
   } | null = null;
   const [signingOut, setSigningOut] = createSignal(false, { ownedWrite: true });
   const [outcome, setOutcome] = createSignal<"cancelled" | "expired" | "failed">();
   const [subject, setSubject] = createSignal<string>();
   const dialog = createWizardLogin({
-    // The chat card offers the real URL even if the browser blocks a late open.
     deferBrowserTab: Boolean(options.getChatOrigin),
     getClient: () => gateway.client,
     getAgentId: () => null,
@@ -81,7 +77,6 @@ export function createPluginMcpLogin(
     );
   }
 
-  /** Reread the owner of the state the sign-in started from: the list, or the open plugin. */
   async function refresh(selection: { pluginId: string; listed: boolean }): Promise<void> {
     if (selection.listed) {
       await options.list?.refresh();
@@ -109,15 +104,12 @@ export function createPluginMcpLogin(
     ) {
       return;
     }
-    // Tokens are saved by the OAuth owner. Reread this same plugin instead
-    // of optimistically marking a connection authenticated in the renderer.
     reset();
     await refresh(selection);
   }
   onCleanup(() => {
     currentSelection = null;
   });
-  /** Sign in for the selected plugin, or for `listedPluginId`'s catalog card. */
   async function start(serverName: string, listedPluginId?: string): Promise<void> {
     const scope = gateway.capture();
     const pluginId = listedPluginId ?? options.getDetail()?.pluginId;
@@ -146,7 +138,6 @@ export function createPluginMcpLogin(
   return {
     dialog,
     outcome,
-    /** The plugin whose sign-in the dialog presents. */
     subject,
     async retry(serverName: string): Promise<void> {
       if (dialog.runner.state.phase === "starting" || dialog.runner.state.phase === "step") {
@@ -159,7 +150,6 @@ export function createPluginMcpLogin(
       return busy();
     },
     select(pluginId: string | null) {
-      // A card's sign-in belongs to the catalog; leaving that route retires it.
       if (currentSelection && !currentSelection.listed && currentSelection.pluginId !== pluginId) {
         reset();
       }
@@ -196,7 +186,6 @@ export function createPluginMcpLogin(
         await scope.client.request("mcp.authLogout", { serverName });
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          // A confirmation that failed to open has no useful detail; the account is unchanged.
           options.setMessage(pluginRowKey(pluginId), {
             kind: "error",
             text: confirmed ? formatUiError(error) : t("pluginsPage.auth.signOutUnavailable"),
@@ -205,7 +194,6 @@ export function createPluginMcpLogin(
       } finally {
         setSigningOut(false);
       }
-      // The credential owner decides the outcome; re-inspect instead of guessing it.
       if (confirmed && gateway.isCurrent(scope) && options.getDetail()?.pluginId === pluginId) {
         await options.refresh(pluginId);
       }

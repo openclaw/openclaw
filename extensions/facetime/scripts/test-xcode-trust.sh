@@ -42,8 +42,6 @@ assert_rejected() {
   fi
 }
 
-# These invoke the production verifier against an executable fake toolchain;
-# no source-text assertion or test-only installer flag stands in for the check.
 assert_rejected user-owned 'must be root-owned'
 /bin/chmod g+w "$fake_xcode/Contents/Developer/usr/bin/xcodebuild"
 assert_rejected writable 'Xcode contains group/world-writable content'

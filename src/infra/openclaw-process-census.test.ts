@@ -35,7 +35,6 @@ const {
 }));
 vi.mock("node:child_process", () => ({ spawnSync: census }));
 vi.mock("node:fs", () => {
-  // All per-case overrides share the same synthetic paths on Unix and Windows hosts.
   const filesystem = {
     readdirSync: directory,
     readFileSync: (file: string, ...args: unknown[]) => read(fixturePath(file), ...args),
@@ -93,7 +92,6 @@ function expectPids(pids: readonly number[], warning?: string, runtime?: string)
 }
 
 beforeEach(() => {
-  // This synthetic kernel exercises the Node ps contract, including on Bun hosts.
   Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
   Object.defineProperty(process, "getuid", { configurable: true, value: () => 1000 });
   mockProcessPlatform("linux");
@@ -212,7 +210,6 @@ it("releases runtimes from non-updater processes without artifact evidence", () 
   realpath.mockImplementation((file: string) =>
     file === alias ? `${runtime}/dist/worker.js` : file,
   );
-  // Gateway and node-host titles erase their script paths.
   processRow(peer, ["openclaw-gateway"], { cwd: "/" });
   processRow(peer + 1, ["node", "/app/dist/index.js", "gateway", "--port", "18789"]);
   processRow(peer + 2, ["node", "/app/dist/process/spawn-broker/worker.js"]);
@@ -221,11 +218,8 @@ it("releases runtimes from non-updater processes without artifact evidence", () 
   const updateLauncher = peer + 21;
   const parented = [
     [nodeLauncher, ["node", "/app/openclaw.mjs", "--profile", "work", "node", "run"], 1],
-    // The respawned CLI erases its title; its launcher keeps the command.
     [peer + 22, ["openclaw", "", ""], nodeLauncher],
     [peer + 23, ["openclaw-node-worker"], 1],
-    // Title-erased CLIs launched by an update, or by a titled Gateway whose
-    // `update.run` spawns one, may be its creator.
     [updateLauncher, ["node", "/app/openclaw.mjs", "update", "--yes"], 1],
     [peer + 24, ["openclaw"], updateLauncher],
     [peer + 25, ["openclaw"], peer],
@@ -234,19 +228,15 @@ it("releases runtimes from non-updater processes without artifact evidence", () 
     processRow(pid, [...argv], { ppid, cwd: "/" });
   }
   const launched = [updateLauncher, peer + 24, peer + 25];
-  // Other title-erased CLIs, update, Doctor's git update, and update workers may be too.
   const updaters: string[][] = [
     ["openclaw"],
     ["node", "/app/dist/index.js", "update", "--yes"],
     ["node", "/app/openclaw.mjs", "--update", "gateway"],
     ["node", "/app/dist/index.js", "doctor"],
     ["node", "/app/dist/infra/update-migrated-finalize.worker.js"],
-    // Resolved artifact evidence survives a later OpenClaw preload.
     ["node", "--import", "/app/dist/version.js", alias],
     ["openclaw-gateway", `${runtime}/dist/worker.js`],
-    // A preload alias is not resolved before the Gateway entrypoint is identified.
     ["node", "--import", alias, "/app/dist/index.js", "gateway"],
-    // A watch helper launched from the runtime still holds it.
     ["node", `${runtime}/dist/infra/directory-watch-host.worker.js`, `${peer + 1}`],
   ];
   const holders = updaters.map((argv, index) => {
@@ -267,14 +257,11 @@ it("holds a runtime whose creating updater exited only through paths into it", (
     return file === alias ? `${runtime}/preload.js` : file;
   });
   const released: string[][] = [
-    // Another update, Doctor, and Gateway children name no runtime.
     ["node", "/app/dist/index.js", "update", "--yes"],
     ["node", "/app/dist/index.js", "doctor"],
     ["node", "/app/dist/process/supervisor/service-child-group-anchor.js"],
     ["openclaw"],
-    // A containerized installation's script does not resolve on the host.
     ["node", "/container/node_modules/openclaw/dist/process/spawn-broker/worker.js"],
-    // A preload outside every runtime.
     ["node", "--import", "file:///app/scripts/tsx.mjs", "/app/dist/index.js", "agent"],
     ["node", "/tmp/openclaw-update-runtime-Other1/dist/worker.js"],
   ];
@@ -309,7 +296,6 @@ it("holds a runtime through a bare preload only where Node resolves it into that
     }
     return file;
   });
-  // Node looks a bare preload up from the working directory, through its ancestors.
   processRow(peer, ["node", "--require", "preload", "/linked-app/service.js"], {
     cwd: "/linked-app/packages/service",
   });
@@ -326,11 +312,9 @@ it("holds a runtime through a bare preload only where Node resolves it into that
     pids: [peer, peer + 3],
     warnings: [expect.stringContaining(`PID ${peer + 3}: working directory is unavailable`)],
   });
-  // A runtime that preload does not resolve into is released.
   expect(
     inspectOtherOpenClawProcesses("/tmp/openclaw-update-runtime-Free01", { creatorExited: true }),
   ).toMatchObject({ pids: [peer + 3] });
-  // Without a known creator every unresolved preload still blocks.
   expect(inspectOtherOpenClawProcesses(runtime)).toMatchObject({
     pids: [peer, peer + 1, peer + 2, peer + 3],
   });
@@ -643,7 +627,6 @@ it.each([peer, launcher, self])(
 );
 
 it("classifies title-erased Darwin runtimes whose environment is unbounded", () => {
-  // Before macOS 27, process.title leaves a JS runtime's environment unterminated.
   processRow(peer, ["openclaw-gateway", "", "", ""]);
   processRow(peer + 1, ["node", "/standalone/server.mjs"]);
   processRow(peer + 2, ["/bin/sleep", "60"]);
@@ -947,7 +930,6 @@ it("reports shared-root work unless its whole ancestry began after the family de
   };
 
   expectReferences([peer + 1, peer + 2, peer + 3, peer + 5], [], { ...handoff, familyDeadline });
-  // Without a recorded deadline, or with an incomplete ancestry, every holder remains.
   const holders = [peer, peer + 1, peer + 2, peer + 3, peer + 4, peer + 5];
   expect(inspectOtherOpenClawProcesses(handoff).matchingPids).toEqual(holders);
   const complete = ancestry.getMockImplementation()!;

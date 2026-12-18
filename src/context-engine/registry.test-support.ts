@@ -71,7 +71,6 @@ export function gateContextEngineHealthCleanupForTest() {
   return { reached, release, observer };
 }
 
-/** Selects a test engine with independent approval for its registered plugin owner. */
 export function contextEngineConfig(engineId: string, owner: string): OpenClawConfig {
   return { plugins: { allow: [owner], slots: { contextEngine: engineId } } };
 }

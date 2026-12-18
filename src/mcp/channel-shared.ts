@@ -6,15 +6,8 @@ import { z } from "zod";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 
-/**
- * Shared channel MCP contracts and normalization helpers.
- *
- * These shapes are intentionally smaller than raw Gateway payloads so MCP tools
- * can return stable structured content without exposing every session detail.
- */
 export type ClaudeChannelMode = "off" | "on" | "auto";
 
-/** Conversation route information required to read and reply through a channel session. */
 export type ConversationDescriptor = {
   sessionKey: string;
   channel: string;
@@ -55,6 +48,8 @@ type SessionRow = {
 
 export type SessionListResult = {
   sessions?: SessionRow[];
+  nextOffset?: number | null;
+  hasMore?: boolean;
 };
 
 export type SessionDescribeResult = {
@@ -124,7 +119,6 @@ export type WaitFilter = {
   sessionKey?: string;
 };
 
-/** Retained queue boundary reported when a requested cursor can no longer be replayed. */
 export type EventCursorGap = {
   requested_after_cursor: number;
   oldest_available_cursor: number;
@@ -173,7 +167,6 @@ export function summarizeStructuredResult<T extends Record<string, unknown>>(
   };
 }
 
-/** Convert a Gateway session row into a reply-capable conversation descriptor. */
 export function toConversation(row: SessionRow): ConversationDescriptor | null {
   const channel = normalizeOptionalLowercaseString(
     toText(row.deliveryContext?.channel) ??
@@ -212,7 +205,6 @@ export function matchEventFilter(event: QueueEvent, filter: WaitFilter): boolean
   return "sessionKey" in event && event.sessionKey === filter.sessionKey;
 }
 
-/** Return non-text content blocks plus canonical persisted media from a raw message payload. */
 export function extractAttachmentsFromMessage(message: unknown): unknown[] {
   if (!message || typeof message !== "object") {
     return [];

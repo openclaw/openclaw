@@ -34,8 +34,6 @@ afterEach(async () => {
   }
 });
 
-// Layout/manifest variants live in status-dependencies-core and install.npm-dependencies.
-// Keep real post-core publication, malformed-package reporting, and rollback here.
 it.each([
   ["missing", undefined],
   ["malformed-manifest", 90_000],
@@ -46,7 +44,6 @@ it.each([
   { timeout: 180_000 },
   async (payload, workTimeoutMs) => {
     const expectedTimeoutMs = workTimeoutMs === null ? undefined : (workTimeoutMs ?? 120_000);
-    // Ambient provider credentials must not add installs to this synthetic registry.
     const credentialKeys = listKnownProviderAuthEnvVarNamesCore({ config: {}, env: process.env });
     await withOpenClawTestState(
       {

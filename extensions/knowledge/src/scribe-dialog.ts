@@ -1,5 +1,4 @@
 import { t } from "./i18n/index.js";
-/** Scribe dialogs: the start dialog with each scribe's options and prompt, and the turn-off confirmation. */
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
@@ -31,24 +30,17 @@ import {
 import { neededPluginState, type PluginReadiness, type ScribeDetection } from "./scribes-state.js";
 import { icon } from "./ui-icons.js";
 
-/** What the start dialog needs from the page. */
 export type StartDialogInput = {
   scribe: ScribeDefinition;
   agentName: string;
   detection: ScribeDetection;
+  memorySources?: MemorySource[];
   canWrite: boolean;
-  /** An ongoing scribe is an automation, which only an administrator writes. */
   canAdmin: boolean;
-  /** The Control UI's base path, for links to the Plugins page. */
   basePath: string;
-  /**
-   * Starts the scribe with its choices and the text shown: a once run's prompt, or an ongoing
-   * scribe's run message. A rejection keeps the dialog open with the error.
-   */
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
 
-/** Scribe tile: the catalog icon on its tone's wash. */
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
   const tile = el("span", undefined, `knowledge-tile knowledge-tone-${scribe.tone}`);
   tile.style.setProperty("--tile-size", `${size}px`);
@@ -56,39 +48,27 @@ export function scribeTile(scribe: ScribeDefinition, size = 36) {
   return tile;
 }
 
-// What a needed plugin's readiness means, in the page's words.
 const PLUGIN_STATE: Record<PluginReadiness, string> = {
   missing: "knowledge.scribeDialog.plugin.missing",
   disabled: "knowledge.scribeDialog.plugin.disabled",
   "needs-sign-in": "knowledge.scribeDialog.plugin.needsSignIn",
   ready: "knowledge.scribeDialog.plugin.ready",
 };
-/**
- * One line for a needed plugin's readiness. A plugin whose sign-in only its runs can check is
- * "on" rather than "connected".
- */
 export const pluginStateText = (plugin: ScribePlugin, readiness: PluginReadiness) =>
   readiness === "ready" && plugin.checkedByRun
     ? t("knowledge.scribeDialog.plugin.on", { plugin: plugin.name })
     : t(PLUGIN_STATE[readiness], { plugin: plugin.name });
 
-/** What each run checks that the page can't, for a plugin that has such checks. */
 export const runCheckText = (plugin: ScribePlugin) =>
   plugin.checkedByRun &&
   t("knowledge.scribeDialog.plugin.runChecks", { checks: plugin.checkedByRun });
 
-// The control that fixes a needed plugin, by readiness; a ready plugin needs none.
 const PLUGIN_ACTION: Record<Exclude<PluginReadiness, "ready">, string> = {
   missing: "knowledge.scribeDialog.plugin.install",
   disabled: "knowledge.scribeDialog.plugin.turnOn",
   "needs-sign-in": "knowledge.scribeDialog.plugin.connect",
 };
 
-/**
- * Button that opens the plugin's page under Plugins, where it is installed, turned on and signed
- * in to; a channel plugin connects its account on its own page (Channels for Slack). It leaves the
- * Knowledge page; the Scribes tab reads the new state when it loads again.
- */
 export function pluginButton(
   basePath: string,
   plugin: ScribePlugin,
@@ -106,7 +86,6 @@ export function pluginButton(
   );
 }
 
-/** Modal frame shared by the scribe dialogs: head with close, body, feedback line and actions. */
 export function dialogFrame(title: string, lead?: HTMLElement) {
   const dialog = el("dialog", undefined, "knowledge-store-dialog knowledge-surface scribe-dialog");
   // SAFETY: only focus() is called on it, which every focusable HTML or SVG element implements.
@@ -142,7 +121,6 @@ export function dialogFrame(title: string, lead?: HTMLElement) {
   return { dialog, body, feedback, footer, close };
 }
 
-/** Open inside the page so its styles apply; the modal top layer handles stacking. */
 export function show(dialog: HTMLDialogElement) {
   (document.querySelector(".knowledge-page") ?? document.body).append(dialog);
   dialog.showModal();
@@ -150,8 +128,6 @@ export function show(dialog: HTMLDialogElement) {
 
 const SINCE: readonly ConversationSince[] = ["30d", "90d", "all", "today"];
 
-// "How often", "Which conversations" and "Starting from" for the conversations scribe, from
-// `initial` options when given.
 export function conversationFields(
   detection: ScribeDetection,
   changed: () => void,
@@ -268,8 +244,6 @@ export function conversationFields(
 
 const GRANOLA_SINCE: readonly GranolaSince[] = ["7d", "30d", "today"];
 
-// "How often", "Which meetings" and "Starting from" for the Granola scribe, from `initial`
-// options when given.
 export function granolaFields(changed: () => void, initial = defaultOptions("granola")) {
   const state: { mode: ScribeMode; meetings: GranolaMeetings; since: GranolaSince } = {
     mode: "ongoing",
@@ -356,10 +330,6 @@ export function granolaFields(changed: () => void, initial = defaultOptions("gra
   };
 }
 
-/**
- * The needed plugin's state above the choices, with the control that fixes it. Undefined when
- * the scribe needs no plugin or its state could not be read.
- */
 function pluginNotice(input: StartDialogInput) {
   const { scribe } = input;
   const readiness = neededPluginState(scribe, input.detection);
@@ -386,7 +356,6 @@ function pluginNotice(input: StartDialogInput) {
   return { node: notice, ready: readiness === "ready" };
 }
 
-// "How often" for the review scribe: weekly by default, or nightly after maintenance.
 function reviewFields(changed: () => void) {
   let schedule: ReviewSchedule = REVIEW_WEEKLY_SCHEDULE;
   const pick = (value: ReviewSchedule) => () => {
@@ -420,17 +389,24 @@ function reviewFields(changed: () => void) {
   return { nodes: [often], options: () => ({ schedule }) };
 }
 
-// "What to bring in" for the Memory scribe; at least one source is required.
-function memoryFields(detection: ScribeDetection, agentName: string, changed: () => void) {
-  const sources = new Set<MemorySource>(["memory-md", "daily-notes"]);
-  const toggle = (source: MemorySource) => (checked: boolean) => {
-    if (checked) {
-      sources.add(source);
-    } else {
-      sources.delete(source);
-    }
-    changed();
-  };
+function memoryFields(
+  { detection, agentName, memorySources }: StartDialogInput,
+  changed: () => void,
+) {
+  const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
+  const combined = memorySources === undefined;
+  const toggle =
+    (...keys: MemorySource[]) =>
+    (checked: boolean) => {
+      for (const key of keys) {
+        if (checked) {
+          sources.add(key);
+        } else {
+          sources.delete(key);
+        }
+      }
+      changed();
+    };
   const file = detection.memoryFile;
   const memoryNote =
     file === null
@@ -443,16 +419,38 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
         : t("knowledge.scribeDialog.memory.hint");
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
+  const saved = combined
+    ? undefined
+    : choice(
+        "checkbox",
+        "scribe-memory-saved",
+        t("knowledge.scribeDialog.memory.includeSaved"),
+        t("knowledge.scribeDialog.memory.includeSavedHint"),
+        !sources.has("memory-md"),
+        toggle("lancedb"),
+        sources.has("lancedb"),
+      );
   picks.append(
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
-      memoryNote,
+      combined ? t("knowledge.scribeDialog.memory.combined") : "MEMORY.md",
+      combined ? `${memoryNote} ${t("knowledge.scribeDialog.memory.saved")}` : memoryNote,
       false,
-      toggle("memory-md"),
-      true,
+      (checked) => {
+        if (saved) {
+          const input = saved.querySelector("input")!;
+          input.disabled = !checked;
+          if (!checked) {
+            input.checked = false;
+          }
+        }
+        const update = saved && checked ? toggle("memory-md") : toggle("memory-md", "lancedb");
+        update(checked);
+      },
+      sources.has("memory-md"),
     ),
+    ...(saved ? [saved] : []),
     choice(
       "checkbox",
       "scribe-memory-daily",
@@ -460,7 +458,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
-      true,
+      sources.has("daily-notes"),
     ),
     choice(
       "checkbox",
@@ -469,18 +467,20 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.dreamsHint"),
       false,
       toggle("dreams"),
+      sources.has("dreams"),
     ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "daily-notes", "dreams"] as const).filter((s) => sources.has(s)),
+      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
+        sources.has(s),
+      ),
     }),
   };
 }
 
-// What starting does, in the dialog's own words.
 function effectText(input: StartDialogInput, mode: ScribeMode) {
   const { scribe } = input;
   const effect = el("div", undefined, "knowledge-effect");
@@ -506,11 +506,6 @@ function effectText(input: StartDialogInput, mode: ScribeMode) {
   return effect;
 }
 
-/**
- * The editable "Prompt" area: the full message a once run sends, or the run message each run of
- * an ongoing scribe receives. It follows the choices until the operator types in it; then it
- * keeps their text until they ask for the generated one again or switch between once and ongoing.
- */
 function promptField(generate: () => string, changed: () => void) {
   const details = el("details", undefined, "scribe-prompt");
   const text = el("textarea", undefined, "scribe-prompt-text");
@@ -554,7 +549,6 @@ function promptField(generate: () => string, changed: () => void) {
   return { node: details, sync, discard, value: () => text.value, edited: () => edited };
 }
 
-/** Open the start dialog for one scribe. Starting is disabled without write access. */
 export function openStartDialog(input: StartDialogInput) {
   const { scribe } = input;
   const frame = dialogFrame(
@@ -573,9 +567,11 @@ export function openStartDialog(input: StartDialogInput) {
     () => void run(),
     "knowledge-button knowledge-primary",
   );
-  // A needed plugin must be ready. A hand-edited prompt then only needs text; a generated one
-  // needs valid choices.
-  const ready = () => pluginReady && (prompt.edited() ? Boolean(prompt.value().trim()) : valid());
+  const ready = () =>
+    pluginReady &&
+    (prompt.edited()
+      ? Boolean(prompt.value().trim()) && (scribe.id !== "memory" || valid())
+      : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();
@@ -596,8 +592,6 @@ export function openStartDialog(input: StartDialogInput) {
     () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
     refresh,
   );
-  // A changed choice regenerates the prompt unless it was edited by hand; switching between
-  // once and ongoing changes what the text is, so it discards a hand edit.
   let shownMode = mode();
   const changed = () => {
     if (mode() !== shownMode) {
@@ -610,7 +604,6 @@ export function openStartDialog(input: StartDialogInput) {
   frame.body.append(
     el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-dialog-blurb"),
   );
-  // A needed plugin that is known not to be ready blocks starting; an unknown state does not.
   const notice = pluginNotice(input);
   if (notice) {
     frame.body.append(notice.node);
@@ -647,7 +640,7 @@ export function openStartDialog(input: StartDialogInput) {
     frame.body.append(...fields.nodes);
     options = fields.options;
   } else if (scribe.id === "memory") {
-    const fields = memoryFields(input.detection, input.agentName, changed);
+    const fields = memoryFields(input, changed);
     frame.body.append(...fields.nodes);
     valid = fields.valid;
     options = fields.options;
@@ -655,7 +648,6 @@ export function openStartDialog(input: StartDialogInput) {
   shownMode = mode();
   prompt.sync();
   frame.body.append(prompt.node, effectSlot, permission);
-  // Start once with the prompt shown; keep the dialog and its text when the Gateway rejects it.
   async function run() {
     if (starting || submit.disabled) {
       return;
@@ -690,13 +682,11 @@ export function openStartDialog(input: StartDialogInput) {
   return frame.dialog;
 }
 
-/** Confirm a destructive scribe control; `confirm` rejecting keeps the dialog with its error. */
 export function openConfirmDialog(
   title: string,
   text: string,
   confirmLabel: string,
   confirm: () => Promise<void>,
-  /** What confirming applies, shown below the text. */
   detail?: Node,
 ) {
   const frame = dialogFrame(title);
@@ -727,11 +717,6 @@ export function openConfirmDialog(
   return frame.dialog;
 }
 
-/**
- * The lines that differ between two run messages, in order: lines only in `before` as removed,
- * lines only in `after` as added. Unchanged lines are left out. Run messages are a few dozen
- * lines, so a plain longest-common-subsequence table is enough.
- */
 export function changedLines(before: string, after: string) {
   const a = before.split("\n"),
     b = after.split("\n");

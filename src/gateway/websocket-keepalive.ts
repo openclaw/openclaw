@@ -3,11 +3,17 @@ import type { Socket } from "node:net";
 export type WebSocketKeepaliveSocket = {
   readonly readyState: number;
   readonly bufferedAmount: number;
-  ping(data?: Buffer, mask?: undefined, callback?: (error?: Error) => void): void;
-  on(event: "pong" | "ping" | "message", listener: (data?: Buffer) => void): unknown;
-  off(event: "pong" | "ping" | "message" | "close", listener: (data?: Buffer) => void): unknown;
+  ping(data?: undefined, mask?: undefined, callback?: (error?: Error) => void): void;
+  on(event: "pong", listener: () => void): unknown;
+  off(event: "pong" | "close", listener: () => void): unknown;
   once(event: "close", listener: () => void): unknown;
   terminate(): void;
+};
+
+type ControlUiKeepaliveSocket = Omit<WebSocketKeepaliveSocket, "ping" | "on" | "off"> & {
+  ping: (data?: Buffer, mask?: undefined, callback?: (error?: Error) => void) => void;
+  on: (event: "pong" | "ping" | "message", listener: (data?: Buffer) => void) => unknown;
+  off: (event: "pong" | "ping" | "message" | "close", listener: (data?: Buffer) => void) => unknown;
 };
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
@@ -23,13 +29,33 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
   bufferedBytes: number;
 };
 
-/** Keep idle transports active; only the connection owner may impose a pong deadline. */
+type MissedPongHandler = (diagnostics: WebSocketHeartbeatDiagnostics) => void;
+type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout">;
+
+export function startWebSocketKeepalive(
+  socket: ControlUiKeepaliveSocket,
+  onMissedPong: MissedPongHandler | undefined,
+  transport: KeepaliveTransport | undefined,
+  options: { controlUiOperator?: boolean },
+): () => void;
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
-  onMissedPong?: (diagnostics: WebSocketHeartbeatDiagnostics) => void,
-  transport?: Pick<Socket, "setTimeout" | "on" | "off" | "timeout">,
+  onMissedPong?: MissedPongHandler,
+  transport?: KeepaliveTransport,
+  options?: { controlUiOperator?: false },
+): () => void;
+export function startWebSocketKeepalive(
+  socket: WebSocketKeepaliveSocket,
+  onMissedPong?: MissedPongHandler,
+  transport?: KeepaliveTransport,
   options?: { controlUiOperator?: boolean },
 ): () => void {
+  const controlUiSocket = options?.controlUiOperator
+    ? (socket as ControlUiKeepaliveSocket) // SAFETY: Only the wider socket overload permits a true opt-in.
+    : undefined;
+  const ping: ControlUiKeepaliveSocket["ping"] = controlUiSocket
+    ? (data, mask, callback) => controlUiSocket.ping(data, mask, callback)
+    : (_data, mask, callback) => socket.ping(undefined, mask, callback);
   let awaitingPong: PingAttempt | undefined;
   let pingSequence = 0;
   let lastInboundAt: number | undefined;
@@ -72,7 +98,7 @@ export function startWebSocketKeepalive(
   };
   const onPong = (data?: Buffer) => {
     const attempt = awaitingPong;
-    if (options?.controlUiOperator) {
+    if (controlUiSocket) {
       lastInboundAt = performance.now();
     }
     const echoed = !attempt?.payload || data?.equals(attempt.payload) === true;
@@ -90,32 +116,23 @@ export function startWebSocketKeepalive(
     awaitingPong = undefined;
     clearWriteTimeout();
     socket.off("pong", onPong);
-    if (options?.controlUiOperator) {
-      socket.off("message", onInbound);
-      socket.off("ping", onInbound);
-    }
+    controlUiSocket?.off("message", onInbound);
+    controlUiSocket?.off("ping", onInbound);
     socket.off("close", stop);
   };
   socket.on("pong", onPong);
-  if (options?.controlUiOperator) {
-    socket.on("message", onInbound);
-    socket.on("ping", onInbound);
-  }
+  controlUiSocket?.on("message", onInbound);
+  controlUiSocket?.on("ping", onInbound);
   socket.once("close", stop);
   const timer = setInterval(() => {
-    if (socket.readyState !== 1 /* OPEN */) {
+    if (socket.readyState !== 1) {
       stop();
       return;
     }
-    // Stream peers can pause reads for backpressure, delaying automatic pongs.
-    // Their existing control connection and stream owner still govern revocation.
     if (awaitingPong && onMissedPong) {
-      // A queued write is governed by transport inactivity, which accounts for
-      // partial write progress and incoming traffic.
-      // A flushed ping needs a pong regardless of unrelated incoming traffic.
       if (
         writeTimeoutActive ||
-        (options?.controlUiOperator && awaitingPong.pingWriteState === "completed") ||
+        (controlUiSocket && awaitingPong.pingWriteState === "completed") ||
         (pongDeadline !== undefined && performance.now() < pongDeadline)
       ) {
         return;
@@ -124,7 +141,7 @@ export function startWebSocketKeepalive(
       return;
     }
     const attempt: PingAttempt = { pingWriteState: "pending" };
-    if (options?.controlUiOperator && onMissedPong) {
+    if (controlUiSocket && onMissedPong) {
       attempt.payload = Buffer.alloc(4);
       attempt.payload.writeUInt32BE(++pingSequence >>> 0);
     }
@@ -136,22 +153,21 @@ export function startWebSocketKeepalive(
       transport.setTimeout(PING_WRITE_TIMEOUT_MS);
     }
     try {
-      socket.ping(
+      ping(
         attempt.payload,
         undefined,
         onMissedPong
           ? (error) => {
-              // A late completion belongs to this attempt, never a later ping.
               if (awaitingPong !== attempt) {
                 return;
               }
               attempt.pingWriteState = error ? "failed" : "completed";
               clearWriteTimeout();
               if (!error) {
-                if (options?.controlUiOperator) {
+                if (controlUiSocket) {
                   controlUiPongTimer = setTimeout(() => {
                     controlUiPongTimer = undefined;
-                    if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
+                    if (awaitingPong === attempt && socket.readyState === 1) {
                       reportMissedPong();
                     }
                   }, CONTROL_UI_PONG_GRACE_MS);
@@ -165,7 +181,6 @@ export function startWebSocketKeepalive(
     } catch {
       attempt.pingWriteState = "failed";
       clearWriteTimeout();
-      // The socket owner handles transport failure and closes the connection.
     }
   }, KEEPALIVE_INTERVAL_MS);
   return stop;

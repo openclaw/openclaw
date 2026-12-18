@@ -13,7 +13,7 @@ const suite = createChatFlowE2eSuite();
 let proofDir: string;
 beforeEach(() => {
   if (capture) {
-    proofDir = createControlUiE2eArtifactDir("duplicate-session-naming");
+    proofDir = createControlUiE2eArtifactDir("chat-startup-progress");
   }
 });
 const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
@@ -47,7 +47,6 @@ suite.define(() => {
         activeRunIds: [runId],
         reason: "agent.run.started",
       });
-      // Another client's run can publish progress before this pane adopts its history.
       await gateway.emitGatewayEvent("agent", {
         sessionKey,
         runId,
@@ -93,7 +92,6 @@ suite.define(() => {
           hasActiveRun: true,
           activeRunIds: [runId],
         },
-        // History's response budget may omit replay events; received activity remains known.
         inFlightRun: { runId, text: "", events: [] },
       });
       await gateway.emitGatewayEvent("session.message", {
@@ -123,7 +121,6 @@ suite.define(() => {
       const workingLabel = working.getByText("Working", { exact: true });
       await workingLabel.waitFor({ state: "attached" });
       expect(await workingLabel.getAttribute("class")).toContain("sr-only");
-      // A late event from the previous run must not claim the next run's progress.
       await gateway.emitGatewayEvent("agent", {
         sessionKey,
         runId,
@@ -204,7 +201,6 @@ suite.define(() => {
       const working = page.locator('.chat-working-indicator[role="status"]');
       await expect.poll(() => tool.count()).toBe(1);
       await expect.poll(() => working.textContent()).toContain("Waiting for approval");
-      // The initial snapshot predates registration; it must retain the newer live approval.
       await gateway.resolveDeferred("exec.approval.list", []);
       await expect.poll(() => working.textContent()).toContain("Waiting for approval");
       if (capture) {
@@ -295,7 +291,6 @@ suite.define(() => {
       });
       await expect.poll(() => working.textContent()).toContain("Creating worktree");
       await gateway.resolveDeferred("chat.history", { messages: [], sessionInfo, inFlightRun });
-      // Capture the observed result before asserting so the red run leaves honest visual evidence.
       if (capture) {
         await writeFile(
           path.join(proofDir, "history.png"),

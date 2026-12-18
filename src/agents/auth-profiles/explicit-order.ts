@@ -1,7 +1,6 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import type { AuthProfileStore } from "./types.js";
 
-/** Shares stored-over-config order precedence with CLI runtime selection. */
 export function resolveExplicitAuthOrderSelection(params: {
   storeOrder: AuthProfileStore["order"] | undefined;
   configuredOrder: Record<string, string[]> | undefined;

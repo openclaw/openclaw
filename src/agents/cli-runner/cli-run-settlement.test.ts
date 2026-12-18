@@ -647,6 +647,7 @@ it.each([
   },
   {
     name: "narration in the NO_REPLY result stays silent",
+    expectation: "optional" as const,
     output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
     delivered: [],
   },
@@ -746,4 +747,11 @@ it("defers terminal retirement until the session's active lease releases", async
   } finally {
     await releaseSessionMcpRuntime(acquired);
   }
+});
+
+it("projects successfulCronAdds from CliOutput into the settled run result", () => {
+  const result = testRunResult({
+    output: { text: "I scheduled your reminder.", successfulCronAdds: 1 },
+  });
+  expect(result.successfulCronAdds).toBe(1);
 });

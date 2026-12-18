@@ -6,7 +6,13 @@ import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalo
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const providerAuthRuntimeMocks = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const providerAuthRuntimeMocks = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: (error: unknown, code: string) =>
+    error instanceof Error && error.name === "ProviderAuthError" && "code" in error
+      ? error.code === code
+      : false,
+}));
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMocks);
 
@@ -148,8 +154,6 @@ describe("ClawRouter plugin", () => {
         errorMessage: "",
         ...overrides,
       });
-    // Mandatory regression: Google preserves the direct router envelope in message,
-    // but projects the HTTP status as code. Neither shape is a shared-key failure.
     expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
     expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
     for (const overrides of [
@@ -259,7 +263,6 @@ describe("ClawRouter plugin", () => {
       { apiKey: "synthetic-router-key", cacheRetention: "none" },
     );
     await stream.result();
-    // Omitted strictness makes OpenAI require every optional input.
     expect(payloads[0]?.tools).toEqual([
       {
         type: "function",
@@ -457,6 +460,31 @@ describe("ClawRouter plugin", () => {
     );
   });
 
+  it("reports key resolution failures to discovery and stays quiet without a key", async () => {
+    const fetchMock = mockCatalogAuth();
+    const context = {
+      ...catalogContext("unused"),
+      resolveProviderAuth: () => ({
+        apiKey: undefined,
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "profile" as const,
+      }),
+    };
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      new Error("secret provider timed out"),
+    );
+    await expect(provider?.catalog?.run(context)).rejects.toThrow("secret provider timed out");
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      Object.assign(new Error("No API key found"), {
+        name: "ProviderAuthError",
+        code: "missing-provider-auth",
+      }),
+    );
+    expect(await provider?.catalog?.run(context)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("surfaces catalog authentication failures", async () => {
     vi.stubGlobal(
       "fetch",
@@ -631,12 +659,9 @@ describe("ClawRouter plugin", () => {
     vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    // Another credential never receives the first credential's cached catalog.
     await expect(prepare(context)).resolves.toBeUndefined();
-    // The cached catalog expires while ClawRouter is unreachable.
     clearLiveCatalogCacheForTests();
     await expect(prepare(context)).resolves.toBeUndefined();
-    // Later turns do not wait for the retry, and only one retry runs at a time.
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(4);

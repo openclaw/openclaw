@@ -91,19 +91,22 @@ target on the requesting agent:
 }
 ```
 
-`delegateToolsTo` is an operator-owned permission, not a `sessions_spawn`
-argument. It names exact configured target agents; it does not replace
-`allowAgents` or permit arbitrary targets. Without this grant, the existing
-caller tool ceiling is unchanged. The intake agent remains locally restricted.
+`allowAgents` controls which workers this agent can start. By default, a worker
+listed by exact ID in `delegateToolsTo` can use tools that the requester blocks
+with `tools.deny`. If the requester has a restrictive `tools.allow` list, the
+granted handoff is refused.
 
-The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
-and inherited restrictions are not delegation grants. Duplicate denials at
-those layers remain denied, and the target still applies its own current tool
-policy and the hard sub-agent restrictions. A restrictive inherited allowlist
-cannot be discarded to make a handoff work. An explicit grant that cannot be
-projected safely fails before creation instead of starting an unusable child.
-ACP retains its original inheritance and admission checks.
+To let the named worker use tools outside that local allowlist, set
+`agents.entries.<requester>.subagents.delegateToolsWithoutOwnAllowlist` to
+`true` in the configuration file. This option is off by default. Omit it or set
+it to `false` to keep the existing rules. The worker still needs permission in
+`allowAgents` and an exact entry in `delegateToolsTo`.
+
+This applies to native `sessions_create` and `sessions_spawn`. A grant requires a
+local tool list to waive. A restrictive profile or a separate allowlist can
+prevent the handoff even with the option enabled. Independent denials still
+block those tools. Sender, sandbox, runtime, inherited and worker limits still
+apply. Other workers inherit the usual restrictions. ACP keeps its own rules.
 
 The initial handoff requires a Gateway-side native tool surface and local
 placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or
@@ -118,7 +121,8 @@ back to the intake agent preserves the intake agent’s original tool snapshot.
 If that snapshot blocks every tool a new grant could add, the spawn fails before
 creating a child. Send a new user message to start the delegation. The intake
 agent can also use `sessions_send` to continue in a child session it can message.
-Removing the target grant or its `allowAgents` admission restores the original
+Turning off allowlist delegation for a grant that depends on it, removing the
+target grant, or removing its `allowAgents` admission restores the original
 ceiling on subsequent preparation and rejects retained actions that depended on
 the grant before their effects. Already-started effects are not rolled back.
 

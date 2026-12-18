@@ -16,7 +16,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { prepareSessionFileWorkspace } from "../session-file-workspace.js";
 import * as workspaceRoots from "../session-workspace-roots.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -30,7 +30,6 @@ const hooks = vi.hoisted(() => ({
   duringReadPreparation: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Real read preparation; change session state or cache residency across its await.
 vi.mock("./session-file-read.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-file-read.js")>();
   return {
@@ -59,26 +58,20 @@ function successful(response: Awaited<ReturnType<typeof dispatch>>) {
   return response.mock.calls[0]?.[1];
 }
 
-async function dispatch(
+function dispatch(
   method: "sessions.files.list" | "sessions.files.get" | "sessions.files.download",
   filePath?: string,
   client: GatewayClient | null = null,
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: method,
-      method,
-      params: { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+  return dispatchAuthorizationRequest(
+    method,
+    { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+    {
+      client,
+      context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
+      extraHandlers: sessionsFilesHandlers,
     },
-    client,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: sessionsFilesHandlers,
-  });
-  return respond;
+  );
 }
 
 async function seedWorktreeSession(workspaceDir: string) {
@@ -127,7 +120,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const selected = await read([key]);
     expect(retained()?.entries[0]?.entry.sessionId).toBe("worktree-session");
     const first = await read(siblingKeys.slice(0, 64));
-    // A legitimate metadata publication can refresh the target between worker reads.
     await sessions.upsertSessionEntryCore(scope, {
       ...selected.entries[0]!.entry,
       label: "Updated while reading files",
@@ -135,7 +127,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const second = await read(siblingKeys.slice(64));
     const identity = second.databaseIdentity;
     assert(identity);
-    // Install the committed sibling rows together so eviction cannot depend on read timing.
     retainSessionActorEntryFacts(
       {
         kind: "file",

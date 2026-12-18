@@ -60,7 +60,6 @@ describe("WhatsApp channel status", () => {
         self: { e164: "+15555550100" },
         authAgeMs: 10_000,
       });
-      // Setup in the Control UI waits on this account field.
       expect(
         await status.buildAccountSnapshot?.({ ...accountParams, runtime: ctx.getStatus() }),
       ).toMatchObject({ lastDirectDispatchAt: 2_000 });

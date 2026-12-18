@@ -178,7 +178,6 @@ afterEach(async () => {
     grant.revoke();
   }
   grants.clear();
-  // The health reply is ordered after grant cleanup on the same control port.
   await proxy.getCertificateStatus();
 });
 
@@ -186,8 +185,6 @@ describe("secret egress Worker boundary", () => {
   it("exports trust that rejects a disclosed eMudhra chain while retaining its local CA", async () => {
     const grant = await register();
     const fixture = new URL("./fixtures/emudhra/", import.meta.url);
-    // -trusted disables implicit CA files/directories/stores. Fixed verification
-    // time keeps certificate expiry separate from this trust-export regression.
     const rejected = spawnSync(
       "openssl",
       [
