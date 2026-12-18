@@ -72,7 +72,7 @@ when reconnecting, local setup becomes available again. If the service ownership
 record cannot be read, installation stops: check the LaunchAgent and retry.
 
 Unbundled DEBUG builds use a separate installer and channel chooser. See
-[macOS development setup](/platforms/mac/dev-setup).
+[macOS development setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 ### Set up Chrome
 
@@ -341,7 +341,7 @@ bundled private worker is not a Node LaunchAgent.
 Package the rebuild with the release identity. A default debug package has
 separate permissions, default-profile preferences, and saved Gateway profiles.
 It also prompts for login-keychain access to the release app's Keychain items.
-See [Replace an installed release app](/platforms/mac/dev-setup#replace-an-installed-release-app).
+See [Replace an installed release app](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#replace-an-installed-release-app).
 
 ### Existing app-managed Node services
 

@@ -255,6 +255,11 @@ Set `stream: true` to receive Server-Sent Events:
 
 Failed agent runs, including whole-agent timeouts, return an error instead of a successful completion. A streaming failure emits an `error` object followed by `[DONE]`; partial content may already have reached the client. Timeout settings follow the [agent loop](/concepts/agent-loop#timeouts).
 
+When the agent records a terminal failure, `error.message` contains the recorded
+reason and `error.code` contains its code when available, such as `tool_repeat_limit`.
+Non-streaming terminal failures return HTTP `500`. Sensitive values are redacted;
+unexpected internal exceptions still return `internal error`.
+
 Right after a Gateway start, the agent database may still be in startup preparation. If the agent refuses a request for that reason, non-streaming requests return HTTP `503` with `Retry-After: 1`, type `service_unavailable` and code `agent_database_starting`; streaming requests report the same error in the stream. Retry the request after the delay.
 
 Disconnecting the HTTP client cancels active source-URL downloads and the agent run. If cancellation happens while preparing input, the Gateway releases that download and does not start another input download or the agent run. This applies to both streaming and non-streaming requests. If the Gateway itself cancels the agent run while the client is still connected, the request fails with `500 api_error` and the message `agent run was cancelled`, not as a provider timeout.

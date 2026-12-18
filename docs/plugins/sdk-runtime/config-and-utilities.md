@@ -96,7 +96,7 @@ unchanged. Do not reject code only because the profile is AOT.
 
 Keep fixed programs as normal source functions, runtime schemas in codegen-free
 validators, and syntax checks in parsers. Declare worker and child entries and
-runtime dependencies. See [Runtime execution profiles](/concepts/runtime-profiles).
+runtime dependencies. See [Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 
 ### Process and network utilities
 

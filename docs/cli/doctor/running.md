@@ -150,7 +150,7 @@ openclaw doctor --fix --full-integrity-check
 ```
 
 The default can miss an index/table mismatch in an untouched table. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 ### Client credentials
 

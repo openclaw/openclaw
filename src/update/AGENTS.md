@@ -14,7 +14,7 @@ Read the [update implementation contract](#update-implementation-contract) befor
 Update, Doctor, service lifecycle, migration, and plugin-loading changes must
 keep these invariants. Paths are relative to the repository root. Implementation
 details and rationale are
-[optional background](https://docs.openclaw.ai/install/updating/implementation-background),
+[optional background](../../contributing/install/updating/implementation-background.md),
 not required reading.
 
 - **One update owner.** `src/update/` owns Git and global npm, pnpm, and Bun

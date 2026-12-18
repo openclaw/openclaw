@@ -426,7 +426,7 @@ copies. See [PostgreSQL update recovery](/gateway/postgresql#updates-and-schema-
 
 Candidate SQLite migrations run `quick_check` and integrity checks on copies.
 Updates never integrity-scan a live database; run `openclaw doctor` for that.
-See [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+See [migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 Legacy in-place updates keep exact SQLite captures and capture PostgreSQL stores
 as SQLite export images. With `database.postgres.recoveryCaptures: "server"`,
@@ -539,7 +539,7 @@ reports, under `update.immutable`:
 | `lastActivation`    | `operationId`, `outcome`, `selectedSha`, `verifiedAtMs`, and optional `gateway` (`version`, `buildId`, `pid`, `bootId`). Text shows **accepted** or **restored**. |
 | `immutableCoverage` | Migration coverage of each store against the prepared target (`coverage` in dry-run). An unprepared SHA is **unknown**.                                           |
 
-See the [immutable update design](/reference/team-immutable-update-design#three-proposed-prs).
+See the [immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#three-proposed-prs).
 
 ## Build a local update tarball
 

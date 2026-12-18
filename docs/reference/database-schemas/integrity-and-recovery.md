@@ -65,7 +65,7 @@ clears it.
 
 The migration default does not compare untouched indexes with their tables. An
 index/table mismatch outside the migration scope needs `--full-integrity-check`.
-See [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+See [migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 ### Clean-close seals
 
