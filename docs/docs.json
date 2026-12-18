@@ -1524,7 +1524,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-assets"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-size-budgets"
     },
     {
       "source": "/ci/watching-pull-request-ci",

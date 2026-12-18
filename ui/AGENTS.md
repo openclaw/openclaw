@@ -65,7 +65,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 
 ## Stylesheet Policy
 
-- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing.
+- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing. Selector allowances only shrink.
 - Use `src/styles/base.css` tokens. New tabs get pointer cursors, mutations the default arrow. Justify new Stylelint breakpoints in the PR.
 - `main.runtime.ts` alone loads `components/kbd.css`. Never reload `styles.css` content from lazy JS. Resolve ties by specificity. Nest only in sections being rewritten. No `@layer` without computed-style parity on every mocked dev route.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` is advisory. Verify before deletion. Extend dynamic-stem detection, not the allowlist.

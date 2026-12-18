@@ -5,19 +5,31 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
-import { loadCheckSources } from "./lib/check-sources.mts";
 import {
   createNativeTypeScriptParser,
   type NativeTypeScriptParser,
 } from "./lib/native-typescript.mts";
+import {
+  loadRatchetSources,
+  parseRatchetCounts,
+  runPerFileCountRatchet,
+} from "./lib/shrink-ratchet.mts";
 import {
   TYPE_ASSERTION_PRODUCTION_ROOTS,
   isSkippedTypeAssertionTestPath,
   pathMatchesTypeAssertionRoot,
 } from "./lib/type-assertion-guard-scope.mjs";
 
+const BASELINE_PATH = "config/assertion-safety-baseline.txt";
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts"]);
+const BASELINE_HEADER = [
+  "# Per-file counts of production type assertions without a // SAFETY: invariant.",
+  "# Ratchet: counts may only shrink. New non-const assertions need a SAFETY comment.",
+  "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
+  "",
+].join("\n");
+
 type AssertionNode = ts.AsExpression | ts.TypeAssertion;
 type AssertionExemption = "const" | "unknown" | "safety-comment" | null;
 type AssertionSite = {
@@ -31,16 +43,21 @@ type AssertionSite = {
 };
 type AssertionFileReport = {
   path: string;
-  blob: string;
-  status: "unvisited" | "parsed" | "parse-error" | "excluded";
-  exclusion: "declaration" | "test-support" | null;
+  blob: string | null;
+  status: "unvisited" | "parsed" | "parse-error" | "excluded" | "missing";
+  exclusion: "declaration" | "test-support" | "outside-scope" | null;
+  allowance: number;
   counted: number | null;
+  unusedAllowance: number | null;
   sites: AssertionSite[];
   diagnostics: Array<{ line: number; column: number; message: string }>;
 };
 type AssertionSafetyReport = {
   version: 1;
-  source: Record<"commit" | "tree" | "packageBlob" | "lockfileBlob", string | null>;
+  source: Record<
+    "commit" | "tree" | "baselineBlob" | "packageBlob" | "lockfileBlob",
+    string | null
+  >;
   tooling: { parserVersion: string | null; nodeVersion: string; sha256: Record<string, string> };
   complete: boolean;
   coverage: {
@@ -49,10 +66,13 @@ type AssertionSafetyReport = {
     failed: number;
     unvisited: number;
     excluded: number;
+    missing: number;
   };
   totals: {
+    allowances: number | null;
     counted: number | null;
     exempt: number | null;
+    unusedAllowance: number | null;
   };
   fingerprintKind: "sha256-assertion-text";
   matching: "not-performed";
@@ -171,6 +191,61 @@ function scanAssertionNodes(
   return count;
 }
 
+export function collectCurrentAssertionSafetyCounts(
+  root = process.cwd(),
+  options: { staged?: boolean } = {},
+) {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  const staged = options.staged === true;
+  const filePaths = execFileSync(
+    "git",
+    [
+      "ls-files",
+      "-z",
+      ...(staged ? ["--cached"] : ["--cached", "--others", "--exclude-standard"]),
+      "--",
+      ...TYPE_ASSERTION_PRODUCTION_ROOTS,
+    ],
+    { cwd: root, maxBuffer: GIT_MAX_BUFFER },
+  )
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .filter(isGovernedAssertionSourcePath)
+    .filter((filePath) => staged || fs.existsSync(path.join(root, filePath)))
+    .toSorted(compareStrings);
+  const sources = staged
+    ? [...loadRatchetSources(root, filePaths)]
+    : filePaths.map((filePath): [string, string] => [
+        filePath,
+        fs.readFileSync(path.join(root, filePath), "utf8"),
+      ]);
+  const counts = new Map<string, number>();
+  const batchSize = 32;
+  for (let offset = 0; offset < sources.length;) {
+    const batch: Array<{ fileName: string; text: string }> = [];
+    const names = new Set<string>();
+    while (batch.length < batchSize && offset + batch.length < sources.length) {
+      const [filePath, text] = sources[offset + batch.length]!;
+      const fileName = path.resolve(root, filePath).split(path.sep).join("/");
+      if (names.has(fileName)) {
+        break;
+      }
+      names.add(fileName);
+      batch.push({ fileName, text });
+    }
+    for (const [index, sourceFile] of parser.parseSourceFiles(batch).entries()) {
+      const [filePath, source] = sources[offset + index]!;
+      const count = countUnsafeAssertions(source, filePath, sourceFile, parser);
+      if (count > 0) {
+        counts.set(filePath, count);
+      }
+    }
+    offset += batch.length;
+  }
+  return counts;
+}
+
 function sha256(source: string | Buffer) {
   return createHash("sha256").update(source).digest("hex");
 }
@@ -181,6 +256,7 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
     source: {
       commit: null,
       tree: null,
+      baselineBlob: null,
       packageBlob: null,
       lockfileBlob: null,
     },
@@ -190,8 +266,8 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
       sha256: {},
     },
     complete: false,
-    coverage: { discovered: null, parsed: 0, failed: 0, unvisited: 0, excluded: 0 },
-    totals: { counted: null, exempt: null },
+    coverage: { discovered: null, parsed: 0, failed: 0, unvisited: 0, excluded: 0, missing: 0 },
+    totals: { allowances: null, counted: null, exempt: null, unusedAllowance: null },
     fingerprintKind: "sha256-assertion-text",
     matching: "not-performed",
     ambiguousFingerprints: [],
@@ -202,9 +278,9 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
     execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER });
   try {
     for (const file of [
-      "report-assertion-safety.mts",
+      "check-assertion-safety-ratchet.mts",
       "lib/native-typescript.mts",
-      "lib/check-sources.mts",
+      "lib/shrink-ratchet.mts",
       "lib/type-assertion-guard-scope.mjs",
     ]) {
       report.tooling.sha256[`scripts/${file}`] = sha256(
@@ -236,28 +312,42 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
       }
       entries.set(entry.slice(separator + 1), { mode, blob });
     }
+    report.source.baselineBlob = entries.get(BASELINE_PATH)?.blob ?? null;
     report.source.packageBlob = entries.get("package.json")?.blob ?? null;
     report.source.lockfileBlob = entries.get("pnpm-lock.yaml")?.blob ?? null;
-    report.files = [...entries.keys()]
-      .filter(
+    const baseline = parseRatchetCounts(git(["show", `${commit}:${BASELINE_PATH}`]), BASELINE_PATH);
+    report.totals.allowances = [...baseline.values()].reduce((total, count) => total + count, 0);
+    const paths = new Set([
+      ...[...entries.keys()].filter(
         (file) =>
           TYPE_ASSERTION_PRODUCTION_ROOTS.some((sourceRoot) =>
             pathMatchesTypeAssertionRoot(file, sourceRoot),
           ) && SOURCE_EXTENSIONS.has(path.posix.extname(file)),
-      )
-      .toSorted(compareStrings)
-      .map((file): AssertionFileReport => {
-        const governed = isGovernedAssertionSourcePath(file);
-        return {
-          path: file,
-          blob: entries.get(file)!.blob,
-          status: governed ? "unvisited" : "excluded",
-          exclusion: governed ? null : isDeclarationFile(file) ? "declaration" : "test-support",
-          counted: governed ? null : 0,
-          sites: [],
-          diagnostics: [],
-        };
-      });
+      ),
+      ...baseline.keys(),
+    ]);
+    report.files = [...paths].toSorted(compareStrings).map((file): AssertionFileReport => {
+      const entry = entries.get(file);
+      const governed = isGovernedAssertionSourcePath(file);
+      const allowance = baseline.get(file) ?? 0;
+      return {
+        path: file,
+        blob: entry?.blob ?? null,
+        status: !entry ? "missing" : governed ? "unvisited" : "excluded",
+        exclusion: governed
+          ? null
+          : isDeclarationFile(file)
+            ? "declaration"
+            : isSkippedTypeAssertionTestPath(file)
+              ? "test-support"
+              : "outside-scope",
+        allowance,
+        counted: !entry || !governed ? 0 : null,
+        unusedAllowance: !entry || !governed ? allowance : null,
+        sites: [],
+        diagnostics: [],
+      };
+    });
     report.coverage.discovered = report.files.length;
     const governed = report.files.filter((file) => file.status === "unvisited");
     using parser = createNativeTypeScriptParser({ cwd: root });
@@ -269,7 +359,7 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
           throw new Error(`Cannot inventory non-regular source: ${file.path}`);
         }
       }
-      const sources = loadCheckSources(
+      const sources = loadRatchetSources(
         root,
         batch.map((file) => file.path),
         commit,
@@ -319,6 +409,7 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
           });
         });
         file.sites.sort((left, right) => left.start - right.start || left.end - right.end);
+        file.unusedAllowance = Math.max(0, file.allowance - file.counted);
         file.status = "parsed";
       }
     }
@@ -328,9 +419,11 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
   const fingerprints = new Map<string, number>();
   let counted = 0;
   let exempt = 0;
+  let unusedAllowance = 0;
   for (const file of report.files) {
     report.coverage[file.status === "parse-error" ? "failed" : file.status] += 1;
     counted += file.counted ?? 0;
+    unusedAllowance += file.unusedAllowance ?? 0;
     for (const site of file.sites) {
       exempt += site.exemption === null ? 0 : 1;
       fingerprints.set(site.fingerprint, (fingerprints.get(site.fingerprint) ?? 0) + 1);
@@ -345,18 +438,50 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
   if (report.complete) {
     report.totals.counted = counted;
     report.totals.exempt = exempt;
+    report.totals.unusedAllowance = unusedAllowance;
   }
   return report;
 }
 
 export function main(root = process.cwd(), argv: string[] = process.argv.slice(2)) {
-  if (argv.length !== 1 || !argv[0] || argv[0].startsWith("-")) {
-    console.error("Usage: report:assertion-safety <commit-or-ref>");
-    return 1;
+  if (argv[0] === "--report") {
+    if (argv.length !== 2 || !argv[1]) {
+      console.error("Usage: check:assertion-safety --report <commit-or-ref>");
+      return 1;
+    }
+    const report = collectAssertionSafetyReport(root, argv[1]);
+    console.log(JSON.stringify(report, null, 2));
+    return report.complete ? 0 : 1;
   }
-  const report = collectAssertionSafetyReport(root, argv[0]);
-  console.log(JSON.stringify(report, null, 2));
-  return report.complete ? 0 : 1;
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  return runPerFileCountRatchet(root, argv, {
+    baselinePath: BASELINE_PATH,
+    baselineHeader: BASELINE_HEADER,
+    renameSourceRoots: TYPE_ASSERTION_PRODUCTION_ROOTS,
+    collectCurrent: (options) => collectCurrentAssertionSafetyCounts(root, options),
+    countAtRef(ref, filePath) {
+      const source = execFileSync("git", ["show", `${ref}:${filePath}`], {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BUFFER,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      return countUnsafeAssertions(
+        source,
+        filePath,
+        parser.parseSourceFile(filePath, source),
+        parser,
+      );
+    },
+    messages: {
+      increaseTitle: "Uncommented type assertions exceed the grandfathered per-file baseline:",
+      expansionTitle: "The assertion SAFETY baseline may only shrink:",
+      guidance:
+        "Every new non-const type assertion needs // SAFETY: <invariant> above it or on the same line.",
+      countNoun: "assertions",
+      successTitle: "assertion SAFETY ratchet OK",
+    },
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

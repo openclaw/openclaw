@@ -1293,17 +1293,20 @@ use. Only the selected guard rules affect the exit status.
 
 ## Script Families
 
-`pnpm check:database-workers` validates worker boundaries, deprecated SDK
-compatibility, and personal credential writers against current sources. Use
-`pnpm db:worker-inventory:check` to verify the generated inventory.
+The database-worker ratchet always analyzes current sources, including personal
+credential writers. Its historical inventory reuses the build-artifact cache
+under `.artifacts`: the key includes the base Git tree, analyzer/config source,
+native compiler/API bytes, Node version, platform and checkout path. One base
+generation is retained per cache root; changed inputs or damaged outputs rebuild
+it. The complete semantic program is preserved on cache misses.
 
-`pnpm check:sql-portability` runs `check-sql-portability.mts`.
+`pnpm check:database-dialect-ratchet` also runs `check-sql-portability.mts`.
 It rejects multi-argument `fn("max" | "min", [...])` (including `fn.agg`),
 equivalent raw SQL, and negative literal LIMITs in production `src`, `extensions`,
 and `packages` code and SQL source files. Use the existing database-engine expression helpers. This
 is a syntax check: it does not infer the values of variable argument lists or
 prove general control-flow reachability.
-Both checks accept `--staged` to read the index.
+The existing `--staged` mode checks the index, including this portability guard.
 
 A physically SQLite-only owner or an explicitly `!postgres`-guarded expression
 can put `/* pg-sqlite-only: <specific owner or guard reason> */` immediately before

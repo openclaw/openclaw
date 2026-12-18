@@ -1,0 +1,67 @@
+import { execFileSync } from "node:child_process";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  countDocsWordBudget,
+  isBudgetedDocsPath,
+  main,
+} from "../../scripts/check-docs-word-budget.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.restoreAllMocks());
+
+function git(cwd: string, args: string[]) {
+  const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];
+  execFileSync("git", gitArgs, { cwd, env: createNestedGitEnv(), stdio: "ignore" });
+}
+
+const words = (count: number) => "word ".repeat(count);
+
+it("counts hundred-word units only above the cap", () => {
+  expect(countDocsWordBudget(words(3000))).toBe(0);
+  expect(countDocsWordBudget(words(3001))).toBe(31);
+  expect(countDocsWordBudget(`---\ntitle: x\n---\n\n${words(4200)}`)).toBe(43);
+});
+
+it("exempts release notes, generated pages and instruction files", () => {
+  expect(isBudgetedDocsPath("docs/gateway/logging.md")).toBe(true);
+  expect(isBudgetedDocsPath("docs/web/control-ui.mdx")).toBe(true);
+  expect(isBudgetedDocsPath("docs/releases/2026.11.5.md")).toBe(false);
+  expect(isBudgetedDocsPath("docs/plugins/reference/advisor.md")).toBe(false);
+  expect(isBudgetedDocsPath("docs/maturity/taxonomy.md")).toBe(false);
+  expect(isBudgetedDocsPath("docs/AGENTS.md")).toBe(false);
+  expect(isBudgetedDocsPath("docs/docs.json")).toBe(false);
+  expect(isBudgetedDocsPath("README.md")).toBe(false);
+});
+
+it("refuses growth of a grandfathered page and new pages over the cap", () => {
+  const root = tempDirs.make("openclaw-docs-budget-");
+  const { write } = fixtureFiles(root);
+  write("docs/big.md", words(4000));
+  write("docs/small.md", words(100));
+  write("docs/releases/huge.md", words(9000));
+  write("config/docs-word-budget-baseline.txt", "docs/big.md\t40\n");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "base"]]) {
+    git(root, args);
+  }
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const check = (...extra: string[]) => main(root, ["--base", "HEAD", ...extra]);
+
+  expect(check()).toBe(0);
+
+  write("docs/big.md", words(4150));
+  expect(check()).toBe(1);
+
+  write("docs/big.md", words(4000));
+  write("docs/small.md", words(3100));
+  expect(check()).toBe(1);
+
+  write("docs/small.md", words(100));
+  write("docs/big.md", words(2000));
+  expect(check()).toBe(1);
+  expect(check("--prune")).toBe(0);
+  expect(check()).toBe(0);
+});
