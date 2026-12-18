@@ -69,6 +69,12 @@ describe("promptYesNo", () => {
     expect(resultYes).toBe(true);
   });
 
+  it("passes the caller's abort signal to readline", async () => {
+    const signal = new AbortController().signal;
+    await promptYesNo("Continue?", true, signal);
+    expect(readlineState.question).toHaveBeenCalledWith("Continue? [Y/n] ", { signal });
+  });
+
   it("rejects when input closes before an answer is received", async () => {
     const answer = Promise.withResolvers<string>();
     readlineState.question.mockReturnValueOnce(answer.promise);
