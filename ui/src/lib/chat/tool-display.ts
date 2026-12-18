@@ -6,6 +6,7 @@ import {
 } from "../../../../src/agents/tool-display-common.js";
 import { TOOL_DISPLAY_CONFIG } from "../../../../src/agents/tool-display-detail-config.js";
 import type { ToolDetailMode } from "../../../../src/agents/tool-display-exec.js";
+import { shortenHomePath } from "../path-display.ts";
 import { resolveToolDisplayIdentity } from "./tool-display-identity.ts";
 
 type ToolDisplay = {
@@ -17,13 +18,6 @@ type ToolDisplay = {
 
 const FALLBACK = TOOL_DISPLAY_CONFIG.fallback;
 const TOOL_MAP: Record<string, ToolDisplaySpec> = TOOL_DISPLAY_CONFIG.tools;
-
-function shortenHomeInString(input: string): string {
-  // Browser-safe home shortening: avoid importing Node-only helpers (keeps Vite builds working in Docker/CI).
-  return input
-    .replace(/^\/(?:Users|home)\/[^/]+(\/|$)/, "~$1")
-    .replace(/^[A-Za-z]:\\Users\\[^\\]+(\\|$)/i, "~$1");
-}
 
 export function resolveToolDisplay(params: {
   name?: string;
@@ -45,7 +39,7 @@ export function resolveToolDisplay(params: {
   });
 
   if (detail) {
-    detail = shortenHomeInString(detail);
+    detail = shortenHomePath(detail);
   }
 
   return {

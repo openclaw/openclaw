@@ -167,8 +167,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL owner failure boundaries", () =
     await proxy.fatal;
     const bytes = proxy.forwardRetained();
     await vi.waitFor(() => expect(socket.readableLength).toBeGreaterThanOrEqual(bytes));
-    // A paused exact-length read emits one data event synchronously. The actual
-    // pg parser must consume success and FATAL before promise continuations run.
     expect(socket.read(bytes)).toHaveLength(bytes);
     socket.resume();
     expect(fatalBeforeSettlement).toBe(true);

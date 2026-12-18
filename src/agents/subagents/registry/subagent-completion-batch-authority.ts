@@ -16,7 +16,6 @@ export function isSubagentCancellationNotice(entry: SubagentRunRecord): boolean 
   );
 }
 
-/** Durable child lineage cannot fall back to owner/System authority after custody loss. */
 export function assertRequiredCompletionCustody(
   entry: SubagentRunRecord,
   custody: SubagentCompletionCustody["authority"] | undefined,
@@ -36,6 +35,7 @@ function sameCompletionAuthority(
 ): boolean {
   return (
     source?.runtimePolicySessionKey === first?.runtimePolicySessionKey &&
+    source?.requesterCwd === first?.requesterCwd &&
     source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
     source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
     isDeepStrictEqual(
@@ -47,7 +47,6 @@ function sameCompletionAuthority(
   );
 }
 
-/** Display and conversation metadata do not identify the authenticated human. */
 function hasSharedRequester(
   sources: readonly (SubagentCompletionCustody["authority"] | undefined)[],
 ): boolean {
@@ -59,7 +58,6 @@ function hasSharedRequester(
   );
 }
 
-/** Separate requester turns before admission; a sibling never supplies another invocation's authority. */
 export function selectCompletionAuthorityBatch(
   observed: readonly SubagentRunRecord[],
   anchor: SubagentRunRecord,
@@ -81,7 +79,6 @@ export function selectCompletionAuthorityBatch(
   });
 }
 
-/** The registry remains the custody owner; this policy only admits its current batch. */
 export function runWithSubagentCompletionBatchAuthority<T>(
   params: {
     batch: readonly SubagentRunRecord[];
@@ -92,7 +89,7 @@ export function runWithSubagentCompletionBatchAuthority<T>(
       run: (authority?: SubagentCompletionCustody["authority"]) => T,
     ) => T;
   },
-  run: (authority?: SubagentCompletionCustody["authority"]) => T,
+  run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
 ): T {
   const { batch, custodies } = params;
   batch.forEach((entry) => {
@@ -106,8 +103,6 @@ export function runWithSubagentCompletionBatchAuthority<T>(
   const anchor = resultEntry ?? batch[0];
   const first = anchor && custodies.get(getSubagentRunRuntimeKey(anchor))?.authority;
   const sources = batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority);
-  // Cancellation notices need an operator source; ordinary results can retain
-  // source-less Gateway custody. Neither path may mix participant restrictions.
   const shared =
     first !== undefined &&
     (resultEntry !== undefined || first.operatorAuthority !== undefined) &&
@@ -120,14 +115,12 @@ export function runWithSubagentCompletionBatchAuthority<T>(
     }
     return run();
   }
-  // Mixed humans keep operator-owned delivery. Never select one member's
-  // personal identity for the whole wave.
   const requester = hasSharedRequester(sources);
   if (resultEntry) {
     return params.runWithAuthority(resultEntry, (authority) =>
-      run(requester ? authority : undefined),
+      run(requester ? authority : undefined, authority?.requesterCwd),
     );
   }
   sources.forEach((source) => source?.assertCurrent());
-  return first.run(() => run(requester ? first : undefined));
+  return first.run(() => run(requester ? first : undefined, first.requesterCwd));
 }

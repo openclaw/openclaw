@@ -122,7 +122,6 @@ beforeEach(() => {
             helper.resolve(json({ code: 1, ...details }, done ? 1 : 2, helperFailure));
           }
           if (submissionFailure) {
-            // Let an already-completed helper settle before submission returns.
             await setImmediate();
             if (submissionFailure === "throw") {
               throw new Error("response exchange was removed");
@@ -132,7 +131,6 @@ beforeEach(() => {
           return { code: 0, stdout: "", stderr: "" };
         }
         if (captureStall) {
-          // A blocked sandbox Git read: the prepared pass never appears.
           return rejectOnAbort(signal);
         }
         return json(

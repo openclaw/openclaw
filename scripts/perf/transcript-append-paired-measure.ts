@@ -1,9 +1,3 @@
-/**
- * Alternate real append batches between two prepared processes, never concurrently.
- * --owners-dir <baseline> --output <prefix> --scratch <dir> --seed-database <db>
- * --workspace <dir>; add --control for A/A, --first B for counterbalanced A/B.
- * Run five pairs of each; retain the uncoupled results and require stable A/A controls.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { on } from "node:events";

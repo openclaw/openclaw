@@ -29,13 +29,9 @@ import {
 } from "./session-transcript-read-fence.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
 
-// Memory exports and reset navigation read transcript snapshots without the writable lifecycle.
-
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
-  /** Reduce each decoded event synchronously before retaining the snapshot. */
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
-  /** Worker-owned projection from the preceding export; null starts an incremental reader. */
   previous?: {
     events: TranscriptEvent[];
     generation: string | null;
@@ -49,10 +45,6 @@ type TranscriptExportSnapshot = {
   sessionKey: string | undefined;
   generation?: string | null;
   throughSeq?: number;
-  /**
-   * Rows after `afterSeq` through `throughSeq` that a sliced read still has to add, and the
-   * transcript context version this head was read at.
-   */
   deferred?: { afterSeq?: number; throughSeq: number; version: SessionTranscriptContextVersion };
 };
 
@@ -96,11 +88,6 @@ function transcriptExportSliceSource(
   };
 }
 
-/**
- * Snapshot export payloads and their identity without opening the writable lifecycle, reading
- * the rows in bounded slices after the head. A deferred `batchHead` is reused while the
- * transcript context version still matches it.
- */
 export function readTranscriptExportSnapshotReadOnlySync(
   scope: SessionTranscriptReadScope,
   options: TranscriptExportOptions = {},
@@ -109,10 +96,6 @@ export function readTranscriptExportSnapshotReadOnlySync(
   return readTranscriptExportInSlices(transcriptExportSliceSource(scope, options, batchHead));
 }
 
-/**
- * Opens a sliced export whose events are read lazily, one short transaction per slice. A
- * transcript change between slices throws `SessionTranscriptExportChangedError`.
- */
 export function openTranscriptExportReadOnly(
   scope: SessionTranscriptReadScope,
   options: Omit<TranscriptExportOptions, "projection"> = {},
@@ -121,13 +104,6 @@ export function openTranscriptExportReadOnly(
   return openTranscriptExportInSlices(transcriptExportSliceSource(scope, options, batchHead));
 }
 
-/**
- * Export metadata and only requested deltas within the caller's read transaction. With
- * `deferAboveBytes`, a transcript whose recorded size exceeds it keeps its rows unread and
- * returns `deferred` for `readTranscriptExportSnapshotReadOnlySync` after that transaction, which
- * reads them in row-bounded slices. That also keeps PostgreSQL, which buffers every query result,
- * from loading a whole large transcript into one worker heap.
- */
 export function readTranscriptExportSnapshotsFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   requests: readonly TranscriptExportRequest[],
@@ -144,7 +120,6 @@ export function readTranscriptExportSnapshotsFromDatabase(
       const { resolved, scope, options } = request;
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
       const { generation, cold, sessionKey, ...stats } = exportStats[index]!;
-      // Cached rows must still enter the existing archive restoration path.
       if (cold) {
         return "cold" as const;
       }
@@ -184,7 +159,6 @@ export function readTranscriptExportSnapshotsFromDatabase(
     for (let start = 0; start < reads.length;) {
       let end = start;
       let bytes = 0;
-      // PostgreSQL buffers results: pack by existing source sizes, with giant sessions alone.
       while (
         end < reads.length &&
         end - start < 32 &&
@@ -229,7 +203,6 @@ export function readTranscriptExportSnapshotsFromDatabase(
           ) {
             continue;
           }
-          // Separate decoded objects preserve independent projections for repeated requests.
           const event: TranscriptEvent = JSON.parse(row.event_json);
           read.snapshot.events.push(
             runWithSessionTranscriptReadFence(read.request.admission, () =>

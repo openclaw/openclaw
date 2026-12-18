@@ -2,9 +2,10 @@ import { createMemo, Errored, Loading, Match, onCleanup, refresh, Show, Switch }
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { isSvgImageMediaPath, isTextAttachment } from "../../../lib/media-file-extension.ts";
+import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { AttachmentStateCard, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import "./chat-audio-player.tsx";
@@ -21,7 +22,7 @@ import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
-import { ChatPdfPreview, isPdfAttachment } from "./chat-pdf-preview.tsx";
+import { ChatPdfPreview } from "./chat-pdf-preview.tsx";
 import type {
   AttachmentSidebarRuntime,
   SidebarContent,
@@ -81,7 +82,6 @@ function prepareAttachment(input: SidebarAttachmentProps, onSourceChange: () => 
   const height = source?.height ?? content.height;
   return {
     source,
-    mimeType,
     kind,
     src,
     pending,
@@ -102,7 +102,6 @@ function prepareAttachment(input: SidebarAttachmentProps, onSourceChange: () => 
 }
 
 export function SidebarAttachment(props: SidebarAttachmentProps) {
-  // Download-only attachments never resolve preview sources.
   return (
     <>
       <Show when={!props.mobile && (props.attachment || props.content.file)}>
@@ -182,12 +181,19 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
   const sourceModel = createMemo(() => {
     sourceKey();
     const sourceChanged = () => void refresh(currentModel);
-    // Resource notifications refresh the model without retiring its subscription.
     onCleanup(() => releaseChatMediaResourceOwner(sourceChanged));
     const currentModel = createMemo(() => prepareAttachment(props, sourceChanged));
     return currentModel;
   });
   const model = () => sourceModel()();
+  const previewKind = createMemo(() => {
+    const { src, pending } = model();
+    if (!src && !pending && !props.content.file) {
+      return null;
+    }
+    const kind = selectAssetPreview(props.content, src || pending ? "attachment" : "file-download");
+    return kind && !isCrossOriginHttpSource(src ?? "") ? kind : null;
+  });
   const mediaProps = () => ({
     "prop:sourceIdentity": props.content.sourceIdentity ?? props.content.src ?? model().src ?? "",
     "prop:label": props.content.title,
@@ -208,33 +214,17 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
         />
       }
     >
-      <Match
-        when={
-          (model().src || model().pending || props.content.file) &&
-          model().kind === "document" &&
-          isPdfAttachment(model().mimeType, props.content.title) &&
-          !isCrossOriginHttpSource(model().src ?? "")
-        }
-      >
+      <Match when={model().kind === "document" && previewKind() === "pdf"}>
         <ChatPdfPreview
           src={model().src ?? ""}
           sourceIdentity={model().sourceIdentity}
           label={props.content.title}
           mimeType={props.content.mimeType ?? ""}
           sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
-          file={
-            // Existing attachment sources keep their bounded media read, not a full-file download.
-            props.content.src || props.content.resolveSource ? undefined : props.content.file
-          }
+          file={props.content.src || props.content.resolveSource ? undefined : props.content.file}
         />
       </Match>
-      <Match
-        when={
-          (model().src || model().pending) &&
-          isTextAttachment(model().mimeType, props.content.title) &&
-          !isCrossOriginHttpSource(model().src ?? "")
-        }
-      >
+      <Match when={previewKind() === "text"}>
         <ChatTextAttachment
           mobile={props.mobile === true}
           plainText={props.content.plainText ?? false}

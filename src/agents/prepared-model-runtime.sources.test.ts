@@ -209,6 +209,7 @@ describe("prepared catalog source composition", () => {
       vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
         store: facts.authStore,
         credentials,
+        selectedProfileIds: new Map(),
         authStorage: facts.templateAuthStorage,
       });
       vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});
@@ -364,7 +365,6 @@ describe("prepared catalog source composition", () => {
         },
       ],
     });
-    // Single-provider static hooks answer under the canonical id and every runtime alias.
     const providerStaticModels = [providerId, aliasId].flatMap((provider) =>
       staticConfig.models.map((row) => ({
         ...row,

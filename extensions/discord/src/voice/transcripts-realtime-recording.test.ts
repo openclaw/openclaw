@@ -357,7 +357,6 @@ defineDiscordVoiceTests((harness) => {
         expect.objectContaining({ text: "New capture note." }),
       );
       if (captureState === "same") {
-        // Two audio inputs share this provider generation, so the final has no single start.
         expect(currentSink.mock.lastCall?.[0]).not.toHaveProperty("startedAt");
       }
     },

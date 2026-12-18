@@ -73,8 +73,7 @@ working. Each entry points at the page that now holds the content.
 
 **[OpenAI models](/providers/openai/models)**
 
-- <a id="quick-choice" />[Quick choice](/providers/openai/models#quick-choice)
-- <a id="retired-subscription-model-references" />[Retired subscription model references](/providers/openai/models#retired-subscription-model-references)
+- <a id="quick-choice" /><a id="retired-subscription-model-references" />[Quick choice](/providers/openai/models#quick-choice)
 - <a id="gpt-6-astra" />[GPT-6 Astra](/providers/openai/models#gpt-6-astra)
 - <a id="async-tools%2C-steering%2C-and-reasoning-changes" /><a id="async-tools-steering-and-reasoning-changes" />[Async tools, steering, and reasoning changes](/providers/openai/models#async-tools-steering-and-reasoning-changes)
 - <a id="gpt-5.6-limited-preview" /><a id="gpt-5-6-limited-preview" />[GPT-5.6 limited preview](/providers/openai/models#gpt-5-6-limited-preview)

@@ -56,7 +56,6 @@ export async function listSessionFixture(
     : params.store;
   const agentId = params.opts.agentId ?? params.fixtureAgentId;
   if (!params.targetsBySessionKey) {
-    // Keep the strict ownership check; the projection fixture builds identical default targets.
     for (const key of Object.keys(store)) {
       fixtureOwner(params.cfg, key, agentId);
     }

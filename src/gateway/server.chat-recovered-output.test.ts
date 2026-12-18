@@ -198,7 +198,6 @@ beforeAll(async () => {
       }
     },
   });
-  // Settle catalog persistence before chat retains the initially absent session store.
   const cfg = loadConfig();
   for (const agentId of scenarios) {
     const owner = await loadPreparedModelRuntimeSnapshot({
@@ -263,7 +262,6 @@ it.each(scenarios)(
         expect(partial).not.toHaveProperty("stopReason");
         expect(partial).not.toHaveProperty("openclawRunError");
       }
-      // Terminal failures publish chat.error after persistence; custom receipts live in history.
       const notices = history.messages
         .filter(isRecord)
         .filter((message) => message.customType === "run-failed-before-reply");

@@ -13,7 +13,6 @@ export function createContext(
     resolveTerminalStopReason?: () => string | undefined;
   },
 ): EmbeddedAgentSubscribeContext {
-  // Terminal handlers finalize activity even when the run never started a tool.
   const hasOnBlockReplyOverride = Boolean(overrides && "onBlockReply" in overrides);
   const onBlockReply = hasOnBlockReplyOverride ? overrides?.onBlockReply : vi.fn();
   const emitBlockReply = vi.fn();

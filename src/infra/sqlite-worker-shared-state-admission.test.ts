@@ -83,8 +83,6 @@ if (!isMainThread) {
         return result;
       }
       dispatch.mockRestore();
-      // Keep the host listener queued until the worker owns its transaction,
-      // then enter the competing synchronous write on the same event-loop turn.
       const deadline = Date.now() + 5_000;
       const pause = new Int32Array(new SharedArrayBuffer(4));
       while (!fs.existsSync(marker)) {

@@ -10,7 +10,6 @@ import {
   readConfigMachineStateCommandInDatabase,
 } from "./config-machine-state.js";
 import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
-/** Load only the selected query owner before entering its synchronous database read. */
 export async function prepareOpenClawStateRead(
   input: OpenClawStateReadRequest,
   command: OpenClawStateReadRequest["command"],
@@ -25,18 +24,47 @@ export async function prepareOpenClawStateRead(
       await import("../templates/state-read.kernel.js");
     return (db: EngineConnection) => readTemplateStateCommandInDatabase(db, command);
   }
-  if (command.type === "deliveryQueue.outbound") {
+  if (
+    command.type === "deliveryQueue.outbound" ||
+    command.type === "deliveryQueue.pendingSessionIds" ||
+    command.type === "deliveryQueue.pendingSessionEntries"
+  ) {
     const { assertOpenClawStateWriteAllowed } = await import("./openclaw-state-ownership.js");
     const { readOutboundDeliveriesInDatabase } =
       await import("../infra/outbound/delivery-queue-storage.kernel.js");
     return (db: EngineConnection) => {
-      // Custody reads retain queue ownership admission even on a read-only connection.
       assertOpenClawStateWriteAllowed({
         database: db,
         databasePath: input.databasePath,
         env: input.context.environment,
       });
 
+      if (command.type === "deliveryQueue.pendingSessionIds") {
+        return {
+          type: command.type,
+          ids: readOutboundDeliveriesInDatabase(
+            { db },
+            {
+              mode: "pending",
+              sessionGeneration: command.sessionGeneration,
+              idsOnly: true,
+            },
+          ),
+        };
+      }
+      if (command.type === "deliveryQueue.pendingSessionEntries") {
+        return {
+          type: command.type,
+          entries: readOutboundDeliveriesInDatabase(
+            { db },
+            {
+              mode: "pending",
+              sessionGeneration: command.sessionGeneration,
+              ids: command.ids,
+            },
+          ),
+        };
+      }
       return {
         type: command.type,
         entries: readOutboundDeliveriesInDatabase({ db }, command),

@@ -157,7 +157,7 @@ it("holds composer and queued inputs across the provider pause and only retries 
   }
   await handleSendChat(host);
   await flushChatQueueForEvent(host);
-  await retryQueuedChatMessage(host, "first");
+  await retryQueuedChatMessage(host, "first", { source: "user" });
   expect(host.chatMessage).toBe("Keep this draft");
   expect(requestCalls(request, "chat.send")).toHaveLength(0);
   expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
@@ -170,7 +170,7 @@ it("holds composer and queued inputs across the provider pause and only retries 
   expect(chatProviderReviewRow(host)?.providerReview).toBeUndefined();
   await flushChatQueueForEvent(host);
   expect(requestCalls(request, "chat.send")).toHaveLength(0);
-  await retryQueuedChatMessage(host, "first");
+  await retryQueuedChatMessage(host, "first", { source: "user" });
   const sends = requestCalls(request, "chat.send");
   expect(sends).toHaveLength(1);
   expect(sends[0]?.[1]).toMatchObject({ message: "Retained first input" });

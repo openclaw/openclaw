@@ -1,11 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Swift port of the protocol pieces an app needs to become an owner device: statement envelopes,
-/// key fingerprints, the recovery kit and the new-device side of SAS approval. Each matches
-/// `packages/openclaw-id-protocol` byte for byte (vectors in OpenClawIDOwnerEnrollment.json).
 enum OpenClawIDStatement {
-    /// `{ v, type, body, signer, alg, sig }` with sig = Ed25519 over `openclaw/<type>/v1\0` || JCS(body).
     static func sign(_ type: String, body: OpenClawIDCanonicalJSON, signer: OpenClawIDNodeIdentity) throws
         -> OpenClawIDCanonicalJSON
     {
@@ -20,7 +16,6 @@ enum OpenClawIDStatement {
         ])
     }
 
-    /// `fp:<hex SHA-256 of the raw key>` for an `ed25519:` or `iroh:` key.
     static func fingerprint(_ key: String) throws -> String {
         let prefix = key.hasPrefix("iroh:") ? "iroh:" : "ed25519:"
         return try "fp:" + OpenClawIDNodeIdentity.hex(SHA256.hash(data: OpenClawIDNodeIdentity.unhex(
@@ -28,7 +23,6 @@ enum OpenClawIDStatement {
             prefix: prefix)))
     }
 
-    /// W's proof that it belongs with D for `bindDevice` (discovery.md, Device binding).
     static func peerKeyProof(accountID: String, device: OpenClawIDNodeIdentity, peer: OpenClawIDNodeIdentity, ts: Int64)
         throws -> String
     {
@@ -43,12 +37,9 @@ enum OpenClawIDStatement {
     }
 }
 
-/// The recovery kit text (`OCK1-…`) and the root key R it derives. R exists only inside one
-/// enrollment attempt; callers drop it when the attempt ends.
 enum OpenClawIDRecoveryKit {
     private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
 
-    /// Decodes the 16-byte kit secret S, refusing a wrong prefix, version or checksum.
     static func decode(_ text: String) throws -> Data {
         let compact = text.filter { !$0.isWhitespace && $0 != "-" }.uppercased()
         guard compact.hasPrefix("OCK1") else { throw OpenClawIDNodeEnrollmentError.malformed }
@@ -61,7 +52,6 @@ enum OpenClawIDRecoveryKit {
         return Data(body.dropFirst())
     }
 
-    /// R = Ed25519 from HKDF-SHA-256(S, salt `openclaw/owner-root/v1`, info `ed25519-seed`).
     static func root(_ text: String) throws -> OpenClawIDNodeIdentity {
         var secret = try Self.decode(text)
         defer { secret.resetBytes(in: 0..<secret.count) }
@@ -95,11 +85,8 @@ enum OpenClawIDRecoveryKit {
     }
 }
 
-/// The new device N's side of SAS approval (enrollment.md, steps 1-9). E is the approving owner
-/// device; Discovery relays the messages and may sit in the middle.
 struct OpenClawIDSASNewDevice {
     let requestID: String
-    /// The `start` fields N commits to (with `request_id`, without `commit`).
     let start: OpenClawIDCanonicalJSON
     let commit: String
     private let ephemeral: Curve25519.KeyAgreement.PrivateKey
@@ -112,7 +99,6 @@ struct OpenClawIDSASNewDevice {
             data: ephemeral.publicKey.rawRepresentation + start.encoded))
     }
 
-    /// The `start` mail data: every committed field except `request_id`, plus `commit`.
     var startData: OpenClawIDCanonicalJSON {
         guard case var .object(fields) = self.start else { return self.start }
         fields["request_id"] = nil
@@ -124,7 +110,6 @@ struct OpenClawIDSASNewDevice {
         OpenClawIDNodeIdentity.hex(self.ephemeral.publicKey.rawRepresentation)
     }
 
-    /// Steps 4-5 on E's `accept`: the shared secret, the transcript and the six digits.
     func accepted(ephemeralE: String, devicePubE: String) throws -> Accepted {
         let raw = try OpenClawIDNodeIdentity.unhex(ephemeralE)
         let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw)
@@ -143,14 +128,12 @@ struct OpenClawIDSASNewDevice {
         let sharedSecret: Data
         let transcript: Data
 
-        /// HKDF(ss, info `openclaw/sas/v1` || hex(T)) as a zero-padded six-digit number.
         var code: String {
             let bytes = Self.derive(self.sharedSecret, info: "openclaw/sas/v1", transcript: self.transcript, count: 4)
             let value = bytes.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
             return String(format: "%06u", value % 1_000_000)
         }
 
-        /// Step 9: opens E's AES-256-GCM handoff, or nil when it was not sealed under this transcript.
         func open(nonce: String, ciphertext: String) -> OpenClawIDCanonicalJSON? {
             guard let nonceBytes = Self.unhexAny(nonce), let sealed = Self.unhexAny(ciphertext), sealed.count >= 16,
                   let box = try? AES.GCM.SealedBox(

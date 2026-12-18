@@ -1,9 +1,7 @@
-// Memory Core owns the remembered refusal of an implicit embeddings endpoint.
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const EMBEDDING_REFUSAL_META_KEY = "memory_embedding_refusal_v1";
 
-/** The endpoint an implicit embedding provider calls. */
 export type MemoryEmbeddingEndpoint = {
   provider: string;
   baseUrl: string;
@@ -11,24 +9,19 @@ export type MemoryEmbeddingEndpoint = {
   headers?: unknown;
 };
 
-/** An endpoint that answered "no embeddings here" for one embedding identity. */
 export type MemoryEmbeddingRefusal = MemoryEmbeddingEndpoint & {
   status: number;
   recordedAt: string;
 };
 
-/** Statuses that mean the endpoint has no embeddings route, not that a call failed. */
 const PERSISTENT_REFUSAL_STATUSES = new Set([404, 405, 501]);
-/** Statuses that disable embeddings until the next probe window, never across processes. */
 const TRANSIENT_REFUSAL_STATUSES = new Set([401, 403, 429]);
 
-/** Reads the endpoint identity a remote adapter publishes in its cache key. */
 export function readMemoryEmbeddingEndpoint(value: unknown): MemoryEmbeddingEndpoint | undefined {
   const record = asNullableRecord(value);
   const provider = record?.provider;
   const baseUrl = record?.baseUrl;
   const model = record?.model;
-  // Routing headers (tenant, deployment) pick the endpoint as much as the URL does.
   const headers = record?.headers;
   return typeof provider === "string" && typeof baseUrl === "string" && typeof model === "string"
     ? { provider, baseUrl, model, ...(headers === undefined ? {} : { headers }) }
@@ -54,10 +47,6 @@ export function parseMemoryEmbeddingRefusal(value: unknown): MemoryEmbeddingRefu
     : null;
 }
 
-/**
- * Adapters publish headers as a record or as [name, value] pairs; order is not identity, and
- * values are already credential-free in the adapter's cache key.
- */
 function headerIdentity(endpoint: MemoryEmbeddingEndpoint): string {
   const { headers } = endpoint;
   const entries = Array.isArray(headers)
@@ -78,7 +67,6 @@ export function isSameMemoryEmbeddingEndpoint(
   );
 }
 
-/** The HTTP status an embeddings endpoint answered with, through operation wrappers. */
 function readEmbeddingHttpStatus(err: unknown): number | undefined {
   let current = err;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {

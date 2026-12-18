@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, type TestContext } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../../test/helpers/qa-gateway-test-lifetime.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { disconnectGatewayClient } from "../test-helpers.e2e.js";
 import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
@@ -147,7 +147,6 @@ function runMembershipCase(
         patch({ agents: { defaults: { modelPolicy: { allow: refs } } } }, [
           "agents.defaults.modelPolicy.allow",
         ]);
-      // config.patch acknowledges runtime application, so the next read needs no polling.
       const policies: [string[], string[]][] = [
         [[`${provider}/*`], expected],
         [[`${provider}/manual`], ["manual"]],
@@ -193,8 +192,7 @@ function runMembershipCase(
 it("models.list retains discovery across policy changes and joins an aborted case", async (context) => {
   const abort = new AbortController();
   const signal = AbortSignal.any([context.signal, abort.signal]);
-  const ready = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const hooks: Array<Parameters<TestContext["onTestFinished"]>[0]> = [];
   const cancellation = new Error("membership case aborted with a live catalog");
   const body = runMembershipCase(
@@ -207,8 +205,7 @@ it("models.list retains discovery across policy changes and joins an aborted cas
     },
     false,
     async () => {
-      ready.resolve();
-      await release.promise;
+      await gate.hold();
       signal.throwIfAborted();
     },
   );
@@ -218,7 +215,7 @@ it("models.list retains discovery across policy changes and joins an aborted cas
   );
   let teardown: Promise<void> | undefined;
   try {
-    await Promise.race([ready.promise, body]);
+    await Promise.race([gate.entered, body]);
     abort.abort(cancellation);
     let finished = false;
     teardown = (async () => {
@@ -227,14 +224,13 @@ it("models.list retains discovery across policy changes and joins an aborted cas
       }
       finished = true;
     })();
-    // Model Vitest abandoning its wrapper while the real case still owns work.
     await setImmediate();
     expect(finished, "test completion must join the live catalog owner").toBe(false);
-    release.resolve();
+    gate.release();
     expect(await outcome).toBe(cancellation);
     await teardown;
   } finally {
-    release.resolve();
+    gate.release();
     await outcome;
     await teardown;
   }

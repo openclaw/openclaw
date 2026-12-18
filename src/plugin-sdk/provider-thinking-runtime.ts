@@ -6,7 +6,6 @@ export {
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 
-// Provider policies load eagerly; keep this module free of streaming runtime imports.
 export function resolveEffortThinkingProfile(
   efforts: readonly string[] | null | undefined,
 ): ProviderThinkingProfile | undefined {

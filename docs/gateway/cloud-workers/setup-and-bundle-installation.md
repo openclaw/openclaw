@@ -63,6 +63,8 @@ When a configured cloud node profile supports OpenClaw worker turns, the Gateway
 
 Shutdown cancels queued warmup and drains construction already started. Gateways without configured cloud node profiles do no background artifact preparation. Profiles added after startup use ordinary first-dispatch preparation until the next restart.
 
+The Gateway removes temporary worker bundle trees in child processes. This keeps its shared filesystem pool available for session reads and writes during bulk cleanup.
+
 The worker bundle and its standalone GitHub launcher include the pinned Windows permission-inspection helper and the package metadata needed for fallback inspection. These assets are covered by the same archive manifest and content verification.
 
 Portable bundles include the bundled QuickJS Code Mode executor and its WebAssembly assets. You can select `executor: "quickjs"` without installing a plugin on the cloud device. Explicit plugin denials still apply. External executor plugins require local execution. See [Code Mode executors](/tools/code-mode/executors).
@@ -70,6 +72,8 @@ Portable bundles include the bundled QuickJS Code Mode executor and its WebAssem
 Archives and fresh installations are verified by content digest, rather than version alone. Session snapshot forks install a missing node runtime during enrollment, avoiding a separate runtime-preparation command. The connected node downloads a missing worker bundle from the Gateway through its existing installer. Snapshot capture and dedicated disk reclamation still prepare the runtime separately. For `install: "bundle"`, the node bootstrap archive includes the preassembled production dependency closure for each prepared OS and CPU. Workers verify the archive size and SHA-256, reject unsafe archive paths and links, extract into private staging, check the manifest pin and target/build identity, then atomically publish the runtime. Cold bundle-mode node-bootstrap caches and cache misses never invoke npm, resolve dependencies, or run package lifecycle scripts. The Gateway checks known target requirements before preparing either archive or provisioning, and rejects missing dependencies with a Gateway preparation hint. When the provider only knows the OS locally, the worker still checks CPU compatibility. Enrollment and archive-download credentials are not passed to extraction tools or the node process.
 
 Device command changes that require reconnecting wait until bundle installation and workspace registration finish. If the device disconnects during provisioning, OpenClaw waits up to 45 seconds for its next connection and retries bundle installation and workspace registration once. The replacement connection must use the same device pairing. Recovery ends sooner if provider inspection reports that the lease is gone. If recovery fails, the existing cleanup retires the reserve so the pool can refill.
+
+Crabbox runtime downloads that make no network progress for 15 seconds, including while waiting for response headers, are retried from the bytes already received. Repeated attempts without progress end the provisioning attempt so provider cleanup can retire the reserve and the pool can refill. Destroying an unused reserve records cancellation and aborts its active provisioning before waiting for cleanup. Downloads that keep progressing retain the existing provisioning deadline.
 
 Recovery stays within the existing provisioning deadline. If recovery fails, the error retains the disconnect cause and tells you to inspect the connection before retrying startup.
 

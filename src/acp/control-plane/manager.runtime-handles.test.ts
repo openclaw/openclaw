@@ -190,6 +190,33 @@ describe("AcpSessionManager runtime handles", () => {
     expect(f.runTurn).toHaveBeenCalledTimes(2);
   });
 
+  it("resumes a name-only record on upgrade and again after the manager restarts", async () => {
+    const savedName = "opaque-backend-conversation";
+    const history = ["before upgrade"];
+    let saved = readySessionMeta({ runtimeSessionName: savedName });
+    for (const text of ["after upgrade", "after restart"]) {
+      const f = fixture(structuredClone(saved));
+      f.ensureSession.mockImplementation(async ({ sessionKey, persistedHandle }) =>
+        runtimeHandle(sessionKey, persistedHandle?.runtimeSessionName ?? "new-conversation"),
+      );
+      f.runTurn.mockImplementation(async function* (turn) {
+        expect(turn.handle.runtimeSessionName).toBe(savedName);
+        history.push(turn.text);
+        yield { type: "done" };
+      });
+      await f.run(text, { text });
+      expect(f.ensureSession.mock.calls[0]?.[0].persistedHandle).toMatchObject({
+        backend: "acpx",
+        runtimeSessionName: savedName,
+        sessionKey: f.target.sessionKey,
+      });
+      expect(f.persisted.currentMeta.identity).toBeUndefined();
+      saved = structuredClone(f.persisted.currentMeta);
+      await disposeAcpSessionManagerInstance(f.manager, "gateway-shutdown");
+    }
+    expect(history).toEqual(["before upgrade", "after upgrade", "after restart"]);
+  });
+
   it("restores persisted identity, cwd and thinking into a new runtime after restart", async () => {
     const f = fixture({
       cwd: "/workspace/stale",

@@ -23,7 +23,6 @@ type SessionMenuSettingsOptions = {
   runAction: (action: SessionCommunicationMenuAction) => void;
 };
 
-/** Owns the menu observation lifetime; the capability keeps synchronous row admission. */
 export function createSessionMenuSettings(options: SessionMenuSettingsOptions) {
   const [active, setActive] = createSignal(false);
   const details = createSessionDetails({

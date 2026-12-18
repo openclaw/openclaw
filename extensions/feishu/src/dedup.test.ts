@@ -33,7 +33,6 @@ afterEach(async () => {
   tempDir = undefined;
 });
 
-// Reopen SQLite with an empty guard so replay detection must read committed rows.
 async function restartFeishuDedup(): Promise<void> {
   await closeOpenClawStateDatabaseAsync();
   feishuDedupeState.reset();
@@ -79,7 +78,6 @@ describe("Feishu claimable dedupe", () => {
   });
 
   it("keeps deduping in memory and logs when plugin-state persistence fails", async () => {
-    // A regular file where the state dir should be makes every SQLite open fail.
     const blockedPath = path.join(tempDir as string, "not-a-dir");
     fs.writeFileSync(blockedPath, "x", "utf8");
     process.env.OPENCLAW_STATE_DIR = path.join(blockedPath, "nested");

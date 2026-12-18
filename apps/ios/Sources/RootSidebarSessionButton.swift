@@ -11,26 +11,23 @@ extension VerticalAlignment {
     static let sidebarTitleCenter = VerticalAlignment(SidebarTitleCenter.self)
 }
 
-/// Value equality isolates the session button from unrelated roster changes.
-/// Question buttons stay outside this boundary; the approval label is a row input.
-/// Actions must use the tapped session and reference or @State-backed state; equality excludes closures.
 struct RootSidebarSessionButton: View, Equatable {
     @Environment(NodeAppModel.self) private var appModel
     /// Branded fonts are fixed-size fonts resolved when the body runs, and equality skips the body on a
     /// Dynamic Type change from the parent. Reading the size here re-runs the row when the text size changes.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let node: ChatSessionSidebarModel.Node
+    let session: OpenClawChatSessionEntry
     let isSelected: Bool
     let mainSessionKey: String
     let categories: [String]
     let isConnected: Bool
     var needsApproval: Bool = false
     let open: (OpenClawChatSessionEntry) -> Void
-    let performMutation: (String?, @escaping CommandSessionActionsModifier.Mutation) -> Void
+    let refresh: () async -> Void
     let fork: (OpenClawChatSessionEntry) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.node == rhs.node && lhs.isSelected == rhs.isSelected &&
+        lhs.session == rhs.session && lhs.isSelected == rhs.isSelected &&
             lhs.mainSessionKey == rhs.mainSessionKey && lhs.categories == rhs.categories &&
             lhs.isConnected == rhs.isConnected && lhs.needsApproval == rhs.needsApproval
     }
@@ -44,7 +41,7 @@ struct RootSidebarSessionButton: View, Equatable {
 
     var body: some View {
         _ = self.dynamicTypeSize
-        let session = self.node.session
+        let session = self.session
         let isSelected = self.isSelected
         let mark = SessionRowActivityMark(session: session)
         return Button {
@@ -90,7 +87,7 @@ struct RootSidebarSessionButton: View, Equatable {
             canDelete: ChatSessionSidebarModel.canDeleteSession(
                 key: session.key,
                 mainSessionKey: self.mainSessionKey),
-            performMutation: self.performMutation,
+            refresh: self.refresh,
             fork: { self.fork(session) },
             preview: {
                 AnyView(RootSidebarSessionPreview(session: session, appModel: self.appModel))

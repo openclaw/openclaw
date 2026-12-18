@@ -84,7 +84,6 @@ export function ChatSessionSuggestions(props: {
               });
             };
             const author = () => suggestion().author.label ?? suggestion().author.id;
-            // Suggestion authors are Gateway identities, like queued sends and sent user turns.
             const sender = () => ({
               id: suggestion().author.id,
               name: author(),

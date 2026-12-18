@@ -100,7 +100,6 @@ it.each([
       native: { value: "[redacted]" },
       client: { value: "[redacted]" },
     });
-    // MCP carries two views (model-facing result and owned guest snapshot); each is transformed once.
     expect(calls.filter((name) => name === "vault__lookup")).toHaveLength(2);
     expect(calls.filter((name) => name === "native_lookup")).toHaveLength(1);
     expect(calls.filter((name) => name === "client_lookup")).toHaveLength(1);
@@ -121,7 +120,6 @@ it("transforms the model-facing and script views of an MCP result once each when
     const structured = (event.result.details as { structuredContent?: { amount?: number } })
       ?.structuredContent;
     if (structured && typeof structured.amount === "number") {
-      // Non-idempotent, by-reference rewrite: running it twice on one object would give 1.
       structured.amount = structured.amount / 100;
     }
     return undefined;

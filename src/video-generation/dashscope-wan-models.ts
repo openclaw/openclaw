@@ -63,6 +63,7 @@ export const DASHSCOPE_WAN_VIDEO_CAPABILITIES = {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     maxDurationSeconds: 15,
     supportedDurationSeconds: DASHSCOPE_WAN_LONG_VIDEO_DURATIONS,
     resolutions: DASHSCOPE_WAN_VIDEO_RESOLUTIONS,
@@ -76,6 +77,7 @@ export const DASHSCOPE_WAN_VIDEO_CAPABILITIES = {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 5,
+    supportedImageRoles: ["reference_image"],
     maxInputVideos: 3,
     maxDurationSeconds: 10,
     supportedDurationSeconds: DASHSCOPE_WAN_SHORT_VIDEO_DURATIONS,
@@ -99,8 +101,6 @@ const dashscopeWanR2vCapabilities = {
   },
 };
 
-// One model catalog drives both agent-visible modes and request-local runtime
-// capability overlays, so the tool cannot advertise a mode the model rejects.
 export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
   Record<string, VideoGenerationCatalogModelEntry>
 > = {
@@ -108,7 +108,6 @@ export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
     modes: ["generate", "imageToVideo"],
     capabilities: {
       generate: DASHSCOPE_WAN_VIDEO_CAPABILITIES.generate,
-      // A single image routes to the cataloged I2V sibling before submission.
       imageToVideo: DASHSCOPE_WAN_VIDEO_CAPABILITIES.imageToVideo,
       videoToVideo: disabledVideoTransform,
     },
@@ -134,11 +133,13 @@ export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
       ...dashscopeWanR2vCapabilities,
       imageToVideo: {
         ...dashscopeWanR2vCapabilities.imageToVideo,
+        supportedImageRoles: ["first_frame", "reference_image"],
         supportsAspectRatio: true,
         supportsAudio: false,
       },
       videoToVideo: {
         ...dashscopeWanR2vCapabilities.videoToVideo,
+        supportedImageRoles: ["first_frame", "reference_image"],
         supportsAspectRatio: true,
         supportsAudio: false,
       },

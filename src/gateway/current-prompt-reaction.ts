@@ -7,7 +7,6 @@ import {
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Captured only by authenticated chat admission, never by channel-route inference. */
 export function createCurrentPromptReaction(params: {
   agentId: string;
   sessionKey: string;
@@ -16,8 +15,6 @@ export function createCurrentPromptReaction(params: {
 }): CurrentPromptReaction {
   return async (input) => {
     input.assertCurrent();
-    // Read the native recorder's committed anchor, not MessageSid, a run ID, or
-    // a model-provided transcript identifier. Pending/blocked input has no grant.
     const owner = getUserTurnTranscriptAdmissionOwner(params.recorder);
     const admission = owner?.receipt();
     if (

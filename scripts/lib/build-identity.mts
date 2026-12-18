@@ -18,7 +18,6 @@ export function readCurrentGitCommit(cwd?: string): string | null {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
-/** Pins one timestamp and source commit across every child in a build lifecycle. */
 export function resolveBuildIdentityEnvironment({
   commitLabel,
   env = process.env,
@@ -28,7 +27,6 @@ export function resolveBuildIdentityEnvironment({
   const explicitTimestamp = env.OPENCLAW_BUILD_TIMESTAMP?.trim();
   const explicitCommit = env.GIT_COMMIT?.trim() || env.GIT_SHA?.trim();
   const checkedOutCommit = explicitCommit ? null : readGitCommit()?.trim();
-  // GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
   const commit = explicitCommit || checkedOutCommit || env.GITHUB_SHA?.trim();
   if (commit && !FULL_GIT_COMMIT_RE.test(commit)) {
     throw new Error(`${commitLabel} must be a full 40-character hexadecimal SHA`);

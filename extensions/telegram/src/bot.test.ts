@@ -722,10 +722,6 @@ describe("createTelegramBot", () => {
   });
   beforeEach(async () => {
     process.env.TZ = "UTC";
-    // Isolate persistent state from the operator's real ~/.openclaw: assembled
-    // turns resolve session/agent bindings through the state DB, and an ambient
-    // Codex session binding fails its generation reclaim, so the embedded agent
-    // drops the turn without replying and reply-wait tests hang to timeout.
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     telegramTestState = await createOpenClawTestState({
@@ -1646,15 +1642,12 @@ describe("createTelegramBot", () => {
     loadConfig.mockReturnValue(freshConfig);
     const callbackHandler = await createCallbackHandler({ config: startupConfig });
 
-    // The old startup default is no longer the live default, so selecting it
-    // must persist an override instead of being cleared as inherited.
     await callbackHandler(
       makeCallbackContext("cbq-model-fresh-cfg-1", "mdl_sel_openai/gpt-5.4", { message_id: 20 }),
     );
 
     expectModelPin(storePath, "gpt-5.4");
 
-    // A model added after startup must also resolve and become the new user pin.
     await callbackHandler(
       makeCallbackContext("cbq-model-fresh-cfg-2", "mdl_sel_openai/gpt-4.1", {
         date: 1_736_380_801,
@@ -2111,9 +2104,9 @@ describe("createTelegramBot", () => {
     },
   );
 
-  it.each([false, true])(
-    "hydrates batched reply media after flush (first replies: %s)",
-    async (firstReplies) => {
+  it.each(["plain first", "same reply", "distinct external replies"])(
+    "hydrates batched reply media after flush (%s)",
+    async (scenario) => {
       const DEBOUNCE_MS = 4321;
       const botShutdown = new AbortController();
       const mediaAbort = new AbortController();
@@ -2137,7 +2130,27 @@ describe("createTelegramBot", () => {
           await handler({
             message: {
               ...createReplyPhotoMessage(text),
-              ...(index === 0 && !firstReplies ? { reply_to_message: undefined } : {}),
+              ...(index === 0 && scenario === "plain first" ? { reply_to_message: undefined } : {}),
+              ...(scenario === "distinct external replies"
+                ? {
+                    reply_to_message: undefined,
+                    external_reply: {
+                      origin: {
+                        type: "user",
+                        date: 1736380700,
+                        sender_user: { id: 50 + index, is_bot: false, first_name: text },
+                      },
+                      photo: [
+                        {
+                          file_id: `external-photo-${index}`,
+                          file_unique_id: `external-unique-${index}`,
+                          width: 1,
+                          height: 1,
+                        },
+                      ],
+                    },
+                  }
+                : {}),
               date: 1736380800 + index,
               message_id: 101 + index,
               from: { id: 42, first_name: "Ada" },
@@ -2153,14 +2166,28 @@ describe("createTelegramBot", () => {
         await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
         await replyDelivered;
 
-        expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
-        expect(mediaFetch).toHaveBeenCalledOnce();
-        expect(replyContext().ReplyChain).toEqual([
-          expect.objectContaining({ mediaPath: expect.any(String), mediaKind: "image" }),
-        ]);
-        expect(replyContext().media).toEqual([
-          expect.objectContaining({ path: expect.any(String), kind: "image" }),
-        ]);
+        const distinctReplies = scenario === "distinct external replies";
+        const expectedMediaCount = distinctReplies ? 2 : 1;
+        expect(getFileSpy).toHaveBeenCalledWith(
+          distinctReplies ? "external-photo-0" : "reply-photo-1",
+          expect.any(AbortSignal),
+        );
+        expect(mediaFetch).toHaveBeenCalledTimes(expectedMediaCount);
+        const payload = replyContext();
+        expect(payload.ReplyChain).toEqual(
+          Array.from({ length: expectedMediaCount }, () =>
+            expect.objectContaining({ mediaPath: expect.any(String), mediaKind: "image" }),
+          ),
+        );
+        expect(new Set(payload.ReplyChain?.map((entry) => entry.mediaPath)).size).toBe(
+          expectedMediaCount,
+        );
+        expect(payload.media).toEqual(
+          Array.from({ length: expectedMediaCount }, () =>
+            expect.objectContaining({ path: expect.any(String), kind: "image" }),
+          ),
+        );
+        expect(new Set(payload.media?.map((media) => media.path)).size).toBe(expectedMediaCount);
         const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
         if (!(replyGetFileSignal instanceof AbortSignal)) {
           throw new Error("Expected reply media abort signal");
@@ -2320,8 +2347,6 @@ describe("createTelegramBot", () => {
 
     it("does not retry plugin-owned callback text skipped by inbound policy", async () => {
       const handler = vi.fn(async () => {
-        // The callback was authorized before this policy change; submitText must
-        // still honor the fresh inbound policy without releasing callback dedupe.
         mockTelegramConfig({
           dmPolicy: "open",
           allowFrom: ["*"],

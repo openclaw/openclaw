@@ -22,7 +22,6 @@ export function systemdUnitCallArgs(
   ];
 }
 
-/** Decode busctl's ordered property replies without accepting mismatched signatures. */
 export function decodeSystemdBusProperties(
   output: string,
   signatures: string[],
@@ -41,7 +40,6 @@ export function decodeSystemdBusProperties(
   return properties.map((property) => property?.data);
 }
 
-/** The caller retains its own transport, deadline, and authority checks. */
 export async function readSystemdBusCall(
   query: SystemdBusQuery,
   method: string,

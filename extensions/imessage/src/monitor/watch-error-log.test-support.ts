@@ -1,4 +1,3 @@
-// Imessage test support covers watch error log plugin behavior.
 import { describe, expect, it } from "vitest";
 import { sanitizeIMessageWatchErrorPayload } from "./watch-error-log.js";
 

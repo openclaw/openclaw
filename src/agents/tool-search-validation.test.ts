@@ -53,7 +53,6 @@ it("offers exact schema recovery when a wide input hint elides nested fields", a
       { recoverySurface: "catalog" },
     ),
   ).rejects.toThrow("tool handle's describe()");
-  // The schema in the error carries the nested fields the compact hint elides.
   await expect(dispatch(id, { target: "archive", filters: { unrelated: true } })).rejects.toThrow(
     '"pageSize":{"type":"integer"}',
   );

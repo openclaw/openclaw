@@ -25,7 +25,6 @@ it.skipIf(!resolveSystemBin("openssl"))(
       const certDir = path.join(home, "fixture-tls");
       const ca = await ensureDebugProxyCa(certDir);
       const tls = await generateLocalProxyLeaf({ certDir, ca, hostname: "127.0.0.1" });
-      // Exercise the existing per-exchange redaction for short header credentials.
       const key = "Z9xQ7";
       const marker = "capture-proof-marker";
       const requests: Array<{
@@ -92,7 +91,6 @@ it.skipIf(!resolveSystemBin("openssl"))(
         const cli = path.resolve("openclaw.mjs");
         const run = (args: string[]) =>
           promisify(execFile)(node, [...nodeArgs, cli, ...args], { env, timeout: 30_000 });
-        // Change only the wrapped child's state root, before starting its real CLI.
         const childEnv =
           "data:text/javascript," +
           encodeURIComponent("process.env.OPENCLAW_STATE_DIR = " + JSON.stringify(child));

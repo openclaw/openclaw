@@ -187,8 +187,6 @@ function createCdpSender(ws: WebSocket, opts?: CdpSocketOptions) {
       }
       const entry: Pending = { resolve, reject };
       if (commandTimeoutMs !== undefined) {
-        // A timed-out command closes the whole socket so pending calls do not
-        // hang on a connection whose CDP command stream is no longer reliable.
         entry.timer = setTimeout(() => {
           closeWithError(
             new CdpSocketError(
@@ -250,9 +248,7 @@ function createCdpSender(ws: WebSocket, opts?: CdpSocketOptions) {
         return;
       }
       p.resolve(parsed.result);
-    } catch {
-      // ignore
-    }
+    } catch {}
   });
 
   ws.on("close", () => {
@@ -262,7 +258,6 @@ function createCdpSender(ws: WebSocket, opts?: CdpSocketOptions) {
   return { send, closeWithError };
 }
 
-/** Open a CDP WebSocket with URL basic-auth and proxy bypass handling. */
 export function openCdpWebSocket(
   wsUrl: string,
   opts?: {
@@ -315,7 +310,6 @@ type CdpSocketOptions = {
   handshakeRetries?: 0;
   lookup?: CdpSocketLookup;
   signal?: AbortSignal;
-  /** Read-only probes can cancel commands; write callers retain the socket for compensation. */
   abortScope?: "operation";
 };
 
@@ -364,7 +358,6 @@ export async function withCdpSocket<T>(
       ws.once("error", (err) => reject(err));
       ws.once("close", () => reject(new CdpSocketError("closed", "CDP socket closed")));
     });
-    // A stalled HTTP upgrade must release its TCP socket on cancellation.
     const abortSocket = () => {
       closeWithError(toStringifiedError(opts?.signal?.reason));
       ws.terminate();
@@ -383,7 +376,6 @@ export async function withCdpSocket<T>(
         if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(err)) {
           throw err;
         }
-        // Retry only before commands can have side effects.
         await sleepWithAbort(200 * 2 ** attempt, opts?.signal).catch((error: unknown) => {
           opts?.signal?.throwIfAborted();
           throw error;

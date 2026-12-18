@@ -56,7 +56,6 @@ try:
     run("btrfs", "subvolume", "create", str(first))
     git(repo, "worktree", "add", "--detach", "--no-checkout", str(first), base)
     git(first, "read-tree", "--reset", "-u", base)
-    # Match the managed refresh's independent Git registration and cloned index.
     git(repo, "worktree", "add", "--detach", "--no-checkout", str(second), base)
     marker = (second / ".git").read_bytes()
     (second / ".git").unlink()

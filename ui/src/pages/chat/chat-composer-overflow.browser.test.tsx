@@ -268,8 +268,6 @@ it("restores full mention names after narrowing and reconnecting the composer", 
   await expect.poll(visibleNames).toEqual(["@Jordan Rivera", "@" + longName]);
   const editor = container.querySelector<HTMLElement>(".chat-composer-editor")!;
   expect(editor.scrollWidth).toBeLessThanOrEqual(editor.clientWidth + 1);
-  // The editor's theme mirrors the native textarea's queued and scrollbar-gutter rules.
-  // Compare with a plain sibling textarea: the mounted one is the editor's restyled backing port.
   const textarea = document.createElement("textarea");
   container.querySelector(".agent-chat__composer-combobox")!.append(textarea);
   textarea.toggleAttribute("data-composer-scrollable", true);
@@ -359,7 +357,6 @@ it.each([
     "\nA second editable line.".repeat(40);
   await control.fill(draft);
   await afterLayout();
-  // The pane-derived cap settles after the draft first reaches it.
   await afterLayout();
   expect([textarea.value, props.draft]).toEqual([draft, draft]);
   expect(placeholder.checkVisibility()).toBe(false);
@@ -387,7 +384,6 @@ it.each([
   }
 });
 
-// Chromium reserves a stable gutter without a scrollbar; only WebKit can regress classic bars.
 it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
   "settles %s-scrollbar drafts crossing the height cap",
   async (bar) => {
@@ -395,7 +391,6 @@ it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
     container.classList.add("chat");
     container.style.width = "342px";
     if (bar === "overlay") {
-      // Overlay scrollbars (iOS, Android) take no width from the text.
       const style = container.appendChild(document.createElement("style"));
       style.textContent =
         ".agent-chat__composer-combobox > textarea::-webkit-scrollbar { width: 0; }";
@@ -418,10 +413,7 @@ it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
     const text =
       "handover for plugin hot reload. To test it, make the knowledge fix and hit reload ";
     const draft = text.repeat(24);
-    // Typing past the cap must not swap the end inset for a gutter that later
-    // disappears: each wrap change would undo the overflow that caused it.
     const overflows = async (length: number) => {
-      // A late settle toggles once; an oscillating gutter toggles every frame.
       expect(await type(draft.slice(0, length)), `toggles at ${length}`).toBeLessThan(2);
       return textarea.scrollHeight > textarea.clientHeight + 1;
     };
@@ -432,8 +424,6 @@ it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
       [fits, length] = (await overflows(middle)) ? [fits, middle] : [middle, length];
     }
     expect(await overflows(fits)).toBe(false);
-    // Measure synchronously, without frames, which drafts overflow only until
-    // the text gains the 8px gutter swap. Those lengths are the unstable ones.
     const inset = Number.parseFloat(getComputedStyle(textarea).paddingRight);
     const fitsWithInset = (draftLength: number, endInset: number) => {
       textarea.value = draft.slice(0, draftLength);
@@ -447,7 +437,6 @@ it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
     while (!fitsWithInset(last, inset) && fitsWithInset(last, inset - 8)) {
       last++;
     }
-    // Without such a draft this case no longer exercises the defect.
     expect(last).toBeGreaterThan(length);
     for (; length <= last; length++) {
       await overflows(length);
@@ -519,7 +508,6 @@ it.each([
   const clear = query(".agent-chat__goal-clear", commands);
   clear.focus();
   expect(document.activeElement).toBe(clear);
-  // Option-Tab includes buttons under Safari's default macOS keyboard settings.
   await userEvent.keyboard(
     server.browser === "webkit" && server.platform === "darwin"
       ? "{Alt>}{Shift>}{Tab}{/Shift}{/Alt}"
@@ -695,7 +683,6 @@ it("keeps keyboard selection when scrolling replays a stationary pointer", async
     ?.closest<HTMLElement>("[role=option]");
   expect(underPointer).toBeTruthy();
   expect(underPointer).not.toBe(options[8]);
-  // Replay the stationary-pointer event browsers may send after content moves.
   underPointer!.dispatchEvent(
     new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", ...point }),
   );

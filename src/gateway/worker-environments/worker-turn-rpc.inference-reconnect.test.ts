@@ -50,7 +50,6 @@ it.each(["source replacement", "transport refresh"] as const)(
       path: support.testState.stateDb.path,
       now: () => support.testState.nowMs,
     });
-    // Gate only timing; the original manager guard still reaches the actual native store.
     const begin = vi.fn<WorkerInferenceStore["begin"]>(async (...args) => {
       entered.resolve();
       await proceed.promise;
@@ -105,7 +104,6 @@ it.each(["source replacement", "transport refresh"] as const)(
       ]);
       let nextIdentity = identity;
       if (change === "source replacement") {
-        // Same claim, run, target, and registry authority; only the bound source owner changes.
         await bind();
         const successor = getWorkerTurnExecutionIdentityCapability(placements, claim);
         assert(successor, "Reconnect fixture did not capture its successor source");

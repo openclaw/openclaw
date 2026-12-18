@@ -1,4 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-registry-projection-measure.ts <parent-checkout> [timing|allocation|work-count] [synthetic-entries.json]
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -49,7 +48,6 @@ if (!sampleRepo) {
   const isolatedState = mkdtempSync(path.join(tmpdir(), "subagent-projection-"));
   process.env.OPENCLAW_STATE_DIR = isolatedState;
   process.env.OPENCLAW_CONFIG_PATH = path.join(isolatedState, "openclaw.json");
-  // Start at the admitted, resident row boundary. No runtime storage or transport setup.
   process.env.VITEST = "true";
   delete process.env.OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE;
   const load = (file: string) => pathToFileURL(path.join(sampleRepo, "src", file)).href;
@@ -172,7 +170,6 @@ if (!sampleRepo) {
   const prepare = () => context.prepare(epoch, cfg, matching, noop, noop);
   function replay(minutes: number) {
     let changedPrepareMs = 0;
-    // 160 row prepares/s and 24 keyed changes/minute. Replay the schedule without idle sleeps.
     for (let tick = 0; tick < minutes * 9600; tick++) {
       epoch++;
       now = start + Math.floor((epoch * 1000) / 160);

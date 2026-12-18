@@ -128,9 +128,7 @@ export function createExecApprovalButton(
 
       try {
         await interaction.acknowledge();
-      } catch {
-        // A failed Discord acknowledgement must not discard an approval decision.
-      }
+      } catch {}
 
       const result = await ctx.resolveApproval(
         parsed.approvalId,
@@ -147,9 +145,7 @@ export function createExecApprovalButton(
                 : `Failed to submit approval decision for **${decisionLabel}**. The request may have expired or already been resolved.`,
             ephemeral: true,
           });
-        } catch {
-          // The Gateway result is authoritative even if Discord feedback fails.
-        }
+        } catch {}
         return;
       }
       const terminalLabel = resolveTerminalLabel(result.resolution.approval);
@@ -159,7 +155,6 @@ export function createExecApprovalButton(
           terminalized = await discordApprovalMessageUpdates.enqueue(
             interaction.message.id,
             async () => {
-              // A native application update may have finished while resolution was awaited.
               if (!hasDiscordApprovalControl(await interaction.fetchReply(), parsed)) {
                 return false;
               }
@@ -173,9 +168,7 @@ export function createExecApprovalButton(
             },
           );
         }
-      } catch {
-        // The approval is already resolved; fall back to a separate receipt below.
-      }
+      } catch {}
       if (!terminalized || !result.resolution.applied) {
         try {
           await interaction.followUp({
@@ -184,9 +177,7 @@ export function createExecApprovalButton(
               : `This approval was already resolved: ${terminalLabel}.`,
             ephemeral: true,
           });
-        } catch {
-          // Resolving an approval does not depend on delivering its receipt.
-        }
+        } catch {}
       }
     },
   };

@@ -194,7 +194,6 @@ describe("sessions_send across prepared runtime reload", () => {
         plugins: { slots: { memory: "none" } },
         tools: {
           profile: "full",
-          // This synthetic provider exercises reload, not Tool Search or Code Mode.
           codeMode: false,
           toolSearch: false,
           sessions: { visibility: "all" },

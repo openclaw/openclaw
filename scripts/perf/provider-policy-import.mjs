@@ -1,9 +1,3 @@
-// Cold-import fixture: load real provider policies through production facade resolution.
-// node scripts/perf/module-import-measure.mjs --entry "$PWD/scripts/perf/provider-policy-import.mjs"
-//   --iterations 5 --mode timing --output .local/provider-policy-timing.json
-// Repeat with --mode allocation in a separate pass; build each revision first.
-// Run module-import-measure.mjs from the measured checkout. Discovery records are
-// synthetic; selected artifacts, policy code, resolution and module loaders are real.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -98,7 +92,6 @@ const babelModules = Object.keys(createRequire(import.meta.url).cache).filter((f
 );
 const proof = { policiesChecked: ["deepseek", "moonshot"], babelModules };
 if (process.env.OPENCLAW_BENCH_POLICY_PROOF) {
-  // Write diagnostics after module-import-measure has captured its timed boundary.
   process.once("beforeExit", () =>
     writeFileSync(process.env.OPENCLAW_BENCH_POLICY_PROOF, `${JSON.stringify(proof, null, 2)}\n`),
   );

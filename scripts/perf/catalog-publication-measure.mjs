@@ -1,13 +1,3 @@
-// Synthetic owner benchmark, not a whole-Gateway or kernel/btrfs benchmark.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/catalog-publication-measure.mjs \
-//   --state-dir /absolute/new-fixture --create --sessions 5000 --database-gib 35 \
-//   --workspace-files 62000 --workspace-file-bytes 17742 --samples 5 --delay-ms 2000
-// Run the same fixture and script against pinned base/candidate, alternating processes.
-// Repeat base/base with --label A1/A2 for A/A controls. Preserve cold/warm labels.
-// Acceptance: candidate makes zero lock creates and zero main-thread Sync calls;
-// with a 2s create delay armed, its max loop gap stays below 100ms. Base must
-// hit that native create once. Compare undelayed medians/p95, CPU and allocation
-// separately (five samples/arm); investigate any >20% regression against A/A spread.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -83,7 +73,6 @@ const { getFsSafeNativeStatus } = await import("@openclaw/fs-safe/config");
 const nativeStatus = await getFsSafeNativeStatus({ probe: true });
 assert.equal(nativeStatus.loaded, true);
 assert.equal(typeof nativeStatus.packageName, "string");
-// Use the owner's selected addon, sharing its existing require-cache identity.
 const requireNative = createRequire(import.meta.resolve("@openclaw/fs-safe/config"));
 const nativeAddon = requireNative(nativeStatus.packageName);
 const open = nativeAddon.openBeneath;

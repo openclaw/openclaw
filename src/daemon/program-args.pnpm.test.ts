@@ -62,7 +62,6 @@ describe("pnpm Scheduled Task entrypoint", () => {
       const runtimePath = path.win32.join("C:\\Program Files", "nodejs", "node.exe");
       const resolved = await gatewayArgs(path.join(fixture.originalRoot, entry), runtimePath);
 
-      // Real filesystem ownership is host-native; the writer receives Windows paths.
       const windowsHome = path.win32.join("C:\\Users", "Fixture User");
       const toWindowsPath = (value: string) =>
         path.win32.join(windowsHome, ...path.relative(fixture.home, value).split(path.sep));
@@ -130,8 +129,6 @@ describe("pnpm Scheduled Task entrypoint", () => {
   );
 });
 
-// The updater's project-local virtual store is `node_modules/.pnpm` under pnpm 12 and
-// `.pnpm` directly in the group under pnpm 11; both generations are removed on replacement.
 it.each([
   { entry: "openclaw.mjs", virtualStore: "node_modules/.pnpm" },
   { entry: "dist/index.js", virtualStore: "node_modules/.pnpm" },

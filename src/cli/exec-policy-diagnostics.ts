@@ -29,7 +29,6 @@ export type ExecPolicyToolAccess = {
   agentId?: string;
   sessionKey?: string;
   local?: ToolAccessDiagnostics;
-  // "verified" means the Gateway preview was retrieved, not that execution was proven.
   live?:
     | { status: "verified"; diagnostics: ToolAccessDiagnostics }
     | { status: "unverified"; error: string };

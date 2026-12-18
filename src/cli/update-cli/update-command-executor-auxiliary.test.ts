@@ -122,7 +122,6 @@ it.for(["initializing", "admitted"] as const)(
       vi.spyOn(processRunner, "runCommandWithTimeout").mockImplementation((argv, options) => {
         assert(typeof options !== "number" && typeof options.input === "string");
         expect(Buffer.byteLength(options.input)).toBeGreaterThan(options.input.length);
-        // Split the private frame deterministically; OS pipe writes may coalesce UTF-8 fragments.
         const receiver = path.join(root, "fragment-input.cjs");
         fs.writeFileSync(
           receiver,
@@ -229,13 +228,11 @@ it.each(["nonzero", "timeout", "unsettled", "operation", "candidate-busy"] as co
         }
       }
       expectReleaseRefused(fence);
-      // A later healthy auxiliary call may not re-arm the deleted entry.
       await withUpdateCommandExecutorChild(fence, root, runBoundChild, {
         auxiliaryPreflight: true,
       });
       expectReleaseRefused(fence);
     });
-    // The original child failure remains sticky even if the caller catches it.
     await expect(work).rejects.toThrow();
   },
 );
@@ -339,7 +336,6 @@ it.each(["empty", "extra", "malformed", "invalid-entry", "invalid-utf8", "nul"] 
     let observed: Awaited<ReturnType<typeof runCommand>> | undefined;
     vi.spyOn(processRunner, "runCommandWithTimeout").mockImplementation((argv, options) => {
       assert(typeof options !== "number" && typeof options.input === "string");
-      // Corrupt only the private input, retaining real admission, process custody and payload.
       let input: string | Uint8Array = options.input;
       if (frame === "invalid-utf8") {
         const bytes = Buffer.from(input);
@@ -428,7 +424,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
           assertCurrent: () => {},
         },
         async () => {
-          // Exercise the supplied native seam; ordinary service-manager env projection stays intact.
           const native = getGatewayServiceUpdateNativeCommand();
           assert(native);
           const result = await native(

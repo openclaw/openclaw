@@ -105,7 +105,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
                     queuedTarget[contracts.replyMessageInjectionTargetOwner].backendIdentity,
                   );
                   const pending = begin(...args);
-                  // Bob is behind the real FIFO blocker, before his first preparation.
                   entered.resolve();
                   return pending;
                 }
@@ -129,7 +128,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
                 expect(fingerprint).toBe(operation.toolAuthorityFingerprint);
                 held = true;
                 entered.resolve();
-                // Pause the real result, never substitute policy or queue acceptance.
                 await resume.promise;
               }
               return fingerprint;
@@ -154,7 +152,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
             expect(operation.abortByUser()).toBe(true);
           }
           resume.resolve();
-          // The first sink effect is already sent; its HTTP producer must settle.
           scenario.releaseIncumbent.resolve();
           const [aliceResult, bobResult] = await Promise.all([aliceOutcome, bobOutcome]);
           await queuedPreparation;

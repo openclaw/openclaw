@@ -1,4 +1,3 @@
-// Matrix tests cover device health plugin behavior.
 import { describe, expect, it } from "vitest";
 import { listStaleOpenClawMatrixDevices } from "./device-health.js";
 

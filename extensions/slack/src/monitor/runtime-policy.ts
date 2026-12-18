@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/allow-from";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeMainKey } from "openclaw/plugin-sdk/routing";
@@ -97,6 +98,8 @@ export function resolveSlackMonitorPolicy(
     threadInheritParent: slack.thread?.inheritParent ?? false,
     textLimit: resolveTextChunkLimit(cfg, "slack", accountId, { fallbackLimit: SLACK_TEXT_LIMIT }),
     typingReaction: slack.typingReaction?.trim() ?? "",
+    mediaMaxBytes: (slack.mediaMaxMb ?? 20) * 1024 * 1024,
+    mediaLimit: resolveChannelMediaLimit({ cfg, channel: "slack", accountId }),
   };
 }
 
@@ -117,8 +120,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
       const cfg = readConfig();
       const identity = ctx.installationIdentity;
       if (!current || current.cfg !== cfg || current.identity !== identity) {
-        // Identity and transport caches stay monitor-owned; policy and name resolution
-        // finish on an unpublished snapshot so later reloads cannot rewrite admitted work.
         // SAFETY: The prototype supplies the complete typed monitor; only policy fields are replaced.
         const next = Object.create(ctx) as T;
         const mutableNext: SlackRuntimePolicyContext = next;
@@ -150,7 +151,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
           throw error;
         }
       }
-      // A lookup does not admit work; resolve again if its policy changed while waiting.
     }
   };
 }
@@ -174,7 +174,6 @@ function resolveStableSlackUserIdEntry(raw: string): string | undefined {
 async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveToken: string) {
   const channelBindings = new Map<string, string>();
   if (ctx.installationIdentity.kind !== "workspace") {
-    // Only workspace installs resolve channel names; drop bindings from an earlier identity.
     setSlackChannelPolicyBindings(ctx.accountId, channelBindings);
   }
   if (ctx.installationIdentity.kind === "enterprise") {

@@ -1,7 +1,6 @@
 enum OpenClawClientCredentialSchema {
     static let version: Int64 = 1
 
-    /// Keep this independent local format aligned with src/infra/client-credential-schema.ts.
     static let statements: [String] = [
         """
         CREATE TABLE device_identities (

@@ -19,9 +19,7 @@ import {
 import { loadingLabel } from "./page-state.js";
 import { formatSourceDate } from "./temporal.js";
 
-// Facet headings for ontology primitives; unknown primitives fall back to a humanized name.
 const PRIMITIVES = new Set(["entity", "concept", "media", "temporal", "annotation"]);
-// Plural facet labels for built-in page types; other types keep their own label.
 const PLURAL_TYPES = new Set([
   "Person",
   "Company",
@@ -31,8 +29,6 @@ const PLURAL_TYPES = new Set([
   "Note",
   "Source",
 ]);
-// Pages arrive newest-updated first, so rows group under day headings and show only the
-// time of day; the full timestamp stays in each time's tooltip.
 function pageTable(ui: Page, records: Summary[]) {
   const table = el("table", undefined, "data-table knowledge-table"),
     head = el("thead"),
@@ -50,7 +46,6 @@ function pageTable(ui: Page, records: Summary[]) {
   const body = el("tbody");
   let currentDay: string | undefined;
   for (const record of records) {
-    // A heading row starts whenever the update day changes.
     const day = record.updatedAt ? dayHeading(record.updatedAt) : t("knowledge.common.timeUnknown");
     if (day !== currentDay) {
       currentDay = day;
@@ -61,7 +56,6 @@ function pageTable(ui: Page, records: Summary[]) {
       dayRow.append(cell);
       body.append(dayRow);
     }
-    // Empty occurrence cells stay blank so the few dated records stand out.
     const row = el("tr", undefined, "knowledge-page-row"),
       name = el("td", undefined, "knowledge-name-cell"),
       occurred = el("td", undefined, "knowledge-occurred-cell"),
@@ -82,7 +76,6 @@ function pageTable(ui: Page, records: Summary[]) {
   table.append(body);
   return table;
 }
-/** Load one Browse page for the current kind, type and filters. */
 export async function browse(ui: Page, n: number, target: HTMLElement) {
   const { s, feature, live } = ui;
   const result = await feature.invoke("records_detail", {
@@ -101,7 +94,6 @@ export async function browse(ui: Page, n: number, target: HTMLElement) {
   }
   renderBrowse(ui, n, target, result);
 }
-// Build the destination frame before data arrives; no placeholder totals are fabricated.
 export function renderBrowse(
   ui: Page,
   n: number,
@@ -282,7 +274,6 @@ export function renderBrowse(
   paneStatus.setAttribute("aria-live", "polite");
   const data = el("div", undefined, "knowledge-browse-data");
   panel.append(controls, paneStatus, data);
-  // Vocabulary presentation changes replace facets; selection/count updates keep focus.
   facets.dataset.signature = JSON.stringify([
     Boolean(s.kind === "page" ? s.vocabulary : result),
     s.kind === "page"

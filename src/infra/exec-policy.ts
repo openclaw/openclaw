@@ -43,6 +43,20 @@ export function applyExecPolicyLayer(
   return base;
 }
 
+export function isWindowsShellWrapperAllowlistBlocked(params: {
+  security: ExecSecurity;
+  shellWrapperInvocation: boolean;
+  isWindows: boolean;
+  cmdInvocation: boolean;
+}): boolean {
+  return (
+    params.security === "allowlist" &&
+    params.shellWrapperInvocation &&
+    params.isWindows &&
+    params.cmdInvocation
+  );
+}
+
 export type ExecPolicyCeiling = Readonly<{
   security: ExecSecurity;
   ask: ExecAsk;
@@ -53,7 +67,6 @@ export function deniesExecAllowlistMisses(policy: ExecPolicyCeiling | undefined)
   return policy?.denyMisses === true || (policy?.security === "allowlist" && policy.ask === "off");
 }
 
-/** A denied allowlist miss cannot become an approvable miss; mandatory approval still wins. */
 export function intersectExecPolicyCeilings(
   retained: ExecPolicyCeiling | undefined,
   current: ExecPolicyCeiling | undefined,

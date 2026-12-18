@@ -100,8 +100,6 @@ const runWithTimeout = async (timeout, command, commandArgs) => {
   let killDeadlineAt = 0;
   let forceKillIssued = false;
   const forceKill = () => {
-    // The timer and post-close drain can race while a killed group is exiting.
-    // Share the successful signal so neither path tries to kill it twice.
     if (!forceKillIssued) {
       signalChild(child, "SIGKILL");
       forceKillIssued = true;

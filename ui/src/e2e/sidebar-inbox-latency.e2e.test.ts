@@ -14,8 +14,6 @@ async function expectInboxOnNextFrame(page: Page, populated: boolean) {
   const frame = await page.locator(".sidebar-issues-button").evaluate(
     (button) =>
       new Promise<{ visible: boolean; hasItem: boolean; hasSkeleton: boolean }>((resolve) => {
-        // Start at a frame boundary so host scheduling cannot turn a paint
-        // contract into a wall-clock timeout on shared CI runners.
         requestAnimationFrame(() => {
           (button as HTMLButtonElement).click();
           requestAnimationFrame(() => {
@@ -81,7 +79,6 @@ suite.define(() => {
           await tab.click();
           const row = panel.locator('[data-mention-id="first"]');
           await gateway.deferNext("mentions.dismiss");
-          // Sample the actual exit in its starting task, not on a wall-clock deadline.
           const opacity = await row.getByRole("button").evaluate((button) => {
             if (!(button instanceof HTMLButtonElement)) {
               throw new Error("Expected a mention dismiss button");

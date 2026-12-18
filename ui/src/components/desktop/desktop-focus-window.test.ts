@@ -1,5 +1,4 @@
 /* @vitest-environment jsdom */
-// Control UI tests cover how the standalone desktop focus document opens per client.
 import { afterEach, expect, it, vi } from "vitest";
 import { openDesktopFocus } from "./desktop-focus-window.ts";
 

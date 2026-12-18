@@ -8,7 +8,6 @@ import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-resources.js";
 import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 
-/** Keep the published timer's exact native owner pinned through worker settlement. */
 export function registerOpenClawAgentWalMaintenance(
   database: OpenClawAgentDatabase,
   env: NodeJS.ProcessEnv,

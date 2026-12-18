@@ -37,7 +37,6 @@ type docLeafFallbackTranslator struct{}
 func (docLeafFallbackTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
 	replacer := strings.NewReplacer(
 		"Gateway refuses to start unless", "Gateway 只有在",
-		"`gateway.auth.mode: \"trusted-proxy\"`", "`gateway.auth.mode: \"trusted-proxy\"`",
 	)
 	return replacer.Replace(text), nil
 }

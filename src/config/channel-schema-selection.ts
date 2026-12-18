@@ -7,16 +7,12 @@ import { materializePluginAutoEnableCandidatesInternal } from "./plugin-auto-ena
 import { getRuntimeConfigSnapshot } from "./runtime-snapshot.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Select metadata owners through the same preference and eligibility policy as channel startup. */
 export function resolveChannelSchemaSelection(
   registry: PluginManifestRegistry,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): ReadonlySet<string> {
   const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
-  // Runtime config already carries startup's selection. Reapplying auto-enable would
-  // mistake generated enabled entries for the operator's explicit choices.
-  // Metadata-only reads prepare channel candidates without executing setup probes.
   const effectiveConfig =
     config === getRuntimeConfigSnapshot()
       ? config

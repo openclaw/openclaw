@@ -5,6 +5,7 @@ import {
 } from "../infra/exec-approvals-native.js";
 import { readExecApprovalsSocket } from "../infra/exec-approvals-socket.js";
 import {
+  getLegacyExecApprovalsAgentError,
   normalizeExecApprovals,
   readExecApprovalsSnapshotAsync,
   redactExecApprovals,
@@ -45,6 +46,10 @@ export function saveSnapshotLocal(
   file: ExecApprovalsFile,
   baseHash: string,
 ): Promise<LocalExecApprovalsSnapshot> {
+  const legacyAgentError = getLegacyExecApprovalsAgentError(file);
+  if (legacyAgentError) {
+    return Promise.reject(new Error(legacyAgentError));
+  }
   const normalized = normalizeExecApprovals(file);
   return runWithLocalStateOwner({
     method: "exec.approvals.set",

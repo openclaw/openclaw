@@ -1,7 +1,5 @@
 import path from "node:path";
 
-// Keep both files in the shared runner's existing child: the regression is the
-// lifetime mismatch between a retired source generation and the native document.
 export const domResourceFixtureFiles: Record<string, string> = {
   "dependency/node_modules/persistent-dom.cjs": `
 exports.install = () => {

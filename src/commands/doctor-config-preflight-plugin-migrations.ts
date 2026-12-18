@@ -46,16 +46,9 @@ import {
 } from "./doctor/shared/plugin-migration-availability.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./doctor/shared/update-phase.js";
 
-// An update rehearsal or a deferring updater still owns package installation.
 const shouldDeferInstallation = (env: NodeJS.ProcessEnv) =>
   Boolean(resolveUpdateRehearsalRoot(env)) || shouldDeferConfiguredPluginInstallRepair(env);
 
-/**
- * Read-only: whether {@link createDoctorPluginMigrationPreparation} would write the obligation
- * ledger. `converged()` reopens every recorded obligation, pending or deferred, and
- * `complete()` settles it again; an unavailable configured plugin becomes a new one.
- * Decided from the ledger and the configured plugin set: no registry, no lifecycle lease.
- */
 export async function checkDeferredPluginObligationsPending(params: {
   cfg: OpenClawConfig | undefined;
   env: NodeJS.ProcessEnv;
@@ -71,7 +64,6 @@ export async function checkDeferredPluginObligationsPending(params: {
   if (!params.cfg) {
     return "none";
   }
-  // `pending` is exactly what `converged()` records; a policy-refused owner records nothing.
   const { pending } = await inspectPluginMigrationAvailability({
     cfg: params.cfg,
     env: params.env,
@@ -80,7 +72,6 @@ export async function checkDeferredPluginObligationsPending(params: {
   return pending.length > 0 ? "work" : "none";
 }
 
-/** One preflight retains unavailable owners until their migration reports completion. */
 export function createDoctorPluginMigrationPreparation(params: {
   enabled: boolean;
   env: () => NodeJS.ProcessEnv;
@@ -267,7 +258,6 @@ export function createDoctorPluginMigrationPreparation(params: {
     retainedPluginIds: () => [...previousById.keys()],
     prepare,
     snapshotOptions: async () => {
-      // Existing pending inputs must reach the first config read before backup selection.
       await loadPrevious();
       return {
         preparePluginMigrations: !prepared && params.enabled ? prepare : undefined,
@@ -382,7 +372,6 @@ export function createDoctorPluginMigrationPreparation(params: {
           }),
         );
         for (const pluginId of inspected.completedPluginIds ?? []) {
-          // The source settings must validate without their exclusion before we release them.
           const validation = validateConfigObjectRawWithPlugins(sourceConfig, {
             env: params.env(),
             deferredPluginMigrations: expectedPending.filter(
@@ -423,7 +412,6 @@ export function createDoctorPluginMigrationPreparation(params: {
               });
               return true;
             }
-            // Empty settings do not fulfill an explicit request to install or repair a plugin.
             const explicitlyEnabled =
               Object.entries(sourceConfig.plugins?.entries ?? {}).some(
                 ([id, entry]) => matchesOwner(id, plugin.pluginId) && entry.enabled === true,
@@ -463,8 +451,6 @@ export function createDoctorPluginMigrationPreparation(params: {
           if (plugin.requiresDoctorInspection) {
             return false;
           }
-          // A runtime name has no plugin-owned inputs; the old collector could retain the
-          // shared session locator even when no plugin migration existed for that name.
           return (
             runtimePluginAliases.has(plugin.pluginId) &&
             !plugin.validationExcludedPaths?.length &&
@@ -507,7 +493,6 @@ export function createDoctorPluginMigrationPreparation(params: {
           deferredPluginMigrations: expectedPending,
           shellEnvFallback: "defer",
         }).readConfigFileSnapshotForWrite();
-        // Legacy keys can remain invalid until the following Doctor config repair.
         if (
           snapshot.readError ||
           describeConfigSnapshotInputChange(sourceSnapshot, snapshot, {
@@ -524,8 +509,6 @@ export function createDoctorPluginMigrationPreparation(params: {
         };
         const assertCurrent = () =>
           assertBaseSnapshotStillCurrent(snapshot, resolveConfigPath(env), fs, includeGraph);
-        // The existing source and lifecycle owners fence config edits and package replacement
-        // through the worker's lease grants; the ledger also compares its pending generation.
         committed = await withPluginLifecycleLease({ env, assertCurrent }, () =>
           withConfigSourceLocks(
             [snapshot.path, ...Object.entries(includeGraph.targets).flat()],

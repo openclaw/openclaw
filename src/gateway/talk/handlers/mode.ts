@@ -6,7 +6,6 @@ import {
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { assertValidParams } from "../../server-methods/validation.js";
 
-/** Broadcasts Talk mode changes independently of speech and realtime provider loading. */
 export const talkModeHandlers: GatewayRequestHandlers = {
   "talk.mode": async ({
     params,

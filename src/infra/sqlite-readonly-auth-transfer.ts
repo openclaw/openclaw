@@ -16,9 +16,7 @@ export type SqliteReadOnlyTransferReply =
   | { type: "frame"; frame: ReturnType<typeof encodeSqliteAuthTransferFrame> }
   | { type: "complete" };
 
-/** JSON IPC carries only one bounded byte frame; aggregate records retain the transfer contract. */
 export function encodeSqliteAuthTransferFrame(frame: SqliteWorkerTransferFrame) {
-  // Encoding is synchronous; only the string escapes, so the owned frame needs no copy.
   return frame.done
     ? frame
     : {
@@ -35,7 +33,6 @@ function decodeFrame(
   value: ReturnType<typeof encodeSqliteAuthTransferFrame>,
   label: string,
 ): SqliteWorkerTransferFrame {
-  // The same-build child owns envelope shape; the framing owner checks integrity.
   if (value.done) {
     return value;
   }

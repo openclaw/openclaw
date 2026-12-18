@@ -140,16 +140,12 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
       signal.throwIfAborted();
     }
     const state = ensurePageState(page);
-    // Page lookup may finish out of order. Only a newer request can replace
-    // this page's owner; unrelated tabs share no chooser or cleanup queue.
     if (state.armIdUpload > armId) {
       throw new Error("File upload was superseded by another waiter");
     }
     state.armIdUpload = armId;
     const previous = activeUploads.get(page);
     const execution = Promise.resolve().then(async () => {
-      // A cancelled queued caller may return early, but its successor must
-      // still join every older native action before installing a new waiter.
       await previous?.settled;
       signal.throwIfAborted();
       if (opts.assertCurrent) {
@@ -162,8 +158,6 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
       }
       const chooser = page.waitForEvent("filechooser", { timeout: 0, signal });
       void chooser.catch(() => {});
-      // Accepted passive arms own future completion after their requesting
-      // invocation ends; only atomic uploads retain its authority callback.
       const completionOptions = atomic ? opts : { ...opts, assertCurrent: undefined };
       armed.resolve();
       let chooserAcquired = false;
@@ -238,7 +232,6 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   })().finally(() => {
     clearTimeout(timer);
   });
-  // Passive arming intentionally outlives this call; its errors are contained.
   void completion.catch(() => {});
   try {
     await awaitActionWithAbort(
@@ -253,21 +246,18 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   }
 }
 
-/** Arms the next page file chooser and fills it with strict existing paths. */
 export async function armFileUploadViaPlaywright(
   opts: Omit<UploadOptions, "ref" | "signal">,
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Clicks a ref and completes its file chooser as one request-owned operation. */
 export async function uploadViaPlaywright(
   opts: UploadOptions & { ref: string; paths: string[] },
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Accepts or dismisses a pending dialog, or arms the next matching dialog response. */
 export async function armDialogViaPlaywright(
   opts: InteractionTargetOptions & {
     dialogId?: string;
@@ -307,7 +297,6 @@ export async function armDialogViaPlaywright(
   });
 }
 
-/** Waits for the next page download and writes it under the configured output root. */
 export async function waitForDownloadViaPlaywright(
   opts: NavigationTargetOptions & {
     path?: string;
@@ -358,7 +347,6 @@ export async function waitForDownloadViaPlaywright(
   });
 }
 
-/** Clicks an element ref and saves the download triggered by that click. */
 export async function downloadViaPlaywright(
   opts: NavigationTargetOptions & {
     ref: string;
@@ -410,7 +398,6 @@ export async function downloadViaPlaywright(
   return await capture.promise;
 }
 
-/** Save the displayed document using its browser session without navigating its preview. */
 export async function downloadCurrentDocumentViaPlaywright(
   opts: NavigationTargetOptions & {
     expectedUrl: string;
@@ -425,9 +412,6 @@ export async function downloadCurrentDocumentViaPlaywright(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new InvalidBrowserNavigationUrlError("Only HTTP(S) documents can be downloaded");
   }
-  // Chromium hides native download redirect requests from page.route. A starting
-  // host's trust does not authorize the next host, and save-time checks are too late.
-  // Shared policy normalization treats blank/lone-wildcard entries as unconstrained.
   const hasHostnameRestrictions = [
     ...(opts.ssrfPolicy?.hostnameAllowlist ?? []),
     ...(opts.ssrfPolicy?.blockedHostnames ?? []),
@@ -506,8 +490,6 @@ export async function downloadCurrentDocumentViaPlaywright(
           if (location.href !== documentUrl || Date.now() >= deadline) {
             throw new Error("The tab changed before its download started. Try again.");
           }
-          // The browser owns cookies, streaming and Content-Disposition. A detached,
-          // same-origin download link leaves the inline document and its playback intact.
           const anchor = document.createElement("a");
           anchor.href = location.href;
           anchor.download = "";

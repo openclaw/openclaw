@@ -35,8 +35,6 @@ const inventorySchema = z.object({
     .array(
       z.object({
         leaseId: z.string().min(1).max(512),
-        // Crabbox records provider resources not yet attached to a repository
-        // with an empty root, and never clears an attached root without reclaim.
         repoRoot: z.union([z.literal(""), pathSchema]),
       }),
     )
@@ -102,8 +100,6 @@ function nativeLocation(cwd: string, env: NodeJS.ProcessEnv) {
   if (!value || value.includes("\0")) {
     throw new ClaimInventoryHold("The native claims state location is unavailable.");
   }
-  // Drive-relative paths depend on Windows' per-drive working directories, which
-  // this receipt cannot establish after the original process has gone away.
   if (process.platform === "win32" && /^[a-z]:(?:[^\\/]|$)/iu.test(value)) {
     throw new ClaimInventoryHold(
       "A drive-relative native claims location cannot be preserved safely.",
@@ -140,7 +136,6 @@ function directoryLocation(path: string) {
   throw new ClaimInventoryHold("The native claims directory cannot be established.");
 }
 
-/** Bind discovery to the original native child's location without creating state. */
 export function captureClaimNamespace(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -199,8 +194,6 @@ function childEnvironment(env: NodeJS.ProcessEnv, key: string, base: string) {
       delete result[name];
     }
   }
-  // Only normalize the selected location for this child. Relative values retain
-  // their original cwd meaning even when recovery runs from another checkout.
   result[key] = base;
   return result;
 }
@@ -210,7 +203,6 @@ function within(root: string, path: string) {
   return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep));
 }
 
-/** Read the native public inventory; absence is not a provider-liveness claim. */
 export async function verifyNoStagingClaims(params: {
   binary: string;
   cwd: string;

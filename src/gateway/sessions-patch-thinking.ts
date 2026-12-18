@@ -3,7 +3,6 @@ import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js"
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 
-/** Thinking levels a session patch validates against, for the route the runtime will use. */
 export function resolveSessionPatchThinkingProfile(params: {
   provider: string;
   model: string;

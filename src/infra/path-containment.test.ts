@@ -1,4 +1,3 @@
-// Containment canonicalization is shared by media, sandbox, plugin, config, and cleanup checks.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

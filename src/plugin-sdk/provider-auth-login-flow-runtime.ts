@@ -237,7 +237,6 @@ export async function prepareProviderChannelLogin(params: {
   return { status: "ready", choice };
 }
 
-/** `assertLive` stops delivery once the login is cancelled or ended; it is not an authority check. */
 function buildProviderChannelLoginPrompter(params: {
   sendMessage: (message: string) => Promise<void>;
   sendDeviceCode?: NonNullable<ModelsAuthLoginFlowOptions["prompter"]["deviceCode"]>;
@@ -251,7 +250,6 @@ function buildProviderChannelLoginPrompter(params: {
     }
   };
   const sendDeviceCode = params.sendDeviceCode;
-  // Chat cannot collect input; the failure renderer tells the user to open the app.
   const unsupportedPrompt = async () => {
     throw new Error(PROVIDER_LOGIN_NEEDS_APP);
   };
@@ -289,7 +287,6 @@ export async function refreshProviderLoginAuthState(params: {
   await refreshModelAuthStateAfterMutation(params.readConfig, params.agentId);
 }
 
-/** Authority was checked once when `/login` started; a started sign-in may finish. */
 export async function runProviderChannelLoginFlow(params: {
   choice: ProviderChannelLoginChoice;
   agentId: string;

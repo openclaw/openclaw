@@ -242,7 +242,7 @@ struct GatewayConnectionBrowserSessionTests {
     }
 }
 
-@Suite(.serialized, .testWaitLimit)
+@Suite(.serialized, .gatewayTLSStoreIsolated, .testWaitLimit)
 struct MacGatewayBrowserSessionStoreTests {
     @Test @MainActor
     func `cancelled admission leaves an existing sign in current`() async throws {
@@ -613,7 +613,12 @@ struct MacGatewayBrowserSessionStoreTests {
             // Off is the absent key: the row older apps write and read.
             let offRow = try JSONEncoder().encode(MacGatewayProfileStore.Credentials(token: "owner"))
             #expect(!String(decoding: offRow, as: UTF8.self).contains("personalTailscaleAuthentication"))
-            #expect(try await store.endpoint(profileID: profile.id).config.token == "owner")
+            try #require(GatewayTLSStoreFixture.current != nil)
+            let fingerprint = String(repeating: "a", count: 64)
+            GatewayTLSStore.saveFingerprint(fingerprint, stableID: "profile:\(profile.id)")
+            let direct = try await store.endpoint(profileID: profile.id)
+            #expect(direct.config.token == "owner")
+            #expect(direct.tls?.params.expectedFingerprint == fingerprint)
 
             try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
             let personal = try await store.endpoint(profileID: profile.id)

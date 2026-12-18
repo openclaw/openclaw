@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
 
-/** Refreshable expiry does not end the grant; terminal rejection and logout do. */
 export function hasMcpOAuthAuthorization(store: McpOAuthStore): boolean {
   return Boolean(
     store.tokens?.access_token &&
@@ -10,7 +9,6 @@ export function hasMcpOAuthAuthorization(store: McpOAuthStore): boolean {
   );
 }
 
-/** Only non-secret authorization facts cross the native settlement channel. */
 export type McpOAuthAuthorizationFact = {
   authorizationId: string | null;
   expiresAt?: number;

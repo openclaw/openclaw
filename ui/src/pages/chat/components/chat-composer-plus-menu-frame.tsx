@@ -21,20 +21,16 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
       }
       const { surface: panel, trigger } = props.readMenu().overlay;
       if (panel.hasAttribute("data-picker-phone-sheet")) {
-        // The phone sheet follows the shell's visible viewport, including the keyboard.
         return () => {
           panel.style.removeProperty("height");
           body.style.justifyContent = "";
         };
       }
       const style = getComputedStyle(panel);
-      // The native popover can flip below the trigger. Keep root rows at the
-      // trigger-facing edge while its height eases back from a longer submenu.
       const alignEnd =
         layout.root &&
         trigger &&
         panel.getBoundingClientRect().bottom <= trigger.getBoundingClientRect().top;
-      // Measure content without the opening scale or the scroll viewport's current clamp.
       const contentHeight = [...body.children].reduce((total, child) => {
         if (!(child instanceof HTMLElement)) {
           return total;

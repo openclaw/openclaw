@@ -2,7 +2,6 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operat
 import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 
-/** A person manages their saved jobs as themselves, never as the owner of the chat. */
 export function resolvePersonalCronProfileId(authority: AdmittedRunOperatorAuthority | undefined) {
   const id = authority?.canonicalIdentity?.profileId;
   if (!id || authority.grant.automations === "none") {

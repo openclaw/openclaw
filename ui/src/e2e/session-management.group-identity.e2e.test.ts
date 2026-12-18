@@ -41,7 +41,6 @@ suite.define(() => {
         await input.press("Enter");
         await gateway.waitForRequest("sessions.groups.create");
 
-        // Deletion/recreation changes the durable identity, unlike ordinary reset.
         await replace();
         await gateway.resolveDeferred("sessions.groups.create");
         const request = await gateway.waitForRequest(method);
@@ -49,8 +48,6 @@ suite.define(() => {
         const targets =
           batch && Array.isArray(params.targets) ? params.targets.map(requireRecord) : [params];
         const acceptedKeys: string[] = [];
-        // Replay the existing Gateway CAS contract, not the UI's intended result.
-        // The generic mock otherwise accepts every metadata write unconditionally.
         const outcomes = targets.map((target) => {
           const current = target.key === original.key ? replacement : survivor;
           if (target.expectedSessionId && target.expectedSessionId !== current.sessionId) {

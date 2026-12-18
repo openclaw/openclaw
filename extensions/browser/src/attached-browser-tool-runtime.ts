@@ -1,7 +1,3 @@
-/**
- * The bridge owns only authenticated Browser HTTP ingress. Chrome remains owned
- * by the caller and survives bridge disposal.
- */
 import { randomBytes } from "node:crypto";
 import { chmod, copyFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,13 +43,10 @@ function normalizeAttachedCdpUrl(raw: string): string {
   return parsed.toString().replace(/\/$/u, "");
 }
 
-/** Create a normal Browser agent tool pinned to one raw, attach-only CDP profile. */
 export async function createAttachedBrowserToolRuntime(
   params: CreateAttachedBrowserToolRuntimeParams,
 ): Promise<AttachedBrowserToolRuntime> {
   const cdpUrl = normalizeAttachedCdpUrl(params.cdpUrl);
-  // This runtime has no Gateway preparation. Both the tool and bridge consume
-  // only this private attach-only profile, never the host runtime config.
   const config: OpenClawConfig = {
     browser: {
       enabled: true,
@@ -71,9 +64,6 @@ export async function createAttachedBrowserToolRuntime(
   };
   const resolved = resolveBrowserConfig(config.browser, config);
 
-  // Config resolution adds normal host profiles. This runtime is deliberately
-  // closed: exposing any of them would reintroduce MCP, extension, or managed
-  // browser fallback paths into an attach-only worker turn.
   resolved.profiles = {
     [ATTACHED_PROFILE_NAME]: {
       driver: "openclaw",
@@ -108,12 +98,9 @@ export async function createAttachedBrowserToolRuntime(
           : {}),
         ...(params.agentDir !== undefined ? { agentDir: params.agentDir } : {}),
         workspaceDir: params.workspaceDir,
-        // Worker transcript frames are bounded and inference is Gateway-proxied.
-        // Persist proof in the managed workspace, then return only a bounded receipt.
         screenshotResultMode: "path",
         persistScreenshot: async ({ sourcePath }) => {
           const { workspaceDir } = params;
-          // The media store names the normalized image, which may differ from the requested format.
           const fileName = `screenshot-${randomBytes(8).toString("hex")}${path.extname(sourcePath)}`;
           const result = await writeExternalFileWithinRoot({
             rootDir: workspaceDir,

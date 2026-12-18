@@ -13,7 +13,6 @@ export function createSolidApplicationContextProvider(initial: ApplicationContex
       setContext(normalizeApplicationContext(value));
     },
     wrapper(this: void, props: { children: JSX.Element }) {
-      // Solid's context is owner-scoped; replacing it retires the old consumer tree.
       return (
         <Show when={context()} keyed>
           {(value) => <ApplicationProvider value={value}>{props.children}</ApplicationProvider>}

@@ -52,7 +52,6 @@ export type ChatSessionCompanionTurn = {
   | ({ status: "answered" } & SessionCompanionExchange)
   | {
       status: "failed";
-      /** Carried over from the pending turn; Object.assign keeps it on failure. */
       startedAt: number;
       hint:
         | "busy"
@@ -64,12 +63,10 @@ export type ChatSessionCompanionTurn = {
         | "image-unsupported"
         | "rate-limited"
         | "unavailable";
-      /** Whether the user can explicitly retry; independent of automatic transport retry. */
       retryable: boolean;
     }
 );
 
-/** Side chat's own model controls; empty fields use the Gateway's Side chat defaults. */
 export type ChatSessionCompanionModelSelection = {
   model?: string;
   thinkingLevel?: string;
@@ -81,10 +78,8 @@ export type ChatSessionCompanionThread = {
   loading: boolean;
   draft: string;
   attachments?: ChatAttachment[];
-  /** A pending browser draft write, not an unanswered Side chat question. */
   commentsSaving?: boolean;
   attachmentReads?: ChatAttachmentReadLifecycle;
-  /** Model the Gateway answers with when no model is chosen; absent until hydrated. */
   defaultModel?: string;
   modelSelection?: ChatSessionCompanionModelSelection;
 };
@@ -94,7 +89,6 @@ type MutableCompanionThread = ChatSessionCompanionThread & {
   revision: number;
   draftRevision: number;
   pendingResets: Set<Deferred>;
-  // Bounded response identities retain the canonical turn even after UI pruning.
   responses: Map<ChatSessionCompanionTurn, string>;
 };
 
@@ -106,7 +100,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
   const previousAttachments = thread.turns.flatMap((turn) => turn.attachments ?? []);
   const known = [...thread.responses];
   const snapshot = exchanges.map((exchange) => ({ exchange, key: exchangeKey(exchange) }));
-  // Gateway only removes from the front; retain the longest observed suffix still present.
   while (known.length) {
     let cursor = 0;
     if (
@@ -126,7 +119,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
   });
   const remaining = [...entries];
   const positions = new Map<ChatSessionCompanionTurn, number>();
-  // Pruned responses still anchor older unseen history before the retained turns.
   const pruned = new Set(
     entries
       .filter(({ turn, fresh }) => !fresh && !thread.turns.includes(turn))
@@ -148,7 +140,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
     return !match && turn.status === "answered" ? [] : [turn];
   });
   for (const { turn, position } of remaining) {
-    // Gateway order places new answers around retries that keep their original local slot.
     const last = turns.findLastIndex(
       (candidate) => (positions.get(candidate) ?? Infinity) < position,
     );
@@ -175,13 +166,10 @@ function companionThreadKey(sessionKey: string, agentId?: string | null): string
   return `${companionAgentKey(agentId)}\0${sessionKey.trim()}`;
 }
 
-/** Pane-owned companion threads; unsent comments reuse account-scoped draft storage. */
 export class ChatSessionCompanionThreads {
   private readonly threads = new Map<string, MutableCompanionThread>();
   private readonly hydrationTokens = new Map<string, symbol>();
   private readonly submissionTokens = new Map<string, Deferred>();
-  // Model choices follow the agent across its sessions for this pane's lifetime;
-  // only unsent comments are persisted. The Gateway catalog owns model validity.
   private readonly modelSelections = new Map<string, ChatSessionCompanionModelSelection>();
 
   private publish?: () => void;
@@ -246,7 +234,6 @@ export class ChatSessionCompanionThreads {
     attachments: ChatAttachment[],
     agentId?: string | null,
   ): boolean {
-    // Reject edits before replacing the correctable draft or releasing its payloads.
     if (
       (companionSelectionContext(attachments)?.length ?? 0) >
       SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS
@@ -299,8 +286,6 @@ export class ChatSessionCompanionThreads {
       thread.revision += 1;
       this.notify();
     } catch {
-      // A disconnected Gateway should not erase a thread already
-      // visible in this pane. Ask failures surface an actionable inline hint.
     } finally {
       if (this.hydrationTokens.get(key) === token) {
         this.hydrationTokens.delete(key);
@@ -332,8 +317,6 @@ export class ChatSessionCompanionThreads {
     if (typeof question === "string" && comments) {
       const draftRevision = thread.draftRevision;
       const editRevision = comments.editRevision;
-      // The first read owns saved context too. Recheck live intent after it
-      // settles before consuming any draft or issuing the question.
       await comments.restoration;
       if (
         !comments.ready ||
@@ -376,7 +359,6 @@ export class ChatSessionCompanionThreads {
       thread.draftRevision += 1;
       this.persistComments(thread);
     } else {
-      // A retry is new intent in the same slot, outside any earlier Clear snapshot.
       thread.turns = thread.turns.map((previous) => (previous === question ? turn : previous));
     }
     thread.revision += 1;
@@ -410,7 +392,6 @@ export class ChatSessionCompanionThreads {
       Object.assign(turn, {
         status: "failed",
         hint,
-        // Changing the model is a user action, not an automatic retry condition.
         retryable: canRetryManually || Boolean(asRecord(error).retryable) || reason === null,
       });
     } finally {
@@ -448,8 +429,6 @@ export class ChatSessionCompanionThreads {
     thread.pendingResets.add(reset);
     const comments = thread.comments;
     const editRevision = comments?.editRevision;
-    // Snapshot restored identities as soon as the read settles. Clear owns
-    // that saved input, not comments added while its server request is pending.
     const restoredComments = comments?.restoration.then(() => {
       if (comments.ready && comments.editRevision === editRevision) {
         for (const attachment of thread.attachments ?? []) {
@@ -473,7 +452,6 @@ export class ChatSessionCompanionThreads {
         ...(thread.attachments ?? []),
         ...thread.turns.flatMap((turn) => turn.attachments ?? []),
       ];
-      // Clear owns the content present at the click, not later composer or send intent.
       thread.turns = thread.turns.filter((turn) => !priorTurns.has(turn));
       thread.responses = new Map([...thread.responses].filter(([turn]) => !priorTurns.has(turn)));
       if (thread.draftRevision === draftRevision) {

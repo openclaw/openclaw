@@ -146,7 +146,6 @@ function loadSkillFromFile(filePath: string, source: string): LoadSkillsResult {
       diagnostics.push({ type: "warning", message: error, path: filePath });
     }
 
-    // Still load the skill even with warnings (unless description is completely missing)
     if (!frontmatter.description || frontmatter.description.trim() === "") {
       return { skills: [], diagnostics };
     }
@@ -176,7 +175,6 @@ function loadSkillFromFile(filePath: string, source: string): LoadSkillsResult {
   }
 }
 
-/** Agent Skills catalog: https://agentskills.io/integrate-skills */
 export function formatSkillsForPrompt(skills: Skill[]): string {
   return formatSkillsForPromptBounded({ skills: skills.filter((s) => !s.disableModelInvocation) });
 }

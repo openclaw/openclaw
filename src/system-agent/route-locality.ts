@@ -8,11 +8,6 @@ import {
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
 
-/**
- * Local servers may load a model before answering, so their system-agent turns
- * get a longer budget than remote APIs. An explicit remote relay stays remote;
- * otherwise only unclassified routes infer locality from the endpoint.
- */
 export function isLocalSystemAgentRoute(
   route: Pick<
     SystemAgentConfiguredRoute,
@@ -50,9 +45,7 @@ export function isLocalSystemAgentRoute(
     if (hosted) {
       return false;
     }
-  } catch {
-    // The configured endpoint still provides locality when plugin metadata is unavailable.
-  }
+  } catch {}
   if (!provider) {
     return false;
   }

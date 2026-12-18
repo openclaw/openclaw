@@ -183,8 +183,6 @@ it("uses Accept to route only the unclaimed Control UI SPA fallback", async () =
       isStartupPluginRuntimeReady: () => sidecarsReady,
     },
     async (probe) => {
-      // Negotiation variants belong to control-ui-routing.test.ts; retain both
-      // dispatch branches here, before and after plugin startup.
       for (const ready of [false, true]) {
         sidecarsReady = ready;
         for (const [accept, html] of [
@@ -612,8 +610,6 @@ describe("gateway probe endpoints", () => {
       getGatewayDraining: () => gatewayDraining,
     };
     const getStartup = createStartupChecker(startupDeps, () => refusals);
-    // Channel-health policy is covered by server/readiness.test.ts; here the
-    // contract is that HTTP startup uses its own lifecycle, not readiness.
     const getReadiness = createPreparedReadinessFixture(() => ({
       ...unready,
       ...readyState(channelFailed ? ["whatsapp"] : []),

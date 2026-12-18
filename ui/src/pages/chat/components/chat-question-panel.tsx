@@ -41,7 +41,6 @@ type PanelBridgeProps = { props?: QuestionPanelProps };
 export type ChatQuestionPanel = SolidBridgeElement<PanelBridgeProps>;
 
 function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
-  // The keyed request retains its initial draft model until request replacement.
   const initialModel = untrack(() => props.panel.model);
   initializeQuestionDrafts(initialModel.questions, initialModel.drafts);
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
@@ -78,7 +77,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const focusTarget = createMemo(() => [collapsed(), currentQuestionIndex()] as const, {
     equals: (previous, next) => previous[0] === next[0] && previous[1] === next[1],
   });
-  // Question navigation moves browser focus to the newly presented panel.
   createPendingFocus(focusTarget, {
     requested: ([isCollapsed], previous) =>
       !isCollapsed && (previous !== undefined || initialModel.autoFocus !== false),
@@ -89,7 +87,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       props.panel.onCollapsedChange(value);
     } else {
       setUncontrolledCollapsed(value);
-      // Controlled callers own their destination (for example, the chat composer).
       if (value) {
         onSettled(
           () => expandButton && focusProgrammatically(expandButton, { preventScroll: true }),
@@ -160,11 +157,9 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     resolving = true;
     try {
       const result = run();
-      // The caller publishes its authoritative state before the presentation action joins.
       await Promise.resolve();
       await presentResolution(kind, result);
     } catch {
-      /* The caller owns the error shown in model.error. */
     } finally {
       resolving = false;
     }
@@ -183,7 +178,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     if (disabled() || event.isComposing || event.keyCode === 229) {
       return;
     }
-    // Message disclosures, links and file pickers retain their native keyboard behavior.
     if (
       (event.target instanceof Element && event.target.closest(".chat-question-message")) ||
       event.target instanceof HTMLAnchorElement ||
@@ -235,7 +229,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       if (option) {
         event.preventDefault();
         toggleOption(item, option.value ?? option.label, false);
-        // The same option node survives selection; focus need not wait for rendering.
         next.focus({ preventScroll: true });
         return;
       }

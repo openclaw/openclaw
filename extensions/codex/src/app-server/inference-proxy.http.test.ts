@@ -335,7 +335,6 @@ describe("inference HTTP transport ownership", () => {
       };
       const received = receiveBody("fork response");
       try {
-        // Parent completion must not revoke the independently admitted fork.
         parent.release();
         const upload = post(json(body), headers);
         const response = await upload.response;
@@ -377,7 +376,6 @@ describe("inference HTTP transport ownership", () => {
         input: [{ role: "developer", content: "catalog" }],
         client_metadata: context,
       };
-      // Preserve precision and escape spelling when preparation leaves the native body unchanged.
       const source = rewrite
         ? json(body)
         : Buffer.from(
@@ -440,14 +438,29 @@ describe("inference HTTP transport ownership", () => {
     await Promise.all([upload.closed, waitForUpstreamClose()]);
   });
 
+  it("rejects structurally invalid history even with valid native metadata", async () => {
+    const seen = vi.fn();
+    handle = (_req, res) => {
+      seen();
+      res.end();
+    };
+    const source = Buffer.from(
+      JSON.stringify(child).slice(0, -1) + ',"input":[{"type":"message",}]}',
+    );
+    const upload = post(source);
+    const response = await upload.response;
+    expect(response.statusCode).toBe(502);
+    await readBody(response);
+    expect(seen).not.toHaveBeenCalled();
+    await upload.closed;
+  });
+
   it.each([
-    // A small zstd frame can decode past the limit; a fresh connection cannot make it fit.
     [
       "decodes",
       () => zstdCompressSync(Buffer.alloc(MAX_BODY_BYTES + 1, 32)),
       { "content-encoding": "zstd" },
     ],
-    // An uncompressed upload overflows mid-stream; the refusal must arrive instead of a reset.
     ["uploads", () => Buffer.alloc(MAX_BODY_BYTES + 1, 32), {}],
   ] as const)(
     "rejects a request that %s past the body limit as a terminal size error",
@@ -459,7 +472,6 @@ describe("inference HTTP transport ownership", () => {
       };
       const upload = post(body(), headers);
       const response = await upload.response;
-      // Native Codex retries 5xx and unmapped statuses; a 400 surfaces as a terminal invalid request.
       expect(response.statusCode).toBe(400);
       expect(response.headers["content-type"]).toBe("application/json");
       expect(JSON.parse((await readBody(response)).toString())).toEqual({
@@ -509,7 +521,6 @@ describe("inference HTTP transport ownership", () => {
     handle = (req, res) => {
       req.pause();
       res.writeHead(200, { "content-type": "text/event-stream" });
-      // The relay exposes downstream headers with the first response body chunk.
       res.write("data: synthetic early delta\n\n");
       received.resolve(req);
     };
@@ -567,7 +578,6 @@ describe("inference HTTP transport ownership", () => {
       expect(upstreamErrorObserved).toBe(true);
     }
     expect(incoming.complete).toBe(false);
-    // The deliberately paused peer must consume EOF only after client teardown.
     incoming.resume();
     await waitForUpstreamClose();
     expect(incoming.complete).toBe(false);

@@ -82,15 +82,12 @@ export function retireMissingWorktreeInWorker(
     ({ db }) =>
       withWorktreeRegistryWorkerReceipt(db, () => {
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
-        // Projection creation checks the live registry in its own write transaction.
-        // Whichever writer commits first fences the other, including unfinished preparation.
         if (hasLocalWorkspaceProjectionInDatabase(db, observed.id)) {
           return {
             record: getRegistryWorktreeInDatabase(db, observed.id),
             protection: "local-workspace-projection",
           };
         }
-        // A path probe cannot retire a restored lifecycle or a rebound repository.
         const retired = executeSqliteQuerySync(
           db,
           getNodeSqliteKysely<Pick<DB, "worktrees">>(db)
@@ -98,8 +95,6 @@ export function retireMissingWorktreeInWorker(
             .set({ removed_at: removedAt })
             .where("id", "=", observed.id)
             .where("removed_at", "is", null)
-            // A private exact-state retirement path may still hold the complete
-            // source. Only its explicit recovery owner can finalize that lifecycle.
             .where((eb) =>
               eb.or([
                 eb("snapshot_ref", "is", null),

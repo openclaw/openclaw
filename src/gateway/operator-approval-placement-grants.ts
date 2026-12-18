@@ -1,4 +1,3 @@
-// Process-local grants retain their durable parent and exact placement authority.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
 import { readSqliteDatabaseRowTokenForPath } from "../infra/sqlite-database-admission.js";
@@ -54,7 +53,6 @@ export type PlacementStandingGrantRuntime = {
   retain: (grant: RetainPlacementGrantInput) => boolean;
   /** @deprecated Released SDK compatibility; use validateAsync. */
   validate: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
-  /** Final receipt guard; prepare with consumeAsync immediately before transport handoff. */
   consume: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
   resolveBindingAsync?: (
     input: PlacementGrantResolutionInput,
@@ -252,7 +250,6 @@ export function createPlacementStandingGrantRuntime(params: {
     if (!samePlacement(result.grant, binding)) {
       return { outcome: "placement-changed" };
     }
-    // Revocations between the worker snapshot and the transport effect invalidate the grant.
     const receipt = validatedReceipts.get(result.grant);
     return receipt && receipt === readReceipt(result.grant) ? result : { outcome: "no-grant" };
   };
@@ -299,7 +296,6 @@ export function createPlacementStandingGrantRuntime(params: {
       if (!validResolutionInput(input)) {
         return { binding: null };
       }
-      // Capture every session's retained parent; the current placement selects one in the snapshot.
       const candidates = new Map(
         [...grants.values()]
           .filter((candidate) => matchesGrantOperation(candidate, input))

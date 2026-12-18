@@ -56,8 +56,6 @@ describe("resolveFeishuOutboundSessionRoute", () => {
       return result;
     }
     getChatInfoMock.mockImplementationOnce(() => prepared({ chat_id: "oc_dm", chat_mode: "p2p" }));
-    // The member list of a p2p chat excludes bot members, so the single
-    // returned member is the human counterpart.
     getChatMembersMock.mockImplementationOnce(() =>
       prepared({ members: [{ member_id: "ou_sender" }] }),
     );

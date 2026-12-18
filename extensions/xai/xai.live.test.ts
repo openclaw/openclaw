@@ -1,4 +1,3 @@
-// Xai tests cover xai plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -440,8 +439,6 @@ describeLive("xai plugin live", () => {
   it("runs realtime voice audio, tool, barge-in, and resumed-context flow", async () => {
     const { speechProviders } = await registerXaiPlugin();
     const { buildXaiRealtimeVoiceProvider } = await import("./realtime-voice-provider.js");
-    // Socket failure injection belongs to the transport owner. The tool-call live
-    // case below separately exercises the registered lazy provider.
     const realtimeProvider = buildXaiRealtimeVoiceProvider();
     const speechProvider = requireRegisteredProvider(speechProviders, "xai");
     const cfg = createLiveConfig();
@@ -549,8 +546,6 @@ describeLive("xai plugin live", () => {
       const bargeInRealtimeEventStart = realtimeEvents.length;
       const userTranscriptsBeforeBargeIn = finalUserTranscripts.length;
       bridge.setMediaTimestamp(1250);
-      // Stream the interruption first so xAI's server VAD drives the same
-      // speech-started barge-in path used by real microphone input.
       for (let offset = 0; offset < input.audioBuffer.length; offset += chunkBytes) {
         bridge.sendAudio(input.audioBuffer.subarray(offset, offset + chunkBytes));
         await new Promise((resolve) => {
@@ -567,9 +562,6 @@ describeLive("xai plugin live", () => {
         "server-VAD audio barge-in",
         () => {
           const serverBargeInEvents = new Set(serverEvents.slice(bargeInServerEventStart));
-          // xAI does not consistently echo `conversation.item.truncated`; the
-          // outbound truncate plus cleared playback and continued response prove
-          // the user-visible interruption contract without depending on that ack.
           return (
             serverBargeInEvents.has("input_audio_buffer.speech_started") &&
             clientEvents.slice(bargeInClientEventStart).includes("conversation.item.truncate") &&

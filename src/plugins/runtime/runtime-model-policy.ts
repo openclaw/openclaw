@@ -1,4 +1,3 @@
-// Shared plugin model authorization; selection, credentials and execution stay with callers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -12,7 +11,6 @@ import type { LlmCompleteCaller } from "./runtime-llm.types.js";
 
 export type RuntimeLlmAuthority = {
   caller?: LlmCompleteCaller;
-  /** Trusted host-derived plugin id used only for config policy lookup. */
   pluginIdForPolicy?: string;
   sessionKey?: string;
   agentId?: string;
@@ -60,7 +58,6 @@ export function resolveTrustedCaller(authority?: RuntimeLlmAuthority): LlmComple
   return normalizeCaller(authority?.caller);
 }
 
-/** Recovery targets are ceilings; foreground retains existing host bindings and opt-ins. */
 export function resolveInvocationAuthority(
   authority: RuntimeLlmAuthority | undefined,
   binding: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string } | undefined,
@@ -92,7 +89,6 @@ export function resolveInvocationAuthority(
   };
 }
 
-/** Authorize explicit selection without choosing a caller-specific default agent. */
 export function resolveRequestedRuntimeAgentId(params: {
   agentId?: string;
   authority?: RuntimeLlmAuthority;
@@ -277,8 +273,6 @@ export function assertAllowedModelOverride(params: {
       "Plugin LLM completion cannot override the target model.",
     );
   }
-  // Host and operator policy are independent trust boundaries. When both
-  // configure a restriction, an override must satisfy their intersection.
   assertModelAllowed({
     kind: "override",
     resolvedModelRef: params.resolvedModelRef,
@@ -303,7 +297,6 @@ export function resolveAllowAgentIdOverride(params: {
         params.pluginPolicy?.allowAgentIdOverride === true;
 }
 
-/** Host and plugin restrictions independently constrain every selected completion. */
 export function assertAllowedCompletionModel(params: {
   resolvedModelRef: string | null;
   pluginPolicyId?: string;

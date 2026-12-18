@@ -3,10 +3,8 @@ import { buildFileInfoCard, parseFileConsentInvoke, uploadToConsentUrl } from ".
 import { normalizeMSTeamsConversationId } from "./inbound.js";
 import type { MSTeamsMonitorLogger } from "./monitor-types.js";
 import { getPendingUploadFs, removePendingUploadFs } from "./pending-uploads-fs.js";
-import { getPendingUpload, removePendingUpload } from "./pending-uploads.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
 
-/** Run delayed upload/update work after the SDK route acknowledges the invoke. */
 export async function runMSTeamsFileConsentInvokeHandler(
   context: MSTeamsTurnContext,
   log: MSTeamsMonitorLogger,
@@ -29,12 +27,7 @@ export async function runMSTeamsFileConsentInvokeHandler(
       typeof consentResponse.context?.uploadId === "string"
         ? consentResponse.context.uploadId
         : undefined;
-    // Prefer the in-memory store (same-process reply path); fall back to the
-    // FS-backed store so CLI `message send --media` flows work even when the
-    // invoke callback is delivered to a different process.
-    const inMemoryFile = getPendingUpload(uploadId);
-    const fsFile = inMemoryFile ? undefined : await getPendingUploadFs(uploadId);
-    const pendingFile = inMemoryFile ?? fsFile;
+    const pendingFile = await getPendingUploadFs(uploadId);
     if (pendingFile) {
       const pendingConversationId = normalizeMSTeamsConversationId(pendingFile.conversationId);
       const invokeConversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
@@ -84,7 +77,6 @@ export async function runMSTeamsFileConsentInvokeHandler(
           log.error("file upload failed", { uploadId, error: formatUnknownError(err) });
           await context.sendActivity("File upload failed. Please try again.");
         } finally {
-          removePendingUpload(uploadId);
           await removePendingUploadFs(uploadId);
         }
       } else {
@@ -93,7 +85,6 @@ export async function runMSTeamsFileConsentInvokeHandler(
       }
     } else {
       log.debug?.("user declined file consent", { uploadId });
-      removePendingUpload(uploadId);
       await removePendingUploadFs(uploadId);
     }
   } catch (err) {

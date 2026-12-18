@@ -8,7 +8,6 @@ export async function startVisibleCloudSession(params: {
   cfg: OpenClawConfig;
   key: string;
   sessionId: string;
-  /** Exact `sessions.dispatch` selector; the Gateway validates it and never falls back. */
   target: { profileId: string; os?: string; machineClass?: string } | { deviceId: string };
   task: string;
   runTimeoutSeconds: number;
@@ -50,8 +49,6 @@ export async function startVisibleCloudSession(params: {
           throw new Error("Cloud dispatch did not confirm the created session as active");
         }
         placement = dispatched.placement;
-        // The initiating admission is excluded from its own placement barrier;
-        // external replacement/reclaim cannot race this child's first task.
         let admissionOpen = true;
         try {
           const response = await params.launchAgent(
@@ -72,8 +69,6 @@ export async function startVisibleCloudSession(params: {
               params.assertActive();
             },
           );
-          // Native launch preserves acceptance instead of dropping the receipt
-          // when parent authority closes immediately after the child is admitted.
           acceptedRunId = readGatewayRunId(response);
         } finally {
           admissionOpen = false;
@@ -86,9 +81,6 @@ export async function startVisibleCloudSession(params: {
       },
     });
   } catch (error) {
-    // Admission is closed before exact-run cleanup, so even a timed-out launch
-    // cannot commit later after an authoritative abort miss. Preserve the
-    // session/lease for placement recovery; never leave an unregistered run active.
     if (placement) {
       await params.terminateRun(acceptedRunId ?? taskRunId);
     }

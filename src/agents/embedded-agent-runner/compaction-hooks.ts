@@ -40,9 +40,6 @@ async function runPostCompactionSessionMemorySync(
       config: params.config,
       agentId: params.agentId,
     });
-    // A native slot owner owns its refresh. Classification reads owners this process
-    // already loaded; every other owner keeps the session-sync checks below, which
-    // never load the slot plugin or call it just to decide.
     if (resolveLoadedMemoryProviderKind(params.config) === "native") {
       const sessionKey = params.sessionKey?.trim();
       const authority =
@@ -58,9 +55,6 @@ async function runPostCompactionSessionMemorySync(
       let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
       try {
         await params.assertActive?.();
-        // Providers check currency synchronously before I/O; the memory runtime adds audience
-        // currency to this guard. The caller's writer check can await a session read, so it
-        // runs at the awaited gates around open and refresh instead.
         const acquired = await getActiveMemoryProviderCore({
           cfg: params.config,
           agentId,
@@ -89,8 +83,6 @@ async function runPostCompactionSessionMemorySync(
       }
       return;
     }
-    // The memory backend owns provider resolution; an unavailable backend must
-    // not cold-load embedding plugins just to decide whether to sync.
     const resolvedMemory = resolveMemorySearchIndexConfig(params.config, agentId);
     if (!resolvedMemory || !resolvedMemory.sources.includes("sessions")) {
       return;
@@ -153,13 +145,10 @@ export async function runPostCompactionSideEffects(params: PostCompactionSession
         )
       : undefined;
   if (mode !== "await") {
-    // Async indexing cannot leak an abort rejection after foreground settlement.
     void syncTask?.catch((error: unknown) => {
       log.debug(`memory sync cancelled (post-compaction): ${formatErrorMessage(error)}`);
     });
   }
-  // Manager/provider acquisition still needs the caller's authority. Once invoked,
-  // the memory owner retains accepted indexing through foreground and Gateway close.
   if (syncTask) {
     void syncTask.then(
       () => started.resolve(),
@@ -199,7 +188,6 @@ type CompactionHookParams = {
     }
 );
 
-/** Internal hooks settle and forward messages before plugin hooks see the same phase. */
 export async function runCompactionHooks(params: CompactionHookParams): Promise<void> {
   params.assertActive?.();
   const logHookFailure = (hookName: string, error: unknown) => {

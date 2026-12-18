@@ -202,9 +202,12 @@ it("awaits target room sync before sending", async () => {
   const context = createMatrixQaE2eeTestContext({
     gatewayStateDir: "/tmp/unused-gateway-state",
     gatewayRuntimeEnv: { OPENCLAW_CONFIG_PATH: "/tmp/unused-gateway-config" },
+    waitGatewayAccountReady: async (accountId) => {
+      order.push(`reload:${accountId}`);
+    },
     restartGatewayAfterStateMutation: async (mutate) => {
       await mutate({ stateDir: "/tmp/unused-gateway-state" });
-      order.push("ready");
+      order.push("restart");
     },
   });
 
@@ -216,7 +219,15 @@ it("awaits target room sync before sending", async () => {
     timeoutMs: context.timeoutMs,
     userId: replacement.userId,
   });
-  expect(order).toEqual(["ready", "ready", "wait", "synced", "send", "ready"]);
+  expect(order).toEqual([
+    "reload:sync-state-loss-gateway",
+    "restart",
+    "wait",
+    "synced",
+    "send",
+    "reload:sut",
+  ]);
+  expect(mocks.deleteMatrixSyncStoreCursor).toHaveBeenCalledOnce();
   expect(driver.stop).toHaveBeenCalledOnce();
   expect(mocks.replaceMatrixQaGatewayMatrixAccount).toHaveBeenLastCalledWith(
     expect.objectContaining({ accountId: "sut", accountConfig: { enabled: true } }),

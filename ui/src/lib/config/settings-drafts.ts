@@ -1,4 +1,3 @@
-/** Edits that must stay separate from autosaved config until the user chooses Save. */
 export class SettingsDrafts<T> {
   edits: Readonly<Partial<Record<string, T>>> = {};
   bases: Readonly<Partial<Record<string, T>>> = {};

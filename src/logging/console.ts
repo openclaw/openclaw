@@ -46,8 +46,6 @@ function normalizeConsoleStyle(style?: string): ConsoleStyle {
 
 function resolveConsoleSettings(): ConsoleSettings {
   const envLevel = resolveEnvLogLevelOverride();
-  // Test runs default to silent console logging unless explicitly overridden.
-  // Skip config-file and full config fallback reads in this fast path.
   if (
     process.env.VITEST === "true" &&
     process.env.OPENCLAW_TEST_CONSOLE !== "1" &&
@@ -83,7 +81,6 @@ export function setConsoleSubsystemFilter(filters?: string[] | null): void {
   loggingState.consoleSubsystemFilter = normalized.length > 0 ? normalized : null;
 }
 
-/** Hides subsystem console lines for TTY-owned work while preserving file logging. */
 export async function withConsoleSubsystemsSuppressed<T>(work: () => Promise<T>): Promise<T> {
   const previousFilter = loggingState.consoleSubsystemFilter
     ? [...loggingState.consoleSubsystemFilter]
@@ -122,8 +119,6 @@ const SUPPRESSED_CONSOLE_PREFIXES = [
   "Session already open",
 ] as const;
 
-// Node's default warning printer prefixes its single console.error call. Its
-// internal caller proves ownership so matching application errors stay ERROR.
 const NODE_PROCESS_WARNING_PREFIX = `(${process.release.name}:${process.pid}) `;
 
 function shouldSuppressConsoleMessage(message: string): boolean {
@@ -150,7 +145,6 @@ export function formatConsoleTimestamp(style: ConsoleStyle): string {
 function captureConsoleTraceStack(message: string, caller: (...args: unknown[]) => void): string {
   const trace = new Error(message);
   trace.name = "Trace";
-  // An Error instance lets both Node and Bun exclude the console wrapper structurally.
   Error.captureStackTrace(trace, caller);
   return trace.stack === undefined
     ? `Trace: ${message}`
@@ -165,7 +159,6 @@ function hasTimestampPrefix(value: string): boolean {
   );
 }
 
-// Console capture and CLI commands can come from separate copies of the logging module.
 const consoleReports = resolveGlobalSingleton(
   Symbol.for("openclaw.consoleReports"),
   () => new WeakMap<object, string>(),
@@ -176,7 +169,6 @@ function redactConsoleText(text: string, foldSeparators = false): string {
   return foldSeparators ? redacted.replace(/[\u2028\u2029]/gu, " ") : redacted;
 }
 
-/** Preserve the assembled report for file capture. A plain console renders the redacted display copy. */
 export function consoleReportWithFoldedSeparators(text: string) {
   if (!/[\u2028\u2029]/u.test(text)) {
     return text;
@@ -237,7 +229,6 @@ function writeFormattedConsoleOutput(params: {
   }
 }
 
-/** Writes a root logger line to the pre-capture console sink without re-entering file capture. */
 export function writeRootConsoleLine(method: "log" | "error", line: string): boolean {
   const rawConsole = loggingState.rawConsole;
   if (!rawConsole) {
@@ -256,31 +247,18 @@ export function writeRootConsoleLine(method: "log" | "error", line: string): boo
   return true;
 }
 
-/**
- * Route console.* calls through file logging while still emitting to stdout/stderr.
- * This keeps user-facing output unchanged but guarantees every console call is captured in log files.
- */
 export function enableConsoleCapture(): void {
   if (loggingState.consolePatched) {
     return;
   }
   loggingState.consolePatched = true;
 
-  // Handle async EPIPE errors on stdout/stderr. The synchronous try/catch in
-  // the forward() wrapper below only covers errors thrown during write dispatch.
-  // When the receiving pipe closes (e.g. during shutdown), Node emits the error
-  // asynchronously on the stream. Without a listener this becomes an uncaught
-  // exception that crashes the gateway.
-  // Guard separately from consolePatched so test resets don't stack listeners.
   if (!loggingState.streamErrorHandlersInstalled) {
     loggingState.streamErrorHandlersInstalled = true;
     for (const stream of [process.stdout, process.stderr]) {
       stream.on("error", (err) => {
         const reason = brokenOutputReason(err);
         if (reason) {
-          // stdout/stderr broken means the process is orphaned (e.g. the parent
-          // service restarted and closed the journal pipe). Exit cleanly instead
-          // of spinning in a tight loop where every log attempt re-triggers EPIPE.
           exitAfterSignalExitBarriers(process.exitCode ?? 0, reason);
           return;
         }
@@ -327,9 +305,7 @@ export function enableConsoleCapture(): void {
       }
       try {
         getLogger()[routedLevel](formatted);
-      } catch {
-        // never block console output on logging failures
-      }
+      } catch {}
       writeFormattedConsoleOutput({
         level: routedLevel,
         args,
@@ -347,7 +323,5 @@ export function enableConsoleCapture(): void {
   console.warn = forward("warn", original.warn);
   console.error = forward("error", original.error);
   console.debug = forward("debug", original.debug);
-  // Native trace delegates to console.error; write the prepared stack directly
-  // so capture owns exactly one TRACE file record in every console style.
   console.trace = forward("trace", original.error);
 }

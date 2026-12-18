@@ -1,13 +1,3 @@
-/**
- * Synthetic archive-retention SELECT page-read measurement (sqlite3 CLI required).
- * Before changing the reader:
- * node --import ./scripts/tsx.mjs scripts/perf/session-archive-retention-measure.ts --capture /tmp/archive-before.json
- * After changing the reader (five interleaved baseline/candidate samples):
- * node --import ./scripts/tsx.mjs scripts/perf/session-archive-retention-measure.ts --baseline /tmp/archive-before.json
- * Each sample replays the captured production SQL on the same synthetic database
- * with a cold SQLite connection and a warm OS cache. Bytes = cache misses * 4096.
- * This excludes worker startup, IPC, other maintenance queries, and file cleanup.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -31,7 +21,6 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "archive-retention-measure-")
 try {
   const file = path.join(root, "agent.sqlite");
   const db = new DatabaseSync(file);
-  // Reproduce existing pre-incremental-vacuum stores, including blob overflow walks.
   db.exec("PRAGMA auto_vacuum=0; PRAGMA page_size=4096;");
   ensureSessionTranscriptArchiveSchema(db);
   db.exec("BEGIN");

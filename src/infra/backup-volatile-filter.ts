@@ -1,11 +1,8 @@
 import path from "node:path";
 import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 
-// These live-mutation paths are transient or have durable equivalents in state;
-// archiving their changing bytes would race the size captured by the tar header.
 const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "SingletonSocket"]);
 const VOLATILE_DIRECTORY_RULES = [
-  // Older installs keep the obsolete Control UI cache until Doctor removes it.
   [["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures"], undefined],
   [
     ["sessions", "cron/runs", "logs"],
@@ -23,8 +20,6 @@ function normalizePosix(input: string): string {
   if (!input) {
     return input;
   }
-  // Swap Windows-style separators, then collapse `.`/`..` segments so ancestry
-  // checks cannot be bypassed by a path that traverses out of the anchor.
   return path.posix.normalize(input.replaceAll("\\", "/"));
 }
 
@@ -41,7 +36,6 @@ function hasExtension(filePosix: string, extensions: readonly string[]): boolean
   return extensions.includes(ext);
 }
 
-/** Transient names apply to every selected backup root, not just OpenClaw state. */
 export function isTransientBackupPath(filePath: string): boolean {
   return /.+\.(?:sock$|pid$|tmp(?:\.|$))/iu.test(path.posix.basename(normalizePosix(filePath)));
 }
@@ -58,7 +52,6 @@ function relativePathParts(filePosix: string, root: string): string[] {
 }
 
 type VolatileFilterPlan = {
-  /** Canonical state directories the filter should treat as volatile anchors. */
   stateDirs: string[];
 };
 

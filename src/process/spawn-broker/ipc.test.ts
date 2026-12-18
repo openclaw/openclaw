@@ -41,7 +41,6 @@ it.each([16, 2 * 1024 * 1024])(
     await preparation;
     await refused;
     expect(initiated).toBe(false);
-    expect(received).toEqual([{ type: "prepare" }]);
     await sender({ type: "permitted" });
     expect(received).toEqual([{ type: "prepare" }, { type: "permitted" }]);
   },
@@ -67,4 +66,40 @@ it("reclaims abandoned frame capacity when the serialized producer starts anothe
   });
   await sender(message);
   expect(received).toEqual([message]);
+});
+
+it("reports the send callback error after a synchronous launch", async () => {
+  const sent = createDeferredCore<(error: Error | null) => void>();
+  const sender = createBrokerSender((_frame, _handle, acknowledge) => {
+    sent.resolve(acknowledge);
+    return false;
+  });
+  const error = new Error("send failed");
+  const pending = sender({ type: "launch" }, undefined, (launch) => launch());
+  const rejected = expect(pending).rejects.toBe(error);
+  const acknowledge = await sent.promise;
+  acknowledge(error);
+  await rejected;
+});
+
+it("keeps a launch grant off the wire when its asynchronous check refuses", async () => {
+  const entered = createDeferredCore();
+  const authority = createDeferredCore();
+  const send = vi.fn<Parameters<typeof createBrokerSender>[0]>((_frame, _handle, callback) =>
+    callback(null),
+  );
+  const sender = createBrokerSender(send);
+  const pending = sender({ type: "launch" }, undefined, async (launch) => {
+    entered.resolve();
+    await authority.promise;
+    launch();
+  });
+  const refused = expect(pending).rejects.toThrow("launch authority revoked");
+  await entered.promise;
+  expect(send).not.toHaveBeenCalled();
+  authority.reject(new Error("launch authority revoked"));
+  await refused;
+  expect(send).not.toHaveBeenCalled();
+  await sender({ type: "next" });
+  expect(send).toHaveBeenCalledOnce();
 });

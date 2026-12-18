@@ -1,10 +1,3 @@
-// Synthetic progress capture through the replay owner; no transport or Gateway claim.
-// Run: node --import ./scripts/tsx.mjs scripts/perf/chat-progress-capture-measure.ts
-// Repeat with --allocations for a separate sampled pass; its CPU is not a timing gate.
-// --events 5000 --retained-tools 16 exercises interleaved retained histories.
-// --module <absolute-path> selects a frozen owner exposing the current update/read contract.
-// --workload stream --compare <baseline-module> checks replay after every event.
-// Use the same command on base and candidate; live load proof uses transcript-broadcast-measure.ts.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -49,9 +42,6 @@ const result = {
   })),
   details: { exitCode: 0, truncated: false, signal: null },
 };
-// A busy synthetic cohort: 48 runs with interleaved tools, usage, scalar item
-// progress, escaped output tails, and oversized tool results. No database or
-// workspace is read: those inventories do not participate in this owner.
 const text = 'fixture.ts: ready\n"é🦞\ud800'.repeat(180);
 const output = Object.freeze({ text, liveOutput: Object.freeze({ text, omittedChars: 100_000 }) });
 const largeResult = { content: [{ type: "text", text: text.repeat(40) }] };
@@ -136,7 +126,6 @@ try {
       const other: typeof snapshots = Array.from({ length: snapshots.length }, () => undefined);
       for (let index = 0; index < eventCount; index++) {
         const slot = index % snapshots.length;
-        // Separate producer envelopes keep reference retention from influencing the oracle.
         snapshots[slot] = updateChatRunProgressSnapshot(
           snapshots[slot],
           eventAt(index, 0, snapshots.length),

@@ -3,7 +3,6 @@ import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { replaceOutsideCodeRegions } from "../utils/directive-tags.js";
 
-// Historical reaction directives were transient actions, not durable delivery facts.
 const LEGACY_REACTION_DIRECTIVE_RE =
   /\[\[\s*(?:react|react_to_current)\s*:\s*([^\]\n]+?)\s*\]\]/giu;
 
@@ -46,11 +45,6 @@ function transformHistoricalTranscriptEvent(event: TranscriptEvent): {
   return { changed: JSON.stringify(event.message) !== before, event };
 }
 
-/**
- * Transcript storage before 2026.10.12 redacted every registered secret value, and short
- * values were stored as this literal. Runtime headers such as `Openai-Organization`
- * registered some provider ids as secrets, so their assistant rows lost the provider.
- */
 export const MASKED_TRANSCRIPT_PROVIDER = "***";
 export const MASKED_PROVIDER_JSON = `"provider":"${MASKED_TRANSCRIPT_PROVIDER}"`;
 
@@ -59,17 +53,14 @@ export type HistoricalTranscriptRepairScope = "all" | "masked-provider";
 export type HistoricalTranscriptLineResult = {
   changed: boolean;
   content: string;
-  // Directive edits change searchable text and are not reversible from a recorded row list.
   directivesChanged: boolean;
   maskedProvider?: "restored" | "unresolved";
 };
 
-/** One historical-transcript repair for stored JSON: directive normalization and masked providers. */
 export function repairHistoricalTranscriptEventJson(params: {
   raw: string;
   owner: string;
   scope: HistoricalTranscriptRepairScope;
-  // Recorded provider for this event's session and model, or undefined when not exactly one.
   resolveMaskedProvider: (model: string) => string | undefined;
 }): HistoricalTranscriptLineResult {
   const providerCandidate = params.raw.includes(MASKED_PROVIDER_JSON);

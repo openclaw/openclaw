@@ -38,7 +38,6 @@ vi.mock("./doctor-service-repair-policy.js", async (original) => ({
   ...(await original<typeof import("./doctor-service-repair-policy.js")>()),
   shouldManageGatewayService: async () => true,
 }));
-// The process and database owners stay real; only the external supervisor is synthetic.
 vi.mock("./doctor-maintenance-stale-service.js", async (original) => ({
   ...(await original<typeof import("./doctor-maintenance-stale-service.js")>()),
   inspectStaleDoctorGateway: async () => undefined,
@@ -144,7 +143,6 @@ it.each([true, false])(
     for (let index = 0; index < 32; index++) {
       fs.writeFileSync(pluginPath(index), `plugin payload ${index}`);
     }
-    // The plugin supplies its declared backup roots; traversal and admission stay real.
     vi.spyOn(pluginResources, "preparePluginDoctorMigrationBackupResources").mockResolvedValue({
       resources: [{ path: pluginDirectory, kind: "directory" }],
       deferredPluginIds: new Set(),

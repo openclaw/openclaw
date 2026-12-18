@@ -8,7 +8,6 @@ import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import { isLockOwnerDefinitelyStale } from "./stale-lock-file.js";
 
-/** Coordinate synchronous store access, recovering dead or unregistered self-held sidecars. */
 export function acquireFileLockSyncWithRetry(
   path: string,
   options: Pick<
@@ -37,8 +36,6 @@ export function acquireFileLockSyncWithRetry(
   });
   const isStale = ({ payload }: { payload: unknown }) => {
     holder = inspectFileLockHolder(payload);
-    // fs-safe never offers a registered local holder for reclamation. Sibling workers
-    // share our PID, so only a sidecar recording this thread proves self-ownership.
     return (
       (isRecord(payload) && payload.pid === process.pid && payload.threadId === threadId) ||
       isLockOwnerDefinitelyStale({
@@ -90,8 +87,6 @@ export function acquireFileLockSyncWithRetry(
       if (hasErrnoCode(error, "file_lock_timeout")) {
         throw timeoutError(error);
       }
-      // A live holder can release during the reclaim callback. A surviving
-      // replacement or any other authority failure must still refuse admission.
       if (
         deadline === undefined ||
         !reclaimObserved ||
@@ -105,8 +100,6 @@ export function acquireFileLockSyncWithRetry(
       if (performance.now() >= deadline) {
         throw timeoutError(error);
       }
-      // Reacquire through the same Root and original budget before entering
-      // caller work; an admitted database transaction is never replayed.
     }
   }
 }
@@ -142,7 +135,6 @@ function rejectUnsupportedLockPath(lockPath: string): void {
   );
 }
 
-/** Diagnostic facts only; reclamation belongs to the provider's guarded callback. */
 function inspectFileLockHolder(payload: unknown) {
   const record = isRecord(payload) ? payload : {};
   const pid =
@@ -160,7 +152,6 @@ function inspectFileLockHolder(payload: unknown) {
   };
 }
 
-/** Bounded regular sidecar metadata, including local holders that bypass stale policy. */
 function readFileLockHolder(lockPath: string): unknown {
   let fd: number | undefined;
   try {

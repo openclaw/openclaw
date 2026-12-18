@@ -69,25 +69,44 @@ it.each([
   },
 );
 
-function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") {
+it.each(["nested", "enclosing"] as const)(
+  "captures native companions when the output directory is %s",
+  (placement) => {
+    const fixture = namespaceFixture("fresh-copy", placement);
+    const fact = fixture.finish();
+    expect(fs.readdirSync(path.dirname(fixture.capturedFile))).toEqual(["LICENSE.md"]);
+    expect(fs.readFileSync(fixture.capturedFile)).toEqual(originalBytes);
+    expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory, fixture.outputRoot)).toBe(
+      true,
+    );
+  },
+);
+
+function namespaceFixture(
+  phase: "fresh-copy" | "dormant-finish" | "recapture",
+  outputPlacement?: "nested" | "enclosing",
+) {
   const root = dirs.make("plugin-native-namespace-");
   const sourceDirectory = path.join(root, "source");
+  const outputRoot =
+    outputPlacement && (outputPlacement === "nested" ? path.join(sourceDirectory, "output") : root);
   fs.mkdirSync(sourceDirectory);
   const sourceFile = path.join(sourceDirectory, "LICENSE.md");
   fs.writeFileSync(sourceFile, originalBytes);
-  // An exactly representable mtime lets the rewrite control restore it without rounding drift.
   fs.utimesSync(sourceFile, modifiedAt, modifiedAt);
   const fixture = {
     sourceDirectory,
     sourceFile,
-    capturedFile: (name: string) => path.join(root, name, "content", "LICENSE.md"),
+    outputRoot,
+    capturedFile: (name: string) => path.join(outputRoot ?? root, name, "content", "LICENSE.md"),
     capture(name: string, previous?: PluginNativeNamespaceFact) {
-      const capturedRoot = path.join(root, name);
-      fs.mkdirSync(capturedRoot);
+      const capturedRoot = path.join(outputRoot ?? root, name);
+      fs.mkdirSync(capturedRoot, { recursive: true });
       return capturePluginNativeNamespace({
         sourceDirectory,
         boundary: sourceDirectory,
         capturedRoot,
+        outputRoot,
         managed: false,
         copyOnly: true,
         previous,
@@ -132,8 +151,6 @@ it.each(["dormant-finish", "recapture"] as const)(
   },
 );
 
-// Model an Endpoint-DLP stamp only after a real descriptor read, not before admission.
-// Identify the inode rather than the pathname so the stimulus also follows retained links.
 function changeOnRead(filename: string, change: "ctime" | "mtime" | "bytes") {
   const { readSync, statSync } = fs;
   let changed: fs.BigIntStats | undefined;
@@ -145,7 +162,6 @@ function changeOnRead(filename: string, change: "ctime" | "mtime" | "bytes") {
       !changed &&
       named?.dev === opened.dev &&
       named?.ino === opened.ino &&
-      // The byte rewrite must follow the copy read, not the four-byte native-magic probe.
       length >= (change === "bytes" ? originalBytes.length : 1)
     ) {
       changed = opened;
@@ -188,7 +204,6 @@ it.each([
   const fixture = namespaceFixture(phase);
   let observed: (() => boolean) | undefined;
   if (change === "previous-bytes") {
-    // A completed receipt must not bless edited retained bytes.
     fs.writeFileSync(fixture.previousFile, changedBytes);
   } else {
     observed = changeOnRead(fixture.observedFile, change);
@@ -200,7 +215,6 @@ it.each([
       sizeBytes: originalBytes.length,
       contentHash: createHash("sha256").update(originalBytes).digest("hex"),
     });
-    // Accepted metadata must be recorded, or the next reuse invalidates itself.
     expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory)).toBe(true);
   } else {
     expect(() => fixture.finish()).toThrow(/Native plugin (?:directory|companion) changed/);
@@ -209,7 +223,6 @@ it.each([
     expect(observed()).toBe(true);
   }
   if (change === "bytes") {
-    // The copy retained the old read despite the same-size/mtime source rewrite.
     expect(fs.readFileSync(fixture.capturedFile)).toEqual(originalBytes);
     expect(fs.readFileSync(fixture.sourceFile)).toEqual(changedBytes);
     expect(fs.statSync(fixture.sourceFile, { bigint: true })).toMatchObject({

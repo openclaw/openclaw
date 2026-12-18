@@ -1,6 +1,3 @@
-// Tooling-only multi-turn adaptation of scripts/perf/inline-command-native-provider.mjs.
-// Unique per-turn call IDs select the current result from cumulative conversation input.
-// Deterministic inference only: Codex, shell execution and Gateway delivery remain real.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:https";

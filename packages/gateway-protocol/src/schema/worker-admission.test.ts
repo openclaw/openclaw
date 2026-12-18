@@ -242,7 +242,6 @@ describe("worker protocol schemas", () => {
       ];
     };
 
-    // Compatible providers can encode routing state in IDs longer than internal worker IDs.
     checkAll(
       accepts,
       ["response" + "x".repeat(477), "x".repeat(MAX_PAYLOAD_BYTES)],
@@ -300,7 +299,7 @@ describe("worker protocol schemas", () => {
           payload: { generation: "surface", toolCallId: id, seq: 1, result: { content: [] } },
         }),
         validateToolAdmission({ runId: "r", toolName: "exec", toolCallId: id }),
-        validateLive(params(tool("start", { toolCallId: id, args: {} }))),
+        validateLive(params(tool("start", { toolCallId: id, args: {}, parentToolCallId: id }))),
         validateLive(
           params(
             event("exec_audit", {

@@ -35,8 +35,8 @@ it("uses bootstrap-specific wording when bootstrap is still pending", async () =
 
   expect(prompt).toContain("while bootstrap is still pending for this workspace");
   expect(prompt).toContain("Please read BOOTSTRAP.md from the workspace now");
-  expect(prompt).toContain("Can finish BOOTSTRAP.md here: do it.");
-  expect(prompt).toContain("brief blocker");
+  expect(prompt).toContain("If you can finish BOOTSTRAP.md in this run, do it.");
+  expect(prompt).toContain("give the blocker briefly");
   expect(prompt).toContain("simplest next step");
   expect(prompt).toContain("Never claim completion early");
   expect(prompt).toContain("Your first user-visible reply must follow BOOTSTRAP.md");
@@ -63,8 +63,8 @@ it.each([false, async () => false])(
     });
     expect(prompt).toContain("cannot safely complete the full BOOTSTRAP.md workflow here");
     expect(prompt).toContain("while bootstrap is still pending for this workspace");
-    expect(prompt).toContain("Never claim complete");
-    expect(prompt).toContain("no generic first greeting");
+    expect(prompt).toContain("Never claim it is complete");
+    expect(prompt).toContain("skip the generic first greeting");
     expect(prompt).toContain("switching to a primary interactive run with normal workspace access");
     expect(prompt).not.toContain("Please read BOOTSTRAP.md from the workspace now");
     expect(prompt).not.toContain("Execute your Session Startup sequence now");

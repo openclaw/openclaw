@@ -89,7 +89,6 @@ describe("cron terminal error persistence", () => {
         delivery: { mode: "none" },
       }),
     });
-    // Reuse both the job and physical transcript, in the incident's execution order.
     const first = await runCron(params);
     const second = await runCron(params);
     expect(first).toMatchObject({ status: "error", error: expect.stringContaining(failures[0]) });

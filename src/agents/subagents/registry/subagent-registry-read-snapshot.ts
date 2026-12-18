@@ -3,7 +3,7 @@ import {
   executeExistingOpenClawStateRead,
   getActiveOpenClawStateDatabaseReadSnapshot,
 } from "../../../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { captureOpenClawStateReadWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { shouldPreserveSubagentForMaintenance } from "./subagent-delivery-state.js";
 import {
@@ -69,7 +69,6 @@ function selectionScope(selected: SubagentRunReadSelection) {
   };
 }
 
-/** Merge only indexed scope members; live rows veto moved durable ownership. */
 export function mergeSubagentRunReadScope(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   compactCache: SubagentRunsCache<SubagentRunReadRecord>,
@@ -92,7 +91,6 @@ export function mergeSubagentRunReadScope(
           })
         : [];
       if (yielded.length > 0) {
-        // A yielded run's announced children decide whether it is a leaf.
         const childLive = live.selectReadScope(yielded, durable, false, liveKeys);
         liveKeys = [...new Set([...liveKeys, ...childLive])];
         persistedKeys = [
@@ -119,7 +117,6 @@ export function mergeSubagentRunReadScope(
     for (const key of new Set([...persistedKeys, ...liveKeys])) {
       const liveEntry = inMemoryRuns.get(key);
       const entry = liveEntry ? immutableSubagentRunSessionList(liveEntry) : compact.get(key);
-      // A current live row can have moved out of its retained child bucket.
       if (entry && (!childKeys || childKeys.has(entry.childSessionKey.trim()))) {
         snapshot.set(key, entry);
       }
@@ -133,7 +130,6 @@ export function mergeSubagentRunReadScope(
   return snapshot;
 }
 
-/** Prepare worker payloads; authority and publications are merged in the caller's consuming frame. */
 export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSelection>(params: {
   inMemoryRuns: Map<string, SubagentRunRecord>;
   fullCache: SubagentRunsCache<SubagentRunRecord>;
@@ -145,7 +141,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const requestSignal = getAsyncWorkSignal();
   const privateSnapshot = getActiveOpenClawStateDatabaseReadSnapshot();
   const readPersisted = shouldReadPersistedSubagentRuns();
-  let context = readPersisted ? captureOpenClawStateWorkerContext() : undefined;
+  let context = readPersisted ? captureOpenClawStateReadWorkerContext() : undefined;
   const assertCurrent = () => {
     requestSignal?.throwIfAborted();
     getAsyncWorkSignal()?.throwIfAborted();
@@ -159,7 +155,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const withLiveFacts = (compact: Map<string, SubagentRunReadRecord>) =>
     mergeSubagentRunReadScope(inMemoryRuns, compactCache, compact, readScope);
   const compact = context
-    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns)
+    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns, context)
     : new Map<string, SubagentRunReadRecord>();
   const initialSnapshot = withLiveFacts(compact);
   const selected = select(initialSnapshot);
@@ -183,7 +179,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     }
   }
   if (evicted.size) {
-    context ??= captureOpenClawStateWorkerContext();
+    context ??= captureOpenClawStateReadWorkerContext();
   }
   if (context) {
     const scopes = [
@@ -230,7 +226,6 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
       }
       const snapshot = withLiveFacts(currentCompact);
       const currentScope = selectionScope(select(snapshot));
-      // Full metadata can reveal a yielded-child scope absent from compact facts.
       const matches = (entry: SubagentRunReadRecord) =>
         scope.matches(entry) || currentScope.matches(entry);
       const full = mergeSelectedFullRuns(fullCache, inMemoryRuns, preparedPayloads, matches, {
@@ -272,7 +267,6 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   };
 }
 
-/** The worker selects durable descendants; current liveness remains parent-owned. */
 export async function prepareSubagentSessionRunReadSnapshot(params: {
   inMemoryRuns: Map<string, SubagentRunRecord>;
   fullCache: SubagentRunsCache<SubagentRunRecord>;
@@ -280,7 +274,7 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
   context?: OpenClawStateWorkerContext;
 }): Promise<PreparedSubagentRunsRead> {
   const { inMemoryRuns, fullCache } = params;
-  const context = params.context ?? captureOpenClawStateWorkerContext();
+  const context = params.context ?? captureOpenClawStateReadWorkerContext();
   const signal = getAsyncWorkSignal();
   const roots = [
     ...new Set(params.sessionKeys.map((key) => key.trim()).filter(Boolean)),
@@ -303,7 +297,6 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
     consume(consume) {
       signal?.throwIfAborted();
       assertSubagentReadContext(context);
-      // Registry writers publish live changes; raw outside writes during deletion are unsupported.
       const current = getSubagentSessionReadLookup(inMemoryRuns).captureTopology();
       const relevant = (values: typeof links) =>
         values.filter(
@@ -335,14 +328,13 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
   };
 }
 
-/** Maintenance consumes current publications synchronously into its own protected-key snapshot. */
 export async function prepareSubagentMaintenanceReadSnapshot(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   cache: SubagentRunsCache<SubagentRunMaintenanceRecord>,
   options?: { live?: true },
 ) {
   const context = shouldReadPersistedSubagentRuns()
-    ? captureOpenClawStateWorkerContext()
+    ? captureOpenClawStateReadWorkerContext()
     : undefined;
   const signal = getAsyncWorkSignal();
   function* capture(persisted: ReadonlyMap<string, SubagentRunMaintenanceRecord>) {
@@ -362,7 +354,6 @@ export async function prepareSubagentMaintenanceReadSnapshot(
         yield entry;
       }
     }
-    // Every protected live row already belongs to the registry's unfinished-work index.
     for (const entry of getSubagentActivationRuns(inMemoryRuns)) {
       if (shouldPreserveSubagentForMaintenance(entry)) {
         yield entry;

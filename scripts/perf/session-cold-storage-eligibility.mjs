@@ -1,4 +1,3 @@
-// Counts-only real maintenance proof. Usage and acceptance: scripts/perf/README.md.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -105,7 +104,6 @@ const summary = Object.fromEntries(
 );
 writeFileSync(path.join(output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
 console.log(JSON.stringify({ ...result, summary }, null, 2));
-// Positive controls refuse an absent preload or renamed attribution owner, rather than reporting false zero work.
 assert.equal(summary.fixture["externalization-selection"].rows, 0);
 assert.equal(summary.full["externalization-selection"].rows, 128);
 assert.equal(summary.mixed["externalization-selection"].rows, 1);

@@ -1,8 +1,4 @@
 #!/usr/bin/env -S node --import tsx
-// Regenerates ui/config/control-ui-boot-modules.json: the modules shared shell and
-// route-specific boot flows need, plus requested dynamic entry points. Builds
-// without the previous boot groups, captures ready cold and credential-authorized
-// warm routes, and keeps fetched modules reachable from what each route requested.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -24,8 +20,6 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const manifestPath = path.join(repoRoot, "ui", "config", "control-ui-boot-modules.json");
 const SETTLE_MS = 3_000;
 const READY_TIMEOUT_MS = 60_000;
-// Decoration and Details discovery can start after the composer is visible.
-// Neither belongs to the boot bundle needed to show the pending composer.
 const deferredEntries = new Set([
   "ui/src/app/app-shell-idle.runtime.ts",
   "ui/src/components/lobster-pet.tsx",
@@ -56,8 +50,6 @@ function serveDist(distDir: string): Promise<{ baseUrl: string; close: () => Pro
     }
     res.setHeader("Content-Type", mime[path.extname(filePath)] ?? "application/octet-stream");
     const source = fs.readFileSync(filePath);
-    // Like the Gateway, anchor entries and import-map keys/targets before a
-    // deep-route reload; rooting only src/href leaves placeholder imports unmapped.
     res.end(
       filePath.endsWith("index.html")
         ? source.toString("utf8").replaceAll('"./assets/', '"/assets/')
@@ -101,14 +93,10 @@ async function collectBootChunkPaths(
   try {
     const chunkPaths = new Set<string>();
     for (const warm of [false, true]) {
-      // Neither prior worker precaches nor a prior credential handoff may feed
-      // the next capture. Keep cold sign-in and authorized warm boot distinct.
       const context = await browser.newContext({ serviceWorkers: "block" });
       try {
         await context.addInitScript(deferControlUiBootSpeculation);
         const page = await context.newPage();
-        // Capture required boot code, not the shell's optional idle menu/route warmups.
-        // Removing navigation metadata alone does not disable registered menu warmups.
         const protocol = await context.newCDPSession(page);
         await protocol.send("Emulation.setDataSaverOverride", { dataSaverEnabled: true });
         page.on("request", (request) => {
@@ -119,7 +107,6 @@ async function collectBootChunkPaths(
         });
         await installMockGateway(page, {
           serverBuildId: readDistBuildId(distDir),
-          // The roster hook would import diagnostics into the measured boot graph.
           awaitInitialRoster: false,
         });
         const waitForRoute = async () => {
@@ -137,7 +124,6 @@ async function collectBootChunkPaths(
         });
         await waitForRoute();
         if (warm) {
-          // Warm admission exercises readers absent from the cold ready route.
           await page.waitForFunction(
             () =>
               Object.keys(localStorage).some((key) =>
@@ -164,8 +150,6 @@ function manifestKeysForChunks(chunkPaths: Iterable<string>, distDir: string): s
   for (const chunkPath of chunkPaths) {
     const mapPath = path.join(distDir, `${chunkPath}.map`);
     if (!fs.existsSync(mapPath)) {
-      // Facade chunks for dynamic entries can omit maps; their modules are
-      // covered by the chunks that carry the actual code.
       continue;
     }
     const map = JSON.parse(fs.readFileSync(mapPath, "utf8")) as { sources?: string[] };
@@ -178,7 +162,6 @@ function manifestKeysForChunks(chunkPaths: Iterable<string>, distDir: string): s
 
 type BootCaptureGraph = {
   entryModules: string[];
-  // Dynamic-entry facade chunk path -> facade module id.
   dynamicEntries: Map<string, string>;
   moduleChunks: Map<string, string>;
   imports: Map<string, { static: readonly string[]; dynamic: readonly string[] }>;
@@ -199,9 +182,6 @@ function routeModuleKeys(
     seen.add(id);
     const imports = graph.imports.get(id);
     pending.push(...(imports?.static ?? []));
-    // A dynamic import without its own facade chunk resolves to the chunk that
-    // holds its target. Once that chunk is loaded the import sends no request,
-    // so the capture cannot tell whether it ran; keep its dependencies.
     for (const target of imports?.dynamic ?? []) {
       const chunk = graph.moduleChunks.get(target);
       if (!facades.has(target) && chunk !== undefined && chunks.has(chunk)) {
@@ -209,7 +189,6 @@ function routeModuleKeys(
       }
     }
   }
-  // Inline style text does not request a sheet; its external counterpart may be lazy.
   return new Set(
     [...seen].filter((id) => !/[?&]inline(?:[=&]|$)/u.test(id)).map(controlUiBootManifestKey),
   );
@@ -240,8 +219,6 @@ async function main(): Promise<void> {
     };
     await build({
       ...config,
-      // This fixture is root-mounted. Root import-map keys and targets as well
-      // as entry links so canonical /chat/main reloads use the same asset URLs.
       base: "/",
       configFile: false,
       root: path.join(repoRoot, "ui"),
@@ -250,8 +227,6 @@ async function main(): Promise<void> {
         {
           name: "control-ui-measure-boot-dependencies",
           outputOptions(options) {
-            // Old JavaScript and CSS boot groups would keep stale modules in fetched chunks,
-            // feeding them back into every regenerated manifest.
             return {
               ...options,
               codeSplitting: createControlUiCodeSplitting({ includeBootGroups: false }),
@@ -293,12 +268,8 @@ async function main(): Promise<void> {
           .flatMap((chunk) => graph.dynamicEntries.get(chunk) ?? [])
           .filter((id) => !deferredEntries.has(controlUiBootManifestKey(id)));
         routeEntries[route] = new Set(requestedEntries.map(controlUiBootManifestKey));
-        // Fetched shared chunks can co-locate modules only the other route
-        // imports; keep the modules reachable from what this route requested.
         const needed = routeModuleKeys(graph, chunks, [...graph.entryModules, ...requestedEntries]);
         const fetched = manifestKeysForChunks(chunks, distDir);
-        // Extracted styles can have empty JS stubs and disappear from source maps.
-        // Their static import graph still proves which ready route needs them.
         routes[route] = new Set([
           ...fetched.filter((key) => needed.has(key)),
           ...[...needed].filter((key) => key.endsWith(".css")),

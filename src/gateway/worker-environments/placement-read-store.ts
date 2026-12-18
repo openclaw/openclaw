@@ -25,8 +25,6 @@ export function createPlacementReadStore(params: {
     );
   };
   const read = async (sessionIds?: readonly string[]) => {
-    // A complete empty scan also proves there are no placements to preserve. A writer
-    // can reserve its sequence before the scan, then deliver its receipt afterward.
     const inventorySequence =
       sessionIds === undefined && owner.pending.size === 0 ? owner.sequence : undefined;
     const publish = capturePlacementReplicaRead(context.admission.identity);
@@ -82,7 +80,6 @@ export function createPlacementReadStore(params: {
       );
       context.admission.assertCurrent();
       const persistedIds = new Set(identities.map((identity) => identity.sessionId));
-      // Local placements can exist only in the replica, including released claims.
       for (const id of owner.localClaimSessions) {
         const placement = owner.placements.get(id)?.placement;
         if (placement && !persistedIds.has(id)) {

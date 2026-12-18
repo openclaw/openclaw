@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -43,7 +44,7 @@ struct NativeToolStatusLabel: View {
 
 /// A plugin or skill page: who it is and whether it's on, then what it does, then the details.
 struct NativeToolSettingsDetail: View {
-    let kind: NativeToolSettingsScreen.Kind
+    let kind: NativeToolSettingsKind
     let id: String
     let inventory: NativeToolSettingsInventory
     let artwork: NativeToolArtworkStore
@@ -130,7 +131,7 @@ struct NativeToolSettingsDetail: View {
         let skill = self.inventory.skills.first(where: { $0.id == self.id })
         return self.page(title: skill?.name) {
             if let skill {
-                let unavailableReason = NativeToolSettingsScreen.unavailableReason(skill)
+                let unavailableReason = NativeToolStatus.unavailableReason(skill)
                 self.hero(
                     artwork: .skill(emoji: skill.emoji),
                     name: skill.name,
@@ -169,10 +170,10 @@ struct NativeToolSettingsDetail: View {
                 Button {
                     onTrySkill(String.localizedStringWithFormat(String(localized: "Use the %@ skill."), skill.name))
                 } label: {
-                    Label { Text("Try in chat") } icon: { Image(systemName: "bubble.left") }
-                        .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                    OpenClawFloatingActionLabel("Try in chat", systemImage: "bubble.left")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                .openClawFloatingAction()
                 .disabled(self.inventory.pendingID != nil || self.inventory.isLoading)
                 .padding(.horizontal, 16).padding(.bottom, 6)
             }
@@ -183,7 +184,18 @@ struct NativeToolSettingsDetail: View {
         if let owner = skill.clawhub?.ownerHandle?.trimmedNonEmpty {
             return "@" + owner.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
         }
-        return NativeToolSettingsScreen.sourceLabel(skill.source)
+        return Self.sourceLabel(skill.source)
+    }
+
+    private static func sourceLabel(_ source: String) -> String? {
+        switch source {
+        case "openclaw-workspace", "workspace": String(localized: "Agent workspace")
+        case "openclaw-bundled": String(localized: "Built-in")
+        case "openclaw-managed": String(localized: "Installed")
+        case "openclaw-workshop": String(localized: "Skill Workshop")
+        case "openclaw-library": String(localized: "Skill library")
+        default: nil
+        }
     }
 
     private static func webURL(_ raw: String) -> URL? {

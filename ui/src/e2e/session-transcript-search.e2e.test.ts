@@ -20,6 +20,7 @@ const timestamp = Date.parse("2026-07-12T14:30:00.000Z");
 const searchScope = {
   agentId: "main",
   excludeDock: true,
+  excludeSubagents: true,
   includeGlobal: true,
   includeUnknown: false,
   configuredAgentsOnly: true,
@@ -112,7 +113,6 @@ suite.define(() => {
   it("searches once on submit, shows provenance, and opens the matching chat", async () => {
     page = await newPage(900, 1440, true, true);
     const gateway = await installMockGateway(page, {
-      // Core search remains usable even when omitted from the feature catalog.
       featureMethods: ["chat.metadata", "chat.startup"],
       historyMessages: [
         {
@@ -254,18 +254,15 @@ suite.define(() => {
       },
     });
 
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page
-      .locator(
-        '.sessions-filter-popover:popover-open .sessions-view-segment input[value="archived"]',
-      )
+      .getByRole("group", { name: "Session state" })
+      .getByRole("button", { name: "Archived", exact: true })
       .click();
     await expect.poll(() => new URL(page!.url()).searchParams.get("status")).toBe("archived");
-    await waitText(page.locator(".session-data-row"), "Archived task");
+    await waitText(page.locator(".session-row"), "Archived task");
     await captureUiProof("filter-scope.png");
     expect(await page.locator(".sessions-transcript-search__result").count()).toBe(0);
     expect(await input.inputValue()).toBe("Release notes");
-    // Keep the active hit in the fixture: the Gateway must exclude it from the archived scope.
     await input.press("Enter");
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
     expect((await gateway.getRequests("sessions.search"))[1]?.params).toMatchObject({
@@ -298,13 +295,9 @@ suite.define(() => {
 
     const { input } = await openSearch(page);
     await input.waitFor({ state: "visible", timeout: 10_000 });
-    await page
-      .getByRole("checkbox", { name: "Select session: Recent planning", exact: true })
-      .waitFor();
+    await page.locator(".session-row").filter({ hasText: "Recent planning" }).waitFor();
     expect(
-      await page
-        .getByRole("checkbox", { name: "Select session: Earlier launch planning", exact: true })
-        .count(),
+      await page.locator(".session-row").filter({ hasText: "Earlier launch planning" }).count(),
     ).toBe(0);
     const listRequests = await gateway.getRequests("sessions.list");
     await input.fill("launch code");

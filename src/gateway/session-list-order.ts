@@ -1,5 +1,3 @@
-// Bounded session-list ordering shared by synchronous and asynchronous projections.
-
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import {
   isPinnableSessionEntry,
@@ -34,8 +32,9 @@ export function compareSessionEntryPairs(
   a: SessionEntryPair,
   b: SessionEntryPair,
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
+  ignoreSharedPins = false,
 ): number {
-  if (sortBy === "updatedAt") {
+  if (sortBy === "updatedAt" && !ignoreSharedPins) {
     const aPinnedAt = sessionEntryPin(a);
     const bPinnedAt = sessionEntryPin(b);
     if (aPinnedAt !== bPinnedAt) {
@@ -46,7 +45,6 @@ export function compareSessionEntryPairs(
   if (byTimestamp !== 0) {
     return byTimestamp;
   }
-  // Stable key ties keep offset paging deterministic across calls.
   return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
 }
 
@@ -68,7 +66,6 @@ export function sortAndLimitSessionEntries(
     }
     indices[index] = index;
   }
-  // Typed keys avoid boxing timestamp reads and differences in the comparison loop.
   return sortAndLimitBy(indices, limit, (a, b) => {
     if (pins && pins[a] !== pins[b]) {
       return pins[b]! > pins[a]! ? 1 : -1;
@@ -82,12 +79,12 @@ export function sortAndLimitSessionEntries(
   }).map((index) => entries[index]!);
 }
 
-/** Partition pages are disjoint and ordered; read only the heads needed by this page. */
 export function mergeSessionEntryPages(
   pages: SessionEntryPair[][],
   limit: number | undefined,
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
   personalPinRank?: SessionPinRank,
+  extendPage?: (page: SessionEntryPair[]) => SessionEntryPair[],
 ): SessionEntryPair[] {
   if (limit === 0) {
     return [];
@@ -114,8 +111,15 @@ export function mergeSessionEntryPages(
   while (heads.length && entries.length < pageEnd) {
     const head = heads.shift()!;
     entries.push(head.pair);
-    if (entries.length === limit || ++head.index === head.page.length) {
+    if (entries.length === limit) {
       continue;
+    }
+    head.index++;
+    if (head.index === head.page.length) {
+      head.page = extendPage?.(head.page) ?? head.page;
+      if (head.index >= head.page.length) {
+        continue;
+      }
     }
     head.pair = head.page[head.index]!;
     head.pin =

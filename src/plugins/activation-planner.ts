@@ -1,4 +1,3 @@
-/** Computes which manifest-owned plugins need activation for commands, routes, providers, or capabilities. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty as normalizeCommandId } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -15,7 +14,6 @@ import type { PluginOrigin } from "./plugin-origin.types.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "./plugin-registry-contributions.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
 
-/** Runtime surface that can request a lazily activated plugin owner. */
 type PluginActivationPlannerTrigger =
   | { kind: "command"; command: string }
   | { kind: "provider"; provider: string }
@@ -37,7 +35,6 @@ type ResolveManifestActivationPlanParams = {
   requireExplicitManifestOwnerTrust?: boolean;
 };
 
-/** Selects deterministic plugin ids without importing plugin runtime modules. */
 export function resolveManifestActivationPluginIds(
   params: ResolveManifestActivationPlanParams,
 ): string[] {
@@ -90,9 +87,6 @@ function hasExplicitActivationPlannerManifestOwnerTrust(params: {
   plugin: Pick<PluginManifestRecord, "id" | "origin">;
   normalizedConfig: ReturnType<typeof normalizePluginsConfig>;
 }): boolean {
-  // plugins.load.paths is already an operator-selected trust boundary. Keep
-  // the trust local to planner callers so setup-only channel imports retain
-  // their stricter scoped-import policy.
   return (
     isBundledManifestOwner(params.plugin) ||
     params.plugin.origin === "config" ||

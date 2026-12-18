@@ -91,7 +91,6 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
   await f.write(file, content);
   await f.write(".gitattributes", "* text=auto eol=lf\n");
   f.git("add", ".gitattributes");
-  // Model an existing CRLF blob: ordinary add would normalize a new file first.
   const blob = runGit(f.cwd, f.env, ["hash-object", "-w", "--no-filters", "--stdin"], content);
   f.git("update-index", "--add", "--cacheinfo", `100644,${blob},${file}`);
   f.git("commit", "--quiet", "-m", "existing CRLF blob");
@@ -122,7 +121,6 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
     expect(nodeSnapshot).toEqual(remote);
     expect(captured).toMatchObject({
       sourceHeadCommit: head,
-      sourceIndexTree: tree,
       workspaceTree: remote.workspaceTree,
     });
     expect(f.git("rev-parse", `${captured.workspaceTree}:${file}`)).toBe(blob);
@@ -149,19 +147,28 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   await fs.utimes(file, timestamp, timestamp);
   f.git("add", "counter.txt");
   const stagedTree = f.git("write-tree");
-  // Reproduce a coarse-timestamp filesystem without relying on execution timing.
   await fs.utimes(indexPath(f), timestamp, timestamp);
   await fs.writeFile(file, "latest\n");
   await fs.utimes(file, timestamp, timestamp);
   const before = await state(f, ["counter.txt"]);
   const captured = await local(f);
   const remote = await remoteSnapshot(f);
-  expect(captured).toMatchObject({
-    sourceIndexTree: stagedTree,
-    workspaceTree: remote.workspaceTree,
-  });
+  expect(captured.workspaceTree).toBe(remote.workspaceTree);
   expect(f.git("show", `${captured.workspaceTree}:counter.txt`)).toBe("latest");
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
+  expect(f.git("write-tree")).toBe(stagedTree);
+});
+
+it("refuses a conflicted cherry-pick instead of publishing its conflict markers", async () => {
+  const f = await fixture();
+  f.git("checkout", "--quiet", "-b", "side");
+  await f.write("counter.txt", "side\n");
+  f.git("commit", "--quiet", "-am", "side");
+  f.git("checkout", "--quiet", "-");
+  await f.write("counter.txt", "main\n");
+  f.git("commit", "--quiet", "-am", "main");
+  expect(() => f.git("cherry-pick", "side")).toThrow();
+  await expect(local(f)).rejects.toThrow("unresolved Git conflicts");
 });
 
 it.each(["split", "linked-config"] as const)(
@@ -193,7 +200,7 @@ it.each(["split", "linked-config"] as const)(
     const captured = await local(f);
     await expect(state(f, ["ignored-removed.txt"])).resolves.toEqual(before);
     expect(captured.workspaceTree).toBe(remote.workspaceTree);
-    expect(f.git("show", `${captured.sourceIndexTree}:ignored-added.txt`)).toBe("staged");
+    expect(f.git("show", ":ignored-added.txt")).toBe("staged");
     for (const [name, content] of [
       ["ignored-added.txt", "latest\n"],
       ["ignored-intent.txt", "intent\n"],

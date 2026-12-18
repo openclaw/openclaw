@@ -134,7 +134,7 @@ test proof as incomplete and requires the exact commit's `macos-swift` CI result
 ## Onboarding development
 
 The welcome page asks where OpenClaw runs. **On this Mac** is selected by
-default, so **Use this Mac** starts local setup directly. **On another
+default, so **Next** starts local setup directly. **On another
 computer** opens the remote finder, which reuses network discovery, trusted
 connection settings, and browser Gateway sign-in. Discovery advertisements
 never establish trust. Browsing starts only when **Nearby** is chosen, because
