@@ -269,7 +269,10 @@ it("keeps a moved main agent available when its old default auth store is corrup
   seedAgentStore(main.file, true);
   const leftover = fs.readFileSync(main.file);
   const env = { OPENCLAW_STATE_DIR: root };
-  const config = { agents: { entries: { main: { agentDir: movedDir }, pending: {} } } };
+  const config = {
+    session: { store: path.join(root, "moved-sessions", "{agentId}.sqlite") },
+    agents: { entries: { main: { agentDir: movedDir }, pending: {} } },
+  };
 
   const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
   await hasLegacyStateSources(root, config, env, inventory);
