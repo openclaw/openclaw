@@ -16,6 +16,7 @@ type SwitchIntent = {
   baseHash: string;
   restore: string | null;
   hash?: string;
+  rollback?: string;
 };
 
 export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (options) => {
@@ -74,8 +75,22 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
       } else if (!intent || intent.id !== params.id) {
         throw new MemorySwitchRefusal("This memory switch is no longer pending.");
       } else if (operation === "saved" && typeof params.hash === "string" && params.hash) {
-        intent = { ...intent, hash: intent.hash ?? params.hash };
+        if (!intent.hash) {
+          intent = { ...intent, hash: params.hash };
+        }
+      } else if (
+        operation === "rollback" &&
+        intent.hash &&
+        typeof params.reason === "string" &&
+        params.reason
+      ) {
+        if (!intent.rollback) {
+          intent = { ...intent, rollback: params.reason };
+        }
       } else if (operation === "finish") {
+        if (Boolean(intent.rollback) !== (params.rollback === true)) {
+          throw new MemorySwitchRefusal("The memory switch is restoring its previous settings.");
+        }
         intent = null;
       } else {
         throw new MemorySwitchRefusal("Unknown memory switch operation.");

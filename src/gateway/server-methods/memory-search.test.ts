@@ -253,7 +253,22 @@ describe("memory.search gateway method", () => {
       ).rejects.toThrow("Request authority ended");
       await invoke({ operation: "saved", id: intent!.id, hash: "switched" });
       expect((await invoke({ operation: "read" })).intent?.hash).toBe("switched");
-      await invoke({ operation: "finish", id: intent!.id });
+      const rollback = { operation: "rollback", id: intent!.id, reason: "Import failed." };
+      await expect(invoke(rollback, "requester-a", stopped.signal)).rejects.toThrow(
+        "Request authority ended",
+      );
+      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("rollback");
+      await invoke(rollback);
+      await invoke({ operation: "saved", id: intent!.id, hash: "later" });
+      await invoke({ ...rollback, reason: "Later failure." });
+      await expect(invoke({ operation: "finish", id: intent!.id })).rejects.toThrow(
+        "restoring its previous settings",
+      );
+      expect((await invoke({ operation: "read" })).intent).toMatchObject({
+        hash: "switched",
+        rollback: "Import failed.",
+      });
+      await invoke({ operation: "finish", id: intent!.id, rollback: true });
       expect((await invoke({ operation: "read" })).intent).toBeNull();
       expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
     });

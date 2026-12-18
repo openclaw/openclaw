@@ -74,7 +74,9 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     baseHash: string;
     restore: null;
     hash?: string;
+    rollback?: string;
   } | null = null;
+  let persistedSnapshot: ReturnType<typeof configSnapshot> | undefined;
   let blocked: "paths" | null = null;
   const deferredWrite = configServerTransport(
     async () => ({
@@ -106,7 +108,14 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     ],
     settingsRequest: async (method, params) => {
       if (method === "memory.knowledgeImport.state") {
-        const p = params as { operation: string; baseHash: string; agentId: string; hash: string };
+        const p = params as {
+          operation: string;
+          baseHash: string;
+          agentId: string;
+          hash: string;
+          reason: string;
+          rollback: boolean;
+        };
         if (p.operation === "prepare") {
           intent ??= {
             id: "switch-attempt",
@@ -115,8 +124,11 @@ it("restores Memory Core at the switched revision if any import fails", async ()
             restore: null,
           };
         } else if (p.operation === "saved" && intent) {
-          intent = { ...intent, hash: p.hash };
+          intent = { ...intent, hash: intent.hash ?? p.hash };
+        } else if (p.operation === "rollback" && intent?.hash) {
+          intent = { ...intent, rollback: intent.rollback ?? p.reason };
         } else if (p.operation === "finish") {
+          expect(p.rollback === true).toBe(Boolean(intent?.rollback));
           intent = null;
         }
         return { intent };
@@ -129,12 +141,28 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         if (patches.length === 1 && !(await save.promise)) {
           throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Write failed" });
         }
+        const config = JSON.parse(context.runtimeConfig.state.configSnapshot?.raw ?? "{}");
+        config.plugins ??= {};
+        config.plugins.slots ??= {};
+        const memory = JSON.parse((params as { raw: string }).raw).plugins.slots.memory;
+        if (memory === null) {
+          delete config.plugins.slots.memory;
+        } else {
+          config.plugins.slots.memory = memory;
+        }
+        persistedSnapshot = configSnapshot(config, patches.length === 2 ? "deferred" : "switched");
         if (patches.length === 2) {
           return deferredWrite.request(method, params);
         }
         return { hash: "switched" };
       }
       return {};
+    },
+    refresh: async () => {
+      if (persistedSnapshot) {
+        context.runtimeConfig.state.configSnapshot = persistedSnapshot;
+        persistedSnapshot = undefined;
+      }
     },
   });
   const run = vi
@@ -415,51 +443,154 @@ it.each(["overview", "memories", "failed-import"] as const)(
   },
 );
 
-it("resumes a failed import rollback after closing before restoration settles", async () => {
-  const restoration = Promise.withResolvers<unknown>();
-  let intent: {
-    id: string;
-    agentId: string;
-    baseHash: string;
-    hash: string;
-    restore: null;
-  } | null = {
-    id: "switch-rollback",
-    agentId: "ember",
-    baseHash: "before",
-    hash: "switched",
-    restore: null,
-  };
+it.each(["not-applied", "already-applied"] as const)(
+  "resumes a failed import rollback after closing before restoration settles (%s)",
+  async (restorationState) => {
+    const restoration = Promise.withResolvers<unknown>();
+    let intent: {
+      id: string;
+      agentId: string;
+      baseHash: string;
+      hash: string;
+      restore: null;
+      rollback?: string;
+    } | null = {
+      id: "switch-rollback",
+      agentId: "ember",
+      baseHash: "before",
+      hash: "switched",
+      restore: null,
+    };
+    const patches: unknown[] = [];
+    const reason = "Birch can’t read its notes.";
+    const run = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error(reason), { name: "MemoryImportError" }))
+      .mockResolvedValue(undefined);
+    let restored = false;
+    const open = () => {
+      const config = restored ? {} : { plugins: { slots: { memory: "knowledge" } } };
+      const page = buildPage({
+        configObject: config,
+        routeData: memoryTabRoute("overview"),
+        agents: [{ id: "ember" }],
+        selectedAgentId: "ember",
+        catalog: [
+          engine("memory-core", restored),
+          { ...engine("knowledge", !restored), origin: "bundled" },
+        ],
+        settingsRequest: async (method, params) => {
+          if (method === "memory.knowledgeImport.state") {
+            const p = params as { operation: string; reason: string; rollback: boolean };
+            if (p.operation === "rollback" && intent) {
+              intent = { ...intent, rollback: intent.rollback ?? p.reason };
+            } else if (p.operation === "finish") {
+              expect(p.rollback === true).toBe(Boolean(intent?.rollback));
+              intent = null;
+            }
+            return { intent };
+          }
+          if (method === "config.patch") {
+            patches.push(params);
+            return patches.length === 1 ? restoration.promise : { hash: "before" };
+          }
+          throw new Error(method);
+        },
+      });
+      Object.assign(page.context.runtimeConfig, { canPatch: true });
+      page.context.runtimeConfig.state.configSnapshot = configSnapshot(
+        config,
+        restored ? "before" : "switched",
+      );
+      const signal = new AbortController().signal;
+      Object.assign(page.context.plugins, {
+        refresh: async () => {},
+        registrations: () => [
+          {
+            key: "knowledge/import-memory",
+            signal,
+            host: createInertViewHost(signal),
+            value: { placement: "memory", run },
+          },
+        ],
+      });
+      onTestFinished(() => page.element.remove());
+      mountMemoryPage(page.element);
+      return page;
+    };
+    const first = open();
+    await waitForSolid(() => expect(patches).toHaveLength(1));
+    expect(intent).toMatchObject({ id: "switch-rollback", hash: "switched" });
+    first.element.remove();
+    if (restorationState === "already-applied") {
+      restored = true;
+      restoration.resolve({ hash: "before" });
+    } else {
+      restoration.reject(new Error("Connection closed before restoration"));
+    }
+    const reopened = open();
+    await waitForSolid(() => expect(intent).toBeNull());
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+    await waitText(reopened.element, "Memory Core is back on. Birch can’t read its notes.");
+    const patch = {
+      baseHash: "switched",
+      raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+    };
+    expect(patches).toEqual(restored ? [patch] : [patch, patch]);
+    expect(intent).toBeNull();
+  },
+);
+
+it("preserves the winning tab’s switch intent after a stale forward save and completes on return", async () => {
+  const winningSave = Promise.withResolvers<{ hash: string }>();
+  const staleSave = Promise.withResolvers<never>();
+  let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = null;
+  let switched = false;
   const patches: unknown[] = [];
-  const run = vi
-    .fn()
-    .mockRejectedValue(
-      Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
-    );
-  const config = { plugins: { slots: { memory: "knowledge" } } };
+  const run = vi.fn().mockResolvedValue(undefined);
+  const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
+    if (method === "memory.knowledgeImport.check") {
+      return { blocked: null };
+    }
+    if (method === "memory.knowledgeImport.state") {
+      const p = params as { operation: string; agentId: string; baseHash: string };
+      if (p.operation === "prepare") {
+        intent ??= {
+          id: "switch-two-tabs",
+          agentId: p.agentId,
+          baseHash: p.baseHash,
+          restore: null,
+        };
+      } else if (p.operation === "finish") {
+        intent = null;
+      }
+      return { intent };
+    }
+    if (method === "config.patch") {
+      patches.push(params);
+      return patches.length === 1 ? winningSave.promise : staleSave.promise;
+    }
+    throw new Error(method);
+  };
+  const config = () => (switched ? { plugins: { slots: { memory: "knowledge" } } } : {});
+  const snapshot = () => configSnapshot(config(), switched ? "switched" : "before");
   const open = () => {
     const page = buildPage({
-      configObject: config,
+      configObject: config(),
       routeData: memoryTabRoute("overview"),
       agents: [{ id: "ember" }],
       selectedAgentId: "ember",
-      catalog: [engine("memory-core", false), { ...engine("knowledge", true), origin: "bundled" }],
-      settingsRequest: async (method, params) => {
-        if (method === "memory.knowledgeImport.state") {
-          if ((params as { operation: string }).operation === "finish") {
-            intent = null;
-          }
-          return { intent };
-        }
-        if (method === "config.patch") {
-          patches.push(params);
-          return patches.length === 1 ? restoration.promise : { hash: "restored" };
-        }
-        throw new Error(method);
+      catalog: [
+        engine("memory-core", !switched),
+        { ...engine("knowledge", switched), origin: "bundled" },
+      ],
+      settingsRequest,
+      refresh: async () => {
+        page.context.runtimeConfig.state.configSnapshot = snapshot();
       },
     });
     Object.assign(page.context.runtimeConfig, { canPatch: true });
-    page.context.runtimeConfig.state.configSnapshot = configSnapshot(config, "switched");
+    page.context.runtimeConfig.state.configSnapshot = snapshot();
     const signal = new AbortController().signal;
     Object.assign(page.context.plugins, {
       refresh: async () => {},
@@ -476,18 +607,40 @@ it("resumes a failed import rollback after closing before restoration settles", 
     mountMemoryPage(page.element);
     return page;
   };
-  const first = open();
+  const winning = open();
+  await waitText(winning.element, "Switch to Knowledge");
+  winning.element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
   await waitForSolid(() => expect(patches).toHaveLength(1));
-  expect(intent).toMatchObject({ id: "switch-rollback", hash: "switched" });
-  first.element.remove();
-  restoration.reject(new Error("Connection closed before restoration"));
+  const losing = open();
+  await waitForSolid(() => expect(patches).toHaveLength(2));
+  switched = true;
+  staleSave.reject(
+    new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "config changed since last load; re-run config.get and retry",
+    }),
+  );
+  await waitText(losing.element, "Couldn’t confirm the switch");
+  expect(intent).toMatchObject({ id: "switch-two-tabs", baseHash: "before" });
+  expect(losing.context.runtimeConfig.refresh).toHaveBeenCalledOnce();
+  expect(losing.context.runtimeConfig.state.configSnapshot).toMatchObject({ hash: "switched" });
+  expect(losing.request).toHaveBeenLastCalledWith("memory.knowledgeImport.state", {
+    operation: "read",
+  });
+  expect(intent).not.toHaveProperty("hash");
+  expect(run).not.toHaveBeenCalled();
+  winning.element.remove();
+  losing.element.remove();
+  winningSave.resolve({ hash: "switched" });
   const reopened = open();
-  await waitText(reopened.element, "Memory Core is back on. Birch can’t read its notes.");
-  expect(patches).toEqual([
-    { baseHash: "switched", raw: JSON.stringify({ plugins: { slots: { memory: null } } }) },
-    { baseHash: "switched", raw: JSON.stringify({ plugins: { slots: { memory: null } } }) },
-  ]);
-  expect(intent).toBeNull();
+  await waitForSolid(() => expect(intent).toBeNull());
+  expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+  const patch = {
+    baseHash: "before",
+    raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
+  };
+  expect(patches).toEqual([patch, patch]);
+  expect(reopened.context.navigate).not.toHaveBeenCalled();
 });
 
 it("does not replay a pending switch over newer memory settings", async () => {

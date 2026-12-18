@@ -73,6 +73,7 @@ type MemorySwitchIntent = {
   baseHash: string;
   restore: string | null;
   hash?: string;
+  rollback?: string;
 };
 
 type MemoryAddonNotice = {
@@ -641,6 +642,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     let intent = resume;
     let failure: string | undefined;
     let blockedHash: string | undefined;
+    let saveRejected = false;
     const state = async (params: Record<string, unknown>) => {
       if (!current()) {
         throw new Error("The memory settings connection ended.");
@@ -654,7 +656,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     };
     const finish = async () => {
       if (intent) {
-        await state({ operation: "finish", id: intent.id });
+        await state({ operation: "finish", id: intent.id, rollback: Boolean(intent.rollback) });
         intent = undefined;
       }
     };
@@ -674,7 +676,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       }
     };
     try {
-      const { value } = await runPluginConfigMutation(
+      const { value, refreshError } = await runPluginConfigMutation(
         application.runtimeConfig,
         connection.client,
         async () => {
@@ -717,25 +719,65 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             intent = prepared.intent;
             id = intent.agentId;
           }
-          if (selectedEngineId(resolveMemoryEngineSelection(config)) === "knowledge") {
-            return { hash: intent.hash, restore: intent.restore, applied: true };
+          if (
+            intent.rollback ||
+            selectedEngineId(resolveMemoryEngineSelection(config)) === "knowledge"
+          ) {
+            return { applied: true, rollback: intent.rollback };
           }
           if (snapshot.hash !== intent.baseHash) {
             failure = t("memoryPage.upgrade.changed");
             await finish();
             return null;
           }
-          const saved = await patchSettings(intent.baseHash, "knowledge");
-          await state({ operation: "saved", id: intent.id, hash: saved.hash });
-          return { ...saved, restore: intent.restore };
+          let saved: Awaited<ReturnType<typeof patchSettings>>;
+          try {
+            saved = await patchSettings(intent.baseHash, "knowledge");
+          } catch (error) {
+            if (!isDefinitiveConfigMutationRejection(error)) {
+              throw error;
+            }
+            saveRejected = true;
+            failure = t("memoryPage.upgrade.failed");
+            return null;
+          }
+          const recorded = await state({ operation: "saved", id: intent.id, hash: saved.hash });
+          if (!recorded.intent) {
+            throw new Error(t("memoryPage.upgrade.failed"));
+          }
+          intent = recorded.intent;
+          return { applied: saved.applied, rollback: intent.rollback };
         },
         { canDispatch: () => current() && canDispatchPluginMutation(connection) },
       );
-      if (!value || !current()) {
+      if (!current()) {
         return;
       }
-      let reason: string | undefined;
-      if (value.applied) {
+      if (saveRejected && !refreshError) {
+        const { intent: pending } = await state({ operation: "read" });
+        const snapshot = application.runtimeConfig.state.configSnapshot;
+        const config = resolveEditableSnapshotConfig(snapshot);
+        if (
+          pending &&
+          pending.id === intent?.id &&
+          !pending.hash &&
+          !pending.rollback &&
+          snapshot?.hash &&
+          config &&
+          selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge"
+        ) {
+          intent = pending;
+          if (snapshot.hash !== pending.baseHash) {
+            failure = t("memoryPage.upgrade.changed");
+          }
+          await finish();
+        }
+      }
+      if (!value) {
+        return;
+      }
+      let reason = value.rollback;
+      if (!reason && value.applied) {
         try {
           await application.plugins.refresh();
           if (
@@ -764,7 +806,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           }
           reason = formatUiError(error);
         }
-      } else {
+      } else if (!reason) {
         reason = t("memoryPage.upgrade.deferred");
       }
       if (!current()) {
@@ -787,30 +829,55 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         return;
       }
       failure = t("memoryPage.upgrade.importFailed", { reason });
-      const hash = value.hash;
-      if (hash) {
+      if (intent?.hash) {
+        const rollback = intent.rollback
+          ? intent
+          : (await state({ operation: "rollback", id: intent.id, reason })).intent;
+        if (!rollback?.hash || !rollback.rollback) {
+          throw new Error(t("memoryPage.upgrade.failed"));
+        }
+        intent = rollback;
+        const hash = rollback.hash;
+        if (refreshError) {
+          throw new Error(refreshError);
+        }
         const restored = await runPluginConfigMutation(
           application.runtimeConfig,
           connection.client,
-          () => patchSettings(hash, value.restore),
+          async () => {
+            const snapshot = application.runtimeConfig.state.configSnapshot;
+            const config = resolveEditableSnapshotConfig(snapshot);
+            if (!config || !snapshot?.hash) {
+              throw new Error(t("memoryPage.upgrade.failed"));
+            }
+            if (
+              selectedEngineId(resolveMemoryEngineSelection(config)) ===
+              (rollback.restore ?? "memory-core")
+            ) {
+              return { applied: true };
+            }
+            if (snapshot.hash !== hash) {
+              return null;
+            }
+            return patchSettings(hash, rollback.restore);
+          },
           { canDispatch: () => current() && canDispatchPluginMutation(connection) },
         );
-        failure = t(
-          restored.value.applied
-            ? "memoryPage.upgrade.restored"
-            : "memoryPage.upgrade.restorePending",
-          { reason },
-        );
+        failure = restored.value
+          ? t(
+              restored.value.applied
+                ? "memoryPage.upgrade.restored"
+                : "memoryPage.upgrade.restorePending",
+              { reason: rollback.rollback },
+            )
+          : t("memoryPage.upgrade.changed");
         await finish();
       } else {
         failure = t("memoryPage.upgrade.restoreUnconfirmed");
       }
-    } catch (error) {
+    } catch {
       if (!current()) {
         return;
-      }
-      if (isDefinitiveConfigMutationRejection(error)) {
-        await finish().catch(() => undefined);
       }
       failure ??= t("memoryPage.upgrade.failed");
     } finally {

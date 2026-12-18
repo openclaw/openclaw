@@ -169,11 +169,10 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 }
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
-  const { intent } = await host.request<{ intent: { id: string; agents: string[] } | null }>(
-    "memory.knowledgeImport.state",
-    { operation: "read" },
-  );
-  if (!intent) {
+  const { intent } = await host.request<{
+    intent: { id: string; agents: string[]; rollback?: string } | null;
+  }>("memory.knowledgeImport.state", { operation: "read" });
+  if (!intent || intent.rollback) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
