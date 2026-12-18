@@ -5,7 +5,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { PUBLIC_SESSION_COPY } from "../shared/public-session-copy.js";
 
 export function publicSessionEntryTitle(entry: SessionEntry) {
-  return publicSessionTitle(entry.displayName?.trim() || entry.label?.trim() || "Shared session");
+  return publicSessionTitle(entry.label?.trim() || entry.displayName?.trim() || "Shared session");
 }
 
 export function publicSessionTitle(title: string): string {

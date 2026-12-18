@@ -64,7 +64,7 @@ export async function getPublicSessionCardMedia(
     media.height > 4096 ||
     (revision !== undefined && media.revision !== revision)
   ) {
-    return undefined;
+    return null;
   }
   const video = Buffer.from(media.video.buffer, media.video.byteOffset, media.video.byteLength);
   const poster = Buffer.from(media.poster.buffer, media.poster.byteOffset, media.poster.byteLength);
@@ -75,7 +75,7 @@ export async function getPublicSessionCardMedia(
     poster.readUInt32BE(20) !== media.height ||
     createHash("sha256").update(video).digest("hex") !== media.revision
   ) {
-    return undefined;
+    return null;
   }
   const site =
     typeof media.site === "string" && /^@[a-zA-Z0-9_]{1,15}$/u.test(media.site)
@@ -118,12 +118,40 @@ export async function readPublicSessionCardMedia(params: {
   return title ? getPublicSessionCardMedia(locator, title, params.revision) : undefined;
 }
 
+function mediaAssetRequestKey(
+  locator: PublicSessionShareLocator,
+  asset: PublicSessionPlayerAsset,
+  revision?: string,
+) {
+  return JSON.stringify([asset, locator.agentId, locator.shareId, revision]);
+}
+
 export function publicSessionPlayerUrls(
-  origin: string,
-  basePath: string | undefined,
-  token: string,
+  {
+    origin,
+    basePath,
+    token,
+    gate,
+    config,
+    locator,
+  }: {
+    origin: string;
+    basePath?: string;
+    token: string;
+    config: OpenClawConfig;
+    gate: ControlUiPublicSessionRequestGate;
+    locator: PublicSessionShareLocator;
+  },
   media: NonNullable<Awaited<ReturnType<typeof getPublicSessionCardMedia>>>,
 ) {
+  for (const asset of ["clip.mp4", "poster.png"] as const) {
+    gate.retainCardAsset(
+      config,
+      locator.sessionKey,
+      mediaAssetRequestKey(locator, asset, media.revision),
+      asset === "clip.mp4" ? media.video : media.poster,
+    );
+  }
   const url = (asset: PublicSessionPlayerAsset) =>
     origin +
     buildPublicSessionPlayerAssetPath({ basePath, token, revision: media.revision, asset });
@@ -160,13 +188,16 @@ export async function servePublicSessionPlayerAsset(params: {
     publicationKey: locator.shareId,
     sessionKey: locator.sessionKey,
     config,
-    requestKey: JSON.stringify([
-      asset,
-      createHash("sha256").update(params.token).digest("base64url"),
-      params.revision,
-      params.origin,
-      params.basePath,
-    ]),
+    requestKey:
+      asset !== "player.html"
+        ? mediaAssetRequestKey(locator, asset, params.revision)
+        : JSON.stringify([
+            asset,
+            createHash("sha256").update(params.token).digest("base64url"),
+            params.revision,
+            params.origin,
+            params.basePath,
+          ]),
     work: async () => {
       const media = await readPublicSessionCardMedia(params);
       if (!media) {
@@ -175,7 +206,7 @@ export async function servePublicSessionPlayerAsset(params: {
       if (asset !== "player.html") {
         return Buffer.from(asset === "clip.mp4" ? media.video : media.poster);
       }
-      const urls = publicSessionPlayerUrls(params.origin, params.basePath, params.token, media);
+      const urls = publicSessionPlayerUrls(params, media);
       return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${escapeHtml(media.title)}</title><style>html,body,video{width:100%;height:100%;margin:0;background:black}video{display:block;object-fit:contain}</style></head><body><video controls playsinline muted preload="metadata" poster="${escapeHtml(urls.posterUrl)}" src="${escapeHtml(urls.videoUrl)}"></video></body></html>`;
     },
     consume: (representation) =>

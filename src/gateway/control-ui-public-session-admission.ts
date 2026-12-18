@@ -30,6 +30,12 @@ export type ControlUiPublicSessionRequestGate = {
   admitClient(
     clientKey: string,
   ): { kind: "ok" } | { kind: "rate-limited"; retryAfterSeconds: number };
+  retainCardAsset(
+    config: OpenClawConfig,
+    sessionKey: string,
+    requestKey: string,
+    bytes: Buffer,
+  ): void;
   run<T>(params: {
     kind: PublicSessionRepresentationKind;
     publicationKey: string;
@@ -147,7 +153,19 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
     return created;
   };
 
+  const cacheKey = (
+    config: OpenClawConfig,
+    kind: PublicSessionRepresentationKind,
+    requestKey: string,
+  ) => `${configId(config)}:${kind}:${requestKey}`;
+
   return {
+    retainCardAsset(config, sessionKey, requestKey, body) {
+      const key = cacheKey(config, "card", requestKey);
+      if (active && !cache.get(key)) {
+        cache.begin(key, sessionKey, "card").complete(Buffer.from(body));
+      }
+    },
     dispose() {
       active = false;
       cache.dispose();
@@ -188,7 +206,7 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
         };
       }
 
-      const inFlightKey = `${configId(params.config)}:${params.kind}:${params.requestKey}`;
+      const inFlightKey = cacheKey(params.config, params.kind, params.requestKey);
       const signal = getAsyncWorkSignal();
       const prepare = async (): Promise<PublicSessionRepresentation | null | undefined> => {
         const cached = cache.get(inFlightKey);

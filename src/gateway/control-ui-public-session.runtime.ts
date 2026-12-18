@@ -108,9 +108,14 @@ export async function servePublicSessionRepresentation(params: {
       const player =
         media && params.playerOrigin && params.playerToken
           ? publicSessionPlayerUrls(
-              params.playerOrigin,
-              params.document.assetBasePath,
-              params.playerToken,
+              {
+                origin: params.playerOrigin,
+                basePath: params.document.assetBasePath,
+                token: params.playerToken,
+                gate,
+                config,
+                locator,
+              },
               media,
             )
           : undefined;

@@ -501,7 +501,7 @@ export function renderPublicSessionDocument(params: {
     ? "Log in to open conversations you have access to."
     : "A public, read-only OpenClaw conversation. No login required.";
   const player = params.player;
-  const cardUrl = escapeHtml(params.cardUrl);
+  const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
   const videoMetadata = player
     ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">
 <meta property="og:video:secure_url" content="${escapeHtml(player.videoUrl)}"><meta property="og:video:type" content="video/mp4">

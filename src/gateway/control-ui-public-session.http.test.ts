@@ -320,7 +320,7 @@ describe("anonymous public session HTTP boundary", () => {
     const delayed = new Promise<void>((done) => {
       finish = done;
     });
-    const handler = vi.fn().mockReturnValueOnce(delayed);
+    const handler = vi.fn().mockReturnValueOnce(delayed).mockReturnValueOnce({ width: -1 });
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "public_session_card_media", handler }]),
     );
@@ -333,6 +333,9 @@ describe("anonymous public session HTTP boundary", () => {
       now.mockReturnValue(Date.now() + 1_001);
       await send(server);
       expect(handler).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(Date.now() + 1_001);
+      await send(server);
+      expect(handler).toHaveBeenCalledTimes(3);
     } finally {
       finish();
       now.mockRestore();
@@ -377,14 +380,18 @@ describe("anonymous public session HTTP boundary", () => {
         'name="twitter:site" content="@example"',
         'property="og:video"',
         'name="twitter:player:stream"',
-        "/control/share/session/card.png",
+        "/control/share/session/poster.png",
         revision,
       );
       expect(handler).toHaveBeenCalledWith(
         { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: PUBLIC_SESSION.title },
         { agentId: LOCATOR.agentId },
       );
+      const updatedVideo = Buffer.concat([video, Buffer.from([0])]);
+      const updatedRevision = createHash("sha256").update(updatedVideo).digest("hex");
+      handler.mockReturnValue({ ...media, video: updatedVideo, revision: updatedRevision });
       const player = await send(server, { path: asset("player.html") });
+      expectText(player.getBody(), updatedRevision);
       expectText(
         player.getBody(),
         "<video controls",
@@ -432,14 +439,12 @@ describe("anonymous public session HTTP boundary", () => {
       expect((await send(server, { path: asset("clip.mp4", "0".repeat(64)) })).res.statusCode).toBe(
         404,
       );
-      const updatedVideo = Buffer.concat([video, Buffer.from([0])]);
-      const updatedRevision = createHash("sha256").update(updatedVideo).digest("hex");
-      handler.mockReturnValue({ ...media, video: updatedVideo, revision: updatedRevision });
+      handler.mockReturnValue(media);
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_001);
       try {
         const refreshed = await send(server, { path: asset("player.html") });
-        expectText(refreshed.getBody(), updatedRevision);
-        expect(refreshed.getBody()).not.toContain(revision);
+        expectText(refreshed.getBody(), revision);
+        expect(refreshed.getBody()).not.toContain(updatedRevision);
         const retained = await send(server, {
           path: asset("clip.mp4"),
           headers: { range: "bytes=-1" },
