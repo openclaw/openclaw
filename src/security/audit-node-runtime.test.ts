@@ -12,6 +12,8 @@ it.each([
   ["26.1.0", true],
   ["26.15.0", true],
   ["26.15.1", false],
+  ["27.0.0-alpha.0.3.0", true],
+  ["27.0.0-alpha.0.4.0", false],
   ["27.0.0-nightly20261018", false],
   ["not-a-version", false],
   ["24.16.0", false, "1.4.4"],
@@ -57,10 +59,10 @@ it.each([
         detail: expect.stringContaining("Audit process runtime:"),
         remediation: expect.stringContaining("The Gateway may use a different runtime"),
       });
-      for (const text of [version, "24.24.0+", "26.15.1+"]) {
+      for (const text of [version, "26.15.1+"]) {
         expect(findings[0]?.detail).toContain(text);
       }
-      expect(findings[0]?.detail.includes("CVE-2026-143945")).toBe(version.startsWith("26."));
+      expect(findings[0]?.detail.includes("CVE-2026-143945")).toBe(!version.startsWith("24."));
     }
   },
 );
