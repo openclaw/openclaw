@@ -499,7 +499,7 @@ describe("createVideoGenerateTool", () => {
     expect(saveMediaBuffer).not.toHaveBeenCalled();
   });
 
-  it("starts background generation and wakes the session with URL and saved video names", async () => {
+  it("wakes background video generation with media and resolution adjustments", async () => {
     const url = "https://example.com/generated-lobster.mp4";
     const name = "saved-lobster.mp4";
     taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
@@ -519,6 +519,7 @@ describe("createVideoGenerateTool", () => {
         videoAsset(savedVideo, name),
       ],
       metadata: { taskId: "task-1" },
+      normalization: { resolution: { requested: "1080P", applied: "720p" } },
     });
 
     const tool = createConfiguredVideoTool("vydra/veo3", {
@@ -527,7 +528,7 @@ describe("createVideoGenerateTool", () => {
     });
 
     await withHeldMediaGenerationResult(generate, taskExecutorMocks, async (complete) => {
-      const { result, text, details } = await executeVideo(tool);
+      const { result, text, details } = await executeVideo(tool, { resolution: "1080P" });
 
       expect(text).toContain("Background task started for video generation (task-123).");
       expect(text).toContain("Do not call video_generate again for this request.");
@@ -549,6 +550,7 @@ describe("createVideoGenerateTool", () => {
       expect(wake.result).toContain(`mediaUrl="${url}"`);
       expect(wake.result).toContain(`path="${savedPath}"`);
       expect(wake.result).toContain(`name="${name}"`);
+      expect(wake.result).toContain("Used 720p instead of the requested 1080P.");
       expect(wake.result).not.toContain("MEDIA:");
     });
   });

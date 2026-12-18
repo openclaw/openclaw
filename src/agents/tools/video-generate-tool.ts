@@ -623,13 +623,18 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
-                  const ratio = result.normalization?.aspectRatio;
-                  const ratioMessage =
-                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
-                      ? sanitizeGeneratedMediaDisplayText(
-                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
-                        )
-                      : null;
+                  const geometryMessages = [
+                    result.normalization?.aspectRatio,
+                    result.normalization?.resolution,
+                  ].flatMap((value) =>
+                    value?.requested && value.applied && value.requested !== value.applied
+                      ? [
+                          sanitizeGeneratedMediaDisplayText(
+                            `Used ${value.applied} instead of the requested ${value.requested}.`,
+                          ),
+                        ]
+                      : [],
+                  );
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -637,7 +642,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message, ratioMessage],
+                    messages: [duration.message, ...geometryMessages],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),
