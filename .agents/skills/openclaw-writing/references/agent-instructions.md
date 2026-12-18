@@ -4,7 +4,7 @@ Reference for `AGENTS.md` files, skills, and review prompts. Give the model the 
 
 ## Instruction rules
 
-When an agent misses the goal, look at what it knew when it made the decision. Can you remove conflicting guidance or supply missing context instead of adding a rule? For example, ask for progress updates when something changes for the user, not whenever the agent calls a tool.
+When an agent misses the goal, look at what it knew when it made the decision. Can you remove conflicting guidance or supply missing context instead of adding a rule?
 
 - Cite the PR, issue or commit that motivated a new rule in the PR body, not in the instructions. Keep the rule and any failure rationale that helps the reader act. No incident, no rule.
 - Before adding prose, check whether simplifying the code or using types, existing tooling or tests can prevent the mistake. Keep instructions for judgment calls and non-obvious constraints a senior engineer would otherwise miss.
