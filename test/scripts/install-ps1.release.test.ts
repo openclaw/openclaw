@@ -574,7 +574,8 @@ function Invoke-NpmCommand {
   $global:LASTEXITCODE = if ($script:fixtureEngine) { 0 } else { 1 }
   return $script:fixtureEngine
 }
-function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.15.1'; return $true }
+$script:fixtureInstalledVersion = '26.15.1'
+function Install-Node { $script:upgraded = $true; $script:fixtureVersion = $script:fixtureInstalledVersion; return $true }
 function Test-PreviousGitWrapper { throw 'package stage reached' }
 $InstallMethod = 'npm'
 $Tag = 'extended-stable'
@@ -595,6 +596,7 @@ foreach ($case in $cases) {
 [Console]::SetError($originalError)
 $Tag = 'beta'
 $script:fixtureVersion = ''; $script:fixtureEngine = '>=26.13.0'
+$script:fixtureInstalledVersion = '26.12.1'
 function Invoke-NpmCommand {
   param([string[]]$Arguments)
   if (-not $script:fixtureVersion) { throw 'npm is not provisioned yet' }
