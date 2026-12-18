@@ -508,7 +508,7 @@ export async function startSessionsSendAgentRun(
           status: "error",
           error: "Gateway admission is still pending; inspect this run before retrying.",
           sentBeforeError: true,
-          sessionKey: fallbackSessionKey ?? params.sessionKey,
+          sessionKey: fallbackSessionKey ?? params.requestedSessionKey ?? params.sessionKey,
         }),
       };
     }
@@ -527,14 +527,20 @@ export async function startSessionsSendAgentRun(
 }
 
 function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
+  const sessionKey = params.requestedSessionKey ?? params.sessionKey;
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "error";
   return {
     selfHeld: readAgentSelfHeldRefusal(error),
     ok: false as const,
     result: jsonResult({
       runId: params.runId,
       status: "error",
-      error: error instanceof Error ? error.message : typeof error === "string" ? error : "error",
-      sessionKey: params.sessionKey,
+      error:
+        sessionKey === params.sessionKey
+          ? message
+          : message.replaceAll(params.sessionKey, () => sessionKey),
+      sessionKey,
     }),
   };
 }

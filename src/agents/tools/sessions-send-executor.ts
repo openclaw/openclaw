@@ -608,7 +608,9 @@ export async function executeSessionsSend(
       } catch (error) {
         return sendFailure(
           error instanceof CollectorContinuationError ? "error" : "forbidden",
-          formatErrorMessage(error),
+          runKey
+            ? formatErrorMessage(error).replaceAll(runKey, () => displayKey)
+            : formatErrorMessage(error),
           displayKey,
           runId,
         );
