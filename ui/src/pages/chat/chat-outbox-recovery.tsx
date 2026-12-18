@@ -124,70 +124,71 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       setError("");
       return;
     }
+    let recovery: ReturnType<typeof readChatOutboxRecovery> | null = null;
+    let storageFailed = false;
+    let pendingSources = 2;
+    const settleSource = () => {
+      pendingSources -= 1;
+      // Keep an existing warning until every independent source has answered.
+      if (isCurrent() && (storageFailed || pendingSources === 0)) {
+        setError(
+          storageFailed
+            ? t("chat.outboxRecoveryStorageFailed")
+            : recovery?.blocked
+              ? t("chat.outboxRecoveryFull")
+              : "",
+        );
+      }
+    };
     try {
-      let recovery = host ? readChatOutboxRecovery(host) : null;
-      let storageFailed = false;
-      const publishError = () => {
-        if (isCurrent()) {
-          setError(
-            storageFailed
-              ? t("chat.outboxRecoveryStorageFailed")
-              : recovery?.blocked
-                ? t("chat.outboxRecoveryFull")
-                : "",
-          );
-        }
-      };
+      recovery = host ? readChatOutboxRecovery(host) : null;
       setEntries(recovery?.entries ?? []);
-      // Independent storage owners must still discover drafts if retirement cannot load.
-      const preparingDrafts = (async () => {
-        try {
-          const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
-          if (!isCurrent()) {
-            return;
-          }
-          if (result.status === "storage-failed") {
-            storageFailed = true;
-          } else {
-            setDrafts(result.entries);
-          }
-        } catch {
-          storageFailed = true;
+    } catch {
+      storageFailed = true;
+    }
+    const preparingDrafts = (async () => {
+      try {
+        const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
+        if (!isCurrent()) {
+          return;
         }
-        publishError();
-      })();
+        if (result.status === "storage-failed") {
+          storageFailed = true;
+        } else {
+          setDrafts(result.entries);
+        }
+      } catch {
+        storageFailed = true;
+      } finally {
+        settleSource();
+      }
+    })();
+    try {
       if (
         host &&
         recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
       ) {
-        try {
-          // Receipt retirement must not wait for the optional recovery view to load.
-          const { retireDeliveredChatOutboxRecovery } =
-            await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
-          if (!isCurrent()) {
-            return;
-          }
-          const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
-          if (result !== "unchanged") {
-            recovery = readChatOutboxRecovery(host);
-          }
-          storageFailed ||= result === "storage-failed";
-        } catch {
-          storageFailed = true;
+        // Receipt retirement must not wait for the optional recovery view to load.
+        const { retireDeliveredChatOutboxRecovery } =
+          await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+        if (!isCurrent()) {
+          return;
         }
+        const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
+        if (result !== "unchanged") {
+          recovery = readChatOutboxRecovery(host);
+        }
+        storageFailed ||= result === "storage-failed";
+        setEntries(recovery.entries);
       }
-      if (isCurrent()) {
-        setEntries(recovery?.entries ?? []);
-        publishError();
-      }
-      await preparingDrafts;
     } catch {
-      if (!isCurrent()) {
-        return;
-      }
-      setError(t("chat.outboxRecoveryStorageFailed"));
+      storageFailed = true;
+    } finally {
+      settleSource();
     }
+    await preparingDrafts;
   }
+
   const commitRecovery = action(function* (
     entry: RecoveryEntry,
     operation: "restore" | "discard",

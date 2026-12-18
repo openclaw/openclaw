@@ -1,11 +1,7 @@
 import { createMemo, For } from "solid-js";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerChatOutboxRecoveryEnglish } from "../../i18n/locales/en-chat-outbox-recovery.ts";
-import {
-  captureChatOutboxRecoveryDestination,
-  discardChatOutboxRecovery,
-  restoreChatOutboxRecovery,
-} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import type { discardChatOutboxRecovery } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import {
   parseStoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -55,6 +51,13 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
     }
     let result: ReturnType<typeof discardChatOutboxRecovery>;
     if ("id" in entry) {
+      const {
+        discardChatOutboxRecovery,
+      }: typeof import("../../lib/chat/outbox-recovery-mutations.runtime.ts") =
+        yield import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+      if (!isCurrent()) {
+        return undefined;
+      }
       result = discardChatOutboxRecovery(host, entry, isCurrent);
     } else {
       const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
@@ -77,6 +80,11 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
     );
     return undefined;
   }
+  const {
+    captureChatOutboxRecoveryDestination,
+    restoreChatOutboxRecovery,
+  }: typeof import("../../lib/chat/outbox-recovery-mutations.runtime.ts") =
+    yield import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
   if (!isCurrent()) {
     setError(t("chat.outboxRecoveryConflict"));
     return undefined;
