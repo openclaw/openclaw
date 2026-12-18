@@ -112,7 +112,7 @@ describe("hourly main CI admission", () => {
 
   it("keeps differential guards on the push range, not hourly main-against-itself", () => {
     const guards = ci.jobs["security-fast"].steps.find(
-      (step: { name?: string }) => step.name === "Check main push ratchets and protocol additions",
+      (step: { name?: string }) => step.name === "Check main push repository and protocol checks",
     );
     const baseSha = "b".repeat(40);
     const context = {
@@ -130,9 +130,7 @@ describe("hourly main CI admission", () => {
         steps: { ...context.steps, guard_ripgrep: { outputs: {}, outcome: "failure" } },
       }),
     ).toBe(false);
-    for (const name of ["BASE_SHA", "PROTOCOL_SINCE_BASE_SHA"]) {
-      expect(evaluate(guards.env[name], context)).toBe(baseSha);
-    }
+    expect(evaluate(guards.env.PROTOCOL_SINCE_BASE_SHA, context)).toBe(baseSha);
     for (const eventName of ["workflow_dispatch", "schedule"] as const) {
       expect(evaluate(guards.if, { ...context, eventName })).toBe(false);
     }

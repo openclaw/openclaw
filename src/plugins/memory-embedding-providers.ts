@@ -19,6 +19,8 @@ export type MemoryEmbeddingBatchOptions = Omit<EmbeddingBatchOptions, "chunks"> 
 export type MemoryEmbeddingProviderCallOptions = Pick<EmbeddingProviderCallOptions, "signal">;
 
 export type MemoryEmbeddingProviderRuntime = Omit<EmbeddingProviderRuntime, "batchEmbed"> & {
+  /** Exact earlier index settings that require fresh vectors. Never a cache alias. */
+  indexRebuildFrom?: Pick<EmbeddingProviderIndexIdentity, "model" | "cacheKeyData">;
   batchEmbed?: (options: MemoryEmbeddingBatchOptions) => Promise<number[][] | null>;
 };
 

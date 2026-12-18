@@ -525,8 +525,8 @@ classifies static call sites, not observed query counts:
 | T3        | CLI, Doctor, or developer one-shots.                                           |
 | W         | SQL executing inside workers.                                                  |
 
-`pnpm check:database-worker-ratchet` prevents new main-thread debt. Mark a
-worker-only module `*.worker.ts`, or record it in `workerModules` in
+`pnpm check:database-workers` checks compatibility boundaries and credential
+writers. Mark a worker-only module `*.worker.ts`, or record it in `workerModules` in
 [`database-worker-inventory.mjs`](https://github.com/openclaw/openclaw/blob/main/scripts/database-worker-inventory.mjs)
 with evidence for every caller. A filename or an async function alone does not
 prove worker execution. Update the generator's evidence, not its generated page.
@@ -709,7 +709,7 @@ Personal credential and GitHub publication owners are concrete examples:
 [`user-model-account-authority.ts`](https://github.com/openclaw/openclaw/blob/main/src/state/user-model-account-authority.ts)
 and [`github-publication-receipts.ts`](https://github.com/openclaw/openclaw/blob/main/src/state/github-publication-receipts.ts).
 The credential writer-custody guard checks reviewed writer edges and table DML
-sinks through the database worker ratchet. It catches unregistered writers that
+sinks through `pnpm check:database-workers`. It catches unregistered writers that
 would bypass receipt publication; it does not certify every database writer.
 See [`personal-credential-writer-guard.mts`](https://github.com/openclaw/openclaw/blob/main/scripts/lib/personal-credential-writer-guard.mts).
 
@@ -1725,7 +1725,7 @@ This changes no schemas, retention, stored bytes, or update behavior.
 
 ## Live T1 and deprecated compatibility
 
-`pnpm check:database-worker-ratchet` reports live **T1** separately from
+The [worker inventory](worker-access-inventory.md) reports live **T1** separately from
 **T1-compat** (deprecated-only synchronous compatibility). T1 remains a
 conservative inventory of bundled-reachable or unproven runtime/mixed SQL;
 T1-compat is not worker execution or a runtime speedup. The combined count still
@@ -1763,9 +1763,9 @@ service singletons, the check follows the public type member back to its reviewe
 implementation. Calling or escaping that member from ordinary bundled code still
 fails the check.
 
-The same check runs from the inventory generator and the worker ratchet, including
-staged-source checks. Adding a bundled caller fails even if another T1 call is
-removed in the same change. Shared kernels may have both worker and deprecated
+Both the inventory generator and `pnpm check:database-workers` reject bundled
+callers of deprecated-only boundaries. Use `--staged` with the check to inspect
+the index. Shared kernels may have both worker and deprecated
 callers, but no unproven main-thread caller. Worker callers alone do not prove
 that. The generated inventory lists the largest live owners and the lexical
 API/operation at each remaining T1 site, including conservative residuals.
@@ -3324,9 +3324,7 @@ safety. Reviewed mixed modules use named operation paths, optionally narrowed to
 a variable initializer, rather than line numbers. Initializer exceptions exclude
 nested function bodies; unreviewed sites retain their conservative classification. Trace every
 production caller before adding an operation exception, and update existing
-reviewed overrides instead of shadowing them with worker-module entries. The
-ratchet applies the same classification rules to the base and candidate sources,
-so metadata corrections alone do not offset unrelated T1 growth.
+reviewed overrides instead of shadowing them with worker-module entries.
 
 Maintenance overrides require actual boot or one-shot caller evidence. Lazy
 database admission, idle-close cleanup, restart signal/retry paths, and CLI
@@ -7459,7 +7457,7 @@ through the existing transport; it does not grant authority from a worker snapsh
 Writer-entry custody covers login, import, setup, provider persistence, OAuth
 claim and settlement, logout, external-CLI synchronization, secrets apply and
 rollback, Doctor and relocation, catalog writes, and generic machine-state writes
-that accept the credential key. The custody ratchet checks the reviewed entry
+that accept the credential key. The custody guard checks the reviewed entry
 edges, including released synchronous SDK writers, whose signatures remain
 unchanged. Their synchronous reader still reaches the native auth JSON primitives,
 so those static T1 sites remain SDK compatibility debt. The Codex final guard no

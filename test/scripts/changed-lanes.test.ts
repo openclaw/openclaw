@@ -56,11 +56,7 @@ const testNodeExecPath = resolveTestNodeExecPath();
 const githubActivityHelper = ".agents/skills/openclaw-pr-maintainer/scripts/github-activity.sh";
 const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
-const sourceRatchets = [
-  "check:assertion-safety",
-  "check:test-timeout-race-ratchet",
-  "check:test-mock-exports",
-];
+const databaseChecks = ["check:database-workers", "check:sql-portability"];
 
 const gitIdentity = ["-c", "user.email=test@example.com", "-c", "user.name=Test User"];
 const git = (cwd: string, args: string[]) =>
@@ -285,7 +281,7 @@ function runChangedFormatLane(cwd: string, changedPaths: string[]) {
 
 function runChangedCheckWithRecordedCommands(
   failingCommand: string | null,
-  paths = ["docs/.generated/config-baseline.counts.json", "src/gateway/server-runtime-state.ts"],
+  paths = ["docs/.generated/config-baseline.sha256", "src/gateway/server-runtime-state.ts"],
   cwd = repoRoot,
   options: { delegateCompilers?: boolean; failureCode?: number } = {},
 ) {
@@ -613,8 +609,8 @@ describe("scripts/changed-lanes", () => {
     expect(checked.stderr).toContain("-- src/feature.test.ts");
     expect(checked.stderr).not.toContain("docs/incoming.md");
     expect(checked.stderr).not.toContain("src/unstaged.ts");
-    for (const command of sourceRatchets) {
-      expect(checked.stderr).toContain(`${command} --staged --base ${base}`);
+    for (const command of databaseChecks) {
+      expect(checked.stderr).toContain(`${command} --staged`);
     }
     expect(checked.stderr).toContain(
       `scripts/report-test-temp-creations.mjs --staged --base ${base}`,
@@ -852,39 +848,35 @@ describe("scripts/changed-lanes", () => {
     expect(parseChangedLaneOutput(result.stdout).lanes.all).toBe(true);
   });
 
-  it.each([["config/assertion-safety-baseline.txt", "check:assertion-safety"]])(
-    "targets mixed-owner lint while retaining the guard for %s",
-    (baseline, guard) => {
-      const result = detectChangedLanes([
-        baseline,
-        ".github/workflows/ci.yml",
-        "src/gateway/node-registry.ts",
-        "extensions/lmstudio/src/models.fetch.ts",
-        "scripts/check-changed.mjs",
-        "test/helpers/temp-dir.ts",
-      ]);
-      const plan = createChangedCheckPlan(result, { env: { PATH: "/usr/bin" } });
+  it("targets mixed-owner lint while retaining source checks", () => {
+    const result = detectChangedLanes([
+      ".github/workflows/ci.yml",
+      "src/gateway/node-registry.ts",
+      "extensions/lmstudio/src/models.fetch.ts",
+      "scripts/check-changed.mjs",
+      "test/helpers/temp-dir.ts",
+    ]);
+    const plan = createChangedCheckPlan(result, { env: { PATH: "/usr/bin" } });
 
-      for (const [owner, tsconfig, target] of [
-        ["core", "config/tsconfig/oxlint.core.json", "src/gateway/node-registry.ts"],
-        ["extension", "extensions/tsconfig.json", "extensions/lmstudio/src/models.fetch.ts"],
-        ["script", "config/tsconfig/oxlint.scripts.json", "scripts/check-changed.mjs"],
-        ["test root", "test/tsconfig/tsconfig.test.root.json", "test/helpers/temp-dir.ts"],
-      ]) {
-        expect(plan.commands).toContainEqual(
-          expect.objectContaining({
-            name: `lint ${owner} changed file`,
-            args: ["scripts/run-oxlint.mjs", "--tsconfig", tsconfig, target],
-          }),
-        );
-      }
-      const commandNames = plan.commands.map((command) => command.args[0]);
-      expect(commandNames).toContain(guard);
-      for (const fullLane of ["lint:core", "lint:extensions", "lint:scripts"]) {
-        expect(commandNames).not.toContain(fullLane);
-      }
-    },
-  );
+    for (const [owner, tsconfig, target] of [
+      ["core", "config/tsconfig/oxlint.core.json", "src/gateway/node-registry.ts"],
+      ["extension", "extensions/tsconfig.json", "extensions/lmstudio/src/models.fetch.ts"],
+      ["script", "config/tsconfig/oxlint.scripts.json", "scripts/check-changed.mjs"],
+      ["test root", "test/tsconfig/tsconfig.test.root.json", "test/helpers/temp-dir.ts"],
+    ]) {
+      expect(plan.commands).toContainEqual(
+        expect.objectContaining({
+          name: `lint ${owner} changed file`,
+          args: ["scripts/run-oxlint.mjs", "--tsconfig", tsconfig, target],
+        }),
+      );
+    }
+    const commandNames = plan.commands.map((command) => command.args[0]);
+    expect(commandNames).toContain("check:lint-disables");
+    for (const fullLane of ["lint:core", "lint:extensions", "lint:scripts"]) {
+      expect(commandNames).not.toContain(fullLane);
+    }
+  });
 
   it.each(["linux", "darwin", "win32"] as const)(
     "preserves root and core/UI lint coverage and batching on %s",
@@ -1251,7 +1243,8 @@ describe("scripts/changed-lanes", () => {
       expect.arrayContaining([
         "format changed files",
         "blanket lint disables",
-        "assertion SAFETY comment ratchet",
+        "database worker checks",
+        "SQL portability",
         "dead export scan (skip with OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE=1)",
       ]),
     );
@@ -1351,17 +1344,18 @@ describe("scripts/changed-lanes", () => {
     }
   });
 
-  it("forwards staged and worktree bases to source ratchets", () => {
+  it.each([false, true])("keeps the comparison base out of full lint (staged=%s)", (staged) => {
+    const result = detectChangedLanes(["pnpm-lock.yaml"]);
+    const plan = createChangedCheckPlan(result, { staged, base: "HEAD" });
+    expect(checkArgs(plan, "lint")).toEqual(staged ? ["lint", "--staged"] : ["lint"]);
+  });
+
+  it("checks staged or worktree database sources without a comparison base", () => {
     const result = detectChangedLanes(["src/runtime.ts"]);
     for (const staged of [false, true]) {
       const plan = createChangedCheckPlan(result, { staged, base: "main" });
-      for (const owner of sourceRatchets) {
-        expect(checkArgs(plan, owner)).toEqual([
-          owner,
-          ...(staged ? ["--staged"] : []),
-          "--base",
-          "main",
-        ]);
+      for (const owner of databaseChecks) {
+        expect(checkArgs(plan, owner)).toEqual([owner, ...(staged ? ["--staged"] : [])]);
       }
     }
   });

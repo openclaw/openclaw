@@ -10,7 +10,7 @@ import { createTranscriptCaptureAppends } from "../../transcripts/capture-append
 import { activeSessions } from "../../transcripts/capture-startup.js";
 import type { TranscriptSourceProvider } from "../../transcripts/provider-types.js";
 import { type TranscriptsStore, transcriptSessionSelector } from "../../transcripts/store.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
 import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createTranscriptsTool } from "./transcripts-tool.js";

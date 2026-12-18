@@ -44,7 +44,7 @@ export function canSkipNpmLockSetup({ cwd = process.cwd(), base = "", historical
         stdio: ["ignore", "pipe", "pipe"],
         maxBuffer: 16 * 1024 * 1024,
       });
-    if (git(["rev-parse", "refs/remotes/origin/ci-ratchet-base^{commit}"]).trim() !== base) {
+    if (git(["rev-parse", "refs/remotes/origin/ci-check-base^{commit}"]).trim() !== base) {
       return false;
     }
     const diff = (range) => git(["diff", "--no-renames", "--name-only", "-z", range, "--"]);
