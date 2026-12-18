@@ -145,3 +145,19 @@ it("masks credentials before display truncation without changing the execution p
   expect(display.commandPreview).not.toContain("ghp_aaaaaaaa");
   expect(request).toEqual(original);
 });
+
+it.each([
+  ["PGPASSWORD=x;id", "PGPASSWORD=***;id"],
+  ["PGPASSWORD=x&&echo ok", "PGPASSWORD=***&&echo ok"],
+  ["PGPASSWORD=$(id) psql", "PGPASSWORD=$(id) psql"],
+  ['PGPASSWORD="$(id)" psql', 'PGPASSWORD="$(id)" psql'],
+  ["PGPASSWORD=`id` psql", "PGPASSWORD=`id` psql"],
+  ["PGPASSWORD='hunter2' psql", "PGPASSWORD='***' psql"],
+  ["PGPASSWORD=$PASSWORD psql", "PGPASSWORD=$PASSWORD psql"],
+])("keeps shell syntax visible in command and preview: %s", (command, expected) => {
+  const request = { command, commandPreview: "env " + command };
+  expect(resolveExecApprovalCommandDisplay(request)).toEqual({
+    commandText: expected,
+    commandPreview: "env " + expected,
+  });
+});

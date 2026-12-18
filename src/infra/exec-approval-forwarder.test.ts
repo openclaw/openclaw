@@ -553,6 +553,14 @@ describe("exec approval forwarder", () => {
 
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
     {
+      request: { command: "PGPASSWORD=x;id" },
+      expectedText: "Command: `PGPASSWORD=***;id`",
+    },
+    {
+      request: { command: "PGPASSWORD=$(id) psql" },
+      expectedText: "Command: `PGPASSWORD=$(id) psql`",
+    },
+    {
       request: { command: "PGPASSWORD=hunter2 psql" },
       expectedText: "Command: `PGPASSWORD=*** psql`",
     },
