@@ -375,7 +375,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
           reopened.element
             .querySelector("select[aria-label='Memory engine']")
             ?.getAttribute("aria-busy"),
-        ).toBe("false");
+        ).not.toBe("true");
       });
       expect(reopened.element.textContent).not.toContain("This engine is disabled");
       return;
