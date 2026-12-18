@@ -210,7 +210,6 @@ export async function preflightOpenClawDatabaseSchemas(
   purpose: AgentDeletionJournalPurpose = "maintenance",
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   const startedAt = performance.now();
-  const stateMetrics: Partial<AgentDatabasePreflightStats> = {};
   const options = isArtifactPreservingStateRead("agent")
     ? { ...inputOptions, preserveSourceArtifacts: true }
     : inputOptions;
@@ -395,7 +394,6 @@ export async function preflightOpenClawDatabaseSchemas(
           throw new Error("Missing state schema inspection result");
         }
         Object.assign(result, inspection.schemas);
-        Object.assign(stateMetrics, inspection.startupMetrics);
         stateInspectionErrors.push(...inspection.inspectionErrors);
         inspection.schemas.indeterminate.forEach((row, index) => {
           const error = inspection.inspectionErrors[index];
@@ -770,7 +768,6 @@ export async function preflightOpenClawDatabaseSchemas(
   stats.schemaProcessCount += prestartedReader?.processCount ?? 0;
   options.onAgentInspection?.({
     ...stats,
-    ...stateMetrics,
     statePreflightMs: agentStartedAt - startedAt,
     agentPreflightMs: performance.now() - agentStartedAt,
   });

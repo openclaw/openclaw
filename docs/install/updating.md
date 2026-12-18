@@ -559,7 +559,7 @@ keep these invariants. Implementation details and rationale are
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
   A running Gateway reuses its shared-state integrity admission when recording a
-  new update run. Candidate startup checks its state or reuses a current seal.
+  new update run. Candidate startup checks its state.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,

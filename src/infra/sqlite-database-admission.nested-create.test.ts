@@ -61,7 +61,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
       return statSync(...args);
     });
     try {
-      databaseAdmission.readSqliteDatabaseCleanClose(location);
+      databaseAdmission.readSqliteDatabaseIntegrityVerification(location);
       expect(monitor.drain().stalls).toEqual([
         expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
       ]);
