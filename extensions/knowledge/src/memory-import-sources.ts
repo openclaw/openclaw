@@ -51,7 +51,7 @@ const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as cons
 
 function mentionsCalendarDate(text: string) {
   const calendarText = text.replace(
-    /(?<![\d/.-])\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b/gu,
+    /(?<![\d/.-])\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b|#\d+\b/gu,
     " ",
   );
   if (!/\d/u.test(calendarText)) {
