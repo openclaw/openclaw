@@ -271,6 +271,47 @@ or credentials. The
 [plugin reference](https://github.com/openclaw/openclaw/blob/main/extensions/agentsapi/README.md)
 has connection settings, header references, and tool filters.
 
+### Hosted network policy
+
+For `openai_hosted` sessions, control the hosted environment's outbound network
+access with `plugins.entries.agentsapi.config.openai_host.network`. Merge this
+into your existing configuration:
+
+```json5
+{
+  plugins: {
+    entries: {
+      agentsapi: {
+        config: {
+          openai_host: {
+            network: {
+              access: "restricted",
+              allowed_domains: ["api.github.com", "pypi.org", "files.pythonhosted.org"],
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+- `access` accepts `enabled`, `disabled`, or `restricted`. The plugin forwards
+  the policy unchanged to the hosted session environment.
+- `restricted` allows only the exact hostnames in `allowed_domains`. The API
+  accepts 1-100 entries without wildcards, protocols, paths, or ports; include
+  subdomains and redirect destinations separately. Domain validation errors
+  surface through the normal attempt failure path.
+- Hosted stdio MCP servers currently require `enabled` access. Service-origin
+  remote MCP connections do not use the hosted environment's network policy.
+- Omitting `network` or setting it to `null` keeps the API default and existing
+  hosted bindings. Self-hosted sessions ignore this setting.
+
+Adding, changing, or removing a configured network policy refuses continuation
+until you start a new conversation with `/new` or `/reset`. See the
+[official hosted network guide](https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted#control-network-access)
+for the API-side behavior.
+
 ### Self-hosted execution
 
 Self-hosted execution keeps the agent harness in OpenAI's cloud and runs commands
