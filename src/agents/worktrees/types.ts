@@ -154,6 +154,7 @@ export type CreateManagedWorktreeParams = {
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
+  canStartSetup?: () => boolean;
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;
   signal?: AbortSignal;

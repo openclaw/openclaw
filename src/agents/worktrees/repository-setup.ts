@@ -103,6 +103,9 @@ async function runSetupScript(
     const operation = await withWorktreeSource(params, (current) => {
       current.signal?.throwIfAborted();
       current.commitGuard?.();
+      if (params.canStartSetup && !params.canStartSetup()) {
+        return undefined;
+      }
       pending = runInCallerContext(() =>
         runCommandWithTimeout([setupScript], {
           timeoutMs,
@@ -118,6 +121,9 @@ async function runSetupScript(
       void pending.catch(() => undefined);
       return { completion: pending };
     });
+    if (!operation) {
+      return;
+    }
     result = await operation.completion;
   } catch (error) {
     if (pending) {

@@ -226,18 +226,22 @@ Removal snapshots skip provisioned files inside `node_modules`; reinstall depend
 
 ## Run repository setup
 
-If `.openclaw/worktree-setup.sh` exists in the source repository and is executable, OpenClaw runs it in the new worktree with:
+Directly connected administrators (`operator.admin`) can request host setup for trusted repositories by passing `worktree: true` to `sessions.create`. Selecting a project or Git URL alone skips setup, as do sandboxed sessions and required cloud profiles.
+
+OpenClaw rechecks permission before setup. Only the original request can resume setup after restart for that session and repository. Later messages can retry checkout only.
+
+When allowed, OpenClaw runs the source repository’s executable `.openclaw/worktree-setup.sh` in the new worktree with these variables.
 
 ```text
 OPENCLAW_SOURCE_TREE_PATH=<source checkout>
 OPENCLAW_WORKTREE_PATH=<managed worktree>
 ```
 
-A nonzero exit aborts creation and removes the worktree and branch. There is no config key for it. Failures report the exit code, signal, or a 120-second timeout with recent output; check for slow downloads, unavailable services, or interactive prompts. Submodules are not populated, even with `submodule.recurse`; initialize them in the script if needed.
+A nonzero exit removes the worktree and branch. Failures include recent output and exit code, signal or 120-second timeout. Check downloads, services and interactive prompts. Setup has no config key. Initialize submodules in the script even with `submodule.recurse`.
 
 ## Session worktrees
 
-Native `sessions_spawn` children can use a managed worktree while remaining hidden:
+Visible and hidden `sessions_spawn` children skip host setup.
 
 ```json
 {
@@ -254,21 +258,23 @@ Native `sessions_spawn` children can use a managed worktree while remaining hidd
 }
 ```
 
-The first turn waits for the worktree. `cleanup: "delete"` snapshots and removes it; `"keep"` leaves it to idle and archive cleanup. `projectId`, `worktreeName`, and `worktreeBaseRef` require `worktree: true`, and `projectId` and `cwd` are mutually exclusive. `group`, `projectGitUrl`, and cloud placement are visible-only; ACP does not accept worktree parameters. See [Sub-agent tool parameters](/tools/subagents/tool-reference#tool-parameters). A same-agent spawn without `cwd` uses the parent's repository or project and gets its own worktree.
+The first turn waits for checkout. `cleanup: "delete"` snapshots and removes it. `"keep"` allows idle and archive cleanup. `projectId`, `worktreeName` and `worktreeBaseRef` require `worktree: true`. `projectId` excludes `cwd`. Only visible children accept `group`, `projectGitUrl` or cloud placement. ACP rejects [worktree parameters](/tools/subagents/tool-reference#tool-parameters). Same-agent children without `cwd` get separate worktrees from the parent’s repository or project.
 
-For an empty isolated session, call `sessions.create` with `worktree: true` and `worktreeSource: "empty"`. It cannot be combined with `cwd`, project or repository selection, an external catalog, `execNode`, or `worktreeBaseRef`. The Control UI uses it for **New workspace** on paired devices and cloud destinations. Each such session gets its own repository under `<openclaw-state-dir>/worktree-sources/empty`.
+For **New workspace** on paired devices or cloud, `sessions.create` uses `worktree: true` and `worktreeSource: "empty"` for a private repository under `<openclaw-state-dir>/worktree-sources/empty`. Omit `cwd`, project, repository, external catalog, `execNode` and `worktreeBaseRef`.
 
 ### Start from the apps
 
-On **New session**, use the **Place** picker to choose a Gateway folder, then select **Worktree** with an optional base branch and name. **Worktree** appears only for a Git checkout with at least one commit; other folders run directly. The base field suggests up to 100 local and 100 remote refs, but you can type any branch or commit. **Projects** starts the same flow at [`operator.write`](/gateway/operator-scopes); arbitrary host folders need `operator.admin`. iOS offers it in Chat actions and Android beside New Chat. With a paired device or cloud profile, the Gateway keeps a managed-worktree mirror. To skip the Gateway checkout, use [repository cloud sessions](/gateway/cloud-workers#dispatching-a-session).
+In **New session > Place**, choose a Gateway folder, then **Worktree**. Only Git checkouts with commits qualify. Other folders run directly. Optionally name the worktree and enter any branch or commit. Suggestions include up to 100 local and 100 remote refs. **Projects** needs [`operator.write`](/gateway/operator-scopes). Arbitrary folders require `operator.admin`. Use Chat actions on iOS or look beside New Chat on Android.
 
-If preparation fails, the session and chat show the reason, including the failing command and its exit or timeout.
+Devices and cloud profiles keep Gateway mirrors. [Repository cloud sessions](/gateway/cloud-workers/dispatching-a-session) skip the mirror.
 
-Agents can call `suggest_task` for follow-up work. The TUI's **Start in a new session** runs in the suggested folder without a worktree (`taskSuggestions.accept` with `mode: "local"`). RPC clients can request `worktree` (default), `session`, or `cloud`. Suggestions do not survive a restart.
+Session and chat report failed commands and exits or timeouts.
+
+Suggestions from `suggest_task` expire on restart. TUI **Start in a new session** uses the suggested folder directly (`taskSuggestions.accept`, `mode: "local"`). RPC also supports `worktree` (default), `session` and `cloud`.
 
 ### Ownership and parameters
 
-The session owns its worktree and every run uses it. A repository subdirectory runs from the matching subdirectory of a root-anchored worktree. Creation needs `operator.write`. Git hooks and filesystem monitors are always disabled. `.openclaw/worktree-setup.sh` runs only for `operator.admin` callers; `.worktreeinclude` applies to everyone.
+All runs share the session worktree, preserving repository-relative subdirectories. Creation needs `operator.write`. Git hooks and filesystem monitors stay disabled. `.worktreeinclude` applies to everyone.
 
 `sessions.create` options:
 
@@ -280,7 +286,7 @@ The session owns its worktree and every run uses it. A repository subdirectory r
 | `worktreeName`              | Branch becomes `openclaw/<name>`. Default: label or generated title (40 characters max) plus a six-character ID, or a crustacean fallback. |
 | `repository: { url, ref? }` | Remote-owned repository session without a Gateway path.                                                                                    |
 
-If a fallback-named checkout publishes, it pushes to `openclaw/<label or title>-<worktree ID suffix>` (not for incognito sessions). With an initial message, creation returns before preparation finishes and the chat shows progress. The session row stores `worktree: { id, branch, repoRoot }`.
+Outside incognito, fallback names publish to `openclaw/<label or title>-<worktree ID suffix>`. With initial input, creation returns early. Chat shows progress. Session rows store `worktree: { id, branch, repoRoot }`.
 
 ### Reset, archive, and delete
 

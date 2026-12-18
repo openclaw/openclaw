@@ -12,12 +12,16 @@ import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/workt
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import {
+  captureSessionEntryMetadataRead,
+  captureSessionEntrySourceAssertion,
+} from "../../config/sessions/session-entry-source-authority.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { sessionWorktreeSetupConsent } from "../../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
@@ -45,7 +49,6 @@ import {
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { githubApiToken } from "../github-public-api.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { projectRequesterForClient, resolveProjectAccess } from "../project-access.js";
 import { prepareGatewayProjectGitHubIdentity } from "../project-github-identity.js";
 import { commitPreparedSessionWorkspace } from "../session-lifecycle-preparation.js";
@@ -54,6 +57,8 @@ import { invalidSessionRequest } from "../session-request-error.js";
 import { resolveExplicitSessionName } from "../session-title-state.js";
 import {
   prepareSessionWorktree,
+  sessionWorktreeSetupRequest,
+  type SessionWorktreeSetupRequest,
   resolveSessionWorktreeBase,
 } from "../session-worktree-preparation.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
@@ -262,7 +267,14 @@ export function prepareSessionWorkspace(params: {
     context,
     signal,
     assertCurrent: assertRunOwnership,
-    runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+    setup:
+      admission.commitInitialInput &&
+      sessionWorktreeSetupRequest({
+        runId: clientRunId,
+        client,
+        authority: admission.operatorAuthority,
+        getCurrentConfig: context.getRuntimeConfig,
+      }),
     onPromptReady: session.cfg.cloudWorkers?.requiredProfile
       ? undefined
       : () => promptReady.resolve(),
@@ -317,7 +329,7 @@ export async function prepareSessionWorkspaceForRun(params: {
     Pick<GatewayRequestHandlerOptions["context"], "logGateway">;
   signal: AbortSignal;
   assertCurrent: SessionSourceAssertion;
-  runSetupScript: boolean;
+  setup?: SessionWorktreeSetupRequest;
   onPromptReady?: () => void;
 }): Promise<void> {
   const {
@@ -432,6 +444,13 @@ export async function prepareSessionWorkspaceForRun(params: {
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
       pending ??= { titleSource: "" };
+      const setup =
+        params.setup &&
+        pending.setupConsent &&
+        pending.setupConsent ===
+          sessionWorktreeSetupConsent(params.setup.source, target, saved, pending)
+          ? params.setup
+          : undefined;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
         const prepareDefault = async () => {
@@ -471,6 +490,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       }
       if (acceptedBase) {
         const next = { ...pending, ...acceptedBase };
+        next.setupConsent = sessionWorktreeSetupConsent(setup?.source, target, saved, next);
         const updated = await patchSessionEntryCore(
           target,
           (current) => {
@@ -489,21 +509,52 @@ export async function prepareSessionWorkspaceForRun(params: {
         saved = { ...saved, ...updated };
         pending = next;
       }
+      const worktreeTarget = {
+        ...target,
+        key: sessionKey,
+        entry: saved,
+        projectId: project?.id ?? saved.projectId,
+        sandboxRequired: saved.sandbox === "required",
+      };
+      const runSetupScript = setup?.allows(worktreeTarget) === true;
+      await using intent = {
+        current: runSetupScript
+          ? await captureSessionEntrySourceAssertion({
+              scope: target,
+              expected: saved,
+              fields: [
+                "sessionId",
+                "lifecycleRevision",
+                "projectId",
+                "pendingProjectGitUrl",
+                "pendingWorktree",
+                "sandbox",
+              ],
+              assertCurrent: assertProjectCurrent,
+              refuse() {
+                throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+              },
+            }).prepareSessionSource()
+          : undefined,
+        async [Symbol.asyncDispose]() {
+          await this.current?.release?.();
+        },
+      };
       const result = await prepareSessionWorktree({
         cfg,
-        target: {
-          ...target,
-          key: sessionKey,
-          entry: saved,
-          projectId: project?.id ?? saved.projectId,
-          sandboxRequired: saved.sandbox === "required",
-        },
+        target: worktreeTarget,
         workspace: directory,
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
         label: resolveExplicitSessionName(saved),
-        runSetupScript: !cfg.cloudWorkers?.requiredProfile && params.runSetupScript,
+        runSetupScript,
+        canStartSetup: setup
+          ? () => {
+              intent.current?.assertCurrent();
+              return setup.allows(worktreeTarget);
+            }
+          : undefined,
         signal,
         commitGuard: assertProjectCurrent,
         onProgress: (stage) =>

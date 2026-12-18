@@ -4,11 +4,13 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { managedWorktrees } from "../../agents/worktrees/service.js";
+import * as repositorySetup from "../../agents/worktrees/repository-setup.js";
+import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees/service.js";
 import {
   loadSessionEntry,
   loadTranscriptEventsSync,
 } from "../../config/sessions/session-accessor.js";
+import * as processes from "../../process/exec.js";
 import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
@@ -23,12 +25,14 @@ import {
   settleWorkspaceRuns,
   successfulSessionRequest as requestOk,
 } from "../server.sessions.create.projects.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { sessionTitleRequests } from "../session-title-state.js";
 import { dispatchInboundMessageMock, testState } from "../test-helpers.js";
 import {
   directSessionReq,
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
+import type { GatewayClient } from "./client-types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
@@ -54,6 +58,79 @@ const sendRun = (
 const gitUrl = "https://github.com/openclaw/openclaw.git";
 const projectCloneMocks = vi.hoisted(() => ({ materialize: vi.fn() }));
 
+function operatorClient(scopes = ["operator.admin"]): GatewayClient {
+  return { connId: "worktree-operator", connect: gatewayConnect(scopes) };
+}
+
+async function observeSetup(workspace: string) {
+  const setup = path.join(workspace, ".openclaw", "worktree-setup.sh");
+  await fs.mkdir(path.dirname(setup));
+  await fs.writeFile(setup, "", { mode: 0o755 });
+  const start = vi.fn();
+  const run = processes.runCommandWithTimeout;
+  const spy = vi
+    .spyOn(processes, "runCommandWithTimeout")
+    .mockImplementation(async (argv, options) => {
+      if (path.basename(argv[0] ?? "") === "worktree-setup.sh") {
+        start();
+        throw new Error("worktree setup interrupted");
+      }
+      return run(argv, options);
+    });
+  return { start, [Symbol.dispose]: () => spy.mockRestore() };
+}
+
+test("a withdrawn setup permission keeps the checkout and skips the process", async () => {
+  const { workspace } = await workspaceFixture("withdrawn-setup");
+  const client = operatorClient();
+  using setup = await observeSetup(workspace);
+  const complete = repositorySetup.completeRepositoryWorktreeSetup;
+  using preparation = vi
+    .spyOn(repositorySetup, "completeRepositoryWorktreeSetup")
+    .mockImplementationOnce((...args) => {
+      client.connect.scopes = ["operator.write"];
+      return complete(...args);
+    });
+  const key = "agent:main:dashboard:withdrawn-setup";
+  try {
+    await createRun({ key, worktreeName: "withdrawn" }, { client });
+    expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
+    expect(setup.start).not.toHaveBeenCalled();
+    expect(await managedWorktrees.findLiveByOwner("session", key)).toBeDefined();
+  } finally {
+    await removeOwnedSessionWorktree(key);
+  }
+});
+
+test.each([
+  { caller: "direct admin", scopes: ["operator.admin"], setup: true },
+  { caller: "synthetic admin", scopes: ["operator.admin"], synthetic: true, setup: false },
+  { caller: "writer", scopes: ["operator.write"], setup: false },
+  { caller: "sandboxed admin", scopes: ["operator.admin"], sandbox: true, setup: false },
+])(
+  "sessions.create prepares an explicit worktree for a $caller",
+  async ({ scopes, synthetic, sandbox, setup }) => {
+    await workspaceFixture("worktree-setup", sandbox);
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+    const key = "agent:main:dashboard:explicit-worktree";
+    try {
+      await createRun(
+        { key, worktreeName: "explicit" },
+        {
+          client: {
+            ...operatorClient(scopes),
+            ...(synthetic ? { internal: { syntheticClient: true } } : {}),
+          },
+        },
+      );
+      expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: setup }));
+      expect(await managedWorktrees.findLiveByOwner("session", key)).toBeDefined();
+    } finally {
+      await removeOwnedSessionWorktree(key);
+    }
+  },
+);
+
 test.each([
   { selector: "project", worktree: undefined },
   { selector: "project", worktree: false },
@@ -69,6 +146,7 @@ test.each([
       originUrl: gitUrl,
     });
     const key = "agent:main:dashboard:shared-clone";
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     try {
       await requestOk(
         "sessions.create",
@@ -78,8 +156,9 @@ test.each([
           ...(selector === "folder" ? { cwd: projectRoot } : { projectId: project.id }),
           worktree,
         },
-        controlUiClient,
+        { client: operatorClient() },
       );
+      expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
       const entry = readSession(storePath, key);
       expect(entry?.worktree?.id).toBeDefined();
       expect(entry?.projectId).toBe(project.id);
@@ -99,10 +178,10 @@ test.each([
   },
 );
 
-async function workspaceFixture(name: string) {
+async function workspaceFixture(name: string, sandbox = false) {
   const root = tempDirs.make(`openclaw-session-${name}-`);
   const workspace = await initializeRepository(root, "workspace");
-  testState.agentConfig = { workspace };
+  testState.agentConfig = { workspace, ...(sandbox ? { sandbox: { mode: "all" as const } } : {}) };
   return { root, workspace, ...(await createSessionStoreDir()) };
 }
 
@@ -277,9 +356,7 @@ test.each(["local", "remote"] as const)(
     const { workspace, storePath } = await workspaceFixture("pinned-worktree-base");
     await git(workspace, "branch", "base");
     const acceptedCommit = (await git(workspace, "rev-parse", "base")).stdout.trim();
-    const setup = path.join(workspace, ".openclaw", "worktree-setup.sh");
-    await fs.mkdir(path.dirname(setup));
-    await fs.writeFile(setup, "#!/bin/sh\nexit 23\n", { mode: 0o755 });
+    using setup = await observeSetup(workspace);
     if (source === "remote") {
       projectCloneMocks.materialize.mockResolvedValue(
         await registerClonedProjectRegistry({
@@ -290,7 +367,7 @@ test.each(["local", "remote"] as const)(
       );
     }
     const context = runContext();
-    const options = { client: { connect: { scopes: ["operator.admin"] } } as never, context };
+    const options = { client: operatorClient(), context };
     const created = await createRun(
       {
         message: "start",
@@ -306,15 +383,19 @@ test.each(["local", "remote"] as const)(
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(readSession(storePath, sessionKey)).toMatchObject({
         status: "failed",
-        lastRunError: expect.stringContaining("23"),
-        pendingWorktree: { baseRef: "base", baseCommit: acceptedCommit },
+        lastRunError: expect.stringContaining("worktree setup interrupted"),
+        pendingWorktree: {
+          baseRef: "base",
+          baseCommit: acceptedCommit,
+          setupConsent: expect.any(String),
+        },
       });
       expect(await managedWorktrees.findLiveByOwner("session", sessionKey)).toBeUndefined();
       await git(workspace, "commit", "--allow-empty", "-m", "move base");
       await git(workspace, "branch", "-f", "base", "HEAD");
-      await fs.writeFile(setup, "#!/bin/sh\nexit 0\n");
       await sendRun(sessionKey, "retry", "retry-pinned-base", options);
       await settleWorkspaceRuns(context, storePath, sessionKey);
+      expect(setup.start).toHaveBeenCalledOnce();
       expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
       const worktree = await managedWorktrees.findLiveByOwner("session", sessionKey);
       if (!worktree) {

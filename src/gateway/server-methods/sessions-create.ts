@@ -50,7 +50,7 @@ import {
 } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
-  canRunSessionWorktreeSetup,
+  sessionWorktreeSetupRequest,
   prepareSessionWorktreeCreation,
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -432,12 +432,26 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, preparedRoot.error);
     }
     sessionCwd = preparedRoot?.value.sessionCwd;
-    if (repository) {
-      prepareLifecycle = prepareSessionRepositoryWorkspace(repository, {
-        branchPrefix: cfg.repositoryBranchPrefix,
-        runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
-        assertCurrent: commitGuard,
+    const requestSetup = async () =>
+      (creationParams.worktree === true || Boolean(creationParams.repository)) &&
+      !requiredProfile &&
+      !agentCreated &&
+      preparedCreation.via === "operator" &&
+      sessionWorktreeSetupRequest({
+        runId: initialRunId,
+        client,
+        authority: (await operatorCapture.preparation)?.authority,
+        getCurrentConfig,
       });
+    if (repository) {
+      prepareLifecycle = async (target) => {
+        const setup = await requestSetup();
+        return prepareSessionRepositoryWorkspace(repository, {
+          branchPrefix: cfg.repositoryBranchPrefix,
+          runSetupScript: setup && setup.allows(target),
+          assertCurrent: commitGuard,
+        })(target);
+      };
     }
     if (p.worktree === true) {
       const agentId = explicitlyRequestedAgent.agentId;
@@ -497,7 +511,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           titleSource: initialTitleSource,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
-          runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
+          runSetupScript: await requestSetup(),
           signal,
           commitGuard,
           onTitleError: (error) =>

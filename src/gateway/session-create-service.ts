@@ -790,6 +790,12 @@ async function createGatewaySessionInScope(
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
           ...projectPreparedSessionWorkspace(existingEntry, {
+            target: {
+              agentId: target.agentId,
+              sessionKey: target.canonicalKey,
+              storePath: target.storePath,
+            },
+            entry: patched.entry,
             projectId,
             pendingProjectGitUrl,
             pendingWorktree,

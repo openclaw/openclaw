@@ -9,21 +9,82 @@ import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "./operator-run-recovery.test-support.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
   createProductState,
   productModelConfig,
   productProvider,
 } from "./server.chat-product.test-support.js";
+import { projectPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
 import * as restartResume from "./session-restart-resume.js";
+import { sessionWorktreeSetupRequest } from "./session-worktree-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
+
+it("resumes setup only for the admitted opening request after restart", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
+    const cfg = { agents: { entries: { main: { workspace: workspaceDir } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const requester = await createOperatorRecoveryFixture({
+      stateDir,
+      profileId: ensureProfileForEmail("checkout@example.test").id,
+      context: createContext([], () => cfg),
+      config: cfg,
+      device: pairedOperator(),
+      parentSessionKey: null,
+      sessionKey: "agent:main:dashboard:restart-setup",
+    });
+    const { client, sourceAuthority, entry, target } = requester;
+    const operatorSource = captureQueuedOperatorRecoverySource(sourceAuthority);
+    const setup = sessionWorktreeSetupRequest({
+      client,
+      authority: sourceAuthority,
+      runId: "opening",
+      getCurrentConfig: () => cfg,
+    });
+    if (!setup || operatorSource?.kind !== "gateway") {
+      throw new Error("Expected an admitted Gateway administrator");
+    }
+    const workspace = projectPreparedSessionWorkspace(undefined, {
+      entry,
+      target,
+      pendingWorktree: { workspace: workspaceDir, name: "original", titleSource: "" },
+      preparedLifecycle: { worktreeSetupSource: setup.source },
+    });
+    using checkout = vi
+      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+      .mockRejectedValue(new Error("checkout interrupted"));
+    replaceSessionEntrySync(target, { ...entry, ...workspace });
+    for (const sourceRunId of ["opening", "another-turn", "opening"]) {
+      const pending = await readSessionEntryReadOnlyInWorker(target);
+      if (!pending?.pendingWorktree?.setupConsent) {
+        throw new Error("The interrupted workspace lost its setup request");
+      }
+      replaceSessionEntrySync(target, {
+        ...pending,
+        updatedAt: Date.now(),
+        resumeAfterRestart: { sourceRunId, operatorSource },
+      });
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+    }
+    expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([true, false, true]);
+  }));
 
 it(
   "finishes a marked restart exactly once after its pending workspace is prepared",
@@ -141,6 +202,7 @@ it(
         signal,
       );
       expect(providerInputs).toEqual([]);
+      expect(checkoutObserver.mock.calls[0]?.[0].runSetupScript).toBe(false);
       const preparing = await readSessionEntryReadOnlyInWorker(target);
       expect(preparing?.pendingWorktree).toBeDefined();
       expect(preparing?.resumeAfterRestart).toBeDefined();

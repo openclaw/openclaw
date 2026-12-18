@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -8,6 +9,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import {
@@ -54,6 +56,7 @@ import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { generateWorktreeSessionTitle } from "./dashboard-session-title.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canRequesterUseRepositoryUrl,
@@ -61,6 +64,8 @@ import {
   type ProjectRequester,
   resolveRequesterProject,
 } from "./project-access.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
+import { isSyntheticGatewayCaller } from "./server-methods/gateway-personal-caller.js";
 import { prepareSessionCreateFilesystemRoot } from "./server-methods/session-create-root.js";
 import type {
   PrepareGatewaySessionLifecycle,
@@ -128,6 +133,63 @@ export function canRunSessionWorktreeSetup(
   return !requiredProfile && scopes?.includes(ADMIN_SCOPE) === true;
 }
 
+type WorktreeTarget = Parameters<PrepareGatewaySessionLifecycle>[0];
+
+function requiresSessionSandbox(cfg: OpenClawConfig, target: WorktreeTarget) {
+  return (
+    target.sandboxRequired === true ||
+    target.entry?.sandbox === "required" ||
+    resolveSandboxRuntimeStatus({
+      cfg,
+      agentId: target.agentId,
+      sessionKey: target.key,
+      preparedSessionEntry: target.entry ?? null,
+    }).sandboxed
+  );
+}
+
+export function sessionWorktreeSetupRequest(params: {
+  runId: string | undefined;
+  authority: AdmittedRunOperatorAuthority | undefined;
+  getCurrentConfig: () => OpenClawConfig;
+  client?: GatewayClient | null;
+}) {
+  const { client, authority, runId, getCurrentConfig } = params;
+  if (
+    !runId ||
+    (client !== undefined &&
+      (!client?.connId ||
+        client.connect.role !== "operator" ||
+        client.internal?.remoteIngressPrincipal ||
+        client.internal?.sessionCreation?.requesterSessionKey ||
+        isSyntheticGatewayCaller(client)))
+  ) {
+    return false;
+  }
+  const admitted = () =>
+    (!authority || (authority.grant.owner && !authority.signal?.aborted)) &&
+    (!client || (!client.invalidated && !client.connectionSignal?.aborted)) &&
+    canRunSessionWorktreeSetup(
+      getCurrentConfig().cloudWorkers?.requiredProfile,
+      client ? client.connect.scopes : authority?.scopes,
+    );
+  if (!admitted()) {
+    return false;
+  }
+  const recovered = captureQueuedOperatorRecoverySource(authority);
+  const source = recovered?.kind === "gateway" ? recovered : client?.connId;
+  if (!source) {
+    return false;
+  }
+  return {
+    source: sha256Hex(JSON.stringify([runId, source])),
+    allows: (target: WorktreeTarget) =>
+      admitted() && !requiresSessionSandbox(getCurrentConfig(), target),
+  };
+}
+
+export type SessionWorktreeSetupRequest = ReturnType<typeof sessionWorktreeSetupRequest>;
+
 type SessionWorktreePreparationResult =
   | { ok: true; value: PreparedGatewaySessionLifecycle }
   | { ok: false; error: ErrorShape; capacityRefusal?: WorktreeCapacityRefusal };
@@ -141,6 +203,7 @@ export async function prepareSessionWorktree(params: {
   checkoutCommit?: string;
   label?: string;
   runSetupScript: boolean;
+  canStartSetup?: () => boolean;
   signal?: AbortSignal;
   commitGuard?: () => void;
   withSource?: WorktreeSourceStage;
@@ -156,15 +219,7 @@ export async function prepareSessionWorktree(params: {
   const context = captureWorktreeRunEndContext(process.env);
   const env = { ...process.env, ...context.environment };
   const worktrees = new ManagedWorktreeService({ env, getConfig: () => params.cfg });
-  const sandboxRequired =
-    target.sandboxRequired === true ||
-    target.entry?.sandbox === "required" ||
-    resolveSandboxRuntimeStatus({
-      cfg: params.cfg,
-      agentId: target.agentId,
-      sessionKey: target.key,
-      preparedSessionEntry: target.entry ?? null,
-    }).sandboxed;
+  const sandboxRequired = requiresSessionSandbox(params.cfg, target);
   let withSource = params.withSource;
   let withRollback = params.withRollback;
   const checkSource = async () => {
@@ -346,7 +401,9 @@ export async function prepareSessionWorktree(params: {
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
-          runSetupScript: sandboxRequired ? false : params.runSetupScript,
+          runSetupScript:
+            !sandboxRequired && params.runSetupScript && (params.canStartSetup?.() ?? true),
+          canStartSetup: params.canStartSetup,
           provisionIgnoredFiles: !sandboxRequired,
         })
       : { ...(await worktrees.createEmptyWithOutcome(createParams)), sourceRoot: undefined };
@@ -472,7 +529,7 @@ export async function prepareSessionWorktreeCreation(params: {
   titleSource: string;
   currentUserMessage?: string;
   useRequestedTitleSelection: boolean;
-  runSetupScript: boolean;
+  runSetupScript: SessionWorktreeSetupRequest;
   signal?: AbortSignal;
   commitGuard: () => void;
   onTitleError: (error: unknown) => void;
@@ -481,6 +538,8 @@ export async function prepareSessionWorktreeCreation(params: {
   const { cfg, target: lifecycleTarget, signal, commitGuard, name, baseRef } = params;
   const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   commitGuard();
+  const setup = params.runSetupScript;
+  const runSetupScript = setup && setup.allows(lifecycleTarget);
   const acceptedWorktree = params.inheritParentKey ? lifecycleTarget.entry?.worktree : undefined;
   const acceptedPending = params.inheritParentKey
     ? lifecycleTarget.entry?.pendingWorktree
@@ -541,7 +600,7 @@ export async function prepareSessionWorktreeCreation(params: {
         },
         {
           branchPrefix: cfg.repositoryBranchPrefix,
-          runSetupScript: repository.runSetupScript && params.runSetupScript,
+          runSetupScript: repository.runSetupScript && runSetupScript,
           assertCurrent,
         },
       )(lifecycleTarget);
@@ -551,7 +610,7 @@ export async function prepareSessionWorktreeCreation(params: {
     const target = { agentId: lifecycleTarget.agentId, sessionKey: lifecycleTarget.key };
     const options = {
       branchPrefix: cfg.repositoryBranchPrefix,
-      runSetupScript: params.runSetupScript,
+      runSetupScript,
       assertCurrent,
     };
     if (repository.diskAuthority && !params.repositoryMutations) {
@@ -642,6 +701,7 @@ export async function prepareSessionWorktreeCreation(params: {
       value: {
         projectId,
         withCommit,
+        ...(runSetupScript && setup ? { worktreeSetupSource: setup.source } : {}),
         pendingWorktree: {
           ...(params.projectGitUrl ? {} : { workspace }),
           ...(inheritedSource?.source || acceptedPending?.source
@@ -683,7 +743,8 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    runSetupScript: params.runSetupScript,
+    runSetupScript,
+    canStartSetup: setup ? () => setup.allows(lifecycleTarget) : undefined,
     signal,
     commitGuard,
     withSource,

@@ -2,15 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
@@ -39,7 +35,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { createChatRunState } from "./server-chat-state.js";
-import type { GatewayClient } from "./server-methods/client-types.js";
 import {
   controlUiClient,
   expectChatEvent,
@@ -51,6 +46,7 @@ import {
   settleWorkspaceRuns,
   successfulSessionRequest as request,
 } from "./server.sessions.create.projects.test-support.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { dispatchInboundMessageMock, testState } from "./test-helpers.js";
 import {
   directSessionReq,
@@ -80,12 +76,6 @@ vi.mock("./project-github-identity.js", () => ({
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const directoryLinkType = process.platform === "win32" ? "junction" : "dir";
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(() => receipts.close());
-
 afterEach(async () => {
   for (const mock of [
     titleMocks.generate,
@@ -497,48 +487,36 @@ test.for([false, true])(
     const workspace = await initializeRepository(root, "workspace");
     testState.agentConfig = { workspace };
     const { storePath } = await createSessionStoreDir();
-    const setup = path.join(workspace, ".openclaw");
-    await fs.mkdir(setup);
-    const firstStarted = path.join(setup, "first-started");
-    const secondStarted = path.join(setup, "second-started");
-    const starts = path.join(setup, "starts");
-    const release = path.join(setup, "release");
-    await fs.writeFile(
-      path.join(setup, "setup-started.mjs"),
-      `${fixtureReceiptClientSource(receipts.endpoint)}
-sendReceipt(process.argv[2], "started");
-`,
-    );
-    await fs.writeFile(
-      path.join(setup, "worktree-setup.sh"),
-      [
-        "#!/bin/sh",
-        'echo started >> "$OPENCLAW_SOURCE_TREE_PATH/.openclaw/starts"',
-        'if [ -f "$OPENCLAW_SOURCE_TREE_PATH/.openclaw/first-started" ]; then attempt=second; else attempt=first; fi',
-        'marker="$OPENCLAW_SOURCE_TREE_PATH/.openclaw/$attempt-started"',
-        'touch "$marker"',
-        `${JSON.stringify(process.execPath)} "$OPENCLAW_SOURCE_TREE_PATH/.openclaw/setup-started.mjs" "$marker"`,
-        'while [ ! -f "$OPENCLAW_SOURCE_TREE_PATH/.openclaw/release" ]; do sleep 0.05; done',
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
+    const first = createEnteredGate();
+    const second = createEnteredGate();
+    const create = captureMethodCall("createWithOutcome")(ManagedWorktreeService.prototype);
+    using checkout = vi
+      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+      .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+        await withinTest(first.hold(), params.signal ?? signal);
+        return create(this, params);
+      })
+      .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+        await withinTest(second.hold(), params.signal ?? signal);
+        return create(this, params);
+      });
     const context = {
       broadcast: vi.fn(),
       chatRunState: createChatRunState(),
       dedupe: new Map(),
     };
-    const options = { client: { connect: { scopes: ["operator.admin"] } } as never, context };
+    const options = {
+      client: { connId: "concurrent-operator", connect: gatewayConnect(["operator.admin"]) },
+      context,
+    };
     mockDispatch();
     let key: string | undefined;
-    const waitForSetup = (marker: string) =>
-      withinTest(
-        Promise.race([
-          receipts.waitFor(marker, "started"),
-          Promise.resolve(
-            captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
-          ).then(() => fs.access(marker)),
-        ]),
+    const waitForCheckout = (gate: ReturnType<typeof createEnteredGate>) =>
+      gate.waitForEntry(
+        Promise.resolve(
+          captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
+        ),
+        "checkout did not start",
         signal,
       );
     try {
@@ -553,8 +531,8 @@ sendReceipt(process.argv[2], "started");
       );
       expect(created?.runStarted).toBe(true);
       key = created.key;
-      await waitForSetup(firstStarted);
-      expect(await fs.readFile(starts, "utf8")).toBe("started\n");
+      await waitForCheckout(first);
+      expect(checkout.mock.calls[0]?.[0].runSetupScript).toBe(true);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(readEntry(storePath, key)?.pendingWorktree).toMatchObject({
         baseRef: "main",
@@ -572,10 +550,11 @@ sendReceipt(process.argv[2], "started");
       );
       if (abortFirst) {
         await request("chat.abort", { sessionKey: key, runId: created.runId }, options);
-        await waitForSetup(secondStarted);
-        expect(await fs.readFile(starts, "utf8")).toBe("started\nstarted\n");
+        await waitForCheckout(second);
+        expect(checkout.mock.calls[1]?.[0].runSetupScript).toBe(false);
       }
-      await fs.writeFile(release, "ready\n");
+      first.release();
+      second.release();
       await settleWorkspaceRuns(context, storePath, key);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(abortFirst ? 1 : 2);
       const entry = readEntry(storePath, key);
@@ -590,7 +569,8 @@ sendReceipt(process.argv[2], "started");
         ),
       ).toEqual([]);
     } finally {
-      await fs.writeFile(release, "release setup\n");
+      first.release();
+      second.release();
       await settleWorkspaceRuns(context, storePath, key, true);
       await removeOwnedSessionWorktree(key);
     }
@@ -867,27 +847,23 @@ test.each([false, true])(
         await fs.mkdir(workspace);
         testState.agentConfig = { workspace };
         const { storePath } = await createSessionStoreDir();
-        const connect: GatewayClient["connect"] = {
-          minProtocol: 1,
-          maxProtocol: 1,
-          client: { id: "openclaw-control-ui", version: "test", platform: "web", mode: "webchat" },
-          scopes: ["operator.admin"],
-        };
+        const connect = gatewayConnect(["operator.admin"]);
         const parentKey = "agent:main:dashboard:repository-parent";
         const parent = await createSession(
           {
             key: parentKey,
             repository: { url: "https://github.com/example/spawn-fixture.git", ref: "main" },
           },
-          { client: { connect } },
+          { client: { connId: "repository-operator", connect } },
         );
         const store = getSessionRepositoryWorkspaceStore();
         let original = (await store.get(parent.entry.repositoryWorkspaceId!))!;
+        expect(original.runSetupScript).toBe(true);
         if (initialized) {
           original = await publishRepositoryFixtureCheckpoint(store, original, workspace);
         }
         const client = {
-          connect: { ...connect, scopes: ["operator.write"] },
+          connect: { ...connect, scopes: initialized ? ["operator.write"] : ["operator.admin"] },
           internal: {
             syntheticClient: true as const,
             sessionCreation: {
