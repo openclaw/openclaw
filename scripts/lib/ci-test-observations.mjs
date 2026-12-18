@@ -151,7 +151,6 @@ export function collectTestObservations(
       ? {
           inputs: new Set(sourceDependencies.inputs),
           outputs: new Set(sourceDependencies.outputs),
-          limited: false,
         }
       : null;
   const invocations = new Map();
@@ -224,7 +223,7 @@ export function collectTestObservations(
     }
   }
   const preparedDependencies = new Map();
-  let edges = 0;
+  let nativeEdges = 0;
   for (const { event, files } of invocations.values()) {
     for (const file of files) {
       const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
@@ -232,15 +231,12 @@ export function collectTestObservations(
         ? dependenciesFor(dependencyRecord, file, event.dependencyRoot, projection)
         : { dependencies: null, dependencyReason: "ambiguous-runtime" };
       preparedDependencies.set(file, dependency);
-      edges += dependency.projected
-        ? projection.inputs.size +
-          dependency.dependencies.filter((entry) => !projection.inputs.has(entry)).length
-        : (dependency.dependencies?.length ?? 0);
+      if (!dependency.projected) {
+        nativeEdges += dependency.dependencies?.length ?? 0;
+      }
     }
   }
-  if (projection) {
-    projection.limited = edges > maxDependencyEdges;
-  }
+  let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
   return {
     version: 1,
     context: identity,
@@ -268,16 +264,23 @@ export function collectTestObservations(
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
         const prepared = preparedDependencies.get(file);
-        const dependency = prepared.projected
-          ? projection.limited
-            ? { dependencies: null, dependencyReason: "export-limit" }
-            : {
-                dependencies: [
-                  ...new Set([...prepared.dependencies, ...projection.inputs]),
-                ].toSorted((a, b) => a.localeCompare(b)),
-                dependencyReason: undefined,
-              }
-          : prepared;
+        let dependency = prepared;
+        if (prepared.projected) {
+          const edges =
+            projection.inputs.size +
+            prepared.dependencies.filter((entry) => !projection.inputs.has(entry)).length;
+          if (edges > remainingEdges) {
+            dependency = { dependencies: null, dependencyReason: "export-limit" };
+          } else {
+            remainingEdges -= edges;
+            dependency = {
+              dependencies: [...new Set([...prepared.dependencies, ...projection.inputs])].toSorted(
+                (a, b) => a.localeCompare(b),
+              ),
+              dependencyReason: undefined,
+            };
+          }
+        }
         return {
           ...file,
           complete,

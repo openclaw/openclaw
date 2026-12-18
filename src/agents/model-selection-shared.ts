@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
@@ -219,7 +220,9 @@ function buildEffectiveModelAliases(
     if (!ref) {
       continue;
     }
-    const key = modelKey(ref.provider, ref.model);
+    // These refs are already resolved. Shortening a literal namespace here lets
+    // an alias or an agent override replace a different configured model.
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     aliasesByKey.delete(key);
     aliasesByKey.set(
       key,
@@ -493,7 +496,7 @@ function buildModelAliasIndexWithManifestContext(
   for (const { alias, ref, qualifiedOnly } of aliases) {
     const aliasKey = normalizeLowercaseStringOrEmpty(alias);
     const match = { alias, ref };
-    const key = modelKey(ref.provider, ref.model);
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     if (!qualifiedOnly) {
       byAlias.set(aliasKey, match);
     }
@@ -521,7 +524,9 @@ function applyModelCatalogMetadata(params: {
   metadata: ModelCatalogMetadata;
 }): ModelCatalogEntry {
   const configuredEntry = params.metadata.configuredByKey.get(modelCatalogEntryKey(params.entry));
-  const alias = params.metadata.aliasByKey.get(modelKey(params.entry.provider, params.entry.id));
+  const alias = params.metadata.aliasByKey.get(
+    buildModelCatalogRef(params.entry.provider, params.entry.id),
+  );
   if (!configuredEntry && !alias) {
     return params.entry;
   }
@@ -935,7 +940,7 @@ function buildAllowedModelSetFromPrepared(
     const syntheticKey = modelCatalogEntryKey(entry);
 
     if (uncataloged && !syntheticCatalogEntries.has(syntheticKey)) {
-      const alias = metadata.aliasByKey.get(key);
+      const alias = metadata.aliasByKey.get(buildModelCatalogRef(parsed.provider, parsed.model));
       syntheticCatalogEntries.set(syntheticKey, {
         ...entry,
         name: parsed.model,
