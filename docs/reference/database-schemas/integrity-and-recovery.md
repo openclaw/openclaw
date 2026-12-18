@@ -32,6 +32,10 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+`openclaw database ownership status` skips the frozen SQLite snapshot when the
+database and its journals exceed 64 MiB. To inspect ownership from an existing
+consolidated backup, run `openclaw database preflight <path> --json`.
+
 ## Chat history projection recovery
 
 If a session fails with `Active transcript bounded message page is incomplete`
