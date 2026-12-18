@@ -117,8 +117,6 @@ function retainChatAudioBlobEntry(entry: ChatAudioBlobCacheEntry): {
         return;
       }
       released = true;
-      // Insertion enforces both cache caps and never evicts a retained entry.
-      // Release only makes this exact entry eligible for a later insertion.
       entry.retainCount -= 1;
     },
   };

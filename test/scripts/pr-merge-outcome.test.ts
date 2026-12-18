@@ -194,7 +194,7 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
     expect(f.state().mutations).toBe(0);
     expect(readFileSync(capture, "utf8")).toBe("");
     expect(run.output).toContain("Legacy .local/merge-output.log: present");
-    expect(run.output).toContain("Follow docs/reference/scripts/merge-recovery.md");
+    expect(run.output).toContain("Follow contributing/reference/scripts/merge-recovery.md");
     expect(run.output).not.toContain("rerun merge-run; if the operation lock was retained");
     expect(() => f.record()).toThrow();
   });
@@ -204,7 +204,6 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
     expectExit(f.run(), 1);
     expect(f.state().pr.state).toBe("OPEN");
     f.advance();
-    // The drained failure released the process lock; the outcome record still blocks a repeat.
     expect(f.recover()).toBe(false);
     const second = f.run();
     expect(f.state().mutations, "one mutation across lock release").toBe(1);

@@ -18,7 +18,6 @@ it("settles idle native backups and releases completion work after success or fa
   for (const schema of ["openclaw-agent-schema.sql", "openclaw-state-schema.sql"]) {
     await fs.copyFile(new URL(`../state/${schema}`, import.meta.url), path.join(root, schema));
   }
-  // Loader/cache I/O would supply the unrelated callback this regression must exclude.
   await build({
     entryPoints: [fileURLToPath(new URL("./sqlite-backup.ts", import.meta.url))],
     outfile: owner,

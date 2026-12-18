@@ -1,24 +1,3 @@
-/**
- * Scheduler/native-Git proof for a lazy-fetch burst while checkout cleanup waits on IO.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-pack-backlog-measure.ts \
- *   --output /absolute/owned/fixture --prepare
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-pack-backlog-measure.ts \
- *   --output /absolute/owned/fixture --report candidate-1.json [--profile]
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse original-source overlay. Run serially:
- * five A/A pairs, then five counterbalanced A/B pairs, each in a fresh process.
- * Acceptance: baseline remains at 1,633 packs; candidate approaches the 1,033-pack
- * baseline within one virtual hour, preserving the exact object set. Report CPU,
- * allocation as work costs, not speedups over no work. Checkout-lease latency is
- * covered by the existing lease-yielding benchmark rather than repeated here.
- * The 1,033 baseline packs are pinned, NOT fabricated giant packs; the 600 new
- * promisor packs contain deterministic incompressible 64-KiB blobs. Real 62k-file,
- * 1.1-GB checkout and 3k registry rows; no 35-GiB agent DB or production data.
- * Only host pressure and the cleanup entry boundary are simulated. The Gateway
- * scheduler, maintenance owner, registry, leases, content slots and Git are real.
- * The wrapper enters the existing beforeRemoval hook before ordinary GC; it does
- * not claim to exercise candidate classification or actual checkout removal.
- * Setup, pack restoration, warmup and object verification are outside measurement.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -116,7 +95,6 @@ const { createGatewaySchedulerClock, createTestGatewayScheduler } =
   await import("../../src/test-utils/gateway-scheduler-clock.js");
 const { startWorktreeMaintenance } = await import("../../src/gateway/worktree-maintenance.js");
 
-// Write standard one-blob pack/index v2 files; native Git verifies them before use.
 function singletonPack(directory: string, contents: Buffer, kept: boolean) {
   const oid = sha1(Buffer.concat([Buffer.from(`blob ${contents.length}\0`), contents]));
   let remaining = contents.length >>> 4;
@@ -191,7 +169,6 @@ try {
     for (let index = 0; index < 600; index++) {
       singletonPack(burstPacks, cipher.update(Buffer.alloc(64 * 1024)), false);
     }
-    // Native verification is independent of the benchmark's pack/index encoder.
     for (const directory of [packDir, burstPacks]) {
       const names = fs.readdirSync(directory).filter((name) => name.endsWith(".pack"));
       for (let offset = 0; offset < names.length; offset += 128) {
@@ -227,7 +204,6 @@ try {
   } else {
     assert(!fs.existsSync(reportPath), "Refusing to overwrite a report");
     const fixture: Fixture = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    // This path is exclusively created by --prepare; restore the identical inputs per sample.
     fs.rmSync(packDir, { recursive: true });
     fs.cpSync(savedPacks, packDir, { recursive: true });
     await managedWorktrees.maintainGit({});

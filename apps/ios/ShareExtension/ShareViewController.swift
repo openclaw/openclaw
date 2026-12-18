@@ -36,7 +36,7 @@ final class ShareViewController: UIViewController {
 
     private let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ShareExtension")
     private let composeView = ShareComposeView()
-    private var didPrepareDraft = false
+    private var draftTask: Task<Void, Never>?
     private var isSending = false
     private var pendingAttachments: [ShareAttachment] = []
     private var sharedPayload = SharedContentPayload(title: nil, url: nil, text: nil)
@@ -57,8 +57,7 @@ final class ShareViewController: UIViewController {
         super.viewDidLoad()
         self.composeView.onSend = { [weak self] in self?.handleSendTap() }
         self.composeView.onCancel = { [weak self] in
-            self?.linkMetadataProvider?.cancel()
-            self?.extensionContext?.completeRequest(returningItems: nil)
+            self?.finish()
         }
         self.composeView.onSelectDestination = { [weak self] key in
             self?.selectedSessionKey = key
@@ -74,12 +73,18 @@ final class ShareViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard !self.didPrepareDraft else { return }
-        self.didPrepareDraft = true
-        Task { await self.prepareDraft() }
+        guard self.draftTask == nil else { return }
+        self.draftTask = Task { await self.prepareDraft() }
+    }
+
+    private func finish() {
+        self.draftTask?.cancel()
+        self.linkMetadataProvider?.cancel()
+        self.extensionContext?.completeRequest(returningItems: nil)
     }
 
     private func prepareDraft() async {
+        guard !Task.isCancelled else { return }
         ShareGatewayRelaySettings.saveLastEvent("Share opened.")
         self.composeView.apply(.preparing)
         var config = ShareGatewayRelaySettings.loadConfig()
@@ -105,6 +110,7 @@ final class ShareViewController: UIViewController {
         }
         self.configureDestination(config: config, addressed: addressed, recent: recent)
         let extracted = await self.extractSharedContent()
+        guard !Task.isCancelled else { return }
         let payload = extracted.payload
         self.sharedPayload = payload
         self.pendingAttachments = extracted.attachments.map(\.payload)
@@ -114,7 +120,8 @@ final class ShareViewController: UIViewController {
             summary: extracted.attachmentSummary)
         let draft = ShareDraftComposer.draft(from: payload)
         self.composeView.setDraft(draft)
-        self.composeView.setAttachment(Self.preview(payload: payload, attachments: extracted.attachments))
+        let preview = Self.preview(payload: payload, attachments: extracted.attachments)
+        self.composeView.setAttachment(preview)
         if let blockReason = self.attachmentBlockReason {
             self.applyAttachmentBlockReason(blockReason)
         } else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -126,8 +133,8 @@ final class ShareViewController: UIViewController {
         }
         // Focus only once the field is editable, or the keyboard never comes up.
         self.composeView.focusDraft()
-        if let url = payload.url {
-            self.loadLinkImage(for: url)
+        if case .link = preview, let url = payload.url {
+            await self.loadLinkImage(for: url)
         }
     }
 
@@ -179,19 +186,19 @@ final class ShareViewController: UIViewController {
     }
 
     /// One light request for the page's preview image. The card is already complete without it.
-    private func loadLinkImage(for url: URL) {
+    private func loadLinkImage(for url: URL) async {
         let provider = LPMetadataProvider()
         provider.timeout = 8
         self.linkMetadataProvider = provider
-        Task { @MainActor [weak self] in
-            guard let metadata = try? await provider.startFetchingMetadata(for: url),
-                  let itemProvider = metadata.imageProvider ?? metadata.iconProvider,
-                  let self,
-                  let data = await self.loadDataValue(from: itemProvider, typeIdentifier: UTType.image.identifier),
-                  let image = Self.previewImage(from: data)
-            else { return }
-            self.composeView.setLinkImage(image)
-        }
+        defer { self.linkMetadataProvider = nil }
+        guard let metadata = try? await provider.startFetchingMetadata(for: url),
+              !Task.isCancelled,
+              let itemProvider = metadata.imageProvider ?? metadata.iconProvider,
+              let data = await self.loadDataValue(from: itemProvider, typeIdentifier: UTType.image.identifier),
+              !Task.isCancelled,
+              let image = Self.previewImage(from: data)
+        else { return }
+        self.composeView.setLinkImage(image)
     }
 
     private func handleSendTap() {
@@ -227,7 +234,7 @@ final class ShareViewController: UIViewController {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             // Give the success state a visible beat before the sheet dismisses.
             try? await Task.sleep(for: .milliseconds(600))
-            self.extensionContext?.completeRequest(returningItems: nil)
+            self.finish()
         } catch {
             self.logger.error("share send failed reason=\(error.localizedDescription, privacy: .public)")
             ShareGatewayRelaySettings.saveLastEvent("Send failed: \(error.localizedDescription)")

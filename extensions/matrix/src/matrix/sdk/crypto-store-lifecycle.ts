@@ -7,9 +7,7 @@ export async function closeMatrixCryptoStores(
   releaseOwnership: () => Promise<void>,
   teardownComplete: boolean,
 ): Promise<void> {
-  // Recovery-key writes belong to the owner session. Release only after close settles.
   const recovery = await Promise.allSettled([closeRecoveryKeys()]);
-  // Recovery must never acquire a store whose backend teardown is uncertain.
   const release = teardownComplete ? await Promise.allSettled([releaseOwnership()]) : [];
   const failures = [...recovery, ...release]
     .filter((result) => result.status === "rejected")
@@ -22,7 +20,6 @@ export async function closeMatrixCryptoStores(
   }
 }
 
-/** Final publication is allowed only for a generation that initialized under custody. */
 export async function persistMatrixFinalState(params: {
   encryptionEnabled: boolean;
   cryptoInitialized: boolean;
@@ -37,8 +34,6 @@ export async function persistMatrixFinalState(params: {
     }
     await params.persistSnapshot();
   }
-  // An uninitialized encrypted diagnostic cannot certify a cursor against
-  // crypto state it never owned or exported. Preserve its loaded clean flag.
   if (!params.encryptionEnabled || params.cryptoInitialized) {
     params.syncStore?.markCleanShutdown();
   }
@@ -48,7 +43,6 @@ export async function persistMatrixFinalState(params: {
   }
 }
 
-/** Join an in-flight crypto initialization before a generation can be retired. */
 export function createMatrixCryptoInitializationGate() {
   let pending: Promise<void> | null = null;
   let failure: { error: unknown } | null = null;
@@ -88,7 +82,6 @@ export function createMatrixCryptoInitializationGate() {
   };
 }
 
-/** Quiescence failure forbids publication but still requires teardown under custody. */
 export async function runMatrixClientShutdown(params: {
   persist: boolean;
   quiesceSync: () => Promise<void>;
@@ -129,7 +122,6 @@ export async function runMatrixClientShutdown(params: {
   }
 }
 
-/** SDK crypto stop is not retryable after throwing: it marks itself stopped before store closure. */
 export function createMatrixSdkStopGate() {
   let stopped = false;
   let failure: { error: unknown } | null = null;
@@ -148,7 +140,6 @@ export function createMatrixSdkStopGate() {
         stopSdk();
         stopped = true;
       } catch (error) {
-        // A later SDK stop may silently skip unfinished closure. Keep custody until process exit.
         materializeErrorStack(error);
         failure = { error };
         throw error;

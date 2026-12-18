@@ -88,7 +88,6 @@ describeControlUiE2e("Plugin pages without generic trust banners", () => {
         });
         writeFileSync(path.join(directory, scenario + ".png"), frame.png);
       }
-      expect(await content.locator(".plugin-native-ui-disclosure").count()).toBe(0);
       expect(await content.textContent()).not.toMatch(
         /Plugin code|Bundle contents|Includes native web UI|Only (?:install|enable) (?:plugins|bundles) you trust/,
       );

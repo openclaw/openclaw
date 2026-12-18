@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import "../../components/tooltip.ts";
 
-/** Keep blocked controls focusable so their reason remains available. */
 export function ReasonedDisabledControl(props: {
   reason: string | null | undefined;
   descriptionTarget?: () => Element | null;

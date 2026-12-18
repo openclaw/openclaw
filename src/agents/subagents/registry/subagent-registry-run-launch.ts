@@ -48,7 +48,7 @@ import {
 } from "./subagent-registry-run-launch-record.js";
 import { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
 import { prepareSubagentRegistrationRows } from "./subagent-registry-state.js";
-import { startSubagentTyping } from "./subagent-registry-typing.js";
+import { startRequesterWaitTyping } from "./subagent-registry-typing.js";
 import type {
   RegisterSubagentRunOptions,
   SubagentRegistrationScope,
@@ -235,7 +235,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
-      // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
       const requesterOperatorSource = captureQueuedOperatorRecoverySource(
         authority?.operatorAuthority,
       );
@@ -373,7 +372,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
-                  // In memory only: after a Gateway restart the completion runs on the agent default.
                   getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
@@ -446,7 +444,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           current,
           this.options.resolveSubagentWaitTimeoutMs(cfg, registerParams.runTimeoutSeconds ?? 0),
         );
-        await startSubagentTyping(current, authority, currentEntry);
+        await startRequesterWaitTyping({
+          requesterSessionKey: current.requesterSessionKey,
+          requesterAgentId: current.requesterAgentId,
+        });
       }
     } catch (error) {
       if (!queuedScope) {
@@ -462,7 +463,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       if (!registerParams.queued && registered && !activated) {
         subagentRuns.retireCompletionAuthority(registered);
         if (registryCurrent() && currentEntry()) {
-          // A committed child still needs terminal observation after its caller retires.
           activate();
         }
       }
@@ -601,7 +601,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
     if (!selected?.collect) {
       return false;
     }
-    // Usage preparation can outlive completion; retain the phase selected for this attempt.
     const wasQueued = typeof selected.execution.endedAt !== "number";
     const context = captureOpenClawStateWorkerContext();
     const prepared = await prepareSwarmCollectorCompletion(

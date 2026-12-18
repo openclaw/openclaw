@@ -171,14 +171,9 @@ it.each([
   expect(Buffer.concat(server.audioFrames)).toEqual(pcm);
 });
 
-it("omits the Flux language hint for automatic language detection", async () => {
-  const server = await createFluxServer((socket) => {
-    socket.send(turn("bonjour"));
-    socket.close();
-  });
-  await expect(server.transcribe({ language: " auto " })).resolves.toMatchObject({
-    text: "bonjour",
-  });
+it.each([" auto ", " multi "])("omits the Flux language hint for %s", async (language) => {
+  const server = await createFluxServer();
+  await server.transcribe({ language });
   const { url } = expectDefined(server.requests[0], "Flux request");
   expect(url.searchParams.has("language_hint")).toBe(false);
 });

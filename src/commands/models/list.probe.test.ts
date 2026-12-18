@@ -17,13 +17,11 @@ const mocks = vi.hoisted(() => ({
   runner: vi.fn<(params: RunnerParams) => Promise<{ text: string }>>(),
 }));
 
-// The factory must remain unloaded until a probe actually dispatches inference.
 // mock-isolation: Probe tests use fixture-owned credentials, catalog rows, and inference dispatch without provider calls.
 vi.doMock("../../agents/isolated-completion.js", () => {
   assert(mocks.allowInferenceImport, "isolated-completion should stay lazy for probe imports");
   return { runIsolatedCompletion: mocks.runner };
 });
-// Keep real persisted credentials, but never discover host CLI or provider credentials.
 vi.doMock("../../agents/auth-profiles.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/auth-profiles.js")>();
   return {

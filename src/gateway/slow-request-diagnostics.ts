@@ -22,7 +22,6 @@ export type SessionSubscribePhase =
   | "response"
   | "cleanup";
 
-/** The router owns the lifetime so preparation waits are included before handler entry. */
 export function startSlowRequestDiagnostics<Phase extends string>(
   log: Pick<SubsystemLogger, "warn" | "isEnabled">,
   message: string,
@@ -75,11 +74,9 @@ export function startSlowRequestDiagnostics<Phase extends string>(
         for (const stage of timing.snapshot().stages) {
           phaseDurationsMs[stage.name] = (phaseDurationsMs[stage.name] ?? 0) + stage.durationMs;
         }
-        // Nested owner spans overlap the outer phases; names are a fixed caller allowlist.
         for (const [name, duration] of spans) {
           phaseDurationsMs[`detail.${name}`] = Math.round(duration);
         }
-        // Numeric stages remain observable below the slow-log threshold, without request data.
         stages.publish({ operation, elapsedMs, phaseDurationsMs });
         if (!warn) {
           return;
@@ -92,9 +89,7 @@ export function startSlowRequestDiagnostics<Phase extends string>(
             ...details?.(),
           }),
         );
-      } catch {
-        // Diagnostic sinks cannot replace the response or original error.
-      }
+      } catch {}
     },
   };
 }

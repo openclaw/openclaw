@@ -143,7 +143,6 @@ async function listAllCronJobsForPluginTagCleanup(
 ): Promise<CronJob[]> {
   const jobs: CronJob[] = [];
   let offset = 0;
-  // Concurrent inventory churn is best effort; a later cleanup can catch moved jobs.
   for (let pageNumber = 0; pageNumber < PLUGIN_CRON_CLEANUP_MAX_PAGES; pageNumber += 1) {
     const page = readCanonicalCronListPage<CronJob>(
       await cron.listPage({

@@ -1,4 +1,3 @@
-// Test-only compatibility for legacy file/artifact fixtures.
 import "./types.js";
 import "./session-accessor.types.js";
 

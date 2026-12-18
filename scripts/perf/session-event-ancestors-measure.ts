@@ -1,28 +1,3 @@
-/**
- * Lifecycle publication owner benchmark: 1,600 resident sessions in four-level trees,
- * 400 changing leaf keys and 10 synthetic Control UI recipients. Runs the real lifecycle
- * publisher, prepared row/ancestor owners, recipient projection and delivery planner.
- * The in-process sink omits sockets; model-phase publications do not persist a turn.
- *
- * Save the base lifecycle publisher beside its source, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --base-owner src/gateway/.base-lifecycle-publication.ts --pairs 5 --events 3000
- * Repeat with --allocations for a separate sampled-allocation pass. --profiles saves
- * profiles under --state-root. Pairs alternate AB/BA with setup and warmup excluded.
- * Acceptance: identical payloads after replacing generated ancestor revision UUIDs,
- * one ancestor traversal per publication instead of two, lower CPU/allocation.
- * Wide-parent single-revision arm (run base/candidate in separate processes):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --arm candidate --shape wide --sessions 151 --clients 20 --pairs 1 --events 3000
- * Use 51/151/501 sessions for 50/150/500 children. --churn state alternates one child's
- * persisted terminal status (failed/done) before each publication. Compare timing and allocation separately,
- * counterbalance process order, and require matching normalizedPayloadDigest values.
- * Wide-parent acceptance: child-count-independent membership reads and lower CPU/event;
- * wire bytes must match after only the generated ancestor revision normalization above.
- * This measures the publication owner, not whole-Gateway latency or production share.
- * --base-traversals 1 compares later presentation changes after ancestor traversal reuse.
- * --identities 8 spreads recipients across eight independently authorized audiences.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -274,7 +249,6 @@ try {
             );
           }
           if (digest) {
-            // Only randomly generated reference tokens vary between equivalent publications.
             const payload: unknown = projected.payload;
             assert(isRecord(payload));
             digest.update(
@@ -321,7 +295,6 @@ try {
       );
       const run = async (variantIndex: number, count: number) => {
         for (let index = 0; index < count; index++) {
-          // Adjacent publications exercise both full ancestors and retained references.
           const sessionKey = leaves[Math.floor(index / 2) % leaves.length]!;
           if (values.churn === "state") {
             const leafIndex = (Math.floor(index / 2) % leaves.length) + 1;

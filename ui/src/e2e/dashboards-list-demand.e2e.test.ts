@@ -245,7 +245,6 @@ suite.define(() => {
         Promise.all(tabs.map(run));
 
       await eachTab(async ({ gateway, page }) => {
-        // Chat hydrates its own Swarm child roster; start without that unrelated demand.
         await page.goto(`${suite.server.baseUrl}new`);
         const canonical = await gateway.waitForRequest(listMethod);
         expect(canonical.params).toEqual({
@@ -288,7 +287,6 @@ suite.define(() => {
           sessionsResult(`agent:main:canonical-${index + 1}`, canonicalLabel, 10 + index),
         );
       });
-      // Both tabs share the context clock; advance it once for each event wave.
       await context.clock.install();
       await pauseVirtualClock(tabs[0].page);
 

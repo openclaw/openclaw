@@ -68,8 +68,6 @@ export async function fetchBotIdentityForMonitor(
   });
   const resultAppId = normalizeOptionalString(result.appId);
   if (result.ok && resultAppId === account.appId) {
-    // AI-agent registration is provider metadata, not channel identity. Keep it
-    // best-effort so its quota or availability cannot suppress message ingress.
     void registerFeishuAiAgent(account, { abortSignal: options.abortSignal })
       .then((registration) => {
         if (!registration.ok && registration.reason !== "aborted") {
@@ -137,8 +135,6 @@ export async function fetchBotIdentityForMonitor(
     const cached = parseCachedFeishuBotIdentity(
       await openFeishuBotIdentityCache().lookup(normalizeAccountId(account.accountId)),
     );
-    // The app id is the stable provider identity boundary. Secret rotation keeps
-    // this cache valid; changing apps must never reuse another bot's identity.
     if (!cached || cached.appId !== appId) {
       return {};
     }

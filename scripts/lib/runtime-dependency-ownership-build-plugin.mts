@@ -30,15 +30,12 @@ export function createRuntimeDependencyOwnershipBuildPlugin(rootDir = process.cw
         for (const entry of chunks.filter((chunk) => chunk.isEntry)) {
           const source = entry.facadeModuleId?.split("?", 1)[0];
           const relative = source ? path.relative(rootDir, source).split(path.sep).join("/") : "";
-          // Local test facades must not make their shared chunks part of the shipped root.
-          // An empty string still represents a shipped root and prevents plugin authorization.
           const owner = localOnlySdkSources.has(relative)
             ? null
             : (/^extensions\/([a-z0-9][a-z0-9-]*)\//u.exec(relative)?.[1] ?? "");
           const pending = [entry.fileName];
           while (pending.length > 0) {
             const fileName = pending.pop()!;
-            // Entries with the same owner share one traversal of their chunk closure.
             if (ownersByChunk.get(fileName)?.has(owner)) {
               continue;
             }

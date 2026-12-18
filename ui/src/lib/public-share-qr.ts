@@ -4,13 +4,11 @@ const QUIET_ZONE = 4;
 const SUBMODULES = 3;
 const PIXEL_SCALE = 3;
 
-// Broad palm and rounded jaws stay recognizable through the QR module centers.
 const CLAW_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M39 94 33 79C19 72 12 60 11 45C10 29 21 16 37 12C27 23 25 33 31 42C36 49 44 51 49 46C57 38 54 24 47 8C66 7 83 19 87 39C91 58 81 73 66 80L61 94Z"/></svg>';
 
 type PublicShareQr = { halftone: string };
 
-/** Client-side only: public-link tokens and artwork never go to a QR service. */
 export async function createPublicShareQr(url: string): Promise<PublicShareQr | undefined> {
   try {
     const { size, data, reservedBit } = qrcode.create(url, { errorCorrectionLevel: "H" }).modules;
@@ -25,10 +23,6 @@ export async function createPublicShareQr(url: string): Promise<PublicShareQr | 
     }
     context.fillStyle = "#fff";
     context.fillRect(0, 0, width, width);
-    // Image-led periphery, exact center bit: only data modules are halftoned.
-    // Function modules and the four-module quiet zone remain solid black/white.
-    // A little QR contrast in the periphery survives preview downsampling without
-    // reversing the image: dark artwork remains below 128, its background above.
     for (let y = 0; y < imageSize; y++) {
       for (let x = 0; x < imageSize; x++) {
         const module = Math.floor(y / SUBMODULES) * size + Math.floor(x / SUBMODULES);
@@ -55,7 +49,6 @@ export async function createPublicShareQr(url: string): Promise<PublicShareQr | 
     }
     return { halftone: canvas.toDataURL("image/png") };
   } catch {
-    // Missing image/canvas support must not remove the usable standard code.
     return undefined;
   }
 }

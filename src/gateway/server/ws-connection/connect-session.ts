@@ -181,13 +181,9 @@ export async function attachAuthenticatedGatewayConnect(
 
   context.recordAttachTiming?.("nodePreparationMs", nodeStartedAt);
 
-  // Presence lists user-visible clients/nodes. Ephemeral control-plane connections
-  // (CLI, backend RPC probes, tests) churn for the full TTL and stay excluded.
   const shouldTrackPresence = !isEphemeralGatewayClient(connectParams.client);
   const clientId = connectParams.client.id;
   const instanceId = connectParams.client.instanceId;
-  // Nodes retain device-owned presence. User clients need one row per connection
-  // so two tabs watching different sessions cannot overwrite each other.
   const presenceKey = shouldTrackPresence
     ? role === "node"
       ? (device?.id ?? instanceId ?? connId)
@@ -221,8 +217,6 @@ export async function attachAuthenticatedGatewayConnect(
     recordTiming: context.recordAttachTiming,
   });
   const rolesConfigured = Boolean(context.configSnapshot.gateway?.roles?.default);
-  // Only an owner-bound ingress grant receives the shared owner role bypass;
-  // an OpenClaw ID owner device is the Gateway owner.
   const openclawIdPrincipal =
     remoteIngressPrincipal?.openclawIdPrincipal ??
     (authMethod === "trusted-proxy" ? authResult.openclawId : undefined);
@@ -232,8 +226,6 @@ export async function attachAuthenticatedGatewayConnect(
       authMethod === "password" ||
       remoteIngressPrincipal?.operatorRoleActor.kind === "system" ||
       openclawIdPrincipal?.kind === "owner");
-  // An owner device whose OpenClaw ID account is linked to a profile arrives as that person;
-  // it keeps operatorOwner (from its certificate) and skips role policy like any owner device.
   const linkedOwnerProfile =
     role === "operator" && !remoteIngressPrincipal && openclawIdPrincipal?.kind === "owner"
       ? await resolveOpenClawIdOwnerProfile().catch((error: unknown) => {
@@ -243,7 +235,6 @@ export async function attachAuthenticatedGatewayConnect(
           return null;
         })
       : null;
-  // Authenticated inputs need durable identity even when their presence is omitted.
   const ownerProfileExpected =
     (shouldTrackPresence || (authMethod !== undefined && authMethod !== "none")) &&
     shouldUseGatewayOwnerProfile({
@@ -292,8 +283,6 @@ export async function attachAuthenticatedGatewayConnect(
   const preparedProfile = profileAdmission.prepared;
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
-  // Identity-derived scopes must be capped only after their durable profile is known.
-  // Configured roles fail closed if profile storage or provider verification is unavailable.
   const scopesStartedAt = performance.now();
   const rolePolicy = remoteIngressPrincipal
     ? remoteIngressPrincipal.operatorRolePolicy
@@ -344,8 +333,6 @@ export async function attachAuthenticatedGatewayConnect(
   const effectiveNodeCaps = role === "node" ? new Set(connectParams.caps ?? []) : undefined;
   if (pluginSurfaceBaseUrl && !usesLegacyNodeProtocol) {
     for (const pluginCapabilitySurface of Object.values(pluginNodeCapabilitySurfaces)) {
-      // Node reconciliation replaces declared caps with the approved surface.
-      // Issuing a route capability for a withheld cap would bypass node.pair.approve.
       if (effectiveNodeCaps && !effectiveNodeCaps.has(pluginCapabilitySurface.surface)) {
         continue;
       }
@@ -399,8 +386,6 @@ export async function attachAuthenticatedGatewayConnect(
       return;
     }
   }
-  // Record the authenticated ingress after device and role scope restrictions.
-  // Later turns must not infer management authority from names or session routing.
   const authenticatedOperator =
     role === "operator" && authMethod !== undefined && authMethod !== "none";
   const authenticatedControlUi =
@@ -511,11 +496,6 @@ export async function attachAuthenticatedGatewayConnect(
       expiresAtMs: entry.expiresAtMs,
     });
   }
-  // Only an exact cryptographic device match proves the same install; independent
-  // SSH-tunneled or separate-state nodes are exempt even when they appear local.
-  // Restart stale nodes after a shared install update; an independently updated
-  // node can be newer than its Gateway and still use the negotiated protocol.
-  // Reject before registration/presence so supervisor restarts leave no phantom online state.
   if (role === "node" && isLocalClient) {
     const localNodeId = await resolveLocalNodeId();
     if (localNodeId && device?.id === localNodeId) {
@@ -615,13 +595,10 @@ export async function attachAuthenticatedGatewayConnect(
     return;
   }
   clearHandshakeTimer();
-  // Only registered operators use bounded router starts. Node lifecycle traffic,
-  // workers and preauth retain native yielding and their existing queue/drain rules.
   handoffReceiver.value();
   setHandshakeState("connected");
   advanceHandshakePhase("session_attached");
   context.recordAttachTiming?.("sessionRegistrationMs", registrationStartedAt);
-  // Ephemeral clients never page transcripts, so avoid starting an idle history worker for them.
   if (role === "operator" && !isEphemeralGatewayClient(connectParams.client)) {
     runDetachedConnectWork(
       async () => {
@@ -675,8 +652,6 @@ export async function attachAuthenticatedGatewayConnect(
           deviceFamily: nodeSession.deviceFamily,
           commands: nodeSession.commands,
           cfg: getRuntimeConfig(),
-          // The node socket is registered before macOS app command handlers finish warming.
-          // Delay only the connect-time probe; later skill refreshes use the live session.
           readinessDelayMs: 5_000,
           readinessSignal: context.handler.connectionWork.signal,
         });

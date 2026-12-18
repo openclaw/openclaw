@@ -12,7 +12,6 @@ import {
   planRequesterCompletionTurn,
 } from "./mock-openai-owner-completion.js";
 
-/** Scripted cron and hook automation turns, checked in a fixed order. */
 export function planAutomationScenarioTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];

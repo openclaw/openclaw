@@ -161,7 +161,6 @@ describe("runSessionRegistryMaintenance", () => {
       }
 
       if (kind === "per-agent") {
-        // Preview isolates discovery from the lifecycle writer's live commit guards.
         const cronPath = state.statePath("cron/jobs.json");
         await cronStore.saveCronStore(cronPath, {
           version: 1,

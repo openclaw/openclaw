@@ -259,7 +259,7 @@ describe("plugin background completions", () => {
         authenticatedUserProfile: { ...operatorProfile, profileId: profile.id },
       });
       await expect(completeScoped(client)).rejects.toThrow(
-        'I did not start a session with agent "research"',
+        'OpenClaw did not start a session with agent "research"',
       );
       expect(isolated).not.toHaveBeenCalled();
       await expect(completeScoped(client, { agentId: "main" })).resolves.toEqual({

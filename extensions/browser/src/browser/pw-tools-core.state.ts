@@ -11,7 +11,6 @@ import {
 } from "./pw-tools-core.interactions.navigation.js";
 
 type DeviceSize = { width: number; height: number };
-// Runtime device descriptors include the context screen option omitted by the public devices type.
 type PlaywrightDeviceDescriptor = ReturnType<typeof getPlaywrightCore>["devices"][string] &
   Pick<BrowserContextOptions, "screen">;
 
@@ -46,12 +45,9 @@ export async function setViewportSizeOnPage(
     (emulation.metricsOwner.viewport.width !== viewport.width ||
       emulation.metricsOwner.viewport.height !== viewport.height)
   ) {
-    // Chromium caches metrics per session. Release the device owner before
-    // Playwright writes, or reapplying the same device silently skips its DPR/screen.
     await emulation.metricsOwner.session.send("Emulation.clearDeviceMetricsOverride");
     delete emulation.metricsOwner;
   }
-  // Clearing an earlier metrics owner can yield; recheck before the next native effect.
   const assertion = assertInteractionCurrent({ assertCurrent });
   if (assertion) {
     await assertion;
@@ -76,8 +72,6 @@ export async function runPageEmulationTransition<T>(params: {
     .catch(() => {})
     .then(async () => {
       signal.throwIfAborted();
-      // Device changes and captures share one queue: neither may observe or
-      // restore only part of another operation's viewport, metrics, or touch state.
       const interrupt = () =>
         interrupted.abort(
           new Error(
@@ -91,8 +85,6 @@ export async function runPageEmulationTransition<T>(params: {
         params.signal?.removeEventListener("abort", interrupt);
       }
     });
-  // Cancellation cannot stop Chromium's pending capture/restoration. Reject
-  // waiting callers, but retain the mutation owner until its cleanup settles.
   const tail = transition
     .then(
       () => {},
@@ -174,7 +166,6 @@ export async function setGeolocationViaPlaywright(
   }
   if (opts.clear) {
     await context.setGeolocation(null);
-    // Finish clearing prior permissions even if the admitted reset's caller retires.
     await context.clearPermissions().catch(() => {});
     return;
   }
@@ -287,8 +278,6 @@ export async function setDeviceViaPlaywright(
       const screen = descriptor.screen ?? descriptor.viewport;
       const isLandscape = screen.width > screen.height;
 
-      // Keep Playwright's page model aligned before applying the descriptor fields
-      // that its public setViewportSize API cannot express on an attached context.
       await setViewportSizeOnPage(page, pageState, { ...descriptor.viewport });
 
       const session = await resolvePageEmulationSession(page, pageState);

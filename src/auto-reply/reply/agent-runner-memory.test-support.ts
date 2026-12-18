@@ -73,7 +73,6 @@ export async function seedMemoryAccountingTranscript(
   if (newUser) {
     transcript.appendMessage({ ...user, content: "Save my own notes", timestamp: 3 });
   }
-  // The bounded case loses the original turn marker across this tail.
   for (let index = 0; index < customTail; index += 1) {
     transcript.appendCustomEntry("fixture-tail", { index });
   }
@@ -81,7 +80,6 @@ export async function seedMemoryAccountingTranscript(
 
 type FileFlushPlan = Extract<MemoryFlushPlan, { relativePath: string }>;
 
-/** File-arm fixture shared by the runner's flush scenarios. */
 export function createMemoryFlushPlan(): FileFlushPlan {
   return {
     softThresholdTokens: 4_000,
@@ -93,7 +91,6 @@ export function createMemoryFlushPlan(): FileFlushPlan {
   };
 }
 
-/** Override a file-arm fixture without admitting incompatible tools-arm fields. */
 export function createModifiedMemoryFlushPlan(overrides: Partial<FileFlushPlan>): MemoryFlushPlan {
   return { ...createMemoryFlushPlan(), ...overrides };
 }

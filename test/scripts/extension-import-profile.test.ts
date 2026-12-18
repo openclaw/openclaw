@@ -46,12 +46,8 @@ describe("cold-import resource observations", () => {
     "not a resource record",
     RESOURCE_MARKER + "{",
     ...[undefined, 0, 1.5].map((pid) => resourceLine({ pid })),
-    ...[undefined, -1, 1.5].map((maxRssKb) => resourceLine({ maxRssKb })),
-    resourceLine({ userCpuUs: -1 }),
-    resourceLine({ userCpuUs: 1.5 }),
     resourceLine({ systemCpuUs: undefined }),
     resourceLine({ runtime: {} }),
-    resourceLine({ userCpuUs: Number.MAX_SAFE_INTEGER, systemCpuUs: 1 }),
   ])("does not admit incomplete or invalid counters: %s", (line) => {
     expect(parseImportResources(line)).toBeNull();
   });

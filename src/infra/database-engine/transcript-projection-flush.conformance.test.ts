@@ -336,7 +336,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           transcript: snapshot.transcript.map((row) => JSON.parse(row.eventJson)),
         });
         expect(decoded(stable)).toEqual(decoded(persisted));
-        // Both failure points run after the projection statement, before durable commit.
         for (const refusal of ["rollback", "revoked grant"] as const) {
           if (refusal === "rollback") {
             f.hooks.withCommit = () => {

@@ -1,5 +1,3 @@
-// Run in each checkout: node --expose-gc --import ./scripts/tsx.mjs
-// scripts/perf/skill-read-roots-measure.mjs <synthetic-worktree> [iterations]
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { loadavg } from "node:os";

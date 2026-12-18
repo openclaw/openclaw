@@ -23,13 +23,10 @@ export async function prepareSessionRowTopologySources() {
 
 type TouchedSessionRow = { sessionKey: string; agentId?: string; storePath?: string };
 type SessionRowTopologyRead = {
-  /** Row publications during the read; their live state wins over the snapshot. */
   touched: Map<string, TouchedSessionRow>;
-  /** A store-topology or config change during the read needs one more read. */
   rerun: boolean;
 };
 
-/** Admission prepares physical stores; the projection alone publishes their rows and scope. */
 export function createSessionRowTopology(owner: {
   env: NodeJS.ProcessEnv;
   profileCatalogPath: string;
@@ -76,7 +73,6 @@ export function createSessionRowTopology(owner: {
         if (current.disposed || !current.dirty) {
           return;
         }
-        // Every completed read publishes; changes during it reconcile per key at publication.
         read = { touched: new Map(), rerun: false };
         const nextConfig = owner.config();
         const prepared = await owner.discovery.readWithCurrentAdmission();
@@ -110,7 +106,6 @@ export function createSessionRowTopology(owner: {
                 put: owner.put,
               });
               owner.setStores(storeRead.sources);
-              // Every stored identity precedes an earlier store selecting a later parent.
               for (const { row, entry } of acquisitions) {
                 owner.acquire(row, entry);
               }
@@ -144,7 +139,6 @@ export function createSessionRowTopology(owner: {
   };
   return Object.assign(prepare, {
     touch(this: void, { sessionKey, agentId, storePath }: TouchedSessionRow) {
-      // Reconciliation rereads committed state; it never replays the publication's facts.
       read?.touched.set(JSON.stringify([agentId, storePath, sessionKey]), {
         sessionKey,
         agentId,

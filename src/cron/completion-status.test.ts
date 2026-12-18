@@ -6,10 +6,6 @@ import {
 
 describe("resolveAdmittedCronCompletionStatus", () => {
   it("fails a stale-suppressed required delivery so the one-shot is retained (#131491)", () => {
-    // The stale-run guard records a plain not-delivered outcome with no
-    // suppression reason; requested delivery is required unless explicitly
-    // best-effort, so discarding the run's only deliverable can never resolve
-    // to a successful completion that would retire the one-shot.
     expect(resolveAdmittedCronCompletionStatus({ delivery: {} }, "ok", "not-delivered")).toBe(
       "failed",
     );

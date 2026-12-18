@@ -312,8 +312,6 @@ export function registerMatrixMonitorEvents(params: {
     }
     void runDetachedTask(`join introduction room=${roomId}`, async () => {
       const members = await readJoinedMatrixMembers(client, roomId);
-      // Classification needs a real remote member, not the self-join's sender.
-      // Unknown membership cannot establish either room admission or DM exclusion.
       const remoteUserId = members?.find((member) => member !== auth.userId);
       if (
         !members?.includes(auth.userId) ||

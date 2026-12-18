@@ -1,8 +1,6 @@
 import { WorkerProviderError } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeOptionalString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Pinned Crabbox 9930a6de: native Azure tiers include disk capacity; generic classes stay 2/4.
-// The public numeric summaries require integers. Fractional sizes remain exact in the labels.
 export const CRABBOX_SANDBOX_TYPES = [
   {
     class: "0.25cpu-0.5gib",

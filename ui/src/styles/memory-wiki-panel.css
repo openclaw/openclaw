@@ -1,0 +1,202 @@
+.memory-wiki-page {
+  width: 100%;
+}
+
+.memory-wiki__preview-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 100%);
+  height: min(840px, var(--openclaw-modal-height-limit));
+  min-height: 0;
+  overflow: hidden;
+}
+
+.memory-wiki__preview-header {
+  flex-shrink: 0;
+  padding: 18px 20px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 62%, transparent);
+}
+
+.memory-wiki__preview-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.memory-wiki__preview-meta {
+  margin-top: 6px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.memory-wiki__preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+}
+
+.memory-wiki__preview-footer {
+  flex-shrink: 0;
+  padding: 14px 20px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 62%, transparent);
+}
+
+.memory-wiki__preview-hint {
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
+.memory-wiki__preview-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.memory-wiki__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 120px;
+  padding: var(--space-5) var(--space-4);
+  text-align: center;
+}
+
+.memory-wiki__empty-text {
+  font-size: var(--control-ui-text-md);
+  color: var(--text);
+}
+
+.memory-wiki__empty-hint,
+.memory-wiki__preview-meta,
+.memory-wiki__preview-hint,
+.memory-review__meta {
+  font-size: var(--control-ui-text-sm);
+  color: var(--muted);
+}
+
+.memory-wiki__error {
+  padding: var(--space-5) var(--space-4);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.45;
+  color: var(--danger);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.memory-wiki__error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: var(--space-4);
+}
+
+.memory-review__row[aria-expanded] .settings-row__chevron svg {
+  transition: transform 140ms ease;
+}
+
+.memory-review__row[aria-expanded="true"] .settings-row__chevron svg {
+  transform: rotate(90deg);
+}
+
+.memory-review__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
+  min-width: 0;
+}
+
+.memory-review__meta {
+  margin: 2px 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.memory-review__meta code {
+  font-family: var(--mono);
+  font-size: var(--control-ui-text-xs);
+}
+
+.memory-review__bounded {
+  padding: 0 16px var(--space-1);
+}
+
+.memory-review__cluster {
+  min-width: 0;
+}
+
+.memory-review__cluster + .memory-review__cluster {
+  margin-top: var(--space-3);
+}
+
+.memory-review__cluster-heading {
+  margin: 0;
+  padding: var(--space-1) 16px;
+  font-size: var(--control-ui-text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.memory-review__cluster > .memory-review__meta {
+  padding: 0 16px var(--space-1);
+}
+
+.memory-review__gist {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.memory-review__wiki-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 16px var(--space-3);
+  min-width: 0;
+}
+
+.memory-review__wiki-line,
+.memory-review__wiki-list ul {
+  margin: 0;
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.memory-review__wiki-list ul {
+  padding-inline-start: 1.2em;
+}
+
+.memory-review__wiki-list strong,
+.memory-review__wiki-line strong {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.memory-review__wiki-list > strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--control-ui-text-sm);
+}
+
+@media (max-width: 640px) {
+  .memory-review__search {
+    flex-wrap: wrap;
+    margin-inline: var(--space-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .memory-review__row[aria-expanded] .settings-row__chevron svg {
+    transition: none;
+  }
+}

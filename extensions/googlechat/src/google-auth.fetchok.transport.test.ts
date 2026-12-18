@@ -1,4 +1,3 @@
-// Exercise Google auth requests through a real guarded HTTP transport.
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

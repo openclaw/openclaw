@@ -103,8 +103,6 @@ export function isChatComposerOwnerCurrent(
   );
 }
 
-// A canonical create key can arrive before its Incognito roster metadata.
-// The captured privacy fact belongs to this account and conversation only.
 const createdPrivateScopes = new WeakMap<
   ChatComposerScope,
   {
@@ -129,8 +127,6 @@ export function isIncognitoComposerScope(
   scope: StoredChatOutboxScope,
 ): boolean {
   const created = createdPrivateScopes.get(state);
-  // Keys classify private sessions before roster metadata arrives. A selected
-  // session's metadata must never classify a delayed write to another scope.
   return (
     isIncognitoSessionKey(scope.sessionKey) ||
     Boolean(created && created.key === storedChatOutboxScopeKey(scope) && created.isCurrent()) ||

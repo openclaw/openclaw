@@ -173,7 +173,6 @@ export function registerDemoCommand() {
       false,
     );
 
-    // Both imports must share module-local state, without a global registry masking duplication.
     const runtimeModule = await import(pathToFileURL(runtimeEntryPath).href);
     const commandsModule: { registry: Map<string, (args: string) => { text: string }> } =
       await import(pathToFileURL(canonicalCommandsPath).href);

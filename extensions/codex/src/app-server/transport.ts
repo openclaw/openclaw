@@ -1,5 +1,6 @@
 import { finished } from "node:stream/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { StdioBrokerGeneration } from "openclaw/plugin-sdk/process-runtime";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
 
@@ -25,22 +26,18 @@ const CODEX_APP_SERVER_TRANSPORT_CLOSES = new WeakMap<object, TransportClose>();
 type TransportCloseOptions = {
   forceKillDelayMs?: number;
   drainStdio?: boolean;
-  /** Safe only when native commands cannot have left untracked descendants. */
   gracefulExit?: boolean;
 };
 
-/** True only after bounded settlement proves an exit that cleanup did not cause. */
 export function hasCodexAppServerNaturalExit(child: CodexAppServerTransport): boolean {
   return CODEX_APP_SERVER_TRANSPORT_CLOSES.get(child)?.naturalExit === true;
 }
 
 export type CodexAppServerTransport = {
-  /** External transport closure does not imply a native process exit or signal. */
+  brokerGeneration?: StdioBrokerGeneration;
   closed?: boolean;
-  /** Duplex facades retain close origin/cause rather than pretending to observe a local process. */
   exitError?: Error;
   startupFailure?: { error?: Error; complete(): void };
-  /** External duplex owners retain credential cleanup until physical close settlement. */
   waitForCleanup?: () => Promise<void>;
   maxFrameBytes?: number;
   stdin: {
@@ -68,7 +65,6 @@ export type CodexAppServerTransport = {
   off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
 };
 
-/** Starts graceful transport shutdown and schedules a force kill fallback. */
 export function closeCodexAppServerTransport(
   child: CodexAppServerTransport,
   options: TransportCloseOptions = {},
@@ -108,11 +104,7 @@ function beginCodexAppServerTransportClose(
       return "natural";
     }
     if (options.gracefulExit) {
-      // The npm launcher owns the native server as a child. Killing descendants
-      // first kills that server, and the launcher mirrors its fatal signal.
       child.stdin.end?.();
-      // Client admission is closed; discard late notifications so stdout cannot
-      // block Codex's shutdown drain after the message reader has detached.
       child.stdout.resume();
       if (await waitForCodexAppServerTransportExit(child, forceKillDelayMs)) {
         return "graceful";
@@ -125,9 +117,6 @@ function beginCodexAppServerTransportClose(
     const contained = await terminateCodexAppServerDescendants(child, {
       startRecovery: () => {
         exitWaitReady.resolve();
-        // Startup still owes a full EOF grace and time to observe exit. Cap
-        // its extra inspection at one third of the force interval. Each
-        // diagnostic caller can independently stop waiting sooner.
         const retryMs =
           options.drainStdio && !options.gracefulExit ? forceKillDelayMs / 3 : forceKillDelayMs;
         return performance.now() + retryMs;
@@ -137,8 +126,6 @@ function beginCodexAppServerTransportClose(
       return options.gracefulExit ? "graceful" : "natural";
     }
     try {
-      // The root has already used its stdin-EOF grace. Escalate as soon as the
-      // descendant check finishes so cleanup can settle within the owner's budget.
       finishCodexAppServerTransportClose(
         child,
         options.gracefulExit ? 0 : forceKillDelayMs,
@@ -149,8 +136,6 @@ function beginCodexAppServerTransportClose(
     } catch {
       forceKill();
     }
-    // A forced root exit is safe only after descendant termination was observed.
-    // Failed containment cannot certify cleanup from the root's exit alone.
     return contained ? "contained" : "uncertain";
   })();
   const closure: TransportClose = {
@@ -198,13 +183,10 @@ function finishCodexAppServerTransportClose(
   child.stdin.unref?.();
 }
 
-/** Reports physical settlement separately from confirmed process cleanup. */
 export async function closeCodexAppServerTransportAndWait(
   child: CodexAppServerTransport,
   options: TransportCloseOptions & { exitTimeoutMs?: number } = {},
 ): Promise<CodexAppServerCloseResult> {
-  // The startup owner must send EOF before its diagnostic exit interval starts.
-  // A joining reader can start its own wait as soon as containment needs recovery.
   const ownsDiagnosticClose =
     options.drainStdio && !options.gracefulExit && !CODEX_APP_SERVER_TRANSPORT_CLOSES.has(child);
   const closure = beginCodexAppServerTransportClose(child, options);
@@ -265,8 +247,6 @@ function ownStdioDrain(
     () => true,
     () => false,
   );
-  // The transport and each diagnostic waiter hold the same pipes until their
-  // own wait ends. The final release disposes them.
   let readers = 1;
   const release = () => {
     if (--readers === 0) {
@@ -307,6 +287,9 @@ async function waitForCodexAppServerTransportExit(
       settled = true;
       clearTimeout(timeout);
       child.off?.("exit", onExit);
+      if (child.brokerGeneration) {
+        child.off?.("close", onExit);
+      }
       resolve(exited);
     };
     const onExit = () => {
@@ -318,6 +301,9 @@ async function waitForCodexAppServerTransportExit(
     };
     const timeout = setTimeout(() => finish(false), Math.max(1, timeoutMs));
     child.once("exit", onExit);
+    if (child.brokerGeneration) {
+      child.once("close", onExit);
+    }
     if (hasCodexAppServerTransportExited(child)) {
       onExit();
     }
@@ -332,10 +318,7 @@ function signalCodexAppServerTransport(
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // Fall back to the child handle. The process may already be gone or not
-      // be a process-group leader on older call sites.
-    }
+    } catch {}
   }
   child.kill?.(signal);
 }

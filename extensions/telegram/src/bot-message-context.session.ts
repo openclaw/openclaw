@@ -188,6 +188,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
@@ -227,9 +228,6 @@ export async function buildTelegramInboundContextPayload(
     origin && shouldIncludeGroupSupplementalContext("forwarded", origin.fromId)
       ? origin
       : undefined;
-  // Single owner for reply-target visibility so every buffered message in a
-  // synthetic batch is gated identically to the lone-message case. Without one
-  // owner, only the synthetic (first) message's reply/quote survives the merge.
   const resolveVisibleReplyTarget = (
     target: TelegramReplyTarget | null,
   ): TelegramReplyTarget | null => {
@@ -263,8 +261,6 @@ export async function buildTelegramInboundContextPayload(
     rawReplyChain.push(entry);
     return entry;
   };
-  // The synthetic message already owns the first entry's cached ancestry.
-  // Recover only its erased tail; newest direct targets outrank older ancestry.
   for (
     let index = bufferedMessages.length - 1;
     index >= 1 && rawReplyChain.length < TELEGRAM_REPLY_CHAIN_MAX_DEPTH;
@@ -295,9 +291,7 @@ export async function buildTelegramInboundContextPayload(
     const visibleEntry = {
       ...entry,
       ...selectedReplyEntry,
-      // The saved file owns classification, including images sent as Telegram documents.
       ...(entry.mediaPath ? { mediaKind: entry.mediaKind, mediaType: entry.mediaType } : {}),
-      // Preserve authenticated identity while Telegram's selected quote body wins.
       sender: entry.sender,
       senderId: entry.senderId,
       senderUsername: entry.senderUsername,
@@ -347,8 +341,6 @@ export async function buildTelegramInboundContextPayload(
         forwardedFrom: visibleForwardOrigin?.from,
         forwardedDate: visibleForwardOrigin?.date ? visibleForwardOrigin.date * 1000 : undefined,
       });
-  // Record terminal download outcomes after body assembly, including buffered forwards.
-  // Missing paths alone also describe intentionally unsupported media; raw commands stay untouched.
   const unavailableMedia = allMedia.flatMap((media) =>
     media.unavailable ? [media.unavailable] : [],
   );
@@ -400,15 +392,8 @@ export async function buildTelegramInboundContextPayload(
         key: ambientTranscriptWatermarkKey,
       })
     : undefined;
-  // An existing session already replays its own user and assistant turns, so a
-  // window rebuilt from that transcript keeps only delivery mirrors replay omits.
-  // Fresh sessions and explicit replies keep the full transcript window.
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
-  // Plain DMs and DM threads with a session of their own also drop Telegram's native
-  // window: it holds only the same private turns. A DM thread whose session is bound or
-  // shared keeps it to tell its messages apart, and group windows carry room messages
-  // that never became turns, so they stay.
   const shouldSuppressPersistedDmChatWindowContext =
     !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
@@ -436,8 +421,6 @@ export async function buildTelegramInboundContextPayload(
       : projectChannelCommandText(executableSource),
     {
       botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-      // Preserve multiline text-directive arguments for the core boundary;
-      // native strictness is re-derived core-side from the same text.
       preserveArguments: true,
     },
   );
@@ -637,6 +620,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
@@ -717,8 +701,6 @@ export async function buildTelegramInboundContextPayload(
       ? {
           sessionKey: updateLastRouteSessionKey,
           channel: "telegram" as const,
-          // Persist the same canonical target used by the live context. General topic
-          // stays chat-scoped while threadId keeps its conversation distinct.
           to: telegramTo,
           accountId: route.accountId,
           threadId: updateLastRouteThreadId,

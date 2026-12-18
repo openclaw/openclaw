@@ -1,26 +1,20 @@
-// Loads the iroh Node binding (@openclaw/iroh-node, Buffer-based I/O). The
-// tunnel child exits with TUNNEL_EXIT_UNAVAILABLE when it cannot load, so the
-// Gateway reports the transport unavailable and keeps running.
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as IrohNative from "../../../../crates/openclaw-iroh-node/index.js";
 
-/** Receiving half of a bidirectional stream. */
 export type IrohRecvStream = {
   read(max: number): Promise<Buffer | null>;
   stop(code: number): Promise<void>;
 };
 
-/** Sending half of a bidirectional stream. */
 export type IrohSendStream = {
   write(data: Uint8Array): Promise<void>;
   finish(): Promise<void>;
   reset(code: number): Promise<void>;
 };
 
-/** An established, TLS-authenticated QUIC connection. */
 export type IrohConnection = {
   remoteId(): string;
   acceptBi(): Promise<{ send: IrohSendStream; recv: IrohRecvStream }>;
@@ -31,19 +25,16 @@ export type IrohConnection = {
   rttMs(): number | null;
 };
 
-/** Connection state of one home relay. */
 export type IrohHomeRelayStatus = {
   url: string;
   connected: boolean;
   lastError?: string | null;
-  /** Set when the relay refused this endpoint's admission. */
+  protocolIncompatible?: boolean;
   authDeniedReason?: string | null;
 };
 
-/** Follows home relay status: the first `next` resolves at once, later ones on change. */
 type IrohHomeRelayWatcher = { next(): Promise<IrohHomeRelayStatus[] | null> };
 
-/** A bound endpoint. */
 export type IrohEndpoint = {
   id(): string;
   boundSockets(): string[];
@@ -52,7 +43,6 @@ export type IrohEndpoint = {
   close(): Promise<void>;
 };
 
-/** The subset of @openclaw/iroh-node the tunnel child uses. */
 export type IrohBinding = {
   bind(opts: {
     secretKey: Uint8Array;
@@ -61,14 +51,12 @@ export type IrohBinding = {
     alpns?: Uint8Array[];
     bindAddr?: string;
   }): Promise<IrohEndpoint>;
-  /** The endpoint class; bindings built before relay status was exposed lack its watcher. */
   Endpoint: { prototype: Partial<Pick<IrohEndpoint, "watchHomeRelay">> };
 };
 
 const PACKAGE_NAME = "@openclaw/iroh-node";
 const SOURCE_CHECKOUT_PATH = path.join("crates", "openclaw-iroh-node", "index.js");
 
-// Development checkouts carry the binding source in crates/; walk up to find it.
 function findSourceCheckoutBinding(): string | undefined {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (;;) {
@@ -84,7 +72,6 @@ function findSourceCheckoutBinding(): string | undefined {
   }
 }
 
-/** Loads the binding: the installed package first, then a source checkout build. */
 export function loadIrohBinding(): typeof IrohNative {
   const require = createRequire(import.meta.url);
   const errors: string[] = [];
@@ -96,8 +83,6 @@ export function loadIrohBinding(): typeof IrohNative {
     try {
       // SAFETY: both entry points export the generated native binding interface.
       const loaded = require(specifier) as typeof IrohNative;
-      // The child needs the relay watcher: it reports relay denials and ends when the
-      // endpoint closes, which lets the child exit on its own.
       if (typeof loaded.Endpoint.prototype.watchHomeRelay !== "function") {
         throw new Error("built without the home relay watcher");
       }

@@ -25,11 +25,6 @@ async function listRuntimeGenerationProviders(
   return (await import("../../media-generation/registry.js")).listMusicGenerationProviders(cfg);
 }
 
-/**
- * Lists generation providers in the order the generation runtime would try them. `available`
- * means the runtime selector would use the provider (explicitly configured or ready); `selected`
- * marks the first one it would try.
- */
 export async function listGenerationProviders(
   kind: "image" | "video" | "music",
   cfg: OpenClawConfig,
@@ -45,7 +40,6 @@ export async function listGenerationProviders(
     agentDir: resolveAgentDir(cfg, agentId),
     listProviders: () => providers,
   });
-  // Candidates keep the configured provider id, which can be an alias; rows use canonical ids.
   const order = [
     ...new Set(
       candidates.map(
@@ -89,11 +83,6 @@ export async function listGenerationProviders(
     });
 }
 
-/**
- * Renders the runner's own attempt list: providers in the order it tries them, `available` when
- * its readiness check passes, `selected` for the provider of the first usable attempt (none when
- * that attempt is a local command).
- */
 export async function listUnderstandingProviders(
   kind: "audio" | "video",
   cfg: OpenClawConfig,

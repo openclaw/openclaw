@@ -23,7 +23,6 @@ export type CurrentPromptReaction = (params: {
   assertCurrent: () => void;
 }) => Promise<Pick<SessionReactionWrite, "changed" | "reactions"> & { messageId: string }>;
 
-/** Original authenticated source custody, independent of the run that consumes it. */
 export type UserTurnPromptReactionSource = Readonly<{
   agentId: string;
   sessionKey: string;
@@ -33,13 +32,11 @@ export type UserTurnPromptReactionSource = Readonly<{
 }>;
 
 type AdmissionOwner = {
-  /** An unstaged Gateway ACK already accepted the input; later persistence isn't another input. */
   markInputAccepted: () => void;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
-  /** Producer input before transcript hooks, not an execution grant. */
   inputProvenance?: PersistedUserTurnMessage["provenance"];
   inputSenderIsOwner?: boolean;
   requesterOrigin: () => RequesterOrigin | undefined;
@@ -53,7 +50,6 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
-  /** The dispatching harness's declaration; after a `captures` dispatch a late capture throws. */
   promptProjection?: "captures" | "external";
   declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (
@@ -62,7 +58,6 @@ type AdmissionOwner = {
   ) => void;
 };
 
-// Only the recorder factory registers an owner; copied SDK values cannot bind one.
 const admissionOwners = new WeakMap<UserTurnTranscriptRecorder, AdmissionOwner>();
 
 export function registerUserTurnTranscriptAdmissionOwner(
@@ -87,8 +82,6 @@ export function registerUserTurnTranscriptAdmissionOwner(
       if (!message || owner.pendingInput() || owner.receipt()) {
         return;
       }
-      // Hooks can mutate content in place. Capture before adoption; late media
-      // cannot supply or change the original input's comparison text.
       owner.submittedText ??=
         extractTextFromChatContent(message.content, {
           joinWith: "\n",
@@ -98,7 +91,6 @@ export function registerUserTurnTranscriptAdmissionOwner(
     invalidateSubmittedText() {
       delete owner.submittedText;
     },
-    // Bound per harness attempt; the first provider dispatch keeps its value.
     declarePromptProjection(kind: "captures" | "external" | undefined) {
       if (!owner.sentToProvider()) {
         owner.promptProjection = kind;
@@ -126,7 +118,6 @@ export function isDispatchedUserTurnFallback(attempt: {
   );
 }
 
-// Invitation plans travel with the exact host-owned guard, never SDK append options.
 const mentionCommitInvitations = new WeakMap<() => void, SessionMentionInvitation>();
 
 export function prepareUserTurnMessageCommit(
@@ -163,7 +154,6 @@ export function readUserTurnMentionInvitation(
   return assertCurrent && mentionCommitInvitations.get(assertCurrent);
 }
 
-/** Preserve prepared producer facts; accepted input takes precedence after durable custody. */
 export function readUserTurnRequesterOrigin(recorder: UserTurnTranscriptRecorder | undefined) {
   const owner = recorder && admissionOwners.get(recorder);
   return owner?.requesterOrigin();
@@ -186,7 +176,6 @@ export function readUserTurnPromptReactionSource(
   return recorder ? admissionOwners.get(recorder)?.promptReactionSource : undefined;
 }
 
-/** Collection carries only same-session authenticated custody, never runner defaults. */
 export function inheritUserTurnPromptReactionSource(
   recorder: UserTurnTranscriptRecorder,
   sources: readonly UserTurnTranscriptRecorder[] | undefined,
@@ -226,7 +215,6 @@ export function readWithdrawnUserTurnInputId(
   return recorder && admissionOwners.get(recorder)?.withdrawnInputId();
 }
 
-/** Snapshot only the factory-owned input that has not crossed its foreground model boundary. */
 export function readPendingUserTurnTranscriptAdmission(
   recorder: UserTurnTranscriptRecorder | undefined,
 ): UserTurnTranscriptAdmissionReceipt | undefined {
@@ -238,7 +226,6 @@ export function readPendingUserTurnTranscriptAdmission(
   return receipt ? { ...receipt } : undefined;
 }
 
-/** Only producer facts or exact accepted custody may supply fresh write identity. */
 export function projectUserTurnRequesterOrigin<T extends PersistedUserTurnMessage | undefined>(
   candidate: T,
   requesterOrigin: RequesterOrigin | undefined,

@@ -7,7 +7,6 @@ import type { SessionTranscriptProjectionReceipt } from "./session-transcript-pr
 
 const projectionReceipts = new AsyncLocalStorage<SessionTranscriptProjectionReceipt | undefined>();
 
-/** A worker task opens its own snapshots; no fact survives into another task. */
 export function withSessionTranscriptProjectionReceipt<T>(
   receipt: SessionTranscriptProjectionReceipt | undefined,
   read: () => T,
@@ -15,7 +14,6 @@ export function withSessionTranscriptProjectionReceipt<T>(
   return projectionReceipts.run(receipt, read);
 }
 
-/** Worker transport already isolated these facts; readers borrow them within this task. */
 export function readSessionTranscriptProjectionReceipt(
   database: { db: EngineConnection; path: string },
   sessionId: string,
@@ -32,15 +30,13 @@ export function readSessionTranscriptProjectionReceipt(
         version.generation !== receipt.contextStatsVersion.generation ||
         version.rawSeq !== receipt.contextStatsVersion.rawSeq ||
         version.updatedAt !== receipt.contextStatsVersion.updatedAt
-      : // The scoped token binds the admitted physical store and its committed revision.
-        readSqliteDatabaseScopedWriteToken(database.db, receipt.writeScopes) !== receipt.writeToken)
+      : readSqliteDatabaseScopedWriteToken(database.db, receipt.writeScopes) !== receipt.writeToken)
   ) {
     return undefined;
   }
   return receipt;
 }
 
-/** Accounting needs row validity, already established by the complete actor postimage. */
 export function hasSessionTranscriptEntryReceipt(
   database: { db: EngineConnection; path: string },
   sessionId: string,

@@ -139,7 +139,6 @@ export function publishCommittedSessionIdentity(
     const previousTarget = toSessionIdentityTarget(previousEntry, [sessionKey]);
     if (currentEntry) {
       const currentTarget = toSessionIdentityTarget(currentEntry, [sessionKey]);
-      // Same-ID resets replace lifecycle ownership while retaining transcript identity.
       const kind =
         previousTarget.sessionId !== currentTarget.sessionId
           ? "replace"
@@ -203,7 +202,6 @@ export function prepareSessionIdentityPublication(
     sealSessionEntryPublicationSource(prepared.source);
     publishCommittedSessionIdentity(agentId, identity.identity, previous, current, prepared);
   };
-  // Savepoint success is not COMMIT; identity observers can cancel live work.
   return () => {
     if (!deferSqlitePostCommitPublication(sqlPublicationAnchor(database.db), publish)) {
       publish();

@@ -1,4 +1,3 @@
-// Writes canonical package build provenance for runtime and release diagnostics.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,7 +23,6 @@ export type BuildInfo = {
   version: string | null;
   commit: string | null;
   builtAt: string;
-  /** Last change to the bundled model catalog; older hosted catalogs are ignored. */
   modelCatalogUpdatedAt: string;
   buildId: string;
 };
@@ -91,8 +89,6 @@ function resolveGitCommit(rootDir: string, execFileSyncImpl: ExecFileSync): stri
   return normalizeBuildCommit(raw, "git rev-parse HEAD");
 }
 
-// The hosted catalog is published from default-branch plugin manifests, so a download generated
-// after the last manifest change already carries the bundled rows and prices.
 const MODEL_CATALOG_PATHSPEC = ":(glob)extensions/*/openclaw.plugin.json";
 
 function resolveModelCatalogUpdatedAt(
@@ -109,11 +105,9 @@ function resolveModelCatalogUpdatedAt(
       .toString()
       .trim();
   try {
-    // Uncommitted manifest edits are as new as the build.
     if (git(["status", "--porcelain", "--", MODEL_CATALOG_PATHSPEC])) {
       return builtAt;
     }
-    // A shallow checkout reports its tip, which still bounds the data; the build bounds clock skew.
     const changedAt = Date.parse(git(["log", "-1", "--format=%cI", "--", MODEL_CATALOG_PATHSPEC]));
     return changedAt < Date.parse(builtAt) ? new Date(changedAt).toISOString() : builtAt;
   } catch {
@@ -131,7 +125,6 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
   const execFileSyncImpl = options.execFileSync ?? execFileSync;
   const checkedOutCommit =
     explicitCommit || explicitSha ? null : resolveGitCommit(rootDir, execFileSyncImpl);
-  // GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
   const commit = explicitCommit
     ? normalizeBuildCommit(explicitCommit)
     : explicitSha

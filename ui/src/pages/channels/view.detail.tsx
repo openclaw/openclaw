@@ -35,7 +35,6 @@ import type { ChannelsProps } from "./view.types.ts";
 
 type ChannelDetailParams = { channelId: string; props: ChannelsProps };
 
-/** The one line that answers "does it work", with the same words as the channel's list row. */
 function ChannelDetailStatus(params: ChannelDetailParams) {
   const health = createMemo(() => resolveChannelHealth(params.channelId, params.props));
   const fact = createMemo(() => {
@@ -107,10 +106,6 @@ function channelAccountTitle(channelId: string, account: ChannelAccountSnapshot)
   return formatUiExternalText(account.name) || account.accountId;
 }
 
-/**
- * Why it needs attention, once. An issue already says what to do, so the raw error
- * and the failed check behind it wait in Details.
- */
 function ChannelProblem(params: ChannelDetailParams) {
   const owned = () => params.props.presentation.details.has(params.channelId);
   const issues = createMemo(() => channelIssues(params));
@@ -216,7 +211,6 @@ function ChannelAccounts(params: ChannelDetailParams) {
   );
 }
 
-/** Facts for when something's off; a fact without a value isn't one. */
 function ChannelDetailFacts(params: ChannelDetailParams) {
   const display = createMemo(() => resolveChannelDisplayState(params.channelId, params.props));
   const rows = createMemo(() => {
@@ -246,7 +240,6 @@ function ChannelDetailFacts(params: ChannelDetailParams) {
       }
       throw new Error("Unknown bundled channel detail fact");
     });
-    // Shown above when nothing better explains the failure; kept here when something does.
     const hasIssue = channelIssues(params).length > 0;
     const lastError = channelLastError(params);
     const failedProbe = failedProbeDetail(params);
@@ -305,7 +298,6 @@ export function renderChannelDetail(params: {
       label={params.label}
       style={{ "--openclaw-modal-width": "640px" }}
       onModal-cancel={(event: Event) => {
-        // The selected channel owns this dialog; closing may still ask about unsaved edits.
         event.preventDefault();
         closeDetail();
       }}

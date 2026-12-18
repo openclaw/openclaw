@@ -74,7 +74,6 @@ describe.skipIf(!connection)("shared-state database port", () => {
     for (const key of ["newline\n", 'quote"', "slash\\"]) {
       source.prepare("INSERT INTO user_preferences VALUES ('profile', ?, '{}', 1)").run(key);
     }
-    // The blob owner's full allowance must survive inspection, port, backup and restore.
     const blob = Buffer.alloc(MAX_PLUGIN_BLOB_BYTES_PER_ENTRY, 0xab);
     pluginBlobRegisterInDatabase(source, {
       pluginId: "test",
@@ -127,7 +126,6 @@ describe.skipIf(!connection)("shared-state database port", () => {
       },
     ];
     expect(await rows(inboxQuery(namespace))).toEqual(expectedInbox);
-    // PostgreSQL returns bigint as text; compare the same lossless representation on both engines.
     const activityQuery = (schema?: string) =>
       `SELECT agent_id, skill_name, CAST(changed_at_ms AS TEXT) AS changed_at_ms
          FROM ${schema ? `"${schema}".` : ""}skill_workshop_activity ORDER BY agent_id`;
@@ -177,7 +175,6 @@ describe.skipIf(!connection)("shared-state database port", () => {
         .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
         .run(storeId, namespace);
     }
-    // Exercise normal R2 admission, including its exact catalog comparison.
     await descriptor.admit!(anchorPath, { connection: connection!, schemaPrefix: "test" });
     const config = { database: { engine: "postgres" as const, postgres: { connection } } };
     const anchorBytes = fs.readFileSync(anchorPath);

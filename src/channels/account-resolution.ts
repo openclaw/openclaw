@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ChannelPlugin } from "./plugins/types.plugin.js";
 
-/** Prefer fresh operational preparation without retrying failures through the legacy hook. */
 export async function resolveChannelAccount<ResolvedAccount>(params: {
   plugin: ChannelPlugin<ResolvedAccount, unknown, unknown, 1 | 2>;
   cfg: OpenClawConfig;
@@ -25,7 +24,6 @@ export async function channelHasConfiguredState<ResolvedAccount>(params: {
     : config.hasConfiguredState?.(input);
 }
 
-/** Async hooks own their result; an empty result or failure never retries a legacy hook. */
 export async function resolveChannelAllowFrom<ResolvedAccount>(params: {
   plugin: Pick<ChannelPlugin<ResolvedAccount, unknown, unknown, 1 | 2>, "config">;
   cfg: OpenClawConfig;

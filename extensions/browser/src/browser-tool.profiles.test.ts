@@ -43,7 +43,6 @@ it("discovers a node without replaying a denied host attach or assuming the node
   });
   expect(gateway.callGatewayTool).not.toHaveBeenCalled();
 
-  // The caller explicitly selects the candidate, then discovers that node's profiles.
   gateway.callGatewayTool.mockResolvedValueOnce({
     payload: { result: { profiles: [{ name: "chrome", driver: "extension" }] } },
   });

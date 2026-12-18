@@ -71,7 +71,6 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   function enter(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
     const input = expectDefined(field, "text field");
     const raw = ` ${value}`;
-    // Programmatic input skips the browser's raw length constraint on a paste.
     expect.soft(raw.length).toBeLessThanOrEqual(input.maxLength < 0 ? Infinity : input.maxLength);
     input.value = raw;
     input.dispatchEvent(new Event("input", { bubbles: true }));

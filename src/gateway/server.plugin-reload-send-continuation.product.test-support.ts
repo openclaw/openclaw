@@ -73,7 +73,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
   "settles the original %s after external reload without a model retry",
   { timeout: DEFAULT_VITEST_TEST_TIMEOUT_MS },
   async (scenario, { signal }) => {
-    // Direct stderr survives the child JSON reporter and an interrupted process.
     const started = performance.now();
     const stage = (name: string) =>
       process.stderr.write(
@@ -106,8 +105,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         phase: input.phase,
         hasClaim: Boolean(input.claim),
       };
-      // The composite signal can normalize the cause during this call. Observe
-      // the exact producer request and the real owner's commit, without changing either.
       const committed = abortInput(...args);
       cancellations.push({ ...observation, committed });
       return committed;
@@ -116,7 +113,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
     vi.spyOn(announceController, "reserveSubagentControllerSource").mockImplementation(
       (...args) => {
         const pending = reserveController(...args);
-        // Observe the real owner without delaying or substituting its admission promise.
         void pending.then(
           (input) => {
             const [entry, , protocolRunId] = args;
@@ -307,8 +303,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
                 });
                 return;
               }
-              // Completion and handoff inputs can replace each other at the same
-              // position. Deduplicate observations, not positional history.
               const items = body.input ?? [];
               const call = items.findLast(
                 (item) => item.type === "function_call" && item.name === "sessions_send",
@@ -334,7 +328,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
                   childAnnouncement.resolve();
                 }
               }
-              // Never retry, including on a refusal or either host-originated input.
               reply("Caller finished without retrying the send.");
               return;
             }
@@ -428,8 +421,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         mode === "resume" ? paused.promise : completed.promise,
         signal,
       );
-      // A flat refusal has no future owner to await. Observe its actual settled target,
-      // so RED is the lost effect, not merely the missing additive output fields.
       if (result.status === "started") {
         await withinTest(
           Promise.race([
@@ -480,7 +471,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
           signal,
         );
       }
-      // On the retained path, both expected inputs have reached the model before this snapshot.
       stage("wake-and-announcement");
       const rootSettlements = await Promise.all(
         [...rootRuns].map((runId) => waitForTestChatRun(gateway!.client, runId, signal)),
@@ -488,9 +478,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
       for (const settlement of rootSettlements) {
         assert(isRecord(settlement));
         if (settlement.status === "error") {
-          // Adoption retires the old child's pause-notice input. Its
-          // RPC cancellation is not a failure of the retained send or its wake.
-          // Require that exact owner/cause; never accept an arbitrary failed run.
           const pause = pauseInputs.get(settlement.runId);
           assert(pause, JSON.stringify(settlement));
           expect(pause.childRunId).toBe(child.runId);
@@ -513,11 +500,8 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
           expect(sourceDispatch).toHaveLength(1);
           const sourceReason = retirement.sourceReason;
           if (sourceReason instanceof SourceOwnerChangedError) {
-            // A claimed obsolete notice is cancelled by the delivery owner's guard.
-            // Gateway normalizes that exact source's cancellation before the input sees it.
             expect(sourceDispatch[0]![2]?.signal?.aborted).toBe(true);
           } else {
-            // Before claim, registry retirement cancels the same input directly.
             expect(retirement.reason).toEqual(new Error("Subagent obligation retired"));
           }
           expect(pause.input[inputCancellation].signal.reason).toBe(retirement.reason);
@@ -551,8 +535,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
       assert(entry?.sessionId, "The real spawned child must have its own session");
       const scope = { agentId: "main", sessionKey: child.sessionKey, sessionId: entry.sessionId };
       assert(typeof result.runId === "string", JSON.stringify(result));
-      // A single input's pending row is deleted when promoted. Its durable receipt
-      // is the transcript message, not the collected-input receipt projection.
       const receipts = (await loadTranscriptEvents(scope)).flatMap((event) =>
         isRecord(event) &&
         event.type === "message" &&
@@ -654,7 +636,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
       unwatch();
       stopEvents();
       stopTaskWatch();
-      // Close HTTP first to release any fixture request waiting on an aborted test.
       stage("close-model");
       await model?.close();
       stage("close-gateway");

@@ -16,10 +16,8 @@ export function toolOutputSourceLabel(card: ToolCard): string {
   );
 }
 
-/** Format for display while preserving the captured bytes for Raw/Copy/Download. */
 export function formatToolOutput(card: ToolCard): string | undefined {
   return readToolOutputText(card, (output) =>
-    // Whitespace-only edits preserve duplicate members and exact number/string lexemes.
     parseMarkdownJson(output)?.root
       ? applyEdits(output, format(output, undefined, { insertSpaces: true, tabSize: 2 }))
       : output,

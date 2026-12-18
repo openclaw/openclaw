@@ -70,7 +70,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
     this.attachmentStore = {
       ...this.track(stores.attachments, { notifyChanges: false }),
-      // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
   }
@@ -119,8 +118,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
               ...(sessionKey === undefined ? {} : { sessionKey }),
             },
           };
-          // A concurrent update may finish this read with older facts; the writer
-          // receipt invalidates them on the next request.
           return result;
         })
         .catch((error: unknown) => {

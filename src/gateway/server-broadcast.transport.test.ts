@@ -24,7 +24,6 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-// Array.map's index must not become the fixture's completeImmediately argument.
 const controlledPeer = (connId: string) => createBroadcastPeer(connId);
 
 const liveText = (group: AbortSignal) => ({
@@ -438,7 +437,6 @@ describe("broadcast transport retirement", () => {
     broadcast("tick", {});
     broadcast("chat", { text: "old pending" }, { liveText: liveText(owner.signal) });
     retired.callbacks[0]!(new Error("transport failed"));
-    // A transport may invoke callbacks synchronously before changing readyState.
     broadcast("chat", { text: "after failure" }, { liveText: liveText(owner.signal) });
     retired.callbacks[1]!();
     retired.callbacks[0]!(new Error("duplicate callback"));

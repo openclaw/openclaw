@@ -46,8 +46,6 @@ export function rememberDraftEdit(
   storeSessionKey: string,
   draftRevision: number,
 ) {
-  // Pending edits retire async replacements without changing when earlier
-  // ordinary debounce writes may commit before the newer write starts.
   const highWater = draftHighWater(owner, storageKey, storeSessionKey);
   highWater.edited = Math.max(highWater.edited, draftRevision);
 }

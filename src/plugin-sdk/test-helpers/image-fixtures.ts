@@ -4,7 +4,6 @@ import { encodePngRgb, encodePngRgba } from "../../media/png-encode.js";
 type Rgba = { r: number; g: number; b: number; a?: number };
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-// Minimal valid JPEG used when tests only need container detection.
 const TINY_JPEG = Buffer.from(
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAH/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAEFAqf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/ASP/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/ASP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/Aqf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IV//2gAMAwEAAgADAAAAEP/EFBQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8QH//EFBQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8QH//EFBABAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8QH//Z",
   "base64",
@@ -18,7 +17,6 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([length, typeBuffer, data, crc]);
 }
 
-/** Create a solid-color PNG buffer, preserving alpha only when needed. */
 export function createSolidPngBuffer(width: number, height: number, color: Rgba): Buffer {
   const opaque = color.a === undefined || color.a === 255;
   const pixel = Buffer.from(
@@ -32,7 +30,6 @@ export function createNoisyPngBuffer(width: number, height: number): Buffer {
   return encodePngRgb(createNoisyPixels(width, height, 3), width, height);
 }
 
-/** Create a grayscale+alpha PNG for image paths that must handle non-RGB color types. */
 export function createGrayscaleAlphaPngBuffer(width: number, height: number): Buffer {
   const stride = width * 2;
   const raw = Buffer.alloc((stride + 1) * height);

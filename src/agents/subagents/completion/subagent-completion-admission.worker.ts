@@ -71,7 +71,6 @@ function commitCompletionWrite<T extends object>(
   );
 }
 
-/** The shared-state worker owns queue insertion and its exact native completion owner. */
 function admitSubagentCompletionInWorker(
   input: {
     writeId: string;
@@ -151,7 +150,6 @@ function admitSubagentCompletionInWorker(
     if (claimed) {
       writeSubagentRunValuesInDatabase(database, [boundSubagent], []);
     } else {
-      // The namespace owns this payload; a duplicate may acknowledge only its original generation.
       const existing = loadDeliveryQueueEntryInDatabase(
         database,
         SESSION_DELIVERY_QUEUE_NAME,

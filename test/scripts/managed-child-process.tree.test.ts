@@ -58,7 +58,6 @@ it("preserves deferred spawn errors and releases ownership when output streams w
     connected: { value: false },
   });
   const failure = Object.assign(new Error("file descriptor limit reached"), { code: "EMFILE" });
-  // Node returns before creating stdout/stderr on EMFILE/ENFILE, then emits error.
   const emitted = once(child, "error");
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const listeners = signals.map((signal) => process.listenerCount(signal));
@@ -273,7 +272,6 @@ it.each([
       expect(job.close).not.toHaveBeenCalled();
       expect(job.stop).toHaveBeenCalledOnce();
     } finally {
-      // This is the independent descendant's completion fact, not elapsed time or leader EOF.
       job.inspect.mockReturnValue([]);
       await outcome;
     }

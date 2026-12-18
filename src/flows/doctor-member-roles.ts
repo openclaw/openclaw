@@ -18,7 +18,6 @@ import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 const CHECK_ID = "core/doctor/member-roles";
 
-/** Offline diagnostics inspect stored membership and use the shared engine availability probe. */
 export const memberRolesCheck: HealthCheck = {
   id: CHECK_ID,
   kind: "core",
@@ -26,7 +25,6 @@ export const memberRolesCheck: HealthCheck = {
   description: "Member role definitions, preset availability, and inactive profile assignments.",
   async detect({ cfg, env }) {
     const roles = cfg.gateway?.roles;
-    // Catalog-free installations keep their existing Doctor behavior; activation seeds their roles.
     if (!roles) {
       return [];
     }
@@ -55,7 +53,6 @@ export const memberRolesCheck: HealthCheck = {
         );
       }
     }
-    // Without a default, stored assignments are active only for linked current members.
     if (
       roles.default === undefined &&
       Object.keys(roles.definitions).length &&
@@ -87,7 +84,6 @@ export const memberRolesCheck: HealthCheck = {
         );
       }
     }
-    // Existing default-enforced Gateways with OpenClaw ID off retain their current diagnostics.
     if (!enabled) {
       return findings;
     }
@@ -149,21 +145,18 @@ export const memberRolesCheck: HealthCheck = {
   },
 };
 
-/** Preset roles the check reports and the repair adds: only with roles and OpenClaw ID on. */
 function listMissingMemberRolePresetRepairs(cfg: DoctorHealthFlowContext["cfg"]) {
   return cfg.gateway?.roles && isOpenClawIdEnabled(cfg.gateway.openclawId)
     ? listMissingMemberRolePresets(cfg)
     : [];
 }
 
-/** Read-only: whether {@link runMemberRolesHealth} would offer to add missing presets. */
 export function hasMemberRolePresetRepair(
   ctx: Pick<DoctorHealthFlowContext, "cfg" | "sourceConfigValid">,
 ): boolean {
   return ctx.sourceConfigValid && listMissingMemberRolePresetRepairs(ctx.cfg).length > 0;
 }
 
-/** Stage an accepted preset repair for Doctor's normal revision-fenced config writer. */
 export async function runMemberRolesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   let findings = await memberRolesCheck.detect({
     mode: "doctor",

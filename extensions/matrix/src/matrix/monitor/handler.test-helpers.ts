@@ -1,4 +1,3 @@
-// Matrix helper module supports handler helpers behavior.
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
@@ -255,8 +254,6 @@ export function createMatrixHandlerTestHarness(
             cfg: turn.cfg,
             dispatcherOptions: {
               ...turn.dispatcherOptions,
-              // Core resolves the plan's prepared payload before any delivery branch
-              // reads it; a harness that skips that step tests a different pipeline.
               deliver: async (
                 payload: Parameters<typeof turn.delivery.deliver>[0],
                 info: Parameters<typeof turn.delivery.deliver>[1],

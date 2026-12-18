@@ -17,8 +17,6 @@ export function applyClaudeManagedMcpTimeout(config: BundleMcpConfig): BundleMcp
   };
 }
 
-// Config paths and disallowed tools both use Claude's variadic/equals grammar.
-// Discovery and replacement must consume the same span to avoid leaking paths as prompts.
 function extractClaudeVariadicArgs(args: string[], names: readonly string[]) {
   const next: string[] = [];
   const values: string[] = [];
@@ -59,8 +57,6 @@ function mergeClaudeDisallowedTools(args: string[], deniedTools: string[]): stri
 }
 
 function normalizeClaudeMcpIdentifierPart(value: string): string {
-  // Claude Code replaces punctuation before registering MCP permission names.
-  // Match that wire identity so a raw-name collision cannot bypass a denial.
   return value.replaceAll(/[^a-zA-Z0-9_-]/g, "_");
 }
 

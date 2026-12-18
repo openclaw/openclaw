@@ -26,7 +26,6 @@ it
     const arch = scenario === "x86_64" ? "x86_64" : "arm64";
     const scriptFile = "scripts/stage-cloudflared-macos.sh";
     const script = write(scriptFile, readFileSync(scriptFile));
-    // lipo reads the actual Mach-O architecture; the inert fixture is never executed.
     const binary = Buffer.alloc(32);
     const x64 = arch === "x86_64" || scenario === "wrong-architecture";
     [0xfeedfacf, x64 ? 0x01000007 : 0x0100000c, x64 ? 3 : 0, 2].forEach((value, index) =>
@@ -47,7 +46,6 @@ it
         artifacts: { [arch]: { asset, sha256 } },
       }),
     );
-    // A corrupt cache must be downloaded and checked again, never copied into the app.
     const curl = write(
       "tools/curl",
       `#!/bin/bash

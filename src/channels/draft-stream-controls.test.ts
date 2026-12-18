@@ -158,7 +158,6 @@ describe("draft-stream-controls", () => {
       expect(state.final).toBe(true);
       secondClear = lifecycle.clear();
       pendingSend.reject(stopError);
-      // Let queued promise reactions run while the first physical deletion is still held.
       await nextMacrotask();
       expect(maxActiveDeletes).toBe(1);
 

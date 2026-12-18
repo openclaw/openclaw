@@ -70,8 +70,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         const current = await placements.getAsync(request.sessionId);
         assertCurrent?.();
         beforeDrain?.assertCurrent?.();
-        // A queued stop can observe the previous stop's completion only after
-        // entering the lifecycle fence; joining an outside promise can deadlock it.
         if (
           current?.state === "reclaimed" &&
           current.sessionKey === request.sessionKey &&
@@ -112,7 +110,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
           );
         } catch (error) {
           if (!(error instanceof AcceptedWorkspacePublicationIndeterminateError)) {
-            // Classify a settled refusal without replaying a write or inspecting an unknown one.
             beforeDrain?.();
           }
           throw error;
@@ -153,7 +150,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
           await placements.acceptWorkspaceResult(claim);
           await placements.closeWorkerTurnToolState(claim);
           reauthorize?.();
-          // Destroy stops the worker and releases its private state, never the user-owned folder.
           await environments.destroy(current.environmentId);
           const completed = await completeWorkerWorkspaceTeardown({
             placements,
@@ -263,9 +259,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     stagedResultRef: preparedWorkerWorkspaceResultRef(reclaimResultRef),
                   }),
                 ]);
-                // Recheck after filesystem I/O while the session barrier and workspace
-                // owner lock are still held. A committed manifest or durable ref keeps
-                // recovery authoritative.
                 if (!canonicalExists && !preparedExists && stillOwnsEmptyResult()) {
                   recovery.assertCurrent();
                   await placements.closeWorkerTurnToolState(reclaimClaim);
@@ -303,8 +296,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               const reclaimed = await options.workspaceOperations.run(
                 current.environmentId,
                 async () => {
-                  // Lock acquisition and every remote/filesystem step may yield; stale callers must
-                  // fail before the next reclaim effect, not only after teardown has completed.
                   const assertCurrent = () => {
                     recovery.assertCurrent();
                     reauthorize?.();
@@ -378,7 +369,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                       conflictPaths,
                       priorConflict: priorWorkspaceResultConflict,
                       stagedResultRef: recordedStagedResultRef,
-                      // An unchanged stop is not a later cloud result; keep its prior fence inspectable.
                       retainPriorConflict: !reconciliation.changed,
                       workspace,
                       report: recovery.reportConflict,
@@ -417,8 +407,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                         await environments.reclaim(current.environmentId);
                       },
                       complete: async () => {
-                        // Session shutdown and cleanup acceptance are committed. Physical release
-                        // remains with the environment owner while placement completion settles.
                         const completed = await completeWorkerWorkspaceTeardown({
                           placements,
                           turnClaim: reclaimClaim,
@@ -426,7 +414,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                           ownerEpoch: current.activeOwnerEpoch,
                           move: moveIntent,
                         });
-                        // Publish the committed owner before cleanup refs and the tunnel can yield.
                         reportPlacementTransition(onTransition, completed);
                         return completed;
                       },
@@ -443,8 +430,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               if (reclaimed.state !== "local" && reclaimed.state !== "reclaimed") {
                 throw new Error("Cloud worker teardown produced a nonterminal placement");
               }
-              // reclaim already stopped the session transport before provider acceptance.
-              // Reentering its environment lock would wait for physical release again.
               return reclaimed;
             } catch (failure) {
               if (failure instanceof AcceptedWorkspacePublicationIndeterminateError) {
@@ -471,8 +456,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   );
                 }
               }
-              // An unstaged final-fence failure is retryable even after an unchanged
-              // manifest commit; the journal remains authoritative for the next attempt.
               await cancelUnstagedFailedReclaim(
                 error instanceof WorkerWorkspaceFinalFenceError &&
                   error.reclaimDisposition === "retry",
@@ -500,8 +483,6 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 ) {
                   await placements.failWorkspaceResultAndReleaseTurn(pendingReclaimResult, error);
                 }
-                // The tracked sweep retries cleanup after this lifecycle/placement fence releases.
-                // Awaiting it here can join provisioning recovery queued behind our own fence.
               }
               throw error;
             }

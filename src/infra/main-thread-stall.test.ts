@@ -8,6 +8,7 @@ import {
   getMainThreadTaskName,
   runWithMainThreadTask,
 } from "./main-thread-stall.js";
+import { recordWorkerMessage } from "./worker-message-metrics.js";
 
 const monitors: ReturnType<typeof createMainThreadStallMonitor>[] = [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,7 +29,6 @@ function fixture(initial = 0) {
 }
 
 describe("main-thread stall attribution", () => {
-  // Bun has no V8 Promise continuation hooks.
   it.skipIf(Boolean(process.versions.bun))(
     "names a resumed fs-safe write without duplicating nested scopes",
     async () => {
@@ -58,6 +58,80 @@ describe("main-thread stall attribution", () => {
       ]);
     },
   );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "attributes a shared promise burst to its originating tasks and counts inbound worker traffic",
+    async () => {
+      vi.useFakeTimers();
+      const { monitor, elapse } = fixture();
+      recordWorkerMessage("task_reply", "from_worker");
+      monitor.setEventLoopSampling(true);
+      const gate = createDeferredCore();
+      const lists = runWithMainThreadTask("gateway:rpc:sessions.list", () =>
+        Array.from({ length: 6 }, () =>
+          gate.promise.then(() => {
+            runWithMainThreadTask("session-rows:consume", () => elapse(20));
+            elapse(140);
+          }),
+        ),
+      );
+      const history = runWithMainThreadTask("gateway:rpc:chat.history", () =>
+        Array.from({ length: 6 }, () => gate.promise.then(() => elapse(60))),
+      );
+      recordWorkerMessage("task_reply", "from_worker");
+      recordWorkerMessage("lifecycle", "from_worker");
+      recordWorkerMessage("task_input", "to_worker");
+      gate.resolve();
+      await Promise.all([...lists, ...history]);
+
+      expect(monitor.drain().stalls).toMatchObject([
+        {
+          task: "unattributed",
+          elapsedMs: 1_320,
+          composition: {
+            workerMessages: 2,
+            taskCalls: 8,
+            scopedSyncMs: 1_320,
+            origins: [
+              { task: "gateway:rpc:sessions.list", syncMs: 840, calls: 1, promiseContinuations: 6 },
+              { task: "gateway:rpc:chat.history", syncMs: 360, calls: 1, promiseContinuations: 6 },
+              { task: "session-rows:consume", syncMs: 120, calls: 6, promiseContinuations: 0 },
+            ],
+          },
+        },
+      ]);
+      elapse(1_200);
+      expect(monitor.drain().stalls).toMatchObject([
+        {
+          composition: { workerMessages: 0, taskCalls: 0, scopedSyncMs: 0, origins: [] },
+        },
+      ]);
+    },
+  );
+
+  it("bounds the reported task origins and keeps their work in the totals", () => {
+    vi.useFakeTimers();
+    const { monitor, elapse } = fixture();
+    monitor.setEventLoopSampling(true);
+    runWithMainThreadTask("scheduler:maintenance:transcript-facts:/synthetic/private.sqlite", () =>
+      elapse(200),
+    );
+    for (let index = 0; index < 40; index++) {
+      runWithMainThreadTask(`synthetic:${index}`, () => elapse(40));
+    }
+    const [stall] = monitor.drain().stalls;
+    expect(stall?.composition).toMatchObject({
+      taskCalls: 41,
+      scopedSyncMs: 1_800,
+      originsCapped: true,
+      origins: [
+        { task: "synthetic:0" },
+        { task: "synthetic:1" },
+        { task: "synthetic:2" },
+        { task: "synthetic:3" },
+      ],
+    });
+  });
 
   it("copies the task context only on label changes and preserves nested timing segments", () => {
     const { monitor, elapse } = fixture();

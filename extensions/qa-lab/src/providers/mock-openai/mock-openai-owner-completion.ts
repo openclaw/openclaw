@@ -30,8 +30,6 @@ function planBackgroundCompletionTurn(
     completionCall: (job: string) => [name: string, args: Record<string, unknown>];
   },
 ): StreamEvent[] | null {
-  // The latest start request and the latest completion event decide the step; a
-  // completion newer than its start is the background command's continuation.
   const latest = (pattern: RegExp) => {
     for (let index = params.input.length - 1; index >= 0; index -= 1) {
       const item = params.input[index];

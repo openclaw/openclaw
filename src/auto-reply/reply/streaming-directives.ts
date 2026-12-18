@@ -23,10 +23,6 @@ export type StreamingDirectiveAccumulator = {
   reset(): void;
 };
 
-// TRANSITIONAL(marker-retirement): streaming tail-buffering exists only because
-// live drafts still carry inline markers mid-run. Delete alongside the marker
-// parser when the visibleReplies default flips to "message_tool".
-// Hold incomplete tails until the inline parser can read complete reply/audio tags.
 export const splitTrailingDirective = (
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
@@ -34,7 +30,6 @@ export const splitTrailingDirective = (
   let bufferStart = text.length;
   let trimTextBeforeTail = false;
 
-  // Unclosed `[[…` reply/audio directive tail.
   const openIndex = text.lastIndexOf("[[");
   if (openIndex >= 0 && !text.includes("]]", openIndex + 2)) {
     bufferStart = openIndex;
@@ -45,8 +40,6 @@ export const splitTrailingDirective = (
     trimTextBeforeTail = true;
   }
 
-  // Keep a possible final-reply MEDIA directive out of partial streaming
-  // payloads. The final message parser still owns legacy MEDIA delivery.
   const mediaLineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const lastLine = text.slice(mediaLineStart);
   if (/^\s*MEDIA:/i.test(lastLine) || /^[\t ]*(MEDIA|MEDI|MED|ME|M)$/i.test(lastLine)) {
@@ -68,7 +61,6 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
   return createStreamingDirectiveSnapshotAccumulator();
 }
 
-/** Retains the prepared source of cumulative commentary without replaying reply metadata. */
 export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiveAccumulator & {
   readonly sourceSettled: boolean;
   consumeSnapshot(raw: string, options: ConsumeOptions & { append?: string }): string | null;
@@ -130,7 +122,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           }
         }
         if (!options?.final && visibleHead !== "<final>" && "<final>".startsWith(visibleHead)) {
-          // Keep forwarding raw reasoning until a candidate opener could introduce control bytes.
           const probe = probeTail + prepared;
           probeTail = probe.slice(-6);
           if (envelopeSource || /<final>/i.test(probe)) {
@@ -140,7 +131,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         } else {
           prepared = envelopeSource + prepared;
           if (visibleHead === "<final>") {
-            // Inspect the full raw source at most once; reasoning examples cannot select the envelope.
             const source = sourceText + pendingProtocol + prepared;
             const start = findReplyEnvelopeStart(source);
             if (start !== undefined) {
@@ -214,9 +204,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       if (split.tail) {
         const tailStart = combined.length - split.tail.length;
         const separator = combined.slice(split.text.length, tailStart);
-        // The separator is not part of a possible directive. Hold it separately
-        // so valid completions keep existing streaming behavior while a final
-        // malformed tail can be restored verbatim.
         pendingSeparator = split.text ? separator : `${heldSeparator}${separator}`;
       }
       combined = split.text;
@@ -232,12 +219,9 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     if (hadPendingTail && heldSeparator && text.startsWith("[")) {
       text = heldSeparator + text;
     }
-    // Only a message-leading malformed marker is delivery control. Once text has
-    // streamed, a later marker is literal content whose Markdown opener may be gone.
     if (options?.final && !hasReturnedText) {
       text = stripInlineDirectiveTagsForDelivery(text).text;
     }
-    // Reply context survives directive-only and visible chunks until the assistant message resets.
     replyToId = parsed?.replyToExplicitId ?? replyToId;
     replyToCurrent ||= parsed?.replyToCurrent === true;
     replyToTag ||= parsed?.hasReplyTag === true;
@@ -251,8 +235,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       audioAsVoice: parsed?.audioAsVoice ?? false,
     };
 
-    // Whitespace after streamed text is content (line breaks, word gaps); dropping it
-    // corrupts every append-only consumer of these chunks.
     const streamedWhitespace = hasReturnedText && text.length > 0;
     if (
       !streamedWhitespace &&
@@ -285,8 +267,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
               ? raw.slice(snapshot.raw.length)
               : null;
         if (delta !== null) {
-          // Only the message head can change prepared source. The caller does not
-          // consume reply metadata here, so defer parsing it until needed.
           sourceText = snapshot.identity ? raw : sourceText + delta;
           sourceAppend = undefined;
           snapshot.raw = raw;

@@ -94,6 +94,39 @@ const pending = {
 };
 
 describe("automatic config repair", () => {
+  it.each([
+    ["fixture-model", "fixture-model"],
+    ["grok-4-1-fast-non-reasoning", "grok-4.3"],
+  ])(
+    "preserves legacy X Search preferences for %s across repair and reload",
+    async (model, target) => {
+      await withOpenClawTestState({ label: "doctor-x-search" }, async (state) => {
+        const settings = {
+          enabled: false,
+          model,
+          inlineCitations: true,
+          maxTurns: 2,
+          timeoutSeconds: 17,
+          cacheTtlMinutes: 0,
+        };
+        await state.writeConfig({ tools: { web: { x_search: settings } } });
+        const snapshot = await readFixture(state.configPath);
+        const plan = await requireRepair(snapshot);
+        await commitAutomaticConfigRepair(plan, snapshot);
+
+        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(saved).toHaveProperty("plugins.entries.xai.config.xSearch", {
+          ...settings,
+          model: target,
+        });
+        expect(saved).not.toHaveProperty("tools.web.x_search");
+        const reloaded = await readFixture(state.configPath);
+        expect(reloaded.valid).toBe(true);
+        expect(await planAutomaticConfigRepair(reloaded)).toBeNull();
+      });
+    },
+  );
+
   it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
     await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
       await state.writeConfig(
@@ -281,7 +314,6 @@ describe("automatic config repair", () => {
           : { session: { idleMinutes: 45 }, plugins };
         const { configPath, raw } = await writeFixture(home, source, true);
         if (availability === "commit") {
-          // The write must publish against the recorded deferral generation.
           await recordDeferredPluginMigrations({ env: process.env, pending: [pending] });
         }
         const snapshot = await readFixture(
@@ -365,7 +397,6 @@ describe("automatic config repair", () => {
   );
 
   it("plans a config whose only migration is plugin-owned after state admission", async () => {
-    // Doctor's full planner owns plugin contracts; backup projection uses core-only selection.
     const snapshot = invalidSnapshot(
       { plugins: { entries: { "active-memory": { config: { qmd: { enabled: true } } } } } },
       ["plugins.entries.active-memory.config.qmd"],
@@ -378,8 +409,6 @@ describe("automatic config repair", () => {
   });
 
   it("projects legacy backup roots without touching the shared state database", async () => {
-    // Backup discovery resolves before state-database admission;
-    // a broken store (here: a directory at the canonical path) must not break the preview.
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-startup-repair-preview-"));
     try {
       await fs.mkdir(path.join(root, "state", "openclaw.sqlite"), { recursive: true });

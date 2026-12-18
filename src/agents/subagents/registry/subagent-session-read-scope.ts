@@ -17,7 +17,9 @@ type LookupIdentity = RunIdentity &
   > &
   Pick<SubagentRunRecord, "requesterTurnRunId">;
 
-function buildChildren(runGroups: readonly Iterable<RunIdentity>[]) {
+export function buildSubagentSessionChildren(
+  ...runGroups: Iterable<RunIdentity>[]
+): Map<string, Set<string>> {
   const children = new Map<string, Set<string>>();
   for (const runs of runGroups) {
     for (const run of runs) {
@@ -38,7 +40,6 @@ function collectKeys(
   ...childrenForRequester: Array<(requester: string) => Iterable<string>>
 ): Set<string> {
   const selected = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
-  // Include superseded edges; the read index owns the global latest-child veto.
   for (const requester of selected) {
     for (const children of childrenForRequester) {
       for (const child of children(requester)) {
@@ -49,12 +50,11 @@ function collectKeys(
   return selected;
 }
 
-/** Select a complete requester closure; the read index still owns generation and liveness policy. */
 export function collectSubagentSessionReadKeys(
   sessionKeys: readonly string[],
   ...runGroups: Iterable<RunIdentity>[]
 ): Set<string> {
-  const children = buildChildren(runGroups);
+  const children = buildSubagentSessionChildren(...runGroups);
   return collectKeys(sessionKeys, (requester) => children.get(requester) ?? []);
 }
 
@@ -78,7 +78,6 @@ type SessionBuckets = {
   byOwner: Map<string, Set<LookupMembership>>;
 };
 
-/** Derived membership only; the cache's snapshot Map remains the record owner. */
 export class SubagentSessionReadLookup {
   #memberships = new Map<string, LookupMembership>();
   #byAlias = new Map<string, Set<LookupMembership>>();
@@ -154,13 +153,11 @@ export class SubagentSessionReadLookup {
     this.#index(membership);
   }
 
-  /** Broad publications invalidate relationships without rebuilding the eager run-ID index. */
   invalidateSessions(): void {
     this.#sessions = undefined;
     this.#topology = undefined;
   }
 
-  /** Durable comparison bases share immutable links until their row owner changes. */
   captureTopology(): readonly Readonly<RunIdentity>[] {
     return (this.#topology ??= freezeTrustedJsonSnapshot(
       [...this.#memberships.values()]
@@ -260,7 +257,6 @@ export class SubagentSessionReadLookup {
     return this.#sessionBuckets().children.get(requester)?.keys() ?? [];
   }
 
-  /** Include every generation of selected children, even after an ownership move. */
   selectReadScope(
     sessionKeys: readonly string[],
     other: SubagentSessionReadLookup,
@@ -313,7 +309,6 @@ export class SubagentSessionReadLookup {
     if (selected.size === this.#memberships.size) {
       return [...this.#memberships.keys()];
     }
-    // Bucket traversal can change after a move; snapshot iteration order cannot.
     return [...selected]
       .toSorted((left, right) => left.order - right.order)
       .map((row) => row.cacheKey);

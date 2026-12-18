@@ -23,12 +23,8 @@ import {
 } from "./service-update-authority.js";
 
 const LEGACY_CA_PATH = "/etc/ssl/cert.pem";
-// OpenBSD revision 1.22.2.1, byte-identical to Apple's observed sealed template.
-// This is provenance of appended additions, not a current trusted-root inventory.
 const STOCK_BYTES = 333483;
 const STOCK_SHA256 = "9dae8d76e55cb08991f2b672d58999ea15560d910759c16b544f843bdffbb994";
-// Verified incident SPKIs, including alternate certificates and cross-signs:
-// https://emudhra.we-have-a-problem.com/ (October 2026 incident disclosure).
 const INCIDENT_KEYS = new Set([
   "43bffa19d6ef651451f6841e019931e96f6f2eaeff28ab4b6f1ce4576de2717b",
   "49dd353dc2b919a3770645117d0e60c16115e7d1bc259eefe734b00ea434fe5f",
@@ -56,7 +52,6 @@ function parseCertificates(pem: string, appended = false): X509Certificate[] {
   return blocks.map(([block]) => new X509Certificate(block));
 }
 
-/** Best effort must never hide a lost writer or an uncontained native child. */
 export function rethrowCaMigrationAuthorityError(error: unknown): void {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
@@ -83,8 +78,6 @@ async function publishMaintainedBundle(params: {
           { code: "EEXIST" },
         );
       }
-      // A previous exclusive publication may have created this complete file
-      // before its directory sync failed. A retry must finish that boundary.
       params.assertCurrent();
       const handle = await fs.open(params.destination, "r");
       try {
@@ -114,8 +107,6 @@ async function publishMaintainedBundle(params: {
   const stagingName = `.migration-${randomUUID()}.pem`;
   const staging = path.join(directory, stagingName);
   try {
-    // The existing private-store owner validates directory traversal and stages a
-    // complete 0600 file. Exclusive publication never replaces an operator file.
     await privateFileStore(directory).writeText(stagingName, params.contents);
     const handle = await fs.open(staging, "r");
     try {
@@ -140,7 +131,6 @@ async function publishMaintainedBundle(params: {
   }
 }
 
-/** Refine only CA environment at the shared native service-publication owner. */
 export async function prepareLaunchAgentCaEnvironment(params: {
   env: GatewayServiceEnv;
   label: string;
@@ -209,8 +199,6 @@ export async function prepareLaunchAgentCaEnvironment(params: {
         excluded++;
         continue;
       }
-      // Self-signature bounds the supported root layout; only the authenticated
-      // unchanged prefix establishes that this was an operator addition.
       if (
         !certificate.ca ||
         certificate.subject !== certificate.issuer ||

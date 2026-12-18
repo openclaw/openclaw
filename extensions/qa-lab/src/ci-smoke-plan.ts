@@ -3,22 +3,14 @@ import { readQaScenarioPack } from "./scenario-catalog.js";
 import { readQaScorecardTaxonomyReport } from "./scorecard-taxonomy.js";
 
 const QA_SMOKE_PROFILE = "smoke-ci";
-// Four parts keep each smoke job near the fixed setup cost (~1min) instead of
-// serializing ~4min of scenarios into one job that owns the PR wall clock. The
-// hosted fallback may use six parts because its 4-core runners execute the
-// scenario phase more slowly.
 const QA_SMOKE_CI_DEFAULT_PART_COUNT = 4;
 const QA_SMOKE_CI_PART_COUNTS = new Set([QA_SMOKE_CI_DEFAULT_PART_COUNT, 6]);
 const QA_SMOKE_CI_CHANNELS = ["telegram", "matrix"] as const;
-// Hosted timings show the separate Matrix run adds about two minutes, so
-// reserve three flow-cost points for its fixed part during primary packing.
 const QA_SMOKE_CI_MATRIX_RUN_COST = 3;
 
 type QaSmokeCiPartId = `profile-${number}`;
 type QaSmokeCiScenario = ReturnType<typeof readQaScenarioPack>["scenarios"][number];
 
-// CI consumes only the run slug and ids. `qa run` resolves the taxonomy-owned
-// channel driver so this planner does not encode driver-specific channel policy.
 type QaSmokeCiRun = {
   slug: string;
   scenario_ids: string[];
@@ -133,8 +125,6 @@ export function createQaSmokeCiPart(
     partition.cost += estimateScenarioCost(scenario);
   }
 
-  // The Matrix run stays on the last part, whose reserved cost above reduces
-  // its primary share without mixing run-level channel drivers.
   const selectedPartition = partitions[partIndex]!;
   const runs: QaSmokeCiRun[] = [
     {
@@ -152,7 +142,5 @@ export function createQaSmokeCiPart(
     throw new Error(`${QA_SMOKE_PROFILE} CI profile part ${partId} did not resolve any scenarios.`);
   }
 
-  // Reconstruct from the validated index so the id carries the template type
-  // without asserting on the caller-supplied string.
   return { id: `profile-${partIndex + 1}`, runs };
 }

@@ -69,7 +69,6 @@ export async function resolveNodeBootstrapRuntimeChunks(
       packageJsons.set(file, (await read(file)).toString("utf8"));
     }
   }
-  // Current root and shared imports override build ownership, including native require edges.
   const retained = new Set(files.filter((file) => !privateChunks.has(file)));
   for (const file of retained) {
     const includeTypeScript = declaredFiles.has(file) && /\.[cm]?ts$/u.test(file);
@@ -77,25 +76,20 @@ export async function resolveNodeBootstrapRuntimeChunks(
       continue;
     }
     const source = (await read(file)).toString("utf8");
-    const literalCalls = new Set<string>();
-    const staticImports: string[] = [];
+    let dependencyHints: ReadonlySet<string> = new Set();
     const fileImports = collectPackageDistImports({
       files: [file],
       includeTypeScript,
       readText: () => source,
-      onLiteralCall: (specifier) => literalCalls.add(specifier),
-      onStaticImport: (specifier) => {
-        staticImports.push(specifier);
+      onDependencyHints: (hints) => {
+        dependencyHints = hints;
       },
     });
     sourceFacts.set(file, { imports: fileImports });
     const dependencies = new Set(fileImports.map(({ importedPath }) => importedPath));
-    // Dist inspection deliberately skips nested dependencies; keep their existing
-    // scope-aware fallback. Root bundles use the bounded statement scan instead.
     const rootImports = /(?:^|\/)node_modules\//u.test(file)
       ? collectPackageRootImports(preparePackageDistJavaScript(file, source))
-      : new Set([...staticImports, ...literalCalls]);
-    // False positives only retain extra chunks; required-import validation stays exact.
+      : dependencyHints;
     for (const specifier of rootImports) {
       if (!specifier.startsWith(".")) {
         continue;
@@ -113,7 +107,6 @@ export async function resolveNodeBootstrapRuntimeChunks(
       }
     }
   }
-  // Omitted bytes must still match their build ownership, but need no import AST.
   for (const file of privateChunks.keys()) {
     if (!retained.has(file)) {
       await read(file);

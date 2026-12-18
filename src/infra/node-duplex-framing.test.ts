@@ -379,7 +379,6 @@ describe("node duplex message framing", () => {
     }, limits);
     const sender = senderFor(receiver, limits);
     const response = Buffer.alloc(maxMessageBytes, 0x78);
-    // Framing treats payloads as opaque bytes; only their aggregate size matters here.
     const notification = Buffer.alloc(1024 * 1024);
 
     try {

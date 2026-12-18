@@ -1,4 +1,3 @@
-// Google tests cover GenAI SDK runtime wiring.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { googleGenAIMock } = vi.hoisted(() => ({

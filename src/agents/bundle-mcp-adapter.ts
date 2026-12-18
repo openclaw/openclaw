@@ -1,4 +1,3 @@
-// Shared mechanics for projecting bundle MCP config into provider-owned runners.
 import { filterStringRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 export {

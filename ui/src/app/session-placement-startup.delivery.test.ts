@@ -48,7 +48,6 @@ describe("application placement delivery recovery", () => {
       });
       const { startup, input, key, state, client, chatSubmissions } =
         createPlacementStartupHarness(request);
-      // New Session has not yet learned the physical ID from placement.
       input.recovery = { ...input.recovery, sessionId: undefined };
       writeSessionPlacementRecovery(input.recovery);
       startup.start(input);
@@ -82,7 +81,6 @@ describe("application placement delivery recovery", () => {
     },
   );
 
-  // Pending registration precedes send acceptance; the ACTIVE event precedes its store update.
   it.each(["PAES", "PEAS", "PESA", "EPAS", "EPSA", "ESPA"])(
     "sends once across pending registration / send acceptance / ACTIVE / store ordering %s",
     async (order) => {

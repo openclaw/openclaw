@@ -19,7 +19,6 @@ export async function collectArchivedLegacyReindexFiles(params: {
     return [];
   }
   const { legacyDir } = params;
-  // Unreadable optional cleanup state is retained, never a reason to fail an update.
   const entries = await fs.readdir(legacyDir).catch(() => []);
   const bases = new Set(
     entries
@@ -31,8 +30,6 @@ export async function collectArchivedLegacyReindexFiles(params: {
   }
   const files: string[] = [];
   for (const base of bases) {
-    // Only successful archival establishes retirement. A missing primary alone
-    // can be an interrupted swap; any surviving primary/companion keeps recovery intact.
     if (!(await stat(`${base}.migrated`))?.isFile()) {
       continue;
     }
@@ -59,7 +56,6 @@ export async function collectArchivedLegacyReindexFiles(params: {
     for (const family of families) {
       const members = LEGACY_MEMORY_SIDECAR_SUFFIXES.map((s) => `${family}${s}`);
       const stats = await Promise.all(members.map((file) => stat(file)));
-      // A configured import source remains owned, including aliases to a shadow.
       if (
         stats.some(
           (member) =>
@@ -71,7 +67,6 @@ export async function collectArchivedLegacyReindexFiles(params: {
       ) {
         continue;
       }
-      // A young or non-regular companion protects the whole family, including symlinks.
       if (
         stats.every(
           (s) => s !== null && (!s || (s.isFile() && Date.now() - s.mtimeMs >= 24 * 60 * 60_000)),

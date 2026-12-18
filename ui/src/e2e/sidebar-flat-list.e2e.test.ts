@@ -59,8 +59,6 @@ suite.define(() => {
           await expect.poll(shown).toBe(count);
         }
         await list.getByRole("button", { name: "Collapse", exact: true }).click();
-        // Let browser layout callbacks settle; a transient compact render is
-        // the bug, not a pass.
         await page.evaluate(async () => {
           for (let frame = 0; frame < 3; frame++) {
             await new Promise(requestAnimationFrame);
@@ -69,7 +67,6 @@ suite.define(() => {
         await captureSidebarUiProof(suite, page, "flat-list-after-collapse.png");
         expect(await shown()).toBe(30);
 
-        // Move away from the boundary, then reach it again without using Show more.
         await body.hover({ position: { x: 60, y: 300 } });
         const scrollTop = () => body.evaluate((element) => element.scrollTop);
         const afterCollapse = await scrollTop();

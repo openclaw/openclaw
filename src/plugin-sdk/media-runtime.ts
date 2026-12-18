@@ -57,7 +57,6 @@ export {
 } from "../channels/plugins/outbound/direct-text-media.js";
 /** @deprecated Use ordered inbound facts from `channel-inbound`. */
 export { buildAgentMediaPayload } from "./agent-media-payload.js";
-/** Transcribes the first audio attachment without loading the runner during plugin registration. */
 export const transcribeFirstAudio: typeof import("../media-understanding/audio-preflight.js").transcribeFirstAudio =
   async (...args) => (await loadAudioPreflight()).transcribeFirstAudio(...args);
 export {
@@ -65,7 +64,6 @@ export {
   resolveDefaultMediaModel,
 } from "../media-understanding/defaults.js";
 export { describeImageWithModel } from "../media-understanding/image-runtime.ts";
-/** Resolves an image model through the media runner when selection is requested. */
 export const resolveAutoImageModel: typeof import("../media-understanding/runner.js").resolveAutoImageModel =
   async (...args) => (await loadMediaRunner()).resolveAutoImageModel(...args);
 

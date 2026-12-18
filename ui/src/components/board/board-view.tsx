@@ -40,7 +40,6 @@ type CellEntry = {
 function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
   const [layoutRevision, setLayoutRevision] = createSignal(0, { ownedWrite: true });
   const invalidateLayout = () => setLayoutRevision((value) => value + 1);
-  // Grid coordinates change; map insertion order keeps iframe nodes in place.
   const entries = new Map<string, CellEntry>();
   const owner = createBoardViewState(props, host, () =>
     [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
@@ -66,13 +65,9 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     if (activeTab) {
       owner.visitedTabs.add(activeTabId);
     }
-    // A widget moved to an unvisited tab keeps its already mounted document.
     const widgets = layoutWidgets.filter(
       (widget) => owner.visitedTabs.has(widget.tabId) || entries.has(cellKey(widget.name)),
     );
-    // Touch layouts reserve a chrome row. Let ordinary long auto-height HTML
-    // use the existing document bound instead of requiring an inner-to-board
-    // scroll handoff; fixed-height widgets still use their saved rows.
     const fitAutoContent = owner.fitAutoContent();
     const positions = new Map<string, number>();
     const preview = state.gesture.name ? state.previewItems : state.drop?.items;
@@ -111,7 +106,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       const visible = activeNames.has(rect.name);
       const previous = entries.get(key);
       const previousRect = previous?.options.rect;
-      // Equal geometry must not invalidate every retained card on a tab switch.
       const stableRect =
         previousRect &&
         previousRect.x === rect.x &&
@@ -158,7 +152,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       if (entry.options.widget?.contentKind !== "mcp-app" || !entry.element) {
         entries.delete(key);
       } else if (!entry.retiring) {
-        // Keep the last binding connected until the app's bounded teardown completes.
         entries.set(key, {
           ...entry,
           retiring: true,
@@ -201,7 +194,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     },
   );
   onSettled(() => {
-    // Hybrid devices move the chrome in/out of flow when pointer capability changes.
     const pointer =
       typeof window.matchMedia === "function" ? window.matchMedia(FINE_POINTER_QUERY) : null;
     const stop = pointer ? listen(pointer, "change", invalidateLayout) : undefined;
@@ -257,7 +249,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
                     current.element = element;
                   }
                 };
-                // One reactive object avoids retaining a getter for every field on every card.
                 return (
                   <BoardWidgetCell
                     {...{

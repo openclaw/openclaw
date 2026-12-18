@@ -1,5 +1,3 @@
-// Exec approval result tests cover parsing gateway/node approval payloads and
-// mapping denied metadata to safe user-facing copy.
 import { describe, expect, it, vi } from "vitest";
 import {
   formatExecDeniedUserMessage,
@@ -36,7 +34,6 @@ describe("parseExecApprovalResultText", () => {
       ": ",
       "source ~/.zprofile && kubectl get pods",
     ],
-    // The gateway emits colon-separated reasons, but nested metadata remains readable.
     [
       "denied",
       "gateway id=req-1, approval-timeout: allowlist-miss",
@@ -72,8 +69,6 @@ describe("parseExecApprovalResultText", () => {
   it.each(["Exec denied (request-id=abc, denied): cmd", "Exec finished (status: ok)\nbody"])(
     "returns other when metadata is not gateway/node sourced (CWE-841 spoof guard): %s",
     (input) => {
-      // Only gateway/node-sourced payloads get parsed as approval results; prose
-      // that looks similar must not spoof command approval state.
       expect(parseExecApprovalResultText(input)).toEqual({
         kind: "other",
         raw: input,

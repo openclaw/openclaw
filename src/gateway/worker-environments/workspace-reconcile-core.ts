@@ -150,8 +150,6 @@ export function prepareWorkspaceDirectoryChanges(params: {
       currentNodes.get(entryPath)?.type === "directory",
   );
   const retained = new Set(directoryPaths);
-  // Git prunes empty ancestors when deleting their last leaf. Preserve only
-  // directories that the already-admitted current manifest still owns.
   for (const entryPath of params.applyPaths) {
     for (const ancestor of workspacePathAncestors(entryPath)) {
       if (currentNodes.get(ancestor)?.type === "directory") {
@@ -195,7 +193,6 @@ export async function applyWorkspaceDirectoryChanges(params: {
       throw error;
     }
     if (!directoryState.isDirectory) {
-      // A concurrent local replacement wins and becomes a conflict.
       continue;
     }
     await removeEmptyWorkspaceDirectory(workspaceRoot, entryPath);
@@ -210,8 +207,6 @@ export function retainedConflictPaths(
   },
   originalApplyPaths?: ReadonlySet<string>,
 ): string[] {
-  // Build ancestor membership once: a large conflict set must not cause a
-  // synchronous apply-path × conflict-path scan on the Gateway thread.
   const conflictAncestors = new Set<string>();
   for (const conflictPath of preflight.conflictPaths) {
     for (const ancestor of workspacePathAncestors(conflictPath)) {
@@ -241,7 +236,6 @@ export async function assertWorkspaceInputOwnership({
       unownedInputDirectories.add(directory);
     }
   }
-  // Producer markers cannot enroll local project data or overwrite its ownership.
   for (const { path: entryPath, directory, changesMarker, isNew } of candidates) {
     if (!unownedInputDirectories.has(directory)) {
       continue;

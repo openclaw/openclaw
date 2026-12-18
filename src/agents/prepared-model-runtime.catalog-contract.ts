@@ -3,7 +3,7 @@ import type { Model } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import type { ProviderServingContextLimits } from "./model-serving-context.js";
+import type { ProviderModelObservations } from "./model-serving-context.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.js";
 import type {
   PreparedAccountCatalogAccess,
@@ -31,6 +31,7 @@ export type PreparedModelRuntimeAgentBaseFacts = {
   authStore: AuthProfileStore;
   templateAuthStorage: AuthStorage;
   credentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   providerIds: string[];
   configuredModelRefs: readonly ModelCatalogRef[];
 };
@@ -50,7 +51,7 @@ export type PreparedModelRuntimeCatalogFacts = {
 export type PreparedModelRuntimeCatalogSource = Readonly<{
   providerExpiries?: Map<string, number>;
   refreshedResponseKeys?: ReadonlySet<string>;
-  servingLimits?: ProviderServingContextLimits;
+  modelObservations?: ReadonlyMap<string, ProviderModelObservations>;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
   providerOutcomes?: readonly ProviderCatalogOutcome[];
@@ -60,13 +61,14 @@ export type PreparedModelRuntimeCatalogAccessParams = {
   catalogOwner: PreparedModelRuntimeSnapshot["catalogOwner"];
   agentFacts: PreparedModelRuntimeAgentFacts;
   nativeConfigFingerprint: string;
+  retainNativeInventory?: boolean;
+  initialConfiguredCatalog?: ModelCatalogSnapshot;
   catalogFacts: PreparedModelRuntimeCatalogFacts;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   isCurrent: () => boolean;
   retirementSignal: AbortSignal;
   inventoryOwner: Pick<PreparedModelRuntimeOwner, "catalogInventory" | "catalogAttempt"> &
     Partial<Pick<PreparedModelRuntimeOwner, "provenance">>;
-  /** The agent's account inventory; a cold owner for another workspace starts from it. */
   seedInventory?: PreparedModelCatalogInventory;
 };
 

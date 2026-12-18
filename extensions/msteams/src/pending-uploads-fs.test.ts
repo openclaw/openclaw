@@ -64,7 +64,6 @@ describe("msteams pending uploads (fs-backed)", () => {
     } finally {
       stringify.mockRestore();
     }
-    // The store captures each chunk once; a caller-side JSON clone doubles this work.
     expect(chunkSerializations).toBe(Math.ceil(payload.byteLength / (36 * 1024)));
 
     const reader = await getPendingUploadFs("upload-large");

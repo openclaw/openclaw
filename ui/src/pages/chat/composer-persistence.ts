@@ -10,6 +10,7 @@ import type {
   DictationDraftResult,
 } from "./composer-dictation-recovery.ts";
 import {
+  draftMetadata,
   loadChatComposerState,
   loadCapturedChatComposerState,
   markChatComposerEdit,
@@ -41,10 +42,6 @@ import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./inpu
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
-function sameMentions(a: ChatComposerPersistenceState["chatMentions"], b: typeof a) {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-}
-
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
   mentions: ChatComposerPersistenceState["chatMentions"],
@@ -52,9 +49,8 @@ function matchesStoredMetadata(
   replyTarget: ChatComposerPersistenceState["chatReplyTarget"],
 ) {
   return (
-    sameMentions(stored?.mentions, mentions) &&
-    JSON.stringify(stored?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
-    JSON.stringify(stored?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null)
+    draftMetadata(stored?.mentions, stored?.goalMode, stored?.replyTarget) ===
+    draftMetadata(mentions, goalMode, replyTarget)
   );
 }
 
@@ -111,8 +107,6 @@ export class ChatComposerPersistence {
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
   #durableRestoreProtected = false;
-  // A transient disconnect invalidates scope readiness, not the owner authenticated
-  // by this client. Client or Gateway replacement still fences the cached owner.
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -342,8 +336,6 @@ export class ChatComposerPersistence {
       const draftRevision = nextDraftRevision(baseline);
       this.#latestDraftRevision = draftRevision;
       this.#pending = this.#snapshot(state, draftRevision);
-      // An edit owns the draft before its debounced write. Otherwise another
-      // pane's older async action can publish over it and fence out that write.
       markChatComposerEdit(state, draftRevision);
     }
     this.#clearTimer();
@@ -371,8 +363,6 @@ export class ChatComposerPersistence {
   }
 
   persistChangedState() {
-    // Settle the old account’s already-captured durable input before replacing
-    // presentation; never mint a new write from it under the incoming account.
     if (this.#pending) {
       this.persistNow();
     }
@@ -428,9 +418,6 @@ export class ChatComposerPersistence {
       ) {
         return { status: "conflict" };
       }
-      // A newer failed attempt still represents newer pane input. An
-      // untouched pane must not mint a later revision for its stale draft and
-      // fence that edit out merely because retention evicted the stored row.
       if (revisions.latestAttempt > baseline.draftRevision) {
         return { status: "conflict" };
       }
@@ -465,14 +452,10 @@ export class ChatComposerPersistence {
     snapshot: ChatComposerDraftSnapshot,
     enforceExpectedRevision = false,
   ): ChatComposerPersistResult {
-    // Presence notifications synchronously reenter the controller. Publish this
-    // exact snapshot first; subscribers must not mint a second write for it.
     this.#pending = snapshot;
     this.#publishing = true;
     let status: ChatComposerPersistStatus;
     try {
-      // A pending snapshot may outlive its authenticated owner. Settle its
-      // durable write without publishing into another owner's tab metadata.
       status = isChatComposerOwnerCurrent(state, snapshot.owner)
         ? writeTabSnapshot(
             state,
@@ -522,7 +505,6 @@ export class ChatComposerPersistence {
 
   #isUnchanged(state: ChatComposerPersistenceState): boolean {
     const last = this.#lastPersisted;
-    // Authentication unlocks durable restoration; it does not edit the draft.
     return Boolean(
       last &&
       last.sessionKey === state.sessionKey &&
@@ -624,8 +606,6 @@ export class ChatComposerPersistence {
       return;
     }
     const previousOwner = this.#durableOwner;
-    // Draft writes notify panes synchronously. Publish the new owner before
-    // clearing the old draft so reentrant persistence cannot repeat this transition.
     this.#durableOwner = {
       client: state.client,
       gatewayOwner: scope.gatewayOwner,
@@ -644,7 +624,6 @@ export class ChatComposerPersistence {
       state.chatReplyTarget = null;
       state.chatAttachments = [];
       this.#pending = null;
-      // Read the replacement account; never clear its saved draft with old presentation.
       restoreChatComposerState(state);
       this.#lastPersisted = null;
       this.#adoptStoredBaseline(state, true);
@@ -669,8 +648,6 @@ export class ChatComposerPersistence {
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
-            // A local write has a newer revision than the one it replaced.
-            // An empty snapshot adopted on startup or restore has no edit to retry.
             const last = this.#lastPersisted;
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
@@ -706,12 +683,11 @@ export class ChatComposerPersistence {
         if (!newerCaption) {
           const current = chatDraftForPersistence(state);
           const text = normalizeChatComposerDraft(draft.text);
-          // Rehydrating the same saved input must not end live prompt navigation.
           if (
             current === state ||
             forceOwnerRestore ||
             normalizeChatComposerDraft(current.chatMessage) !== text ||
-            !sameMentions(current.chatMentions, draft.mentions)
+            draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
           ) {
             resetChatInputHistoryNavigation(state);
             state.chatMessage = text;
@@ -724,8 +700,6 @@ export class ChatComposerPersistence {
         releaseChatAttachmentPayloads(displaced);
         const latest = Math.max(this.#latestDraftRevision, draft.revision);
         const adoptedRevision = forceOwnerRestore ? nextDraftRevision(latest) : latest;
-        // Storage presence notifications synchronously invalidate every pane. Adopt
-        // the complete restored draft before they can schedule another write.
         this.#committedDraftRevision = adoptedRevision;
         this.#latestDraftRevision = adoptedRevision;
         this.#lastPersisted = this.#snapshot(

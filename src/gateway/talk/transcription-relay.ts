@@ -26,8 +26,6 @@ import {
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "./session-registry.js";
 
 const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
-// Realtime transcription websocket owners retain provider sockets for this
-// bounded interval so a graceful close can still deliver its final transcript.
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
 const FILE_RECOVERY_FINAL_DRAIN_MS = 120_000;
 const DICTATION_RECOVERY_TTL_MS = 30 * 60_000;
@@ -140,11 +138,9 @@ function retainCompletedDictation(session: TranscriptionRelaySession): void {
   });
 }
 
-/** Verifies provider config matches the audio format the browser relay emits. */
 function assertRelayInputAudioConfig(providerConfig: RealtimeTranscriptionProviderConfig): void {
   const encodingValue =
     providerConfig.encoding ?? providerConfig.audioFormat ?? providerConfig.audio_format;
-  // Unknown provider aliases remain provider-owned; reject only known incompatible formats.
   const encoding = typeof encodingValue === "string" ? encodingValue.trim().toLowerCase() : "";
   if (
     [
@@ -225,8 +221,6 @@ function closeTranscriptionSession(
       session.sttSession.close();
     }
   } finally {
-    // Provider teardown may throw, but the owner-visible terminal event must
-    // still complete so disconnect cleanup cannot leave ambiguous state.
     session.releaseAuthority?.();
     broadcastToOwner(
       session,
@@ -257,7 +251,6 @@ function failTranscriptionSession(session: TranscriptionRelaySession, message: s
   closeTranscriptionSession(session, "error");
 }
 
-/** Releases every transcription relay owned by a disconnected gateway connection. */
 function closeTalkTranscriptionRelaySessionsForConnection(connId: string): Promise<void> {
   return closeTalkRelaySessionsForConnection({
     sessions: transcriptionSessions.values(),
@@ -292,7 +285,6 @@ function enforceTranscriptionSessionLimits(connId: string): void {
   assertTalkRelaySessionCapacity([...transcriptionSessions.values()], connId, "transcription Talk");
 }
 
-/** Creates a transcription relay session and returns its browser audio contract. */
 export function createTalkTranscriptionRelaySession(
   params: CreateTalkTranscriptionRelaySessionParams,
 ) {
@@ -492,7 +484,6 @@ function getTranscriptionSession(
   return relay;
 }
 
-/** Streams one base64-encoded audio frame into the owning transcription relay. */
 export function sendTalkTranscriptionRelayAudio(params: {
   transcriptionSessionId: string;
   connId: string;
@@ -523,7 +514,6 @@ export function sendTalkTranscriptionRelayAudio(params: {
   });
 }
 
-/** Finalizes captured audio unless the caller explicitly discards it. */
 export function stopTalkTranscriptionRelaySession(params: {
   transcriptionSessionId: string;
   connId: string;
@@ -595,8 +585,6 @@ function finishTranscriptionSession(session: TranscriptionRelaySession): void | 
   }
   scheduleTranscriptionFinalizationTimeout(session, TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS);
   try {
-    // Providers can flush several finals across asynchronous frames; keep this
-    // exact owner registered throughout its bounded provider shutdown window.
     session.sttSession.close();
   } catch (error) {
     closeTranscriptionSession(session, "completed");

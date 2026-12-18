@@ -85,7 +85,6 @@ it.each([
       renderRows(rows);
       await commitLayout();
       bubbles = [...container.querySelectorAll(".chat-bubble")];
-      // A projected predecessor stays outside the flow until its native size arrives.
       expect(bubbles[0]!.classList.contains("chat-bubble--reply-target")).toBe(false);
       emitTranscriptResize(bubbles[0]!.closest(".chat-virtual-row")!, 800, 100);
       await commitLayout();

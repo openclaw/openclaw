@@ -7,7 +7,6 @@ import type { CronStreamOwnerParams } from "./cron-stream-owner-types.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Adapts the cron source owner to the sandbox's persistent-process custody owner. */
 export function createCronStreamSandboxExecutor(params: {
   scheduler: GatewayScheduler;
   storePath: string;

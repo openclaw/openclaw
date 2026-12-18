@@ -3,23 +3,26 @@ import type { Model } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 
-/** Live serving evidence, separate from authored or static model metadata. Never persisted. */
 export type ModelServingContextLimit = {
   id: string;
   api: string;
   baseUrl: string;
   tokens: number;
-  /** Observation time survives catalog-worker transport; cache reads do not renew it. */
   observedAt?: number;
 };
 
-export type ProviderServingContextLimits = ReadonlyMap<string, readonly ModelServingContextLimit[]>;
+export type ProviderModelObservations = {
+  servingLimits: ModelServingContextLimit[];
+  sizes?: {
+    api: string;
+    baseUrl: string;
+    byId: ReadonlyMap<string, number | undefined>;
+  };
+};
 
 type RuntimeServingContextLimit = ModelServingContextLimit & { observedAt: number };
-// A local server can restart at the same URL without publishing new catalog facts.
 const OVERFLOW_OBSERVATION_TTL_MS = 5 * 60_000;
 
-// Keep this owner in the bootstrap-safe model graph, below discovery's async capture.
 const runtimeServingLimits = resolveGlobalSingleton(
   Symbol.for("openclaw.runtimeServingContextLimits"),
   () => new Map<string, RuntimeServingContextLimit[]>(),
@@ -27,7 +30,6 @@ const runtimeServingLimits = resolveGlobalSingleton(
   "close-only",
 );
 
-/** Request observations supplement accepted catalog facts without rewriting a prepared row. */
 export function recordModelServingContextLimit(
   limit: ModelServingContextLimit,
   provider: string,
@@ -54,7 +56,6 @@ type ModelWithServingContextLimit = Pick<Model, "id"> &
     servingContextLimit?: ModelServingContextLimit;
   };
 
-/** Read only request-time evidence, so a catalog-only fact does not change overflow fallback copy. */
 export function readRecordedModelServingContextLimit(
   model: ModelWithServingContextLimit,
 ): RuntimeServingContextLimit | undefined {
@@ -72,7 +73,6 @@ export function readRecordedModelServingContextLimit(
     );
 }
 
-/** An endpoint override cannot borrow the original server's observed capacity. */
 export function readModelServingContextWindow(
   model: ModelWithServingContextLimit,
 ): number | undefined {
@@ -86,15 +86,12 @@ export function readModelServingContextWindow(
       ? limit.tokens
       : undefined;
   const observed = readRecordedModelServingContextLimit(model);
-  // A newer accepted discovery can increase capacity again. Cached/older catalog facts
-  // cannot erase a later overflow, and previously prepared rows keep their own evidence.
   if (discovered !== undefined && observed && (limit?.observedAt ?? 0) > observed.observedAt) {
     return discovered;
   }
   return observed === undefined ? discovered : Math.min(observed.tokens, discovered ?? Infinity);
 }
 
-/** Authored limits can narrow, but not widen, the observed capacity on this route. */
 export function effectiveModelServingContextWindow(
   model: ModelWithServingContextLimit & { contextTokens?: number; contextWindow?: number },
 ): number | undefined {
@@ -104,13 +101,32 @@ export function effectiveModelServingContextWindow(
     : Math.min(serving, model.contextTokens ?? Infinity, model.contextWindow ?? Infinity);
 }
 
-/** Project only accepted same-route evidence after authored catalog merging has finished. */
-export function applyModelServingContextLimit(
+export function applyModelObservations(
   model: Model,
-  limits: ProviderServingContextLimits,
+  observations: ReadonlyMap<string, ProviderModelObservations>,
 ): Model & ModelWithServingContextLimit {
-  const servingContextLimit = limits
-    .get(model.provider)
-    ?.find((limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model));
-  return servingContextLimit ? { ...model, servingContextLimit } : model;
+  const observed = observations.get(model.provider);
+  if (!observed) {
+    return model;
+  }
+  const servingContextLimit = observed.servingLimits.find(
+    (limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model),
+  );
+  const { sizes } = observed;
+  const parameterCount =
+    model.parameterCount === undefined &&
+    sizes &&
+    model.api === sizes.api &&
+    model.baseUrl?.trim() &&
+    modelTransportRoutesPhysicallyMatch(sizes, model)
+      ? sizes.byId.get(model.id)
+      : undefined;
+  if (!servingContextLimit && parameterCount === undefined) {
+    return model;
+  }
+  return {
+    ...model,
+    ...(servingContextLimit ? { servingContextLimit } : {}),
+    ...(parameterCount !== undefined ? { parameterCount } : {}),
+  };
 }

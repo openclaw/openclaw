@@ -549,7 +549,6 @@ it("releases a dispatched archive when transport replacement rejects the old req
   await dispatched.promise;
   expect(h.row()?.archived).toBe(true);
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
-  // GatewayProtocolClient.stop flushes every pending request before replacement.
   vi.spyOn(h.current(), "stop").mockImplementationOnce(() =>
     reply.reject(new Error("gateway client stopped")),
   );
@@ -682,7 +681,6 @@ it.each([false, true])("retains offline metadata on replacement=%s", async (repl
   });
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   expect(h.patches()).toHaveLength(0);
-  // A consequential field cannot hitch a ride with an otherwise safe label.
   await expect(h.patchMetadata({ label: "Unsafe", pinned: true })).resolves.toBeNull();
   if (replace) {
     h.replace();
@@ -783,7 +781,6 @@ it("keeps the last icon choice when it overlaps an earlier appearance reset", as
   ]);
   await vi.waitFor(() => expect(h.row()?.icon).toBe("star"));
   expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
-  // A leaked optimistic claim would mask this later authoritative value.
   h.setServerFields({ icon: "moon", color: "red", updatedAt: 50 });
   await h.sessions.refresh({ agentId: "main", force: true });
   expect(h.row()).toMatchObject({ icon: "moon", color: "red" });

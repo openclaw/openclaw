@@ -16,16 +16,17 @@ const stopped = () =>
     "registry-stopped",
     "Knowledge store registry stopped; retry the original request.",
   );
-type Pending = { resolve(value: unknown): void; reject(error: unknown): void };
+type Pending = {
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+  authority?: { signal: Int32Array<SharedArrayBuffer>; assertCurrent(): void };
+};
 const registryEntrypoint = createPluginRuntimeProcessEntrypoint(
   "knowledgeRegistry",
   import.meta.url,
 );
-/** Registry failure that needs operator recovery, not a retry. */
 export class RegistryUnavailable extends Error {}
 
-/** Main-thread handle to the registry worker. It installs each published
- * snapshot so store resolution can read registry facts synchronously. */
 export class RegistryClient {
   private worker?: Worker;
   private idleTimer?: NodeJS.Timeout;
@@ -33,18 +34,40 @@ export class RegistryClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private disposed = false;
-  /** Latest published registry facts; undefined until the first load. */
   current?: RegistrySnapshot;
-  /** Set when the registry cannot be opened; every store is then unavailable. */
   failure?: RegistryUnavailable;
-  /** `stateRoot` resolves on first use: plugin registration may run where the
-   * host runtime is unavailable (CLI metadata), so construction must not ask. */
   constructor(private readonly stateRoot: () => string) {}
 
-  /** Call a registry operation. Operations that return a snapshot publish it. */
   async call<Op extends keyof RegistryOperations>(
     op: Op,
     ...args: Parameters<RegistryOperations[Op]>
+  ): Promise<ReturnType<RegistryOperations[Op]>> {
+    return this.dispatch(op, args);
+  }
+  /** Permission mutations ask their original host owner immediately before
+   * the worker's synchronous effect, not only before dispatch. */
+  async callGuarded<Op extends keyof RegistryOperations>(
+    assertCurrent: () => void,
+    op: Op,
+    ...args: Parameters<RegistryOperations[Op]>
+  ): Promise<ReturnType<RegistryOperations[Op]>> {
+    assertCurrent();
+    try {
+      return await this.dispatch(op, args, {
+        signal: new Int32Array(new SharedArrayBuffer(8)),
+        assertCurrent,
+      });
+    } catch (error) {
+      // A permission write may have committed before its reply was lost.
+      // Reconcile durable facts before any old authority can be used again.
+      this.current = undefined;
+      throw error;
+    }
+  }
+  private async dispatch<Op extends keyof RegistryOperations>(
+    op: Op,
+    args: Parameters<RegistryOperations[Op]>,
+    authority?: Pending["authority"],
   ): Promise<ReturnType<RegistryOperations[Op]>> {
     clearTimeout(this.idleTimer);
     if (this.closing) {
@@ -53,9 +76,12 @@ export class RegistryClient {
     const worker = this.start(),
       id = ++this.nextId;
     const value = await new Promise<unknown>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { resolve, reject, authority });
       worker.ref();
-      worker.postMessage({ id, op, args } satisfies RegistryRequest, []);
+      worker.postMessage(
+        { id, op, args, authority: authority?.signal.buffer } satisfies RegistryRequest,
+        [],
+      );
     });
     if (value && typeof value === "object" && "bindings" in value && "stores" in value) {
       // SAFETY: only snapshot-returning registry operations answer with both bindings and stores.
@@ -64,7 +90,6 @@ export class RegistryClient {
     // SAFETY: the registry worker answers each operation with that operation's return value.
     return value as ReturnType<RegistryOperations[Op]>;
   }
-  /** Load (or reload) published facts. */
   async load(): Promise<RegistrySnapshot> {
     try {
       this.failure = undefined;
@@ -76,8 +101,6 @@ export class RegistryClient {
       throw e;
     }
   }
-  /** Stop the worker and resolve once it has exited. Outstanding calls fail;
-   * the next call starts a new worker unless the client was disposed. */
   close(): Promise<void> {
     clearTimeout(this.idleTimer);
     const worker = this.worker;
@@ -90,7 +113,6 @@ export class RegistryClient {
     }
     return this.closing ?? Promise.resolve();
   }
-  /** Close for good: no later call starts a worker. */
   dispose() {
     this.disposed = true;
     return this.close();
@@ -111,13 +133,29 @@ export class RegistryClient {
       if (!call) {
         return;
       }
+      if (message.type === "assert") {
+        const authority = call.authority;
+        if (!authority) {
+          return;
+        }
+        let allowed = false;
+        try {
+          authority.assertCurrent();
+          allowed = true;
+        } catch {
+          /* Denied by the original owner. */
+        }
+        Atomics.store(authority.signal, 1, allowed ? 1 : 2);
+        Atomics.store(authority.signal, 0, 1);
+        Atomics.notify(authority.signal, 0);
+        return;
+      }
       this.pending.delete(message.id);
       if (!this.pending.size) {
         worker.unref();
         if (getResourceProfile() === "lean") {
           this.idleTimer = setTimeout(() => {
             if (this.worker === worker && !this.pending.size) {
-              // Keep a failed termination as the next call's visible failure.
               void this.close().catch(() => {});
             }
           }, 60_000).unref();
@@ -134,12 +172,14 @@ export class RegistryClient {
     worker.on("error", (error) => {
       if (this.worker === worker) {
         this.worker = undefined;
+        this.current = undefined;
         this.fail(error);
       }
     });
     worker.on("exit", () => {
       if (this.worker === worker) {
         this.worker = undefined;
+        this.current = undefined;
         this.fail(new Error("Knowledge store registry worker exited; retry the original request."));
       }
     });

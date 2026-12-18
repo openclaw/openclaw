@@ -1,4 +1,3 @@
-// Packaged upgrade proof; this helper never imports candidate product source.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -271,7 +270,6 @@ async function probe(stage, policy, expectedVersion, allowedModuleFile) {
     DATA,
     "Upgrade changed the native UI state-directory sentinel",
   );
-  // Prove the serving package, not merely the CLI executable on PATH.
   const status = cli(
     [
       "gateway",

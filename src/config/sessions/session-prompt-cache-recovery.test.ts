@@ -46,8 +46,6 @@ test("recovers the same warm keys across pages without returning cold session me
       lastActivityAt: since,
     });
   }
-  // A preserved ping does not advance the writer's activity column. Raw imports may also
-  // leave that column newer or older than the activity in the actual list projection.
   store.database.db
     .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
     .run(1, "agent:main:row-064");

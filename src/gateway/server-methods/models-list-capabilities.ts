@@ -13,8 +13,6 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 
 export class UnknownModelCatalogProviderError extends Error {}
 
-// The public selector is a bounded V1 view of the canonical route capabilities.
-// Legacy manifests are normalized into modelCatalog by the manifest owner.
 function selectorCapabilities(
   decision: ModelDecisionCapabilities,
 ): DecisionProviderCapabilities | undefined {
@@ -75,7 +73,6 @@ export function listDecisionModels({
       config,
       contract: "decisionProviders",
     })) {
-      // Metadata identifies an installed adapter; advertised facts never register one.
       for (const provider of plugin.contracts?.decisionProviders ?? []) {
         const canonical = normalizeProvider(provider);
         const models = new Map<string, Pick<ModelCatalogModel, "id" | "name" | "inference">>();
@@ -84,8 +81,6 @@ export function listDecisionModels({
             models.set(row.id, row);
           }
         }
-        // Installed adapters retain their existing selector advertisement, including custom
-        // routes and replace mode. This projection never restores prepared execution facts.
         for (const row of plugin.modelCatalog?.providers?.[provider]?.models ?? []) {
           if (!models.get(row.id)?.inference?.decision) {
             models.set(row.id, row);
@@ -138,7 +133,6 @@ export function createModelsListProviderFilter(params: {
         ...catalog.map((entry) => entry.provider),
       ].map(normalizeProvider),
     );
-    // Registry declarations establish identity, not authentication or availability.
     if (
       !knownProviders.has(providerFilter) &&
       !(

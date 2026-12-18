@@ -1,22 +1,3 @@
-/**
- * Channel-readiness owner cost, not a whole-Gateway or database benchmark.
- * --mode runtime-probe --source-root <sealed checkout> --measurement timing|allocation
- * uses real HTTP /readyz, 5 warmups +60 requests; run five rotated A1/B/A2 triplets
- * separately per measurement. Source setup/import and failure probes are excluded.
- * Timing has no inspector/fs spy; allocation is sampled main-isolate V8 traffic.
- * --source-dir may replace the three runtime owners with saved baseline source.
- * --stall-ms 30000 holds executable stat completion during 20 concurrent probes
- * and measures /healthz and /startupz independently. This injects filesystem
- * latency, not a SQLite lock or a kernel/filesystem-specific flush failure.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/channel-readiness-measure.ts
- *   --mode refresh --iterations 100000 [--source-dir /path/to/saved/gateway]
- * Save server/readiness.ts and channel-health-policy.ts under --source-dir for
- * the baseline; other dependencies remain shared. Run five serial alternating
- * baseline/candidate pairs and two same-source A/A controls. --mode cached keeps
- * the existing one-second cache warm. --reconnecting adds one recovering account.
- * Acceptance: no new inventory reads; bound/terminal correctness comes from the
- * transport regression. Report wall/CPU/allocation changes, without a speedup claim.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
@@ -108,7 +89,6 @@ async function measureChannels() {
       if (values.mode === "refresh") {
         now += 1_001;
         if (values.reconnecting) {
-          // Each refresh observes an independent fresh outage, not a prolonged one.
           disconnect.at = now - 2_000;
         }
       }
@@ -185,7 +165,6 @@ function createChannelAccounts(startedAt: number) {
   return channelAccounts;
 }
 
-/** Real HTTP owner route; no legacy clock, source substitution, or fs counters. */
 async function measureRuntimeProbe() {
   assert(values["source-root"], "runtime-probe requires a sealed --source-root");
   assert(!values.reconnecting);
@@ -419,6 +398,5 @@ async function measureRuntimeProbe() {
       });
     }
   }
-  // A row is emitted only after the native listener and client sockets close.
   console.log(JSON.stringify({ ...result, teardown: "closed" }));
 }

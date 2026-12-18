@@ -1,4 +1,3 @@
-// Lazy plugin-registry loader for CLI commands that need plugin command/capability metadata.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import type { CliPluginRegistryScope } from "./command-catalog-types.js";
@@ -14,14 +13,11 @@ const sandboxRegistryModuleLoader = createLazyImportLoader(
 );
 
 async function readPersistedSandboxBackendIds(): Promise<string[]> {
-  // Management must activate each recorded owner before lifecycle code can
-  // inspect or remove its runtime. Configured-only activation strands old rows.
   const { readRegistry } = await sandboxRegistryModuleLoader.load();
   const registry = await readRegistry();
   return [...new Set(registry.entries.map((entry) => entry.backendId ?? "docker"))].toSorted();
 }
 
-/** Load the CLI plugin registry and optionally route activation logs to stderr. */
 export async function ensureCliPluginRegistryLoaded(params: {
   scope: CliPluginRegistryScope;
   routeLogsToStderr?: boolean;

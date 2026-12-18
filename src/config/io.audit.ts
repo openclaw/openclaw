@@ -53,7 +53,6 @@ function findConfigPositionals(
   maxPositionals: number,
 ): number[] {
   const positionals: number[] = [];
-  // A parent "--" must not turn child options into config path/value positionals.
   let optionsEnded = false;
   for (
     let index = startIndex;
@@ -148,7 +147,6 @@ export type ConfigExternalChangeAuditRecord = {
   valid: boolean;
   issues?: string[];
   changedPaths?: string[];
-  /** Raw bytes changed but authored paths did not (comments or formatting only). */
   opaqueChange?: boolean;
 };
 
@@ -385,12 +383,6 @@ type ConfigAuditAppendParams = {
   record: ConfigAuditRecord;
 };
 
-// aborted is true when the scrub detected concurrent appends mid-rewrite and refused
-// to swap the file. Caller should re-run `openclaw doctor --fix` once the
-// gateway is idle. No on-disk content was modified on abort.
-// Apply the current argv redactor to historical logs, preserving malformed lines
-// verbatim for forensic recovery. Stage changed bytes at mode 0o600 before replacing
-// the log, and leave already-redacted files untouched.
 export async function scrubConfigAuditLog(params: {
   env: NodeJS.ProcessEnv;
   homedir: () => string;
@@ -471,7 +463,6 @@ export async function scrubConfigAuditLog(params: {
       mode: 0o600 & ~process.umask(),
       dirMode: "preserve",
       beforeRename: async ({ filePath }) => {
-        // Replacing a log must not discard entries appended after the read.
         const size = await fs.stat(filePath).then(
           (stat) => stat.size,
           () => undefined,
@@ -499,7 +490,6 @@ function openConfigAuditStore(env: NodeJS.ProcessEnv) {
   });
 }
 
-/** Reads a bounded newest-first audit window for Doctor provenance checks. */
 export function readRecentConfigAuditRecords(params: {
   env: NodeJS.ProcessEnv;
   homedir: () => string;
@@ -556,7 +546,6 @@ export function captureConfigAuditAppender(
       await captured.writer.register(configAuditEntryKey(record), record, Date.parse(record.ts));
     } catch {
       assertCurrent?.();
-      // best-effort
     }
   };
 }
@@ -568,9 +557,6 @@ export async function appendConfigAuditRecord(
   await captureConfigAuditAppender(params, assertCurrent)(params.record);
 }
 
-/** Synchronous observations join their task's cleanup without opening SQLite here. */
 export function enqueueConfigAuditRecord(params: ConfigAuditAppendParams): void {
-  void trackAsyncWork(() => appendConfigAuditRecord(params)).catch(() => {
-    // A closed task can reject admission; diagnostic history remains best-effort.
-  });
+  void trackAsyncWork(() => appendConfigAuditRecord(params)).catch(() => {});
 }

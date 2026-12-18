@@ -19,7 +19,6 @@ it("lets Doctor cancel a pending lazy schema snapshot without blocking signal de
   fs.writeFileSync(pathname, "pending inspection source");
   const controller = new AbortController();
   const cancelled = new Error("Doctor interrupted by SIGTERM");
-  // Bound the broken synchronous path so this regression fails instead of hanging.
   vi.spyOn(snapshotWorker, "readSqliteInspectionBudget").mockReturnValue({
     timeoutMs: 10,
     size: "fixture",

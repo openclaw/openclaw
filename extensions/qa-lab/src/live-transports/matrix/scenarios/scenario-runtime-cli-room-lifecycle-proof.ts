@@ -88,7 +88,6 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
   }
   process.stdout.write("MATRIX_LIFECYCLE_PROOF warm primary room verified\n");
 
-  // This process uses the existing Gateway config and state with no reload after warming the room.
   const send = async (message: string, channelArgs: string[]) => {
     const cli = await runMatrixQaOpenClawCli({
       env,

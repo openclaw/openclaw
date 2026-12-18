@@ -59,8 +59,6 @@ export function buildPluginCatalogConfig(
       providerId,
     );
     if (runtime && matchesProviderPluginRef(provider, providerId)) {
-      // Keep source auth selection and other providers private; only this hook's
-      // request surfaces consume the matching materialized runtime values.
       providers[providerId] = { ...source, headers: runtime.headers, request: runtime.request };
     }
   }
@@ -134,8 +132,6 @@ export async function prepareProviderCatalogRun(
     return catalogParams;
   }
   const agentId = resolveRegisteredAgentIdForDir(params.agentDir, params.env);
-  // Preparation stays internal and provider-generic. The helper exits before
-  // materialization unless this catalog's selected credential is expiring OAuth.
   const { prepareProviderCatalogOAuthAuth } =
     await import("./models-config.providers.discovery-auth.runtime.js");
   const failedProfileIds = new Set<string>();
@@ -208,8 +204,6 @@ export async function prepareProviderCatalogRun(
           ) {
             continue;
           }
-          // A plugin's selected result wins; only otherwise-unreported exhaustion
-          // carries every attempted profile into compatible inventory retention.
           for (const profileId of failedProfileIds) {
             const outcome: ProviderCatalogOutcome = { provider, profileId, status: "unavailable" };
             reportedOutcomes.push(outcome);
@@ -217,7 +211,6 @@ export async function prepareProviderCatalogRun(
           }
         }
       }
-      // Carry the accepted snapshot forward without evaluating plugin getters again.
       return result ? { providers, outcomes: reportedOutcomes } : result;
     },
   };
@@ -247,7 +240,6 @@ export async function reportProviderCatalogSecretFailure(
   return true;
 }
 
-/** An authorized selected profile reuses normal bounded provider discovery without failover. */
 export async function loadSelectedProviderAccountCatalog(params: {
   provider: ProviderPlugin;
   providerId: string;
@@ -281,8 +273,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   await withCurrentReadAuthority(authority, () => {});
   const selectedStore = { ...authStore, profiles: { [profileId]: credential } };
   const authProvider = resolveProviderIdForAuth(providerId, { config: params.config });
-  // This local view selects the authorized profile, not the provider default.
-  // The catalog hook still receives the unchanged request/endpoint configuration below.
   const selectedProviders = Object.fromEntries(
     Object.entries(params.config.models?.providers ?? {}).map(([id, provider]) => {
       if (resolveProviderIdForAuth(id, { config: params.config }) !== authProvider) {
@@ -303,7 +293,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   const preparedAuth = await withCurrentReadAuthority(authority, () =>
     createProviderAuthResolver(process.env, selectedStore, selectedConfig)(providerId),
   );
-  // Provider callbacks stay synchronous and consume only the already-authorized auth facts.
   const lockedAuth: ReturnType<typeof createProviderAuthResolver> = (requested, options) => {
     assertCurrent();
     if (
@@ -319,9 +308,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
     };
   };
   const acquired: ProviderCatalogOutcome[] = [];
-  // Reuse the HTTP owner's closure-bound fence: auth refresh, lazy imports,
-  // DNS/proxy preparation, and every redirect retain this exact selected scope.
-  // Closing the bounded run also denies late/detached guarded requests.
   const hook = params.provider.catalog;
   const catalogRequest = {
     provider: {
@@ -370,7 +356,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   await withCurrentReadAuthority(authority, () =>
     withGuardedFetchRequestAuthority(
       assertCurrent,
-      // Selected-account refresh must reach HTTP caches, not just re-run the hook.
       async () =>
         captureProviderCatalogExpiries(() => runProviderCatalogWithTimeout(catalogRequest), {
           refresh: params.refresh,

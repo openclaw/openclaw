@@ -6,7 +6,6 @@ type AskRecord = Pick<NonNullable<Detail["record"]>, "id" | "title" | "kind" | "
 type Candidate = { id: string; title: string };
 type CreatedSession = { key?: string; runError?: unknown };
 
-// The editable request shown to the operator; the record reference is added when sending.
 function initialRequest(record: AskRecord, correct: boolean, candidate?: Candidate) {
   if (candidate) {
     return `Do "${record.title}" and "${candidate.title}" refer to the same subject? Check the evidence on both pages. Link them only if it supports that; don't merge on the handle alone.`;
@@ -16,12 +15,10 @@ function initialRequest(record: AskRecord, correct: boolean, candidate?: Candida
     : `What do you know about "${record.title}", and where did it come from?`;
 }
 
-// Exact record version the agent should read, appended to the sent request.
 function recordReference(record: AskRecord, candidate?: Candidate) {
   return `Record: ${record.title}\nID: ${record.id}\nRevision: ${record.revision}\nHash: ${record.hash}${candidate ? `\nCandidate: ${candidate.id}` : ""}`;
 }
 
-/** Ask dialog: sends an editable request, with the exact record version attached, as the first turn of a new chat. */
 export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Candidate) {
   const { s, root, agentName, askLabel } = ui;
   const host = s.context.host;
@@ -67,8 +64,6 @@ export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Ca
     send.disabled = sending || Boolean(createdKey) || !prompt.value.trim();
   };
   prompt.addEventListener("input", refreshSend);
-  // Creates the session with the request as its first turn, then opens it.
-  // Failures keep the dialog and the typed request so nothing is lost.
   async function submit() {
     if (send.disabled) {
       return;

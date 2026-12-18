@@ -103,6 +103,18 @@ function isRetryableSendDisconnectError(error: unknown): boolean {
   return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
 }
 
+const BAILEYS_MEDIA_UPLOAD_FAILED = "Media upload failed on all hosts";
+
+function markMediaUploadNotDispatched(error: unknown, earlierSendMayHaveRelayed: boolean): unknown {
+  return !earlierSendMayHaveRelayed &&
+    error instanceof Error &&
+    error.message === BAILEYS_MEDIA_UPLOAD_FAILED
+    ? new PlatformMessageNotDispatchedError(`WhatsApp ${BAILEYS_MEDIA_UPLOAD_FAILED}`, {
+        cause: error,
+      })
+    : error;
+}
+
 function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
   return /closed|reset|disconnect|no active socket/i.test(formatError(error));
 }
@@ -110,7 +122,6 @@ function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
 export async function createWhatsAppAttachedSocketSession(options: SocketSessionOptions) {
   const { sock } = options;
   const connectedAtMs = Date.now();
-  // Preserve the first-link history floor if sync finishes during attachment.
   const hasSyncedHistory = sock.authState.creds.accountSyncCounter > 0;
   if (options.socketRef) {
     options.socketRef.current = sock;
@@ -145,8 +156,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   }
   const self: WhatsAppSelfIdentity = selfIdentity.identity;
 
-  // Captured replies may outlive this socket. Only adopt a successor whose
-  // authenticated identity overlaps, otherwise a reconnect could cross accounts.
   const getCurrentSock = (): WASocket | null => {
     if (!options.socketRef) {
       return sock;
@@ -202,8 +211,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     });
     const message = result?.message;
     rememberBaileysMessage(remoteJid, messageId, message);
-    // Baileys derives the participant for fromMe quotes from its own userJid.
-    // Retain only the facts needed to avoid the cache-miss fromMe=false fallback.
     cacheInboundMessageMeta(options.accountId, remoteJid, messageId, {
       fromMe: true,
       body: extractText(message ?? undefined),
@@ -211,8 +218,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   };
 
   const trackLateAcceptedSend = (jid: string, promise: Promise<WAMessage | undefined>) => {
-    // The local send has failed terminally, but Baileys may still deliver it.
-    // Track a late message id only to suppress the resulting self-echo.
     void promise.then(
       (result) => {
         rememberOutboundMessage(jid, result);
@@ -221,12 +226,13 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
-  const currentSocketOperations = (currentSock: WASocket) =>
+  const currentSocketOperations = (currentSock: WASocket, onProviderCall?: () => void) =>
     createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
       assertCurrent: () => {
         if (getCurrentSock() !== currentSock) {
           throw new Error(RECONNECT_IN_PROGRESS_ERROR);
         }
+        onProviderCall?.();
       },
       onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
     });
@@ -284,14 +290,11 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     const activeState = getActiveReachoutTimelock(state);
     if (activeState) {
       const error = new Error(formatReachoutTimelockError(activeState));
-      // Only the preflight proves no native write; retry checks may follow an ambiguous send.
       throw readinessOptions?.rememberReady
         ? new PlatformMessageNotDispatchedError(error.message, { cause: error })
         : error;
     }
     if (readinessOptions?.rememberReady && state) {
-      // The top-level direct send checks readiness before typing; consume this
-      // same socket/JID proof at the native send unless a timelock update invalidates it.
       verifiedSendReady = { jid, sock: currentSock };
     }
   };
@@ -312,29 +315,28 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     content: AnyMessageContent,
     sendOptions?: MiscMessageGenerationOptions,
   ) => {
-    // One logical send keeps its identity even if an ambiguous failure changes sockets.
-    // Baileys treats an empty caller ID as missing, so pin that fallback before retrying.
     const trackedOptions: MiscMessageGenerationOptions = {
       ...sendOptions,
       messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
     };
     let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
+    let earlierSendMayHaveRelayed = false;
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
+        let reachedBaileys = false;
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          const result = await currentSocketOperations(currentSock).sendMessage(
-            jid,
-            content,
-            trackedOptions,
-          );
+          const result = await currentSocketOperations(currentSock, () => {
+            reachedBaileys = true;
+          }).sendMessage(jid, content, trackedOptions);
           rememberOutboundMessage(jid, result);
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
-            throw error;
+            throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }
+          earlierSendMayHaveRelayed ||= reachedBaileys;
           lastError = error;
           if (
             shouldClearSocketRefAfterSendFailure(error) &&

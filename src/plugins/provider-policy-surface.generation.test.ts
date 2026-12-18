@@ -161,7 +161,6 @@ describe("provider policy generations", () => {
     expect([read(nextCache, next), read(nextCache, next)]).toEqual(["replacement", "replacement"]);
     check(read(firstCache), 2);
 
-    // A registry selection can change within one metadata owner as well.
     expect(read(firstCache, next)).toBe("replacement");
     check(read(firstCache), 3);
     invalidatePluginCacheMetadata(firstCache);

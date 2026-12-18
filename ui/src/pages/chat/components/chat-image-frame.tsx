@@ -46,7 +46,6 @@ export function updateImagePreview(
     }
   };
   attribute("alt", title);
-  // Local bytes and a mounted handoff must not wait for another viewport admission.
   attribute("loading", isInlineImageSource(url) || retaining ? "eager" : "lazy");
   attribute(
     "srcset",
@@ -56,7 +55,6 @@ export function updateImagePreview(
   );
   attribute("width", dimensions.width);
   attribute("height", dimensions.height);
-  // Assigning even an unchanged src can restart a no-cache native request.
   attribute("src", url);
 }
 
@@ -75,12 +73,9 @@ export function ImageFrame(props: {
   const compact = () => props.model.state === "unavailable";
   const pending = () => props.model.state === "loading";
   const loadOriginal = () => readImageOriginalBlob(image(), props.options);
-  // Native previews use the viewer’s file controls. Show their inline menu only
-  // when a failed preview cannot open that viewer, never over retained pixels.
   const hasFileActions = () =>
     !props.model.originalUnavailable &&
     (props.model.managed || (compact() && isLocalAssistantAttachmentSource(image().url ?? "")));
-  // Decode and upload receipts replace the temporary fallback without remounting the image.
   const dimensions = createMemo(() => {
     const size = props.model.previewSize ?? resolveChatImagePreviewSize(image());
     return !compact() && props.previewBounds

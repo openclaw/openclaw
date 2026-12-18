@@ -66,7 +66,6 @@ export async function prepareGatewayShutdownRuntime() {
     disposeAllCodeModeRuns,
     closeProviderTransportDispatcherPool,
     waitForPluginCacheRetirement,
-    // Close calls late-bound exports through these retained namespaces, never a new import.
     sessionRestartResume,
     subagentRegistry,
   };

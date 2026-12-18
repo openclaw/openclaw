@@ -97,7 +97,6 @@ describe.skipIf(!fixtures.connection)("database port command PostgreSQL conforma
         await closeOpenClawStateDatabaseAsync();
         {
           using db = openNodeSqliteDatabase(source);
-          // SQLite maintenance accepts this owner row; PostgreSQL owner admission rejects it.
           db.prepare(
             "UPDATE schema_meta SET agent_id = 'synthetic-agent' WHERE meta_key = 'primary'",
           ).run();

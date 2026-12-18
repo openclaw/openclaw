@@ -521,8 +521,6 @@ describe("qa-bus server", () => {
     "delivers 413 over the wire and closes when the $pathname body exceeds its limit",
     async ({ pathname, limit }) => {
       const bus = await fixture();
-      // Declared over-cap length: rejected from the header alone, while the sender is
-      // still mid-upload and can only learn the outcome from what reaches it.
       const result = await postRawWebhook({
         url: `${bus.baseUrl}${pathname}`,
         body: "{}",

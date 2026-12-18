@@ -1,36 +1,3 @@
-/**
- * Native rootless Podman 5.7.0 proof; WORKSPACE is an existing synthetic btrfs tree.
- * Choose a new ROOT directory, then prepare the private hooks/store/timing wrapper:
- *
- * python3 - "$ROOT" <<'PYSETUP'
- * import json, pathlib, shlex, shutil, sys
- * r = pathlib.Path(sys.argv[1]).resolve()
- * r.mkdir()
- * for name in ['storage', 'runroot', 'hooks', 'proof', 'tmp', 'bin']:
- *     (r / name).mkdir()
- * (r / 'package.json').write_text('{"type":"module"}\n')
- * (r / 'engine-cpu.txt').touch()
- * hook = r / 'poststop.py'
- * hook.write_text('import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\nsys.stdin.read()\n(p/"hook-start").touch()\ntime.sleep(float((p/"delay").read_text()))\n(p/"hook-end").touch()\n')
- * (r / 'hooks/poststop.json').write_text(json.dumps({'version':'1.0.0',
- *   'hook':{'path':sys.executable,'args':[sys.executable,str(hook),str(r/'proof')], 'timeout':30},
- *   'when':{'always':True}, 'stages':['poststop']}))
- * q = shlex.quote
- * wrapper = r / 'bin/podman'
- * wrapper.write_text('#!/bin/sh\nexec /usr/bin/time -q -a -o ' + q(str(r/'engine-cpu.txt')) + " -f '%U %S %M' " + q(shutil.which('podman')) + ' "$@"\n')
- * wrapper.chmod(0o755)
- * PYSETUP
- *
- * podman --remote=false --root "$ROOT/storage" --runroot "$ROOT/runroot" --storage-driver vfs --cgroup-manager systemd --events-backend file --hooks-dir "$ROOT/hooks" pull docker.io/library/busybox:1.37.0
- * node_modules/.bin/esbuild scripts/perf/sandbox-cgroup-retirement-measure.mts --bundle --splitting --platform=node --format=esm --packages=external --outdir="$ROOT/bundle"
- * ln -s "$PWD/node_modules" "$ROOT/node_modules"
- * PATH="$ROOT/bin:$PATH" node "$ROOT/bundle/sandbox-cgroup-retirement-measure.js" "$ROOT" "$WORKSPACE"
- * PATH="$ROOT/bin:$PATH" node "$ROOT/bundle/sandbox-cgroup-retirement-measure.js" "$ROOT" "$WORKSPACE" --allocation
- *
- * Run timing/CPU and allocation campaigns separately. Invoke under the existing
- * systemd user manager, never a production engine store. Remove the private image,
- * verify the private container inventory is empty, then remove task-owned resources.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -311,7 +278,6 @@ if (process.argv[4] === "--crash-owner") {
     } finally {
       await command(["rm", "-f", id]);
     }
-    // A fresh process performs cleanup after the capturing owner exits without disposal.
     const orphan = await new Promise<string>((resolve, reject) => {
       const child = spawn(process.execPath, [entrypoint, root, workspace, "--crash-owner"], {
         stdio: ["ignore", "pipe", "pipe"],

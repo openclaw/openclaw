@@ -353,7 +353,7 @@
       "group": "infra",
       "seconds": 174.942
     },
-    "src/infra/database-engine/goal-receipts.conformance.test.ts": {
+    "src/infra/database-engine/goal-operations.conformance.test.ts": {
       "group": "infra",
       "seconds": 28.451
     },

@@ -137,6 +137,20 @@ describe("prepareAgentCompactionWork", () => {
     expect(planned.preparation.summaryTokenBudget).toBe(
       Math.floor((9_000 - retainedTokens) / 1.2) - 1,
     );
+    // Three tokens past the retained tail leave one before checkpoint rendering overhead.
+    const { contextWindow, reserveTokens, fixedTokens } = input.requestBudget;
+    const tight = prepareAgentCompactionWork(entries, {
+      ...input,
+      requestBudget: {
+        ...input.requestBudget,
+        fixedTokens: fixedTokens + (contextWindow - reserveTokens - retainedTokens) - 3,
+      },
+    });
+    expect(tight).toMatchObject({
+      status: "prepared",
+      pendingEntryId: pending.id,
+      preparation: { firstKeptEntryId: pending.id, summaryTokenBudget: 1 },
+    });
     expect(
       prepareAgentCompactionWork(entries, { ...input, pendingUserEntryId: pending.id }),
     ).toMatchObject({ pendingEntryId: pending.id, preparation: { firstKeptEntryId: pending.id } });
@@ -233,6 +247,28 @@ describe("prepareAgentCompactionWork", () => {
         requestState: "unresolved",
       }),
     ).toThrow("Compaction cannot find the admitted request");
+  });
+
+  it.each([
+    { name: "negative byte budget", maxBytes: 125, checkpointBytes: 101, maxEvents: 100 },
+    { name: "exhausted byte budget", maxBytes: 125, checkpointBytes: 100, maxEvents: 100 },
+    { name: "negative event budget", maxBytes: 32_768, checkpointBytes: 100, maxEvents: 4 },
+    { name: "exhausted event budget", maxBytes: 32_768, checkpointBytes: 100, maxEvents: 5 },
+  ])("rejects a summary-only checkpoint with $name", ({ name: _name, ...historyGuard }) => {
+    const entries = [
+      userEntry("first", "Earlier work."),
+      userEntry("second", "Recent work.", "first"),
+    ];
+    const before = structuredClone(entries);
+    expect(() =>
+      prepareAgentCompactionWork(entries, {
+        itemId: "checkpoint",
+        mode: "auto",
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
+        historyGuard,
+      }),
+    ).toThrow("The checkpoint cannot fit within the stored history guard.");
+    expect(entries).toEqual(before);
   });
 
   it("summarizes the configured recent tail when recovery asks for the minimum tail", () => {

@@ -15,7 +15,6 @@ import type { SessionEntryPublicationSource } from "./session-accessor.sqlite-en
 
 const MAX_SESSION_ENTRY_PUBLICATION_BYTES = 8 * 1024 * 1024;
 
-/** Optional cache facts cannot consume the required receipt's transport allowance. */
 export function hasSessionEntryPublicationCapacity(envelope: unknown): boolean {
   try {
     return serialize(envelope).byteLength <= MAX_SESSION_ENTRY_PUBLICATION_BYTES;
@@ -33,13 +32,11 @@ const selectedSources = resolveGlobalSingleton(
     >(),
 );
 
-/** Dropped optional facts cannot be certified again when native publication settles. */
 export function discardSessionEntryPublicationSource(source: SessionEntryPublicationSource): void {
   selectedSources.delete(source);
   delete source.writeToken;
 }
 
-/** Selection and final serialization must describe the same native transaction state. */
 export function captureSessionEntryPublicationSource(
   database: EngineConnection,
   source: SessionEntryPublicationSource,
@@ -60,7 +57,6 @@ export function captureSessionEntryPublicationSource(
   return source;
 }
 
-/** Seal final worker candidates or committed native publications after their last row mutation. */
 export function sealSessionEntryPublicationSource(source: SessionEntryPublicationSource): void {
   const selected = selectedSources.get(source);
   if (
@@ -96,7 +92,6 @@ function matchesAdmission(
     : current === undefined;
 }
 
-/** Worker facts retain the admitted store identity independently of their anchor routing. */
 export function isSessionEntryPublicationAdmissionCurrent(
   source: SessionEntryPublicationSource,
 ): boolean {
@@ -106,7 +101,6 @@ export function isSessionEntryPublicationAdmissionCurrent(
   );
 }
 
-/** A complete postimage may install only at its sealed commit, without opening a database. */
 export function isSessionEntryPublicationSourceCurrent(
   source: SessionEntryPublicationSource,
 ): boolean {

@@ -83,7 +83,6 @@ it("keeps the credential step disabled until its configuration refresh settles",
   });
   const page = appendPage(context);
   try {
-    // The provider's only way in starts straight from its catalog row.
     await openPicker(page);
     await selectProvider(page, "example");
     await waitForSolid(() => {

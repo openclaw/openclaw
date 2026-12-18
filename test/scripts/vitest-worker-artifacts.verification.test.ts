@@ -64,6 +64,39 @@ function controlledReads(held: string, options: { synthetic?: Set<string>; faile
   return { started, release, failedRead, observedReads, reader };
 }
 
+it.each(["file", "directory", "symlink"])(
+  "invalidates an absent optional input when a %s appears",
+  async (kind) => {
+    const directory = tempDirs.make("vitest-worker-optional-input-");
+    const filename = path.join(directory, "optional.json");
+    const manifest = generation(directory, {});
+    manifest.inputs[filename] = null;
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).resolves.toBeUndefined();
+    if (kind === "file") {
+      fs.writeFileSync(filename, source);
+    } else if (kind === "directory") {
+      fs.mkdirSync(filename);
+    } else {
+      const target = path.join(directory, "missing-target");
+      fs.symlinkSync(target, filename, process.platform === "win32" ? "junction" : "file");
+    }
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).rejects.toThrow(
+      "Source changed during compiled subprocess invocation",
+    );
+    fs.rmSync(filename, { recursive: true, force: true });
+    await expect(verifyVitestWorkerArtifacts(directory, manifest)).resolves.toBeUndefined();
+  },
+);
+
+it("does not accept missing output artifacts as optional inputs", async () => {
+  const directory = tempDirs.make("vitest-worker-required-output-");
+  const manifest = generation(directory, {});
+  Object.assign(manifest.outputs, { "missing.js": null });
+  await expect(verifyVitestWorkerArtifacts(directory, manifest)).rejects.toThrow(
+    "Compiled subprocess artifact changed",
+  );
+});
+
 it("keeps the runner event loop responsive while verifying a generation with microtask reads", async () => {
   const directory = tempDirs.make("vitest-worker-verification-");
   const names = Array.from({ length: 64 }, (_, i) => `${i}.js`);
@@ -77,7 +110,6 @@ it("keeps the runner event loop responsive while verifying a generation with mic
     synthetic: files,
   });
   let completed = false;
-  // Supplying the manifest means the artifact reads themselves must yield.
   let verification: Promise<void> | undefined;
   try {
     verification = Promise.resolve(verifyVitestWorkerArtifacts(directory, manifest)).then(() => {
