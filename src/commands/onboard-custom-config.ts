@@ -452,16 +452,12 @@ export async function discoverCustomApiModelIds(params: {
       rawResult: true,
       discoverRuntimeContext: false,
     });
-    return result.kind === "success"
-      ? [
-          ...new Set(
-            result.rows.flatMap(({ model }) => {
-              const id = normalizeOptionalString(model.id);
-              return id ? [id] : [];
-            }),
-          ),
-        ]
-      : [];
+    if (result.kind !== "success") {
+      return [];
+    }
+    const { selectLiveChatModelIds } =
+      await import("../plugin-sdk/provider-catalog-live-normalize.internal.js");
+    return selectLiveChatModelIds(result.rows);
   } catch {
     return [];
   }

@@ -257,6 +257,45 @@ function readLiveModelContextWindow(
 /** Chat stays true, so readers that predate `chatEvidence` keep treating the row as chat. */
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
+function readEligibleOpenAICompatibleLiveModelId(
+  record: Record<string, unknown>,
+): string | undefined {
+  const id = readOpenAICompatibleLiveModelId(record);
+  if (!id || !isSafeLiveModelId(id)) {
+    return undefined;
+  }
+  // These flags are independent. A disabled duplicate must not contribute
+  // conflicting size or context metadata to an eligible model with the same ID.
+  if (record.active === false || record.enabled === false || record.available === false) {
+    return undefined;
+  }
+  if (record.archived === true || record.deprecated === true) {
+    return undefined;
+  }
+  const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
+  if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
+    return undefined;
+  }
+  return id;
+}
+
+// Custom onboarding needs ordered IDs, not inferred limits or deployment metadata.
+export function selectLiveChatModelIds(rows: readonly { model: Record<string, unknown> }[]) {
+  const selected = new Map<string, boolean | undefined>();
+  for (const { model } of rows) {
+    const id = readEligibleOpenAICompatibleLiveModelId(model);
+    if (!id) {
+      continue;
+    }
+    const chat = readLiveModelChatCapability(model);
+    // A bare duplicate cannot override a negative, but an explicit chat route can.
+    if (selected.get(id) === undefined || chat === true) {
+      selected.set(id, chat);
+    }
+  }
+  return [...selected].flatMap(([id, chat]) => (chat === false ? [] : [id]));
+}
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
@@ -267,19 +306,8 @@ function buildOpenAICompatibleLiveModel(
   unknownModelChatEvidence: "unlikely" | undefined,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
-  const id = readOpenAICompatibleLiveModelId(record);
-  if (!record || !id || !isSafeLiveModelId(id)) {
-    return undefined;
-  }
-  if (readLiveModelCatalogBooleanField(record, ["active", "enabled", "available"]) === false) {
-    return undefined;
-  }
-  if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
-    return undefined;
-  }
-  // Retired rows can stay listed after shutdown, but every request to them fails.
-  const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
-  if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
+  const id = record && readEligibleOpenAICompatibleLiveModelId(record);
+  if (!record || !id) {
     return undefined;
   }
   const capabilities = asOptionalRecord(record.capabilities);
