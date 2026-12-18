@@ -712,11 +712,10 @@ is_lazy_blob_fetch() {
   esac
 }
 handle_prefetch_git() {
-  parent=$OPENCLAW_GIT_PREFETCH_PARENT
-  objects=$OPENCLAW_GIT_PREFETCH_OBJECTS
+  objects=$GIT_EXEC_PATH/.objects-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
-  unset OPENCLAW_GIT_PREFETCH_PARENT OPENCLAW_GIT_PREFETCH_OBJECTS GIT_EXEC_PATH
-  if [ "$PPID" = "$parent" ] && is_lazy_blob_fetch "$@"; then
+  unset GIT_EXEC_PATH
+  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
     chunk=$(
       count=0
       while [ "$count" -le 2048 ] && IFS= read -r oid; do
@@ -956,8 +955,12 @@ check_local_prefetch() {
   fi
   objects=$(query_repository object_dir "$@") || return 0
   if prepare_prefetch_helpers; then
-    OPENCLAW_GIT_PREFETCH_OBJECTS=$objects GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
-      /bin/sh -c 'OPENCLAW_GIT_PREFETCH_PARENT=$$ exec "$@"' sh "$git" "$@"
+    GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
+      /bin/sh -c '
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        shift
+        exec "$@"
+      ' sh "$objects" "$git" "$@"
   else
     "$git" "$@"
   fi
@@ -965,7 +968,7 @@ check_local_prefetch() {
 }
 case $0 in
   */openclaw-prefetch.????????/git)
-    if [ -n "\${OPENCLAW_GIT_PREFETCH_PARENT-}" ] && [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
+    if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
 esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ]; then
