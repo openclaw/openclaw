@@ -71,8 +71,11 @@ export function readLeadingSkillCommand(
       : undefined;
   }
   const lookup = token.toLowerCase();
-  // The gateway's generic form matches command names only, never aliases.
-  const command = skills.find((item) => item.name.toLowerCase() === lookup);
+  // The gateway's generic form matches command names only, never aliases: exactly
+  // first, then ignoring the `-`/`_` difference (`/add-alias` runs `add_alias`).
+  const command =
+    skills.find((item) => item.name.toLowerCase() === lookup) ??
+    skills.find((item) => slashLookup(item.name) === slashLookup(token));
   return command
     ? {
         start: invocation,

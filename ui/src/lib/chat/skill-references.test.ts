@@ -50,6 +50,9 @@ describe("readLeadingSkillCommand", () => {
     ["/REVIEW-PR now", "/REVIEW-PR", 0],
     ["/technical_documentation", "/technical_documentation", 0],
     ["/bundle_review", "/bundle_review", 0],
+    // Matches the gateway: `-` and `_` are interchangeable in the generic form.
+    ["/review_pr now", "/review_pr", 0],
+    ["/technical-documentation", "/technical-documentation", 0],
   ])("pills the leading skill token in %j", (value, literal, invocation) => {
     const reference = readLeadingSkillCommand(value, commands);
     expect(reference && value.slice(reference.start, reference.end)).toBe(literal);
