@@ -5,10 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
   isAgentDatabaseCorruptionRefusal,
   listAgentDatabaseAdmissionRefusals,
@@ -274,8 +276,19 @@ it("keeps a moved main agent available when its old default auth store is corrup
     agents: { entries: { main: { agentDir: movedDir }, pending: {} } },
   };
 
+  noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, env);
+
+  const detected = await detectSharedAuthStoreMigration({
+    stateDir: root,
+    env,
+    config,
+    doctorOnlyStateMigrations: true,
+    skipCorruptAgentStores: true,
+  });
+  expect(detected).toMatchObject({ sourcePath: main.file, hasLegacy: false });
+  expect(detected.refusal).toBeUndefined();
   const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
-  await hasLegacyStateSources(root, config, env, inventory);
+  await expect(hasLegacyStateSources(root, config, env, inventory)).resolves.toBe(false);
 
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
   expect(fs.readFileSync(main.file)).toEqual(leftover);
