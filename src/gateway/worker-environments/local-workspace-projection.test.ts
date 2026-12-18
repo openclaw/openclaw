@@ -11,6 +11,10 @@ import {
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
+import {
+  removeForExpiry,
+  waitForRetiredCheckoutCleanup,
+} from "../../agents/worktrees/service.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
@@ -909,7 +913,7 @@ it("reports successful native eviction and restores accepted workspace contents"
 it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
-  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
+  const removed = await removeForExpiry(service, owner.worktree);
   expect(removed.removed).toBe(true);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
   const gitWorker = await import("../../infra/git-worker.js");
@@ -1008,6 +1012,7 @@ it.each([
       mode === "corrupt baseline retention" ||
       mode === "revoked retention"
     ) {
+      await waitForRetiredCheckoutCleanup(owner.worktree);
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });
