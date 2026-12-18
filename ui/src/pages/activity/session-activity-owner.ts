@@ -175,7 +175,7 @@ export function createSessionActivity(notify: () => void) {
     void ensureSummaries();
   }
 
-  function needsSummary(row: GatewaySessionRow): boolean {
+  function needsSummary(row: GatewaySessionRow, knownKey?: string): boolean {
     if (row.activitySummary?.canEnsure !== true) {
       return false;
     }
@@ -186,7 +186,7 @@ export function createSessionActivity(notify: () => void) {
     if (stale && !summaryAttempts.size) {
       return true;
     }
-    const key = summaryRowKey(row);
+    const key = knownKey ?? summaryRowKey(row);
     if (!stale && !summaryRetries.has(key)) {
       return false;
     }
@@ -220,7 +220,7 @@ export function createSessionActivity(notify: () => void) {
         summaryRetries.delete(key);
       }
     }
-    const candidates = currentResult.sessions.filter(needsSummary);
+    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
       return;
     }
@@ -247,7 +247,7 @@ export function createSessionActivity(notify: () => void) {
         for (const candidate of batch) {
           const key = summaryRowKey(candidate);
           const row = latestRows.get(key);
-          if (row && row.sessionId === candidate.sessionId && needsSummary(row)) {
+          if (row && row.sessionId === candidate.sessionId && needsSummary(row, key)) {
             sessions.push({ key: row.key, ...(row.agentId ? { agentId: row.agentId } : {}) });
             requestedKeys.set(row, key);
           }
