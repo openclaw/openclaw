@@ -342,6 +342,9 @@ export async function captureSessionEventTargetForHost(
               channel: requester.messageProvider,
               accountId: requester.accountId ?? undefined,
               senderId: requester.senderId,
+              senderAliases: requester.senderAliases?.length
+                ? Object.freeze([...requester.senderAliases])
+                : undefined,
               senderE164: requester.senderE164 ?? undefined,
               senderName: requester.senderName ?? undefined,
               senderUsername: requester.senderUsername ?? undefined,
@@ -650,12 +653,14 @@ export type CommandOwnerRequester = Readonly<{
 
 /**
  * The host-captured requester of a completion and the conversation they spoke in. Keep every
- * fact that sender and conversation policy match on: the mutable name and username keys, and
- * the group space and channel name a channel's group policy selects its entry by (a Discord
- * guild and channel). The group id itself comes from the completion's own route.
+ * fact that sender and conversation policy match on: the sender's known alternate ids (a
+ * Signal UUID, a WhatsApp LID), the mutable name and username keys, and the group space and
+ * channel name a channel's group policy selects its entry by (a Discord guild and channel).
+ * The group id itself comes from the completion's own route.
  */
 export type RetainedSessionEventRequester = CommandOwnerRequester &
   Readonly<{
+    senderAliases?: readonly string[];
     senderName?: string;
     senderUsername?: string;
     groupSpace?: string;
@@ -682,6 +687,7 @@ function requesterKey(requester: RetainedSessionEventRequester | undefined): str
         requester.channel,
         requester.accountId ?? null,
         requester.senderId,
+        requester.senderAliases ?? null,
         requester.senderE164 ?? null,
         requester.senderName ?? null,
         requester.senderUsername ?? null,

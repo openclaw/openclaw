@@ -23,7 +23,10 @@ import {
   claimSystemEventTurn,
   enqueueRequiredSystemEventEntry,
 } from "../../infra/system-events.js";
-import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
+import {
+  channelRouteTargetsMatchExact,
+  channelRouteTargetsShareConversation,
+} from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
@@ -402,16 +405,31 @@ export function buildSessionEventContext(params: {
     if (
       requester &&
       deliveryContext?.channel === requester.channel &&
-      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
-      normalizeChatType(ctx.ChatType) === requester.chatType
+      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
     ) {
-      ctx.SenderId = requester.senderId;
-      ctx.SenderE164 = requester.senderE164;
-      ctx.SenderName = requester.senderName;
-      ctx.SenderUsername = requester.senderUsername;
-      ctx.GroupSpace = requester.groupSpace;
-      ctx.GroupChannel = requester.groupChannel;
-      ctx.ChatId = requester.conversationId;
+      // A route that differs from the stored one only by its thread (a Slack DM stores none
+      // when replyToMode is "off") still reaches the requester's conversation and takes its type.
+      if (
+        ctx.ChatType === undefined &&
+        requester.chatType &&
+        normalizeChatType(target.chatType) === requester.chatType &&
+        channelRouteTargetsShareConversation({
+          left: deliveryContext,
+          right: target.deliveryContext,
+        })
+      ) {
+        ctx.ChatType = requester.chatType;
+      }
+      if (normalizeChatType(ctx.ChatType) === requester.chatType) {
+        ctx.SenderId = requester.senderId;
+        ctx.SenderAliases = requester.senderAliases ? [...requester.senderAliases] : undefined;
+        ctx.SenderE164 = requester.senderE164;
+        ctx.SenderName = requester.senderName;
+        ctx.SenderUsername = requester.senderUsername;
+        ctx.GroupSpace = requester.groupSpace;
+        ctx.GroupChannel = requester.groupChannel;
+        ctx.ChatId = requester.conversationId;
+      }
     }
   }
   // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.

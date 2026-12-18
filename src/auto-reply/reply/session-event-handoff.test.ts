@@ -682,6 +682,7 @@ describe("session event target custody", () => {
       conversationId = senderId,
       senderUsername = "alice",
       groupSpace = "200001",
+      senderAliases?: string[],
     ) =>
       withGatewayToolCallerIdentity(
         {
@@ -691,6 +692,7 @@ describe("session event target custody", () => {
             messageProvider: "telegram",
             conversationId,
             senderId,
+            senderAliases,
             senderUsername,
             groupSpace,
           },
@@ -707,6 +709,8 @@ describe("session event target custody", () => {
       otherGuest,
       renamed,
       otherGuild,
+      aliased,
+      sameAliased,
     ] = await Promise.all([
       capture("456"),
       capture("456"),
@@ -717,6 +721,8 @@ describe("session event target custody", () => {
       capture("790"),
       capture("789", "789", "bob"),
       capture("789", "789", "alice", "200002"),
+      capture("789", "789", "alice", "200001", ["uuid:789"]),
+      capture("789", "789", "alice", "200001", ["uuid:789"]),
     ]);
     const combines = (targets: Awaited<ReturnType<typeof capture>>[]) => {
       try {
@@ -736,6 +742,8 @@ describe("session event target custody", () => {
       otherGuest: combines([guest, otherGuest]),
       renamed: combines([guest, renamed]),
       otherGuild: combines([guest, otherGuild]),
+      aliased: combines([guest, aliased]),
+      sameAliases: combines([aliased, sameAliased]),
     }).toEqual({
       sameOwner: true,
       guest: false,
@@ -745,6 +753,8 @@ describe("session event target custody", () => {
       otherGuest: false,
       renamed: false,
       otherGuild: false,
+      aliased: false,
+      sameAliases: true,
     });
   });
 

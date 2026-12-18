@@ -37,6 +37,9 @@ const GUEST = "100002";
 const ACCOUNT = "owner-account";
 const GUILD = "200001";
 const CHANNEL = "300001";
+const SIGNAL_SENDER = "+15551234567";
+const SIGNAL_UUID = "uuid:123e4567-e89b-12d3-a456-426614174000";
+const SLACK_USER = "U100001";
 
 // The real channel plugins own the conversation policy: a Telegram DM's entry under
 // channels.telegram.direct[chat] (its chat id is the sender id) and a Discord guild channel's
@@ -45,6 +48,8 @@ const facade = <T extends object>(pluginId: string) =>
   loadBundledPluginFacade<T>({ pluginId, artifactBasename: "channel-plugin-api.ts" });
 const { telegramPlugin } = await facade<{ telegramPlugin: ChannelPlugin }>("telegram");
 const { discordPlugin } = await facade<{ discordPlugin: ChannelPlugin }>("discord");
+const { slackPlugin } = await facade<{ slackPlugin: ChannelPlugin }>("slack");
+const { signalPlugin } = await facade<{ signalPlugin: ChannelPlugin }>("signal");
 const conversations = {
   dm: {
     sessionKey: "agent:main:completion-reauthorize",
@@ -58,6 +63,19 @@ const conversations = {
     route: { channel: "discord", to: `channel:${CHANNEL}`, accountId: ACCOUNT },
     origin: { conversationId: CHANNEL, groupId: CHANNEL, groupSpace: GUILD, groupChannel: "ops" },
   },
+  // Signal names a sender by phone number and reports their UUID as an alias (#222513).
+  signal: {
+    sessionKey: "agent:main:completion-reauthorize",
+    chatType: "direct",
+    route: { channel: "signal", to: `signal:${SIGNAL_SENDER}`, accountId: ACCOUNT },
+    origin: { conversationId: SIGNAL_SENDER, senderAliases: [SIGNAL_UUID] },
+  },
+  slack: {
+    sessionKey: "agent:main:completion-reauthorize",
+    chatType: "direct",
+    route: { channel: "slack", to: `user:${SLACK_USER}`, accountId: ACCOUNT },
+    origin: { conversationId: SLACK_USER },
+  },
 } as const;
 const denyExec = { deny: ["exec"] };
 const direct = (entry: object) => ({ telegram: { direct: { [OWNER]: entry } } });
@@ -69,12 +87,13 @@ const channelRevocations = {
   guild: { discord: { guilds: { [GUILD]: { tools: denyExec } } } },
   "guild channel": { discord: { guilds: { [GUILD]: { channels: { ops: { tools: denyExec } } } } } },
 };
-type Revocation = "sender" | keyof typeof channelRevocations;
+type Revocation = "sender" | "Signal UUID" | keyof typeof channelRevocations;
 
 function policy(revoke?: Revocation, commandOwner?: true): Partial<OpenClawConfig> {
   return {
     ...(commandOwner ? { commands: { ownerAllowFrom: [OWNER] } } : {}),
-    channels: revoke && revoke !== "sender" ? channelRevocations[revoke] : {},
+    channels:
+      revoke && revoke !== "sender" && revoke !== "Signal UUID" ? channelRevocations[revoke] : {},
     tools: {
       profile: "coding",
       codeMode: false,
@@ -82,6 +101,10 @@ function policy(revoke?: Revocation, commandOwner?: true): Partial<OpenClawConfi
       exec: { host: "gateway", mode: "full" },
       toolsBySender: {
         [`id:${OWNER}`]: revoke === "sender" ? { deny: ["exec"] } : {},
+        [`id:${SIGNAL_SENDER}`]: {},
+        [`id:${SLACK_USER}`]: {},
+        // Matched before the phone-number entry, as on the sender's ordinary turn.
+        ...(revoke === "Signal UUID" ? { [`channel:signal:${SIGNAL_UUID}`]: denyExec } : {}),
         "*": { deny: ["exec", "process", "nodes", "gateway"] },
       },
     },
@@ -91,10 +114,11 @@ function policy(revoke?: Revocation, commandOwner?: true): Partial<OpenClawConfi
 const rows: Array<{
   label: string;
   requester: string;
-  on?: "guild";
+  on?: Exclude<keyof typeof conversations, "dm">;
   revoke?: Revocation;
   after?: true;
   to?: string;
+  thread?: string;
   commandOwner?: true;
   outcome: string;
 }> = [
@@ -122,6 +146,29 @@ const rows: Array<{
     requester: OWNER,
     revoke: "DM",
     to: "telegram:-100200",
+    outcome: "gated",
+  },
+  // The stored route has no thread (a Slack DM with replyToMode "off", #212904); the completion
+  // returns to the requester's thread in the same DM, under the same DM policy.
+  {
+    label: "Slack DM, threaded completion",
+    requester: SLACK_USER,
+    on: "slack",
+    thread: "123.456",
+    outcome: "ran",
+  },
+  {
+    label: "DM revoked, threaded completion",
+    requester: OWNER,
+    revoke: "DM",
+    thread: "7",
+    outcome: "gated",
+  },
+  {
+    label: "Signal UUID entry revoked before admission",
+    requester: SIGNAL_SENDER,
+    on: "signal",
+    revoke: "Signal UUID",
     outcome: "gated",
   },
   { label: "Discord guild channel", requester: OWNER, on: "guild", outcome: "ran" },
@@ -166,6 +213,8 @@ it.for(rows)(
         createTestRegistry([
           { pluginId: "telegram", source: "test", plugin: telegramPlugin },
           { pluginId: "discord", source: "test", plugin: discordPlugin },
+          { pluginId: "slack", source: "test", plugin: slackPlugin },
+          { pluginId: "signal", source: "test", plugin: signalPlugin },
         ]),
       );
       const config = await configureEventState(state, policy(undefined, row.commandOwner));
@@ -234,7 +283,7 @@ it.for(rows)(
         expectedTarget: target,
         abortSignal: signal,
         deliver: false,
-        deliveryContext: { ...route, to: row.to ?? route.to },
+        deliveryContext: { ...route, to: row.to ?? route.to, threadId: row.thread },
       });
       await expect(receipt.settled).resolves.toMatchObject({ status: "completed" });
       const ran = await fs.readFile(marker, "utf8").then(
