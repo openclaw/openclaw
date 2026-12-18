@@ -420,6 +420,56 @@ it("previews a drag on reservation readers and writes <html> once on release", a
   root.removeProperty("--oc-terminal-reserve-bottom");
 });
 
+it("refits a neighboring right dock while a drag previews a constrained width", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  setShellSidebarWidth(52);
+  const layout = createLayout("right", { minWidth: 380 });
+  layout.save({ ...layout.defaults, open: true, width: 560 });
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", { layout, ...host });
+  const home = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
+  const assistant = createDock("assistant", {
+    layout: createLayout("bottom"),
+    rightSidebar: () => home,
+  });
+  await loadDragPreview();
+  const { container, unmount } = mountResizer(host, browser);
+  try {
+    browser.connect();
+    browser.syncReservation();
+    assistant.connect();
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    const separator = await separatorIn(container);
+    const drag = (width: number) =>
+      separator.dispatchEvent(
+        new CustomEvent("resize", {
+          bubbles: true,
+          detail: { splitRatio: 1 - width / window.innerWidth },
+        }),
+      );
+    drag(600);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    drag(700);
+    expect(reserve("browser")).toBe("648px");
+    expect(reserve("assistant")).toContain("360px");
+    drag(560);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    separator.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    expect(document.querySelector("style[data-drag-preview]")).toBeNull();
+  } finally {
+    unmount();
+    assistant.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});
+
 it("shares the page budget with a pending Browser until its live reservation takes over", () => {
   vi.stubGlobal("innerWidth", 1540);
   const terminal = createDock("terminal");

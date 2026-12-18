@@ -1,6 +1,6 @@
 import { previewDrag } from "../app/drag-preview.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
-import { reserveRightDock } from "../lib/right-dock-width.ts";
+import { reserveRightDock, rightDockResizeKeepsPeers } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
 
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
@@ -251,9 +251,17 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         preferredWidth = next;
       }
       const side = sidebar ? "right" : dock.dock;
-      if ((side === "bottom" || side === "right") && previewable()) {
+      const px = sidebar?.width ?? next;
+      if (
+        (side === "bottom" || side === "right") &&
+        previewable() &&
+        rightDockResizeKeepsPeers(reservation, px)
+      ) {
         preview = true;
-        previewDrag({ dock: { prefix: deps.reservationPrefix, side, px: sidebar?.width ?? next } });
+        previewDrag({ dock: { prefix: deps.reservationPrefix, side, px } });
+      } else {
+        clearPreview();
+        dock.syncReservation();
       }
       deps.onResize?.();
       deps.notify();
