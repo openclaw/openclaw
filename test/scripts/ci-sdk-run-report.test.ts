@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "vitest";
@@ -79,8 +80,8 @@ function fixture(variant = "baseline") {
             operation: "restore",
             pid: 101,
             startTicks: "1000",
-            firstSeenAt: stamp(110),
-            lastSeenAt: stamp(110),
+            firstSeenAt: stamp(variant === "baseline" ? 31 : 101),
+            lastSeenAt: stamp(variant === "baseline" ? 32 : 102),
           },
           ...(!cacheHit && stripe === 1
             ? [
@@ -88,8 +89,8 @@ function fixture(variant = "baseline") {
                   operation: "save",
                   pid: 102,
                   startTicks: "1001",
-                  firstSeenAt: stamp(180),
-                  lastSeenAt: stamp(185),
+                  firstSeenAt: stamp(variant === "baseline" ? 330 : 175),
+                  lastSeenAt: stamp(variant === "baseline" ? 335 : 180),
                 },
               ]
             : []),
@@ -143,12 +144,12 @@ function fixture(variant = "baseline") {
         finishedAt: stamp(end),
         wallSeconds: (end - start) / 1000,
         cpuSeconds: 0.1,
-        maxProcessRssBytes: 100,
+        maxProcessRssBytes: 1024,
         sampledFamilyRssBytes: 150,
         familySamples: 2,
         sampleIntervalMs: 50,
         sdkEmits: emit ? [15362] : [],
-        sdkFreshChecks: cacheHit ? 1 : 0,
+        sdkFreshChecks: name === "extensions" && cacheHit ? 1 : 0,
         sdkRestores: name === "restore" ? 1 : 0,
       });
       const phases: Record<string, ReturnType<typeof phase>> = variant === "baseline"
@@ -195,6 +196,64 @@ function requiredPhase(entry: ReturnType<typeof requiredEntry>, name: string) {
   const phase = entry.phases[name];
   assert.ok(phase, `Missing fixture phase ${name}`);
   return phase;
+}
+
+function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entries"]) {
+  for (const entry of entries) {
+    const s = entry.selection;
+    const artifact = path.join(
+      root,
+      `sdk-benchmark-${s.runId}-${s.runAttempt}-${s.cohort}-${s.stripe}`,
+    );
+    mkdirSync(artifact);
+    writeFileSync(path.join(artifact, "selection.json"), JSON.stringify(s));
+    writeFileSync(path.join(artifact, "window.json"), JSON.stringify(entry.window));
+    for (const [name, data] of Object.entries(entry.phases)) {
+      const lines = [
+        "native command output",
+        ...data.sdkEmits.map((count) => `[plugin-sdk boundary dts] emitted ${count} files`),
+        ...Array.from(
+          { length: data.sdkFreshChecks },
+          () => "[plugin-sdk boundary dts] fresh; skipping",
+        ),
+        ...Array.from(
+          { length: data.sdkRestores },
+          () => "Prepared SDK restored and validated: 15363 files",
+        ),
+      ];
+      const log = `${lines.join("\n")}\n`;
+      const time = `${data.wallSeconds} ${data.cpuSeconds} 0 ${data.maxProcessRssBytes / 1024}\n`;
+      writeFileSync(
+        path.join(artifact, `${name}.json`),
+        JSON.stringify({
+          ...data,
+          logBytes: Buffer.byteLength(log),
+          logSha256: createHash("sha256").update(log).digest("hex"),
+          timeBytes: Buffer.byteLength(time),
+          timeSha256: createHash("sha256").update(time).digest("hex"),
+        }),
+      );
+      writeFileSync(path.join(artifact, `${name}.log`), log);
+      writeFileSync(path.join(artifact, `${name}.time`), time);
+    }
+  }
+}
+
+function replaceRawFile(
+  artifact: string,
+  phase: string,
+  suffix: "log" | "time",
+  text: string,
+  updateDigest = false,
+) {
+  writeFileSync(path.join(artifact, `${phase}.${suffix}`), text);
+  if (updateDigest) {
+    const file = path.join(artifact, `${phase}.json`);
+    const receipt = JSON.parse(readFileSync(file, "utf8"));
+    receipt[`${suffix}Bytes`] = Buffer.byteLength(text);
+    receipt[`${suffix}Sha256`] = createHash("sha256").update(text).digest("hex");
+    writeFileSync(file, JSON.stringify(receipt));
+  }
 }
 
 test("aggregates complete runs while keeping RSS maxima distinct from CPU sums", () => {
@@ -265,6 +324,58 @@ test("requires a real cold emission and the cold-to-warm barrier", () => {
   assert.throws(() => summarizeSdkRun(entries, identity), /Warm cohort started before/);
 });
 
+test("rejects missing emissions from every initially unprepared cache-miss consumer", () => {
+  for (const variant of ["baseline", "candidate"]) {
+    const { entries, identity } = fixture(variant);
+    for (const entry of entries.slice(1, 5)) {
+      requiredPhase(entry, "extensions").sdkEmits = [];
+    }
+    assert.throws(
+      () => summarizeSdkRun(entries, identity),
+      /Cold SDK cache-miss stripe cold-2 did not emit/,
+    );
+  }
+});
+
+test("binds each cache observation to its native producer or consumer", () => {
+  for (const variant of ["baseline", "candidate"]) {
+    const { entries, identity } = fixture(variant);
+    const cold = requiredEntry(entries, 0);
+    const save = cold.window.cacheProcesses.find((client) => client.operation === "save");
+    assert.ok(save, "Missing save fixture");
+    const originalSave = { ...save };
+    save.firstSeenAt = requiredPhase(cold, "pack").startedAt;
+    save.lastSeenAt = requiredPhase(cold, "pack").startedAt;
+    assert.throws(() => summarizeSdkRun(entries, identity), /Cache save observation contradicts/);
+    Object.assign(save, originalSave);
+
+    const warm = requiredEntry(entries, 5);
+    const restore = warm.window.cacheProcesses.find((client) => client.operation === "restore");
+    assert.ok(restore, "Missing restore fixture");
+    restore.firstSeenAt = requiredPhase(warm, "restore").finishedAt;
+    restore.lastSeenAt = requiredPhase(warm, "restore").finishedAt;
+    assert.throws(
+      () => summarizeSdkRun(entries, identity),
+      /Cache restore observation contradicts/,
+    );
+  }
+});
+
+test("rejects extra cache observations instead of accepting one valid observation", () => {
+  const { entries, identity } = fixture();
+  const cold = requiredEntry(entries, 0);
+  const save = cold.window.cacheProcesses.find((client) => client.operation === "save");
+  assert.ok(save, "Missing save fixture");
+  cold.window.cacheProcesses.push({
+    ...save,
+    pid: 103,
+    startTicks: "1003",
+    firstSeenAt: at(180),
+    lastSeenAt: at(185),
+  });
+  assert.throws(() => summarizeSdkRun(entries, identity), /Missing or unexpected cache clients/);
+});
+
 test("requires unprepared initial SDK and identical native outputs", () => {
   const { entries, identity } = fixture();
   const consumer = requiredEntry(entries, 1);
@@ -283,7 +394,7 @@ test("rejects hidden warm compiles and missing cache process observations", () =
   assert.throws(() => summarizeSdkRun(entries, identity), /Warm SDK unexpectedly compiled/);
   extensions.sdkEmits = [];
   warm.window.cacheProcesses = [];
-  assert.throws(() => summarizeSdkRun(entries, identity), /Cache restore client was not observed/);
+  assert.throws(() => summarizeSdkRun(entries, identity), /Missing or unexpected cache clients/);
 });
 
 test("rejects broad overlapping windows whose native work is serial", () => {
@@ -297,6 +408,12 @@ test("rejects broad overlapping windows whose native work is serial", () => {
     for (const phase of Object.values(entry.phases)) {
       phase.startedAt = at(Date.parse(phase.startedAt) - Date.UTC(2026, 11, 18) + stripe * 600);
       phase.finishedAt = at(Date.parse(phase.finishedAt) - Date.UTC(2026, 11, 18) + stripe * 600);
+    }
+    for (const client of entry.window.cacheProcesses) {
+      client.firstSeenAt = at(
+        Date.parse(client.firstSeenAt) - Date.UTC(2026, 11, 18) + stripe * 600,
+      );
+      client.lastSeenAt = at(Date.parse(client.lastSeenAt) - Date.UTC(2026, 11, 18) + stripe * 600);
     }
   }
   const shiftAfterCold = (stamp: string) => new Date(Date.parse(stamp) + 5000).toISOString();
@@ -326,6 +443,15 @@ test("rejects decreasing CPU counters and mismatched resource classes", () => {
   assert.throws(() => summarizeSdkRun(entries, identity), /inputs differ/);
 });
 
+test("retains decreasing iowait without rejecting valid active CPU accounting", () => {
+  const { entries, identity } = fixture();
+  const cpu = requiredEntry(entries, 0).window.hostCpu;
+  cpu.before.iowait = 100;
+  cpu.after.iowait = 90;
+  assert.equal(summarizeSdkRun(entries, identity).cold.hostActiveCpuSeconds, 10);
+  assert.equal(cpu.after.iowait, 90);
+});
+
 test("rejects incomplete native captures and preserves the scheduled Node pin", () => {
   const { entries, identity } = fixture();
   const core = requiredPhase(requiredEntry(entries, 0), "core");
@@ -352,30 +478,61 @@ test("rejects timeout, sampling errors, and invalid monitor CPU on a nominally s
   assert.throws(() => summarizeSdkRun(entries, identity), /monitor CPU seconds/);
 });
 
-test("reads bounded artifact files and refuses symlinked artifacts", () => {
+test("reads bounded artifact files and refuses symlinked artifacts", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "sdk-report-test-"));
   try {
     const { entries, identity } = fixture();
-    for (const entry of entries) {
-      const s = entry.selection;
-      const artifact = path.join(
-        root,
-        `sdk-benchmark-${s.runId}-${s.runAttempt}-${s.cohort}-${s.stripe}`,
-      );
-      mkdirSync(artifact);
-      writeFileSync(path.join(artifact, "selection.json"), JSON.stringify(s));
-      writeFileSync(path.join(artifact, "window.json"), JSON.stringify(entry.window));
-      for (const [name, data] of Object.entries(entry.phases)) {
-        writeFileSync(path.join(artifact, `${name}.json`), JSON.stringify(data));
-        writeFileSync(path.join(artifact, `${name}.log`), "native output\n");
-        writeFileSync(path.join(artifact, `${name}.time`), "0.1 0.1 0 1\n");
-      }
-    }
-    assert.equal(collectSdkRun(root, identity).cold.sdkEmissions, 5);
+    writeArtifacts(root, entries);
+    assert.equal((await collectSdkRun(root, identity)).cold.sdkEmissions, 5);
     const artifact = path.join(root, "sdk-benchmark-123456-1-cold-1");
     rmSync(artifact, { recursive: true });
     symlinkSync(path.join(root, "sdk-benchmark-123456-1-cold-2"), artifact, "dir");
-    assert.throws(() => collectSdkRun(root, identity), /Invalid artifact directory/);
+    await assert.rejects(collectSdkRun(root, identity), /Invalid artifact directory/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects empty, truncated, or mismatched raw timing and SDK operation files", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-raw-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const cold = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    const warm = path.join(root, "sdk-benchmark-123456-1-warm-1");
+    replaceRawFile(cold, "extensions", "time", "");
+    await assert.rejects(collectSdkRun(root, identity), /Missing native extensions.time evidence/);
+    replaceRawFile(cold, "extensions", "time", "0.1 0.1\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete GNU time metrics/);
+    replaceRawFile(cold, "extensions", "time", "9.99 0.1 0 1\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Raw timing differs.*wallSeconds/);
+    replaceRawFile(cold, "extensions", "time", "0.1 0.1 0 1\n", true);
+    replaceRawFile(cold, "extensions", "log", "");
+    await assert.rejects(collectSdkRun(root, identity), /Missing native extensions.log evidence/);
+    replaceRawFile(cold, "extensions", "log", "native command output\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Raw SDK operations differ.*sdkEmits/);
+    replaceRawFile(
+      cold,
+      "extensions",
+      "log",
+      "[plugin-sdk boundary dts] emitted 15362 files\n",
+      true,
+    );
+    replaceRawFile(warm, "restore", "log", "native command output\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Raw SDK operations differ.*sdkRestores/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("detects nonempty truncation even when native SDK operation counts are unchanged", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-truncated-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const cold = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    replaceRawFile(cold, "core", "log", "native\n");
+    await assert.rejects(collectSdkRun(root, identity), /Raw log bytes differ from core JSON/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -26,7 +26,7 @@ if (process.argv[2] === "--sdk-output" || process.argv[2] === "--sdk-report") {
       }
       console.log(
         JSON.stringify(
-          collectSdkRun(directory, { runId, runAttempt, workloadSha, harnessSha, variant }),
+          await collectSdkRun(directory, { runId, runAttempt, workloadSha, harnessSha, variant }),
           null,
           2,
         ),

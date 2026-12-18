@@ -20,8 +20,9 @@ The measured `restore` phase requires the native validated-restore receipt;
 a permissive cache rejection fails the benchmark. Do not add a second
 `validate` phase after a successful restore: native restoration already validates
 the receipt, and repeating that scan changes the measured workload.
-Native diagnostic exit codes are preserved. A recorder watchdog exits 124;
-recorder/setup failures exit 125. Both stop subsequent benchmark work.
+Complete captures preserve native diagnostic exit codes. A recorder watchdog
+exits 124; recorder/setup failures exit 125, retaining the original exit in
+`nativeStatus`. Both stop subsequent benchmark work.
 Failed phases retain available counters, with unavailable timing fields set to
 `null` and `captureComplete=false`; they never count as successful samples.
 
@@ -87,6 +88,9 @@ node scripts/bench-ci-lint-plan.mts --sdk-report <artifact-directory> <run-id> <
 
 The report requires all ten successful artifacts, a cold producer, exact warm
 restores, matching output hashes, and actual five-way native-process overlap.
+It verifies the raw log/time byte counts and hashes, then reparses their counters
+against the recorded phase metrics. Cache-client observations must fall between
+the native phases they serve, and every cold miss must record its compilation.
 It sums CPU and worker time and takes RSS maxima; it always reports
 `qualified=false` because one run cannot establish the paired performance gate.
 Compare at least five interleaved pairs using median, p95, and spread. Cold must

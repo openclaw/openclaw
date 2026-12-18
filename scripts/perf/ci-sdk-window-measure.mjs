@@ -323,7 +323,13 @@ export async function monitorSdkWindow(options) {
           ];
         }),
       );
-      if (Object.values(delta).some((value) => !Number.isFinite(value) || value < 0)) {
+      // Linux iowait can decrease; only the reported active/steal totals need monotonic counters.
+      if (
+        Object.entries(delta).some(
+          ([name, value]) =>
+            !Number.isFinite(value) || (name !== "idle" && name !== "iowait" && value < 0),
+        )
+      ) {
         errors.push("Host CPU counters decreased");
         status = 125;
       }

@@ -127,6 +127,8 @@ export async function measureSdkPhase(args) {
     throw new Error("SDK phase already has output; use a new sample name");
   }
   const log = fs.openSync(logPath, "wx", 0o600);
+  const logHash = createHash("sha256");
+  let logBytes = 0;
   let sampledFamilyRssBytes = 0;
   let familySamples = 0;
   let monitorError;
@@ -169,7 +171,12 @@ export async function measureSdkPhase(args) {
         };
         const capture = (chunk) => {
           try {
-            fs.writeSync(log, chunk);
+            const written = fs.writeSync(log, chunk);
+            logHash.update(chunk.subarray(0, written));
+            logBytes += written;
+            if (written !== chunk.byteLength) {
+              throw new Error("SDK phase log write was incomplete");
+            }
           } catch (error) {
             monitorError = error;
             abort.abort(error);
@@ -189,8 +196,13 @@ export async function measureSdkPhase(args) {
     fs.closeSync(log);
   }
   let timing;
+  let timeBytes = 0;
+  let timeSha256 = null;
   try {
-    timing = parsePhaseTime(fs.readFileSync(timePath, "utf8"));
+    const bytes = fs.readFileSync(timePath);
+    timeBytes = bytes.byteLength;
+    timeSha256 = createHash("sha256").update(bytes).digest("hex");
+    timing = parsePhaseTime(bytes.toString("utf8"));
   } catch {
     // A watchdog can terminate GNU time before it writes its terminal counters.
   }
@@ -203,7 +215,8 @@ export async function measureSdkPhase(args) {
   const receiptValid = phase !== "restore" || operations.sdkRestores === 1;
   const captureError = monitorError ?? executionError;
   const captureComplete = !captureError && Boolean(startedAt && finishedAt && timing);
-  const exitStatus = status !== 0 ? status : !captureComplete ? 125 : !receiptValid ? 1 : 0;
+  const exitStatus =
+    status >= 124 ? status : !captureComplete ? 125 : status !== 0 ? status : !receiptValid ? 1 : 0;
   const metrics = {
     version: 1,
     sample,
@@ -212,6 +225,10 @@ export async function measureSdkPhase(args) {
     status: exitStatus,
     nativeStatus: executionError ? null : status,
     receiptValid,
+    logBytes,
+    logSha256: logHash.digest("hex"),
+    timeBytes,
+    timeSha256,
     captureComplete,
     failure: captureError
       ? captureError instanceof Error
@@ -219,7 +236,9 @@ export async function measureSdkPhase(args) {
         : typeof captureError === "string"
           ? captureError
           : "Unknown SDK capture failure"
-      : null,
+      : captureComplete
+        ? null
+        : "Incomplete native process metrics",
     startedAt: startedAt ?? null,
     finishedAt: finishedAt ?? null,
     sourceSha,

@@ -162,6 +162,31 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+  "retains decreasing Linux iowait without invalidating active CPU measurements",
+  async () => {
+    const f = fixture();
+    try {
+      const running = monitorSdkWindow({
+        ...f.options,
+        read: () => {
+          const observation = f.options.read();
+          observation.hostCpu.iowait = 1000 - observation.hostCpu.user;
+          return observation;
+        },
+      });
+      await requestSdkWindow(f.paths, "fixture", "ready");
+      await requestSdkWindow(f.paths, "fixture", "stop");
+      assert.equal(await running, 0);
+      const report = JSON.parse(fs.readFileSync(f.paths.output, "utf8"));
+      assert.ok(report.hostCpu.delta.iowait < 0);
+      assert.ok(report.hostCpu.delta.user > 0);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
   "report write failure rejects completion without replacing existing evidence",
   async () => {
     const f = fixture();

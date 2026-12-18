@@ -28,7 +28,7 @@ export async function runManagedCommand() {
   if (process.env.SDK_FIXTURE_OUTCOME === 'timeout') {
     throw Object.assign(new Error('fixture watchdog'), { code: 'ETIMEDOUT' });
   }
-  return 137;
+  return process.env.SDK_FIXTURE_OUTCOME === 'diagnostic' ? 1 : 137;
 }
 `,
       );
@@ -59,9 +59,10 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
       git("add", ".");
       git("commit", "-qm", "fixture");
       const moduleUrl = pathToFileURL(path.resolve("scripts/perf/ci-sdk-phase-measure.mjs")).href;
-      for (const [outcome, phase, status] of [
-        ["timeout", "key", 124],
-        ["killed", "restore", 137],
+      for (const [outcome, phase, status, nativeStatus] of [
+        ["timeout", "key", 124, null],
+        ["killed", "restore", 137, 137],
+        ["diagnostic", "core", 125, 1],
       ] as const) {
         // This isolates the owner's failure contract; it is not native Linux timing proof.
         const result = spawnSync(
@@ -94,7 +95,7 @@ process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.
         expect(report.captureComplete).toBe(false);
         expect(report.wallSeconds).toBeNull();
         expect(report.startedAt).toBeNull();
-        expect(report.nativeStatus).toBe(outcome === "timeout" ? null : 137);
+        expect(report.nativeStatus).toBe(nativeStatus);
         if (outcome === "timeout") {
           expect(report.failure).toBe("fixture watchdog");
         }

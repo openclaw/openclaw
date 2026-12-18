@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { countSdkOperations, parsePhaseTime } from "./ci-sdk-phase-measure.mjs";
 
 /** @param {Record<string,string>} outputs @param {string} sdkRoot */
 export function sdkOutputIdentity(outputs, sdkRoot) {
@@ -80,7 +82,9 @@ function hostCpuSeconds(cpu) {
     cpuFields.map((field) => {
       const before = integer(cpu.before?.[field], `host CPU before ${field}`);
       const after = integer(cpu.after?.[field], `host CPU after ${field}`);
-      requireFact(after >= before, `Decreasing host CPU ${field}`);
+      if (activeCpuFields.includes(field) || field === "steal") {
+        requireFact(after >= before, `Decreasing host CPU ${field}`);
+      }
       return [field, (after - before) / cpu.clockTicks];
     }),
   );
@@ -198,30 +202,6 @@ export function summarizeSdkRun(entries, expected) {
     );
     const hostCpu = hostCpuSeconds(w.hostCpu);
     requireFact(Array.isArray(w.cacheProcesses), `Missing observed cache clients for ${id}`);
-    for (const operation of [
-      "restore",
-      ...(s.cohort === "cold" && s.stripe === 1 && !s.cacheHit ? ["save"] : []),
-    ]) {
-      requireFact(
-        w.cacheProcesses.some((p) => {
-          if (
-            p.operation !== operation ||
-            !Number.isSafeInteger(p.pid) ||
-            p.pid <= 0 ||
-            !/^\d+$/u.test(p.startTicks ?? "")
-          ) {
-            return false;
-          }
-          const seen = interval(
-            { startedAt: p.firstSeenAt, finishedAt: p.lastSeenAt },
-            `${id} cache client`,
-            true,
-          );
-          return seen.start >= windowInterval.start && seen.end <= windowInterval.end;
-        }),
-        `Cache ${operation} client was not observed in ${id}`,
-      );
-    }
     const expectedPhases = new Set(["key", "core", "extensions"]);
     if (s.cacheHit) {
       expectedPhases.add("restore");
@@ -336,6 +316,43 @@ export function summarizeSdkRun(entries, expected) {
     if (s.variant === "baseline" && expectedPhases.has("pack")) {
       before("extensions", "pack");
     }
+    const expectedOperations = expectedPhases.has("pack") ? ["restore", "save"] : ["restore"];
+    requireFact(
+      w.cacheProcesses.length === expectedOperations.length &&
+        w.cacheProcesses.every((client) => expectedOperations.includes(client.operation)),
+      `Missing or unexpected cache clients in ${id}`,
+    );
+    const cacheWithin = (operation, start, end) => {
+      const clients = w.cacheProcesses.filter((client) => client.operation === operation);
+      requireFact(clients.length === 1, `Cache ${operation} client was not observed once in ${id}`);
+      const client = clients[0];
+      integer(client.pid, `${id} cache client PID`, 1);
+      requireFact(/^\d+$/u.test(client.startTicks ?? ""), `Invalid ${id} cache client identity`);
+      const seen = interval(
+        { startedAt: client.firstSeenAt, finishedAt: client.lastSeenAt },
+        `${id} cache client`,
+        true,
+      );
+      requireFact(
+        seen.start >= start && seen.end <= end,
+        `Cache ${operation} observation contradicts native phase order in ${id}`,
+      );
+    };
+    const admission = s.cacheHit
+      ? "restore"
+      : s.variant === "baseline"
+        ? "core"
+        : expectedPhases.has("prepare")
+          ? "prepare"
+          : "extensions";
+    cacheWithin("restore", phaseIntervals.key.end, phaseIntervals[admission].start);
+    if (expectedPhases.has("pack")) {
+      cacheWithin(
+        "save",
+        phaseIntervals.pack.end,
+        s.variant === "candidate" ? phaseIntervals.extensions.start : windowInterval.end,
+      );
+    }
     const orderedIntervals = Object.values(phaseIntervals).toSorted((a, b) => a.start - b.start);
     requireFact(
       orderedIntervals.every((times, i) => i === 0 || orderedIntervals[i - 1].end <= times.start),
@@ -344,6 +361,12 @@ export function summarizeSdkRun(entries, expected) {
     requireFact(
       s.cohort !== "warm" || emits.length === 0,
       `Warm SDK unexpectedly compiled in ${id}`,
+    );
+    requireFact(
+      s.cohort !== "cold" || s.cacheHit || emits.length > 0,
+      s.stripe === 1
+        ? "Cold SDK producer did not emit declarations"
+        : `Cold SDK cache-miss stripe ${id} did not emit declarations`,
     );
     validated.set(id, {
       windowInterval,
@@ -356,10 +379,6 @@ export function summarizeSdkRun(entries, expected) {
       window: w,
     });
   }
-  requireFact(
-    validated.get("cold-1").emits.length > 0,
-    "Cold SDK producer did not emit declarations",
-  );
   requireFact(
     Math.max(
       ...Array.from({ length: 5 }, (_, i) => validated.get(`cold-${i + 1}`).windowInterval.end),
@@ -456,7 +475,7 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-export function collectSdkRun(directory, expected) {
+export async function collectSdkRun(directory, expected) {
   validateExpected(expected);
   const root = fs.realpathSync(directory);
   requireFact(
@@ -474,7 +493,8 @@ export function collectSdkRun(directory, expected) {
     names.length === wanted.length && names.every((name) => wanted.includes(name)),
     "Artifact directory must contain exactly the expected ten artifacts",
   );
-  const entries = wanted.map((name) => {
+  const entries = [];
+  for (const name of wanted) {
     const artifact = path.join(root, name);
     const stat = fs.lstatSync(artifact);
     requireFact(
@@ -497,21 +517,64 @@ export function collectSdkRun(directory, expected) {
         nativePhases[phaseName] = readJson(item);
       }
     }
+    requireFact(size <= 64 * 1024 * 1024, `Artifact ${name} exceeds 64 MiB`);
     for (const phaseName of Object.keys(nativePhases)) {
       for (const suffix of ["log", "time"]) {
         const evidenceStat = fs.lstatSync(path.join(artifact, `${phaseName}.${suffix}`));
         requireFact(
-          evidenceStat.isFile() && !evidenceStat.isSymbolicLink(),
+          evidenceStat.isFile() && !evidenceStat.isSymbolicLink() && evidenceStat.size > 0,
           `Missing native ${phaseName}.${suffix} evidence`,
         );
       }
+      const measured = nativePhases[phaseName];
+      integer(measured.timeBytes, `${phaseName} time bytes`, 1);
+      integer(measured.logBytes, `${phaseName} log bytes`, 1);
+      requireFact(
+        digest.test(measured.timeSha256) && digest.test(measured.logSha256),
+        `Missing raw file digests for ${phaseName}`,
+      );
+      const timeBytes = fs.readFileSync(path.join(artifact, `${phaseName}.time`));
+      requireFact(
+        timeBytes.length === measured.timeBytes &&
+          createHash("sha256").update(timeBytes).digest("hex") === measured.timeSha256,
+        `Raw timing bytes differ from ${phaseName} JSON`,
+      );
+      const timing = parsePhaseTime(timeBytes.toString("utf8"));
+      for (const [field, value] of Object.entries(timing)) {
+        requireFact(
+          measured[field] === value,
+          `Raw timing differs from ${phaseName} JSON: ${field}`,
+        );
+      }
+      const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
+      const logHash = createHash("sha256");
+      let logBytes = 0;
+      log.on("data", (chunk) => {
+        logBytes += chunk.length;
+        logHash.update(chunk);
+      });
+      let operations;
+      try {
+        operations = await countSdkOperations(createInterface({ input: log, crlfDelay: Infinity }));
+      } finally {
+        log.destroy();
+      }
+      requireFact(
+        logBytes === measured.logBytes && logHash.digest("hex") === measured.logSha256,
+        `Raw log bytes differ from ${phaseName} JSON`,
+      );
+      for (const [field, value] of Object.entries(operations)) {
+        requireFact(
+          JSON.stringify(measured[field]) === JSON.stringify(value),
+          `Raw SDK operations differ from ${phaseName} JSON: ${field}`,
+        );
+      }
     }
-    requireFact(size <= 64 * 1024 * 1024, `Artifact ${name} exceeds 64 MiB`);
-    return {
+    entries.push({
       selection: readJson(path.join(artifact, "selection.json")),
       window: readJson(path.join(artifact, "window.json")),
       phases: nativePhases,
-    };
-  });
+    });
+  }
   return summarizeSdkRun(entries, expected);
 }
