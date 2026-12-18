@@ -25,6 +25,12 @@ const companionLog = createSubsystemLogger("gateway/session-companion");
 
 type SessionCompanionCancellation = "explicit-reset" | "stopped" | "revoked" | "timeout";
 
+// Each question prepares a billable fork, so bound them per Gateway and per connection.
+const MAX_CONCURRENT_ASKS = 6;
+const ASK_RATE_WINDOW_MS = 60_000;
+const MAX_ASKS_PER_RATE_WINDOW = 12;
+const MAX_ASKS_PER_CONNECTION_RATE_WINDOW = 4;
+
 /**
  * Side chat questions run as read-only forks of the session, like /btw: the session's model,
  * system prompt, tools and history, so the parent's prompt cache serves them. Earlier exchanges of
@@ -72,6 +78,7 @@ export function createSessionCompanionAskRuntime(params: {
     string,
     { askId?: string; controller: AbortController; cancellation?: SessionCompanionCancellation }
   >();
+  const admissions: { connId: string; admittedAt: number }[] = [];
 
   const ask = async (request: {
     agentId: string;
@@ -84,6 +91,7 @@ export function createSessionCompanionAskRuntime(params: {
     attachments?: ChatAttachment[];
     model?: { provider: string; model: string };
     ownerId: string;
+    connId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     /** Viewers and invited participants get conversation-only answers; see companionAllowsTools. */
     readOnlyViewer: boolean;
@@ -107,6 +115,28 @@ export function createSessionCompanionAskRuntime(params: {
     if (active.has(threadKey)) {
       throw new SessionCompanionAskError("busy", "Side chat is answering another question.");
     }
+    const admittedAt = params.now();
+    while ((admissions[0]?.admittedAt ?? admittedAt) <= admittedAt - ASK_RATE_WINDOW_MS) {
+      admissions.shift();
+    }
+    const connectionAdmissions = admissions.filter(({ connId }) => connId === request.connId);
+    const retryAfter = (oldest: number | undefined) =>
+      Math.max(1, (oldest ?? admittedAt) + ASK_RATE_WINDOW_MS - admittedAt);
+    const retryAfterMs = Math.max(
+      active.size >= MAX_CONCURRENT_ASKS ? ASK_RATE_WINDOW_MS : 0,
+      admissions.length >= MAX_ASKS_PER_RATE_WINDOW ? retryAfter(admissions[0]?.admittedAt) : 0,
+      connectionAdmissions.length >= MAX_ASKS_PER_CONNECTION_RATE_WINDOW
+        ? retryAfter(connectionAdmissions[0]?.admittedAt)
+        : 0,
+    );
+    if (retryAfterMs > 0) {
+      throw new SessionCompanionAskError(
+        "rate-limited",
+        "Side chat has reached its question limit. Try again shortly.",
+        retryAfterMs,
+      );
+    }
+    admissions.push({ connId: request.connId, admittedAt });
     const controller = new AbortController();
     const run: {
       askId?: string;
@@ -149,6 +179,13 @@ export function createSessionCompanionAskRuntime(params: {
           "This session has no model. Choose one in the Side chat model picker.",
         );
       }
+      // A viewer's role can forbid the session's own model; retrying would not help.
+      if (request.operatorAuthority?.modelPolicy?.allows(model) === false) {
+        throw new SessionCompanionAskError(
+          "model-unavailable",
+          "Your role can't use this session's model. Choose an allowed model in the Side chat model picker.",
+        );
+      }
       const sideQuestion = formatSessionCompanionQuestion({
         question,
         exchanges: thread.exchanges,
@@ -169,6 +206,7 @@ export function createSessionCompanionAskRuntime(params: {
       const result = await sideFork.runSessionSideFork({
         owner: "side-chat",
         concurrentOwner: true,
+        readOnly: true,
         prompt: { sideQuestion },
         question: sideQuestion,
         tools: [],

@@ -3,6 +3,7 @@ import {
   SESSION_COMPANION_MAX_EXCHANGE_BYTES,
   SESSION_COMPANION_MAX_MS,
 } from "../../packages/gateway-protocol/src/session-companion-contract.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import type { runSessionSideFork as RunSessionSideFork } from "../agents/session-side-fork.js";
 import { SideQuestionUnavailableError } from "../agents/session-side-fork.js";
@@ -58,6 +59,7 @@ function createHarness(clock = createGatewaySchedulerClock(100)) {
     service.ask({
       ...target,
       storePath: "/tmp/openclaw-test-store",
+      connId: "conn-1",
       entry: entry(),
       question,
       readOnlyViewer: false,
@@ -84,6 +86,7 @@ it("forks the session on its own model as a concurrent read-only side question",
   expect(lastFork()).toMatchObject({
     owner: "side-chat",
     concurrentOwner: true,
+    readOnly: true,
     provider: "test-provider",
     model: "session-model",
     tools: [],
@@ -293,4 +296,37 @@ it("caps replay by exchange count and UTF-8 bytes", () => {
   }));
   trimSessionCompanionExchanges(large);
   expect(large.map(({ question }) => question)).toEqual(["q2", "q3"]);
+});
+
+it("bounds questions per connection and says when to retry", async () => {
+  const { ask } = createHarness();
+  for (const question of ["One?", "Two?", "Three?", "Four?"]) {
+    await ask(question);
+  }
+
+  await expect(ask("Five?").catch((error: unknown) => error)).resolves.toMatchObject({
+    reason: "rate-limited",
+    retryAfterMs: 60_000,
+  });
+  // Another connection still has its own budget.
+  await expect(ask("Five?", { connId: "conn-2" })).resolves.toMatchObject({
+    answer: "Forked answer.",
+  });
+  expect(runSessionSideFork).toHaveBeenCalledTimes(5);
+});
+
+it("refuses a session model the person's role cannot use instead of failing generically", async () => {
+  const { ask } = createHarness();
+  const operatorAuthority = createTestOperatorAuthority({
+    scopes: ["operator.read"],
+    signal: new AbortController().signal,
+    modelPolicy: { models: [], allows: () => false },
+  });
+
+  await expect(
+    ask("Why?", { operatorAuthority }).catch((error: unknown) => error),
+  ).resolves.toMatchObject({
+    reason: "model-unavailable",
+  });
+  expect(runSessionSideFork).not.toHaveBeenCalled();
 });

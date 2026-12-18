@@ -178,7 +178,7 @@ it("carries the authenticated model policy", async () => {
   });
 });
 
-it("gives a viewer of someone else's shared session conversation-only answers", () =>
+it("gives a viewer of someone else's shared session conversation-only answers on its runtime", () =>
   withProfiles(async () => {
     const owner = ensureProfileForEmail("companion-tools-owner@example.test");
     const client = viewer("companion-tools-viewer", "tools-connection");
@@ -190,10 +190,15 @@ it("gives a viewer of someone else's shared session conversation-only answers", 
     const sessionKey = "agent:main:companion-tools-shared";
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey },
-      sessionEntry("companion-tools", owner.id, "shared"),
+      // Execution facts the sharing read omits; the fork needs them to pick the runtime.
+      {
+        ...sessionEntry("companion-tools", owner.id, "shared"),
+        agentHarnessId: "codex",
+        thinkingLevel: "high",
+      },
     );
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => ({
-      answer: `readOnlyViewer=${request.readOnlyViewer}`,
+      answer: `readOnlyViewer=${request.readOnlyViewer} harness=${request.entry?.agentHarnessId} thinking=${request.entry?.thinkingLevel}`,
       ts: 1,
     }));
 
@@ -204,7 +209,7 @@ it("gives a viewer of someone else's shared session conversation-only answers", 
       { client, config: cfg },
     );
 
-    success(respond, { answer: "readOnlyViewer=true", ts: 1 });
+    success(respond, { answer: "readOnlyViewer=true harness=codex thinking=high", ts: 1 });
   }));
 
 it.each(["params", "connection"] as const)(

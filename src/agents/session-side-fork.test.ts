@@ -122,6 +122,32 @@ describe("runSessionSideFork", () => {
     });
   });
 
+  it("keeps a read-only side question read-only in the embedded fork", async () => {
+    forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Answer." } });
+
+    await runSessionSideFork({
+      owner: "side-chat",
+      prompt: { sideQuestion: "what is it doing?" },
+      tools: [],
+      optionalTools: ["read"],
+      readOnly: true,
+      cfg: {},
+      agentId: "main",
+      agentDir: "/tmp/btw-in-progress/agent",
+      provider: "fixture",
+      model: "model",
+      question: "what is it doing?",
+      sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+      sessionKey,
+      storePath: "/tmp/btw-in-progress/sessions.json",
+      isNewSession: false,
+      resolvedThinkLevel: "off",
+      resolvedReasoningLevel: "off",
+    });
+
+    expect(forkLatestTurn.mock.lastCall?.[0]).toMatchObject({ readOnly: true });
+  });
+
   it("tells the user to ask again when the fork answers with no text", async () => {
     activePrompt.mockReturnValue(undefined);
     forkLatestTurn.mockImplementation(async (request) => ({

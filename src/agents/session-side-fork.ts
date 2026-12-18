@@ -194,6 +194,7 @@ export async function runSessionSideFork(
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
+      ...(params.readOnly ? { readOnly: true } : {}),
       requester: params.requester,
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
@@ -494,10 +495,11 @@ export async function runSessionSideFork(
           forkModel: _forkModel,
           concurrentOwner: _concurrentOwner,
           requester: _requester,
+          readOnly: _readOnly,
           ...hostAttempt
         } = params;
         const toolCalls =
-          params.tools.length === 0 && !params.optionalTools?.length
+          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({

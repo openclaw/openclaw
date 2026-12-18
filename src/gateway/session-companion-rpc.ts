@@ -12,6 +12,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadExactSessionEntryFromStoreReadOnly } from "../config/sessions/session-accessor.js";
 import {
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
@@ -350,13 +351,24 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           sessionKey: target.sessionKey,
           agentId: target.agentId,
           storePath: sourceTarget.storePath,
-          entry: initialSharingTarget?.entry,
+          // Sharing reads omit execution facts (runtime pin, harness, thinking, auth source).
+          entry: (() => {
+            const execution = loadExactSessionEntryFromStoreReadOnly({
+              agentId: target.agentId,
+              sessionKey: target.sessionKey,
+              storePath: sourceTarget.storePath,
+            })?.entry;
+            return execution?.sessionId === initialSharingTarget?.entry?.sessionId
+              ? execution
+              : undefined;
+          })(),
           question,
           ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),
           ...(originalAttachments ? { attachments: originalAttachments } : {}),
           ...(selectedModel ? { model: selectedModel } : {}),
           ownerId: resolveSessionCompanionOwnerId(client),
+          connId,
           assertSourceCurrent,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
@@ -401,9 +413,11 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
               : {
                   details: { reason: error.reason },
                   retryable:
+                    error.reason === "rate-limited" ||
                     error.reason === "context-unavailable" ||
                     error.reason === "timeout" ||
                     error.reason === "stopped",
+                  ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}),
                 },
           ),
         );
