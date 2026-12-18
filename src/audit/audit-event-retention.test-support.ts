@@ -120,9 +120,17 @@ export function assertAuditRetentionCountDrift(database: OpenClawStateDatabase):
   const write = (sourceSequence: number) =>
     sequence({ ...input, sourceId: `count-drift-${sourceSequence}`, sourceSequence });
   expect(write(1)).toBe(100_000);
+  exec("DELETE FROM audit_events WHERE sequence <= 2");
+  expect(write(2)).toBe(100_001);
+  expect([number("COUNT(*)"), number("MIN(sequence)")]).toEqual([99_999, 3]);
+
   exec("DELETE FROM audit_events WHERE sequence < 100000");
-  expect([write(2), write(3), write(4)]).toEqual([100_001, 100_002, 100_003]);
+  expect([write(3), write(4)]).toEqual([100_002, 100_003]);
   expect(number("COUNT(*)")).toBe(4);
+
+  seedAuditEvents(database, occurredAt, 1);
+  expect(write(5)).toBe(100_005);
+  expect(write(6)).toBe(100_006);
 }
 
 function auditRunInputs(runId: string, occurredAt = Date.now(), sourceSequence = 1) {
