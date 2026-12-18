@@ -661,13 +661,15 @@ struct PostUpdateBundledRuntimeTests {
             "--no-install",
             slot.appendingPathComponent("openclaw.mjs").path,
         ]
-        let cli = GatewayLaunchAgentManager.InstalledServiceCLI(
-            prefix: GatewayLaunchAgentManager.concreteServicePrefix(source),
-            sqliteLibrary: nil,
-            sourcePrefix: source,
-            selectsRelease: true)
-        let retained = try GatewayLaunchAgentManager.retainedServiceIntent(
-            from: GatewayLaunchAgentManager.resumeData(for: cli), stateDirectory: state)
+        let sqlite = state.appendingPathComponent("runtime/previous/lib/libsqlite3.dylib").path
+        let saved = try JSONSerialization.data(withJSONObject: [
+            "prefix": [source[0], "--no-install", package.appendingPathComponent("openclaw.mjs").path],
+            "sourcePrefix": source,
+            "sqliteLibrary": sqlite,
+            "usesGeneratedEnvironment": false,
+            "hadRuntimePin": true,
+        ] as [String: Any])
+        let retained = try GatewayLaunchAgentManager.retainedServiceIntent(from: saved, stateDirectory: state)
         func usesSeed() -> Bool {
             GatewayHosting.usesSeededGateway(
                 hasService: false, installedCLI: nil, hasCurrentSeed: true, stateDirectory: state,
@@ -685,6 +687,7 @@ struct PostUpdateBundledRuntimeTests {
             retained, runtime: next, stateDirectory: state)
         #expect(resume.selectsRelease)
         #expect(resume.sourcePrefix == source)
+        #expect(resume.sqliteLibrary == sqlite)
         let pinned = GatewayLaunchAgentManager.InstalledServiceCLI(
             prefix: ["/operator/node", package.appendingPathComponent("openclaw.mjs").path],
             sqliteLibrary: nil,
