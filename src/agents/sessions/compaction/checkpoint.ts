@@ -1,4 +1,5 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type {
   AssistantMessage,
   Message,
@@ -33,6 +34,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
+import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
@@ -574,13 +576,17 @@ export function createColdCheckpointRequest(params: {
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
+    const pairedMessages = sanitizeToolUseResultPairingForModel(
+      messages,
+      isOpenAIResponsesApi(params.model.api),
+    );
     const options = { ...params.options, signal, toolChoice: "none" as const };
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
         {
           systemPrompt: params.systemPrompt,
-          messages: await params.convertToLlm([...messages, request]),
+          messages: await params.convertToLlm([...pairedMessages, request]),
           ...(params.tools ? { tools: params.tools } : {}),
         },
         options,
@@ -596,7 +602,7 @@ export function createColdCheckpointRequest(params: {
       (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
       extractObservedOverflowTokenCount(response.errorMessage) === undefined
     ) {
-      const sentHistory = messages.reduce(
+      const sentHistory = pairedMessages.reduce(
         (sum, message) => sum + estimateMessageTokenPressure(message),
         0,
       );
