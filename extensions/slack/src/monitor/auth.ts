@@ -12,6 +12,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeStringEntriesLower } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { collectSlackCursorPages } from "../cursor-pages.js";
+import { buildSlackChannelIdCandidates } from "../group-policy.js";
 import { getSlackRuntime } from "../runtime.js";
 import type { SlackMessageEvent } from "../types.js";
 import {
@@ -288,6 +289,33 @@ export async function resolveSlackCommandIngress(params: {
   });
 }
 
+function needsCurrentRoomName(
+  ctx: SlackMonitorContext,
+  channelId: string,
+  channelType: SlackMessageEvent["channel_type"],
+  teamId: string | undefined,
+): boolean {
+  if (channelType === "im") {
+    return false;
+  }
+  if (channelType === "mpim" && !ctx.isChannelAllowed({ channelId, channelType, teamId })) {
+    return true;
+  }
+  if (!ctx.allowNameMatching || !ctx.channelsConfig) {
+    return false;
+  }
+  const channels = ctx.channelsConfig;
+  const ids = buildSlackChannelIdCandidates(channelId, teamId, {
+    allowUnscoped: ctx.installationIdentity?.kind !== "enterprise",
+  });
+  return (
+    !ids.some((key) => Object.hasOwn(channels, key)) &&
+    ctx.channelsConfigKeys.some(
+      (key) => key !== "*" && !key.includes(":") && !/^[CDG][A-Z0-9]+$/.test(key),
+    )
+  );
+}
+
 export async function authorizeSlackSystemEventSender(params: {
   ctx: SlackMonitorContext;
   senderId?: string;
@@ -317,16 +345,23 @@ export async function authorizeSlackSystemEventSender(params: {
   let channelType = normalizeSlackChannelType(params.channelType, channelId);
   let channelName: string | undefined;
   if (channelId) {
-    const info: {
-      name?: string;
-      type?: NonNullable<SlackMessageEvent["channel_type"]>;
-    } = await params.ctx.resolveChannelName(channelId, params.eventScope).catch(() => ({}));
-    channelName = info.name;
-    const resolvedTypeSource = params.channelType ?? info.type;
+    const teamId = params.eventScope?.teamId ?? params.ctx.teamId;
+    const refreshRoom =
+      params.refreshSender && needsCurrentRoomName(params.ctx, channelId, channelType, teamId);
+    const info = await (
+      refreshRoom
+        ? params.ctx.resolveChannelName(channelId, params.eventScope, "fresh")
+        : params.ctx.resolveChannelName(channelId, params.eventScope)
+    ).catch(() => undefined);
+    if (refreshRoom && (!info?.name?.trim() || info.lookupFailureCategory)) {
+      return { allowed: false, reason: "channel-metadata-unavailable", channelType };
+    }
+    channelName = info?.name;
+    const resolvedTypeSource = params.channelType ?? info?.type;
     channelType = normalizeSlackChannelType(resolvedTypeSource, channelId);
     if (
       !params.ctx.isChannelAllowed({
-        teamId: params.eventScope?.teamId ?? params.ctx.teamId,
+        teamId,
         channelId,
         channelName,
         channelType,

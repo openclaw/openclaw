@@ -555,6 +555,7 @@ export function registerSlackBlockActionHandler(params: {
       threadTs: parsed.threadTs,
       eventScope,
     });
+    let reportCaptureRefusal: (() => Promise<void>) | undefined;
     const route =
       agentText === undefined
         ? await params.captureRoute(destination, {
@@ -567,6 +568,14 @@ export function registerSlackBlockActionHandler(params: {
             channelName: auth.channelName,
             senderName: auth.senderName,
             threadTs: parsed.threadTs,
+            onNotStarted: () =>
+              respondEphemeral(
+                respond,
+                "This action didn't reach the agent. Send your request as a message.",
+              ),
+            deferCaptureRefusal: (report) => {
+              reportCaptureRefusal = report;
+            },
           })
         : undefined;
     if (!runtimeContext.isRuntimePolicyCurrent()) {
@@ -644,7 +653,10 @@ export function registerSlackBlockActionHandler(params: {
           },
         },
       });
-      if (pluginResult.matched && pluginResult.handled) {
+      if (
+        (pluginResult.matched && pluginResult.handled) ||
+        (pluginResult.duplicate && reportCaptureRefusal)
+      ) {
         return;
       }
     }
@@ -655,13 +667,8 @@ export function registerSlackBlockActionHandler(params: {
     if (!runtimeContext.isRuntimePolicyCurrent()) {
       return;
     }
-    const reportRefusal = () =>
-      respondEphemeral(
-        respond,
-        "This action didn't reach the agent. Send your request as a message.",
-      );
     if (!route) {
-      await reportRefusal();
+      await reportCaptureRefusal?.();
       return;
     }
     const teamId = args.context.teamId;
@@ -694,7 +701,7 @@ export function registerSlackBlockActionHandler(params: {
       route,
       contextParts.join(":"),
       runtimeContext.runtime.log,
-      () => route.onNotStarted(reportRefusal),
+      route.onNotStarted,
     );
     if (accepted && runtimeContext.isRuntimePolicyCurrent()) {
       await updateSlackLegacyBlockAction(actionContext);

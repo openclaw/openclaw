@@ -9,6 +9,7 @@ import {
   type ScopeTree,
 } from "openclaw/plugin-sdk/channel-policy";
 import { buildChannelKeyCandidates } from "openclaw/plugin-sdk/channel-targets";
+import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
 import { normalizeHyphenSlug } from "openclaw/plugin-sdk/string-normalization-runtime";
 import {
   mergeSlackAccountConfig,
@@ -135,8 +136,19 @@ export function resolveSlackGroupRequireMention(params: ChannelGroupContext): bo
   return resolveScopeRequireMention(resolveSlackGroupPolicyScope(params));
 }
 
-export function resolveSlackGroupToolSenderKeys(params: ChannelGroupContext): string[] {
-  return Object.keys(resolveSlackGroupPolicyScope(params).entry?.toolsBySender ?? {});
+export function resolveSlackGroupToolSenderKeys(
+  params: ChannelGroupContext & { sessionKey: string; groupId: string },
+): string[] {
+  const { baseSessionKey } = parseThreadSessionSuffix(params.sessionKey);
+  const bound = /^(?:agent:[^:]+:)?(?:subagent:)?slack:(?:channel|group):(.+)$/i.exec(
+    baseSessionKey ?? "",
+  )?.[1];
+  const rooms = buildChannelKeyCandidates(bound, params.groupId.toLowerCase());
+  const keys = rooms.flatMap((groupId) => {
+    const { entry } = resolveSlackGroupPolicyScope({ ...params, groupId });
+    return Object.keys(entry?.toolsBySender ?? {});
+  });
+  return [...new Set(keys)];
 }
 
 function resolveGroupTools(

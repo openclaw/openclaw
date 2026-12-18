@@ -174,7 +174,7 @@ type ReportRefusal = () => Promise<void>;
 export type SlackInteractionEventRoute = {
   target: Pick<SessionEventOptions, "agentId" | "sessionKey"> &
     Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
-  onNotStarted: (button?: ReportRefusal) => Promise<void>;
+  onNotStarted: ReportRefusal;
 };
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
@@ -240,6 +240,7 @@ async function captureSlackInteractionEventRoute(
     senderName?: string;
     sessionOnly?: boolean;
     onNotStarted?: ReportRefusal;
+    deferCaptureRefusal?: (report: ReportRefusal) => void;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
@@ -309,6 +310,7 @@ async function captureSlackInteractionEventRoute(
               : resolveSlackGroupToolSenderKeys({
                   cfg: current.cfg,
                   accountId,
+                  sessionKey,
                   groupId: conversationId,
                   groupSpace: teamId,
                   groupChannel: channelName,
@@ -319,10 +321,17 @@ async function captureSlackInteractionEventRoute(
     return { senderName: auth.senderName };
   };
   const notify = source.onNotStarted;
-  const reportRefusal = async (button?: ReportRefusal) => {
-    const report = notify ?? button;
-    if (report && (await reauthorize())) {
-      await report();
+  const reportRefusal = async (requireProfile = false) => {
+    if (!notify) {
+      return;
+    }
+    try {
+      const current = await reauthorize();
+      if (current && (!requireProfile || !current.unavailableProfile)) {
+        await notify();
+      }
+    } catch {
+      ctx.runtime.log?.("slack:interaction could not report follow-up status");
     }
   };
   try {
@@ -387,9 +396,11 @@ async function captureSlackInteractionEventRoute(
     };
   } catch (error) {
     ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
-    await reportRefusal().catch(() => {
-      ctx.runtime.log?.("slack:interaction could not report follow-up status");
-    });
+    if (!source.deferCaptureRefusal) {
+      await reportRefusal();
+    } else if (source.senderAuthentication === "verified") {
+      source.deferCaptureRefusal(() => reportRefusal(true));
+    }
     return undefined;
   }
 }

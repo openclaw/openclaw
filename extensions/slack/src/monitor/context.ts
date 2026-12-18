@@ -389,10 +389,14 @@ function createSlackMonitorContextFields(
     recallSlackChannelType,
   });
 
-  const resolveChannelName = async (channelId: string, eventScope?: SlackEventScope) => {
+  const resolveChannelName = async (
+    channelId: string,
+    eventScope?: SlackEventScope,
+    mode?: "fresh",
+  ): Promise<SlackChannelInfo> => {
     const cacheKey = scopedKey(channelId, eventScope);
     const cached = readLruMapEntry(channelCache, cacheKey);
-    if (cached?.metadataLoaded) {
+    if (mode !== "fresh" && cached?.metadataLoaded) {
       return cached.info;
     }
     try {
@@ -402,6 +406,9 @@ function createSlackMonitorContextFields(
       });
       const name = info.channel && "name" in info.channel ? info.channel.name : undefined;
       const channel = info.channel ?? undefined;
+      if (mode === "fresh" && (!info.ok || channel?.id !== channelId || !name?.trim())) {
+        return { lookupFailureCategory: "other" };
+      }
       const type: SlackMessageEvent["channel_type"] | undefined = channel?.is_im
         ? "im"
         : channel?.is_mpim
@@ -422,7 +429,7 @@ function createSlackMonitorContextFields(
       return entry.info;
     } catch (error) {
       return {
-        ...cached?.info,
+        ...(mode === "fresh" ? {} : cached?.info),
         lookupFailureCategory: classifySlackChannelLookupFailure(error),
       };
     }

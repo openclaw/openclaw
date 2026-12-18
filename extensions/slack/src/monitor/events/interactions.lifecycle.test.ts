@@ -76,6 +76,14 @@ function pauseDispatch() {
   return { started, dispatch };
 }
 
+async function verifyButtonSender() {
+  const ingress = await import("../ingress.js");
+  const authentication = vi
+    .spyOn(ingress, "resolveSlackSenderAuthentication")
+    .mockReturnValue("verified");
+  onTestFinished(() => authentication.mockRestore());
+}
+
 describe("Slack interaction lifecycle", () => {
   it.each(["full", "revoked", "retired", "uncertain", "after receipt"])(
     "privately reports a button refusal only for confirmed queue saturation (%s)",
@@ -252,6 +260,72 @@ describe("Slack interaction lifecycle", () => {
   );
 
   it.each([
+    "current",
+    "asserted",
+    "inactive",
+    "profile outage",
+    "revoked",
+    "reassigned",
+    "unavailable",
+    "handled",
+    "duplicate",
+  ])("checks failed button capture after plugin dispatch (%s)", async (state) => {
+    if (state !== "asserted") {
+      await verifyButtonSender();
+    }
+    const { started, dispatch } = pauseDispatch();
+    let declined = false;
+    const { getHandler, resolveSessionKey, app } = setupInteractions({
+      isChannelAllowed: () => !declined || state !== "revoked",
+      resolveUserName: async (_user, _scope, mode) => {
+        if (mode === "fresh" && declined) {
+          if (state === "inactive") {
+            return { inactive: true };
+          }
+          if (state === "profile outage") {
+            return { error: new Error("Profile unavailable") };
+          }
+        }
+        return { name: "Ada" };
+      },
+    });
+    resolveSessionKey.mockResolvedValue({
+      agentId: "work",
+      sessionKey: "agent:work:acp:binding:slack:default:room",
+    });
+    const handling = getHandler()({ ...interaction(), respond });
+    await started.promise;
+    expect(respond).not.toHaveBeenCalled();
+    expect(resolveSessionKey).toHaveBeenCalledOnce();
+    if (state === "reassigned") {
+      resolveSessionKey.mockResolvedValue({ agentId: "main", sessionKey: "agent:main:main" });
+    } else if (state === "unavailable") {
+      resolveSessionKey.mockRejectedValue(new Error("Binding unavailable"));
+    }
+    declined = true;
+    dispatch.resolve({
+      matched: state === "handled" || state === "duplicate",
+      handled: state === "handled",
+      duplicate: state === "duplicate",
+    });
+    await handling;
+    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+    expect(app.client.chat.update).not.toHaveBeenCalled();
+    if (state === "current") {
+      expect(resolveSessionKey).toHaveBeenLastCalledWith(
+        expect.objectContaining({ interaction: "revalidate" }),
+      );
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        text: "This action didn't reach the agent. Send your request as a message.",
+        response_type: "ephemeral",
+        replace_original: false,
+      });
+    } else {
+      expect(respond).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
     { missing: "host capture", handled: false },
     { missing: "host capture", handled: true },
     { missing: "binding inspection", handled: false },
@@ -259,6 +333,7 @@ describe("Slack interaction lifecycle", () => {
   ])(
     "preserves independent controls without $missing (handled: $handled)",
     async ({ missing, handled }) => {
+      await verifyButtonSender();
       const { getHandler, runtimeLog, resolveSessionKey, app } = setupInteractions({}, () => {
         if (missing === "host capture") {
           Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
@@ -292,7 +367,7 @@ describe("Slack interaction lifecycle", () => {
       expect(capturePublicTarget).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
       expect(app.client.chat.update).not.toHaveBeenCalled();
-      if (handled) {
+      if (handled || missing === "binding inspection") {
         expect(respond).not.toHaveBeenCalled();
       } else {
         expect(respond).toHaveBeenCalledExactlyOnceWith({
@@ -542,6 +617,7 @@ describe("Slack interaction lifecycle", () => {
   it.each([false, true])(
     "refuses ACP agent follow-ups at capture and after reassignment (initial ACP binding: %s)",
     async (bound) => {
+      await verifyButtonSender();
       const { slackPlugin } = await import("../../../channel-plugin-api.js");
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
@@ -646,6 +722,155 @@ describe("Slack interaction lifecycle", () => {
     await expect(source?.reauthorize()).resolves.toEqual({ senderName: "Ada" });
     allowed = false;
     await expect(source?.reauthorize()).resolves.toBe(false);
+  });
+
+  it.each([
+    "renamed",
+    "outage",
+    "nameless",
+    "wrong room",
+    "same",
+    "stable ID",
+    "wildcard",
+    "disabled matching",
+  ])("rechecks name-dependent room access before queued work (%s)", async (state) => {
+    const channelsConfig = {
+      "*": { users: [] },
+      ...(state === "stable ID" ? { "channel:C1": { users: [] } } : {}),
+      ...(state === "wildcard" ? {} : { "#restricted": { enabled: false, users: [] } }),
+    };
+    const allowNameMatching = state !== "disabled matching";
+    const monitor = createMonitorTestContext({ channelsConfig, allowNameMatching });
+    const channel = { id: "C1", name: "general", is_channel: true };
+    const info = vi.fn().mockResolvedValueOnce({ ok: true, channel });
+    if (state === "outage") {
+      info.mockRejectedValue(new Error("Room unavailable"));
+    } else if (state === "wrong room") {
+      info.mockResolvedValue({ ok: true, channel: { ...channel, id: "C2" } });
+    } else {
+      const name = state === "nameless" ? undefined : state === "same" ? "general" : "restricted";
+      info.mockResolvedValue({ ok: true, channel: { ...channel, name } });
+    }
+    Object.assign(monitor.app.client, { conversations: { info } });
+    const { getHandler } = setupInteractions({
+      channelsConfig,
+      allowNameMatching,
+      resolveChannelName: monitor.resolveChannelName,
+      isChannelAllowed: monitor.isChannelAllowed.bind(monitor),
+    });
+    await getHandler()(interaction());
+    const source = captureInteraction.mock.calls[0]?.[2];
+    expect(info).toHaveBeenCalledOnce();
+    const stable = ["stable ID", "wildcard", "disabled matching"].includes(state);
+    await expect(source?.reauthorize()).resolves.toEqual(
+      stable || state === "same" ? { senderName: undefined } : false,
+    );
+    expect(info).toHaveBeenCalledTimes(stable ? 1 : 2);
+  });
+
+  it.each([false, true])(
+    "rechecks queued group DM access by name unless pinned by ID (%s)",
+    async (pinned) => {
+      const groupDmChannels = pinned ? ["channel:G1", "#general"] : ["#general"];
+      const monitor = createMonitorTestContext({ groupDmEnabled: true, groupDmChannels });
+      const channel = { id: "G1", name: "general", is_mpim: true };
+      const info = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, channel })
+        .mockResolvedValue({ ok: true, channel: { ...channel, name: "restricted" } });
+      Object.assign(monitor.app.client, { conversations: { info } });
+      const { getHandler, ctx } = setupInteractions({
+        allowFrom: ["U123"],
+        resolveChannelName: monitor.resolveChannelName,
+        isChannelAllowed: monitor.isChannelAllowed.bind(monitor),
+      });
+      Object.assign(ctx, { groupDmChannels });
+      await getHandler()({ ...interaction(), body: actionBody({}, { channelId: "G1" }) });
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toEqual(
+        pinned ? { senderName: undefined } : false,
+      );
+      expect(info).toHaveBeenCalledTimes(pinned ? 1 : 2);
+    },
+  );
+
+  it("checks the bound room on a Bolt shortcut with no available profile", async () => {
+    const { createSlackShortcut } = await import("../../../interaction.test-api.js");
+    const { installSlackTestRuntime } = await import("../../test-runtime.test-support.js");
+    const { slackPlugin } = await import("../../../channel-plugin-api.js");
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          groupPolicy: "open",
+          channels: {
+            "team:T1:channel:C1": {},
+            "team:T1:channel:C2": {
+              toolsBySender: { "name:Ada": { deny: ["exec"] }, "*": { allow: ["exec"] } },
+            },
+          },
+        },
+      },
+    };
+    await withOpenClawTestState({ label: "slack-bound-shortcut" }, async ({ stateDir }) => {
+      const sessionKey = "agent:main:slack:channel:c2";
+      using inspected = inspectRoomBinding("C1", () => sessionKey);
+      using touched = vi
+        .spyOn(getSessionBindingService(), "touchAsync")
+        .mockResolvedValue(undefined);
+      const shortcut = createSlackShortcut({
+        runtime: installSlackTestRuntime(),
+        cfg,
+        stateDir,
+        actionTs: "1712345679.000002",
+        senderId: "U901",
+        profileFailure: "ongoing",
+      });
+      try {
+        await shortcut.receive();
+        const source = captureInteraction.mock.calls[0]?.[2];
+        expect(source?.context).toMatchObject({
+          SessionKey: sessionKey,
+          SenderId: "U901",
+          ChatId: "C1",
+        });
+        const room = { cfg, accountId: "team", groupSpace: "T1", groupId: "c2", senderId: "U901" };
+        const resolve = slackPlugin.groups?.resolveToolPolicy;
+        expect(resolve?.(room)).toEqual({ allow: ["exec"] });
+        expect(resolve?.({ ...room, senderName: "Ada" })).toEqual({ deny: ["exec"] });
+        await expect(source?.reauthorize()).resolves.toEqual({
+          unavailableProfile: { conversationSenderKeys: ["name:Ada", "*"] },
+        });
+        expect(inspected).toHaveBeenCalledTimes(2);
+        expect(touched).toHaveBeenCalledOnce();
+      } finally {
+        await shortcut.close();
+      }
+    });
+  });
+
+  it("checks the admitted fallback as well as a bound thread on profile outage", async () => {
+    const sessionKey = "agent:main:slack:group:team:t1:channel:c2:thread:123.456";
+    const channels = {
+      C1: { users: [], toolsBySender: { "name:Lin": { deny: ["edit"] } } },
+      "team:T1:channel:C2": { users: [], toolsBySender: { "name:Ada": { deny: ["exec"] } } },
+      C99: { users: [], toolsBySender: { "name:Cedar": { deny: ["read"] } } },
+    };
+    using inspected = inspectRoomBinding("C1", () => sessionKey);
+    using touched = vi.spyOn(getSessionBindingService(), "touchAsync").mockResolvedValue(undefined);
+    const { getHandler, resolveSessionKey } = setupInteractions({
+      cfg: { channels: { slack: { channels } } },
+      channelsConfig: channels,
+      resolveUserName: async () => ({ error: new Error("Profile unavailable") }),
+    });
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+    await getHandler()(interaction());
+    expect(captureInteraction).toHaveBeenCalledWith("main", sessionKey, expect.anything());
+    const source = captureInteraction.mock.calls[0]?.[2];
+    await expect(source?.reauthorize()).resolves.toEqual({
+      unavailableProfile: { conversationSenderKeys: ["name:Ada", "name:Lin"] },
+    });
+    expect(inspected).toHaveBeenCalledTimes(2);
+    expect(touched).toHaveBeenCalledOnce();
   });
 
   it.each(["C1", "*"])(
