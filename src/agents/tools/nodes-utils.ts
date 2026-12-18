@@ -107,6 +107,13 @@ export async function listNodes(
   signal?: AbortSignal,
   ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode[]> {
+  return visibleNodes(await readNodeCatalog(opts, signal), ssh);
+}
+
+export async function readNodeCatalog(
+  opts: GatewayCallOptions,
+  signal?: AbortSignal,
+): Promise<NodeListNode[]> {
   let supportsContext = true;
   const res = await callGatewayTool(
     "node.list",
@@ -120,7 +127,7 @@ export async function listNodes(
       },
     },
   );
-  const nodes = visibleNodes(parseNodeList(res), ssh);
+  const nodes = parseNodeList(res);
   if (!supportsContext) {
     for (const node of nodes) {
       node.caps = node.caps?.filter((cap) => cap !== SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY);

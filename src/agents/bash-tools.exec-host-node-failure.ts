@@ -161,6 +161,7 @@ export function formatNodeInvokeFailureToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      nodeId: params.nodeId,
       failureKind: params.failure.reason,
       ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,

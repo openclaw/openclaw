@@ -126,7 +126,14 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
           </For>
         </SettingsSection>
       ) : undefined}
-      <SettingsSection title={t("devices.inventory.title")} actions={actions()}>
+      <SettingsSection
+        title={t(
+          nodes().some((node) => node.nodeId.startsWith("ssh:"))
+            ? "devices.inventory.withSsh"
+            : "devices.inventory.title",
+        )}
+        actions={actions()}
+      >
         {deviceRows}
       </SettingsSection>
       {unpairedPresence().length > 0 ? (

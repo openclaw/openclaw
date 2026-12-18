@@ -298,6 +298,27 @@ describe("devices execution settings", () => {
     );
   });
 
+  it("limits SSH binding choices by agent and retains excluded bindings as unavailable", () => {
+    const configForm = agentsConfig({
+      main: { tools: { exec: { allowMachines: ["Lab"] } } },
+      research: { tools: { exec: { allowMachines: [], node: "ssh:Office" } } },
+    });
+    const nodes = ["Lab", "Office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      commands: ["system.run"],
+    }));
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    const main = rowSelect(section, "main");
+    expect(Array.from(main.options, (option) => option.value)).toEqual(["__default__", "ssh:Lab"]);
+    const research = rowSelect(section, "research");
+    expect(research.selectedOptions[0]).toMatchObject({ value: "ssh:Office", disabled: true });
+    expect(Array.from(research.options, (option) => option.value)).toEqual([
+      "__default__",
+      "ssh:Office",
+    ]);
+  });
+
   it("reports node bindings and translates each unbound sentinel", () => {
     const onBindDefault = vi.fn();
     const onBindAgent = vi.fn();

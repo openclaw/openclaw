@@ -13,6 +13,7 @@ import {
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
+import { sshNodeId } from "../../../../src/shared/ssh-nodes.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
@@ -221,6 +222,12 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
   const sentinel = () => (isDefault() ? "" : "__default__");
   const selected = () =>
     isDefault() ? (props.defaultBinding ?? "") : (props.agent?.binding ?? "__default__");
+  const targets = createMemo(() => {
+    const allowed = props.agent?.allowedSsh;
+    return allowed
+      ? props.nodes.filter((node) => !node.id.startsWith("ssh:") || allowed.has(node.id))
+      : props.nodes;
+  });
   const options = createMemo(() => {
     const value = selected();
     let resolvedId: string | undefined;
@@ -229,8 +236,8 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
         resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
       } catch {}
     }
-    const result = props.nodes.map((node) => ({
-      ...node,
+    const result = targets().map((node) => ({
+      label: node.label,
       id: node.id === resolvedId ? value : node.id,
       disabled: false,
     }));
@@ -248,7 +255,7 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     <SettingsSelect
       aria-label={t(isDefault() ? "devices.binding.node" : "devices.binding.binding")}
       value={selected()}
-      disabled={props.disabled || (props.nodes.length === 0 && selected() === sentinel())}
+      disabled={props.disabled || (targets().length === 0 && selected() === sentinel())}
       onChange={(event) => {
         const value = event.currentTarget.value.trim();
         if (props.agent === null) {
@@ -282,6 +289,7 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
     name: undefined,
     isDefault: true,
     binding: null,
+    allowedSsh: undefined,
   };
   if (!config) {
     return { defaultBinding: null, agents: [fallbackAgent] };
@@ -298,6 +306,13 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
       name: entry.name,
       isDefault: entry.isDefault,
       binding: normalizeNullableString(execEntry.node),
+      allowedSsh: Array.isArray(execEntry.allowMachines)
+        ? new Set(
+            execEntry.allowMachines
+              .filter((name): name is string => typeof name === "string")
+              .map(sshNodeId),
+          )
+        : undefined,
     };
   });
 

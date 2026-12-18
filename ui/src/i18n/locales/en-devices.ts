@@ -62,6 +62,7 @@ const enDevices = {
     },
     inventory: {
       title: "Paired devices",
+      withSsh: "Paired devices and SSH machines",
       connected: "Connected",
       desktop: "Desktop",
       openDesktop: "Open desktop",
