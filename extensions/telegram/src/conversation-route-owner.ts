@@ -148,7 +148,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   // A corrupt receipt blocks its own destination. Exclude it before
   // assigning binding positions so the other routes keep their owners.
   const unverified = new Set<string>();
-  const deleted = await readTelegramTopicDeletions([...topicKeys], undefined, unverified);
+  const deleted = await readTelegramTopicDeletions([...topicKeys], { unverified });
   for (const [index, item] of prepared.entries()) {
     if (item?.deletionKey && (deleted.has(item.deletionKey) || unverified.has(item.deletionKey))) {
       prepared[index] = null;
