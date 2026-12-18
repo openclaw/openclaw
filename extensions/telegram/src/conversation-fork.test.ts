@@ -110,7 +110,7 @@ describe("Telegram conversation fork", () => {
     expect(mocks.bind).toHaveBeenCalledWith(
       expect.objectContaining({
         targetSessionKey: "agent:main:fork:private",
-        metadata: expect.objectContaining({ expectedBotUserId: 123456 }),
+        metadata: { threadName: "Forked conversation", boundBy: "42" },
         conversation: {
           channel: "telegram",
           accountId: "work",

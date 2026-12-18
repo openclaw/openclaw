@@ -11,6 +11,7 @@ import {
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTarget } from "./targets.js";
+import { getTelegramThreadBindingManager } from "./thread-bindings.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
@@ -71,8 +72,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       reason: "Check the active Telegram bot and start /fork again in its topic.",
     };
   }
-  // A token file can change bots while the account configuration stays equal.
-  // Bind each private effect to the receiving bot, including delayed recap sends.
   const owner = expectedBotUserId === undefined ? {} : { expectedBotUserId };
   const assertCurrent = () => {
     params.assertCurrent();
@@ -145,8 +144,21 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
             conversationId,
             parentConversationId: created.chatId,
           },
-          metadata: { threadName: title, boundBy: params.senderId, ...owner },
-          assertCurrent,
+          metadata: { threadName: title, boundBy: params.senderId },
+          assertCurrent: () => {
+            assertCurrent();
+            // The manager can still hold a different account snapshot after a reload.
+            // Compare its bot at commit without consuming a caller's metadata key.
+            if (
+              expectedBotUserId !== undefined &&
+              getTelegramThreadBindingManager(params.accountId)?.currentBotUserId() !==
+                expectedBotUserId
+            ) {
+              throw new Error(
+                "Telegram bot changed. Start the binding from its private topic again.",
+              );
+            }
+          },
         });
         return { binding, url };
       } catch (error) {

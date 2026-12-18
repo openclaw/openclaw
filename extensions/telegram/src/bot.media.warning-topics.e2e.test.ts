@@ -84,9 +84,8 @@ function holdMediaGroup(delayMs: number = TELEGRAM_TEST_TIMINGS.mediaGroupFlushM
     });
   };
   return {
-    async flush(expectedCount: number) {
+    async flush(...conversationKeys: string[]) {
       const timers = active();
-      expect(timers).toHaveLength(expectedCount);
       for (const { handle } of timers) {
         clearTimeout(handle);
       }
@@ -94,6 +93,7 @@ function holdMediaGroup(delayMs: number = TELEGRAM_TEST_TIMINGS.mediaGroupFlushM
         runHeldTelegramBufferTimers(
           timers.map((timer) => timer.callback),
           enqueueSpy,
+          conversationKeys,
         ),
       );
     },
@@ -247,7 +247,7 @@ describe("telegram media groups", () => {
         ]);
 
         expect(replySpy).not.toHaveBeenCalled();
-        await timers.flush(1);
+        await timers.flush("-10042:topic:101");
         expect(replySpy).toHaveBeenCalledTimes(1);
         expect(replyPayload().Body).toContain("First album details 💙");
         expect(replyPayload().Body).toContain(laterCaption);
@@ -313,7 +313,7 @@ describe("telegram media groups", () => {
             }),
           );
         }
-        await timers.flush(1);
+        await timers.flush("42");
         expect(replySpy).toHaveBeenCalledTimes(1);
         expect(runtimeError).not.toHaveBeenCalled();
         const payload = replyPayload();
@@ -365,7 +365,7 @@ describe("telegram media groups", () => {
         );
 
         expect(replySpy).not.toHaveBeenCalled();
-        await timers.flush(2);
+        await timers.flush("42", "42");
         expect(replySpy).toHaveBeenCalledTimes(2);
         expect(runtimeError).not.toHaveBeenCalled();
       } finally {
@@ -400,7 +400,7 @@ describe("telegram media groups", () => {
           ),
         );
 
-        await timers.flush(2);
+        await timers.flush("-10042:topic:101", "-10042:topic:202");
         expect(replySpy).toHaveBeenCalledTimes(2);
         const firstPayload = replyPayload(0);
         const secondPayload = replyPayload(1);
@@ -625,6 +625,7 @@ describe("Telegram media failure notices", () => {
       await flushChannelPostMediaGroup(
         setTimeoutSpy,
         enqueueSpy,
+        "4242",
         0,
         TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs,
       );
@@ -682,6 +683,7 @@ describe("Telegram media failure notices", () => {
       await flushChannelPostMediaGroup(
         setTimeoutSpy,
         enqueueSpy,
+        "4242",
         0,
         TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs,
       );

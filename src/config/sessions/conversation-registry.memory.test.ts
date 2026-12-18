@@ -144,6 +144,22 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
+  it("returns preserved and newly discovered addresses together without refreshing old labels", async () => {
+    const first = { ...address("first"), label: "Current" };
+    const next = address("next");
+    const options = { preserveExisting: true, query: { channel: "reef" } };
+    await register([first], 100, undefined, options);
+    const replay = (at: number) =>
+      register([{ ...first, label: "Historical" }, next], at, undefined, options);
+    for (const at of [200, 300]) {
+      expect(await replay(at)).toMatchObject([
+        { target: "reef:next", firstSeenAt: 200, lastSeenAt: 200 },
+        { target: "reef:first", label: "Current", firstSeenAt: 100, lastSeenAt: 100 },
+      ]);
+    }
+    expect(readOwner().listSessions(authority)).toEqual([]);
+  });
+
   it("selects requested thread aliases before reading session details in memory", async () => {
     const topic = (peerId: string, deliveryTarget: string, threadId?: string, accountId = "work") =>
       buildConversationIdentity({

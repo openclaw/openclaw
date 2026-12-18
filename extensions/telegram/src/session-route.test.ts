@@ -1099,24 +1099,23 @@ describe("Telegram conversation bindings", () => {
     }
   });
 
-  it("matches the fork owner before binding a private topic and drops the transient guard", async () => {
+  it.each([
+    ["private", "456:topic:77"],
+    ["forum", "-1001:topic:77"],
+  ])("preserves caller metadata on a %s binding", async (_, conversationId) => {
     const accountId = "default";
     const cfg = config({ botToken: "123456:active", accounts: defaultAccounts });
-    await fixture.createManager({ cfg, accountId, enableSweeper: false });
-    const bind = (expectedBotUserId: number) =>
-      getSessionBindingService().bind({
-        conversation: { channel: "telegram", accountId, conversationId: "456:topic:77" },
-        targetSessionKey: "agent:main:fork:private",
-        targetKind: "session",
-        placement: "current",
-        metadata: { expectedBotUserId, threadName: "Private" },
-      });
-    await expect(bind(654321)).rejects.toThrow(/Telegram bot changed/);
-    expect(await fixture.storedBindings()).toEqual([]);
-    await bind(123456);
-    const saved = await fixture.storedBindings();
-    expect(saved).toMatchObject([{ botUserId: 123456 }]);
-    expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
+    const manager = await fixture.createManager({ cfg, accountId, enableSweeper: false });
+    const metadata = { expectedBotUserId: 654321, threadName: "From plugin" };
+    await getSessionBindingService().bind({
+      conversation: { channel: "telegram", accountId, conversationId },
+      targetSessionKey: "agent:main:session:plugin",
+      targetKind: "session",
+      placement: "current",
+      metadata,
+    });
+    expect(manager.getByConversationId(conversationId)?.metadata).toMatchObject(metadata);
+    expect(await fixture.storedBindings()).toMatchObject([{ conversationId, metadata }]);
   });
 
   it("keeps an attributed private route inactive across bot replacement and reactivates it on return", async () => {
