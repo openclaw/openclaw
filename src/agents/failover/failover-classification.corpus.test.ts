@@ -29,6 +29,7 @@ const representativeCorpusIds = new Set([
   "patterns-context-lmstudio-loaded-length-400",
   "billing-together-payment-required",
   "billing-proxy-subscription",
+  "billing-google-depleted-prepayment-402",
   "http-structured-insufficient-quota",
   "xai-403-spending-limit",
   "billing-periodic-limit-402",
