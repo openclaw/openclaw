@@ -126,17 +126,17 @@ function lockKeyboardPan(viewport: VisualViewport): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
-function refreshStandaloneViewportFit() {
+function refreshStandaloneViewportFit(): (() => void) | undefined {
   if (
     !window.matchMedia?.(
       "(display-mode: standalone) and (orientation: landscape) and (height < 100lvh)",
     ).matches
   ) {
-    return;
+    return undefined;
   }
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (!meta?.content.includes("viewport-fit=cover")) {
-    return;
+  const meta = document.getElementsByName("viewport").item(0);
+  if (!(meta instanceof HTMLMetaElement) || !meta.content.includes("viewport-fit=cover")) {
+    return undefined;
   }
   const original = meta.content;
   const temporary = original.replace("viewport-fit=cover", "viewport-fit=contain");
