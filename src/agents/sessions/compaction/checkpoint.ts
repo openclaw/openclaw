@@ -630,6 +630,7 @@ function pairNativeToolResults(
   messages: AgentMessage[],
   isNative: NativeToolReplay,
 ): AgentMessage[] {
+  let paired = messages;
   const moved = new Set<number>();
   const placed = new Map<number, number[]>();
   for (const { frame, results } of nativeResultFrames(messages, isNative)) {
@@ -637,7 +638,14 @@ function pairNativeToolResults(
     while (messages[adjacent]?.role === "toolResult") {
       adjacent += 1;
     }
-    for (const { index } of results) {
+    for (const { index, id } of results) {
+      const result = paired[index];
+      if (result?.role === "toolResult" && result.toolCallId !== id) {
+        if (paired === messages) {
+          paired = [...messages];
+        }
+        paired[index] = { ...result, toolCallId: id };
+      }
       if (index >= adjacent) {
         moved.add(index);
         placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);
@@ -645,11 +653,11 @@ function pairNativeToolResults(
     }
   }
   if (!moved.size) {
-    return messages;
+    return paired;
   }
-  return messages.flatMap((message, index) => [
+  return paired.flatMap((message, index) => [
     ...(moved.has(index) ? [] : [message]),
-    ...(placed.get(index) ?? []).toSorted((a, b) => a - b).map((result) => messages[result]!),
+    ...(placed.get(index) ?? []).toSorted((a, b) => a - b).map((result) => paired[result]!),
   ]);
 }
 

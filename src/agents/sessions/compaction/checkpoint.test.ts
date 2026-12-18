@@ -843,7 +843,11 @@ describe("checkpoint compaction", () => {
       stopReason: "toolUse",
       timestamp,
     });
-  const toolOutput = (name: string, text: string, timestamp: number): AgentMessage => ({
+  const toolOutput = (
+    name: string,
+    text: string,
+    timestamp: number,
+  ): Extract<AgentMessage, { role: "toolResult" }> => ({
     role: "toolResult",
     toolCallId: "call_1",
     toolName: name,
@@ -851,6 +855,56 @@ describe("checkpoint compaction", () => {
     isError: false,
     timestamp,
   });
+
+  function coldPayload(messages: AgentMessage[]) {
+    const model: Model<"openai-completions"> = {
+      api: "openai-completions",
+      provider: "fixture",
+      id: "fixture",
+      name: "Fixture",
+      baseUrl: "https://example.com/v1",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 100_000,
+      maxTokens: 4_096,
+    };
+    const request = buildOpenAICompletionsParams(
+      model,
+      { messages: convertToLlm(messages) },
+      undefined,
+    );
+    return request.messages;
+  }
+
+  it.each(["call_1", "", " call_1 "])(
+    "sends the inferred legacy result ID %j without changing stored history",
+    async (toolCallId) => {
+      const output = { ...toolOutput("read", "COMPLETED_OUTPUT", 4), toolCallId };
+      const sent = await sendCold([
+        { role: "user", content: "Read the file.", timestamp: 1 },
+        toolCall("read", 2),
+        { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+        output,
+      ]);
+      const payload = coldPayload(sent);
+      const results = payload.filter(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "role" in message &&
+          message.role === "tool",
+      );
+      expect(results).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "COMPLETED_OUTPUT" },
+      ]);
+      const serialized = JSON.stringify(payload);
+      expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(
+        serialized.indexOf("FOLLOW_UP"),
+      );
+      expect(output.toolCallId).toBe(toolCallId);
+    },
+  );
 
   it("keeps other transport history in recorded order", async () => {
     const history: AgentMessage[] = [
@@ -882,24 +936,7 @@ describe("checkpoint compaction", () => {
         { role: "user", content: "FOLLOW_UP", timestamp: 3 },
         toolOutput("read", "COMPLETED_OUTPUT", 4),
       ]);
-      const model: Model<"openai-completions"> = {
-        api: "openai-completions",
-        provider: "fixture",
-        id: "fixture",
-        name: "Fixture",
-        baseUrl: "https://example.com/v1",
-        reasoning: false,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 100_000,
-        maxTokens: 4_096,
-      };
-      const request = buildOpenAICompletionsParams(
-        model,
-        { messages: convertToLlm(sent) },
-        undefined,
-      );
-      const serialized = JSON.stringify(request.messages);
+      const serialized = JSON.stringify(coldPayload(sent));
       expect(serialized).toContain("FOLLOW_UP");
       expect(serialized.match(/COMPLETED_OUTPUT/gu)).toHaveLength(1);
       if (native) {
