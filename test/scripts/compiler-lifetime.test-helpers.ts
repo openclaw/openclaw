@@ -44,10 +44,10 @@ export function createCompilerTracker() {
   return {
     stats,
     track,
-    reset() {
+    reset: () => {
       Object.assign(stats, emptyStats());
     },
-    close() {
+    close: () => {
       for (const api of nativeApis) {
         api.close();
       }
