@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enChatMessageMetadata = {
   chat: {
     messages: {
+      dictationAudioSent: "Dictated · Audio sent with transcript",
       attachedContext: {
         label: "Context attached",
         captured: "Captured when this message was sent.",

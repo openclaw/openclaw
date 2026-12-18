@@ -16,6 +16,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
@@ -242,6 +243,7 @@ export async function sendPreparedChatQueueItem(
         });
       }
 
+      let settleDictation: ReturnType<typeof trackDictationTurn> | undefined;
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR);
@@ -285,6 +287,20 @@ export async function sendPreparedChatQueueItem(
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
         const ack = await request(host, {
           message,
+          dictationAudio: options?.dictationAudio,
+          onAudioSend: () => {
+            settleDictation = trackDictationTurn(
+              host,
+              runId,
+              sessionKey,
+              prepared.agentId,
+              message,
+            );
+            return () => {
+              settleDictation?.();
+              settleDictation = undefined;
+            };
+          },
           workContext: prepared.workContext,
           appContext: prepared.appContext,
           mentions: submitted.mentions,
@@ -301,6 +317,11 @@ export async function sendPreparedChatQueueItem(
             : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         });
+        settleDictation?.(
+          requestConnectionIsCurrent() && isNonTerminalAgentRunStatus(ack.status)
+            ? ack.runId
+            : undefined,
+        );
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }
@@ -438,6 +459,10 @@ export async function sendPreparedChatQueueItem(
         }
         return "sent";
       } catch (err) {
+        settleDictation?.();
+        if (options?.dictationAudio?.interrupted) {
+          return "failed";
+        }
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }
@@ -457,7 +482,9 @@ export async function sendPreparedChatQueueItem(
           );
         }
         const restriction =
-          err instanceof GatewayRequestError && isAgentRuntimeRestrictionErrorDetails(err.details)
+          !settleDictation &&
+          err instanceof GatewayRequestError &&
+          isAgentRuntimeRestrictionErrorDetails(err.details)
             ? err.details
             : undefined;
         if (restriction) {

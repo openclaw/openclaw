@@ -126,7 +126,10 @@ describe("embedded profile prompt contract", () => {
             auth: [],
             resolvePromptOverlay: ({ baseOverlay }) => {
               expect(baseOverlay?.dynamicSuffix).toBe(text);
-              return { sectionOverrides: { tool_call_style: "Provider tool guidance." } };
+              return {
+                dynamicSuffix: `Provider trigger ${trigger}`,
+                sectionOverrides: { tool_call_style: "Provider tool guidance." },
+              };
             },
             resolveSystemPromptContribution: (context) => {
               expect(context.profilePromptOrigins?.runtimeInstructions).toBe("fixture/turn");
@@ -135,6 +138,7 @@ describe("embedded profile prompt contract", () => {
           },
         },
       });
+      expect(promptContribution?.dynamicSuffix).toBe(`${text}\n\nProvider trigger ${trigger}`);
       expect(promptContribution?.sectionOverrides?.interaction_style).toBeUndefined();
       const [stable, dynamic] = buildAgentSystemPrompt({
         workspaceDir,

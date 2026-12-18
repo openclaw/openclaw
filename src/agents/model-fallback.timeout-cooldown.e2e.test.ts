@@ -30,18 +30,11 @@ vi.mock("./models-config.js", () => ({
   ensureOpenClawModelsJson: vi.fn(async () => ({ wrote: false })),
 }));
 
-let runEmbeddedEntryFallback: ReturnType<typeof createEmbeddedFallbackEntryRunner>;
+let runEmbeddedEntryFallback: Awaited<ReturnType<typeof createEmbeddedFallbackEntryRunner>>;
 
 beforeAll(async () => {
   fallbackMocks.install();
-  runEmbeddedEntryFallback = createEmbeddedFallbackEntryRunner({
-    runEmbeddedAgent: (await import("./embedded-agent-runner/run.js")).runEmbeddedAgent,
-    runEmbeddedAgentEntry: (await import("./embedded-agent-runner/run-entry.js"))
-      .runEmbeddedAgentEntry,
-    createModelRoutingTestAdmission: (
-      await import("./test-helpers/model-routing-decision-e2e-fixtures.js")
-    ).createModelRoutingTestAdmission,
-  });
+  runEmbeddedEntryFallback = await createEmbeddedFallbackEntryRunner();
 });
 
 beforeEach(() => {

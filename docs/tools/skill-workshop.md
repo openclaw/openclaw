@@ -35,7 +35,7 @@ needed, and loads the Workshop without a reload.
 
 Skills you write yourself (workspace, project, managed, ClawHub, plugin, and
 bundled skills) are not Workshop skills. Edit them at their source; see
-[Creating skills](/tools/creating-skills). For profile-owned skills on a shared
+[Creating skills](/tools/skills#create-a-skill). For profile-owned skills on a shared
 Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library).
 
 In a [read-only session](/gateway/permission-modes), the agent can list, read,
@@ -425,6 +425,6 @@ the agent out. Allowing the tool does not make it available inside the sandbox.
 
 - [Self-learning](/tools/self-learning) for the background review
 - [Skills](/tools/skills) for load order and visibility
-- [Creating skills](/tools/creating-skills) for hand-written `SKILL.md`
+- [Creating skills](/tools/skills#create-a-skill) for hand-written `SKILL.md`
 - [Skills config](/tools/skills-config#workshop-settings) for the Workshop settings schema
 - [Skills CLI](/cli/skills#skill-workshop) for `openclaw skills workshop`

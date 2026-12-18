@@ -22,6 +22,7 @@ import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
+import { prepareDictationRoute } from "../../dictation-audio.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
@@ -505,11 +506,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const {
     streamFn,
+    audioInputApi,
     strategy: streamStrategy,
     resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
+    hasTools: session.agent.state?.tools?.length !== 0,
     providerStreamFn,
     providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
@@ -522,6 +525,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  await prepareDictationRoute(
+    attempt,
+    input.sessionAgentId,
+    audioInputApi,
+    resolvedTransport ?? effectiveExtraParams?.transport,
+  );
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     attempt.sessionForkRequest?.cachedReply

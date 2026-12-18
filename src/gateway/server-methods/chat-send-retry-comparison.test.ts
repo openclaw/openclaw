@@ -49,6 +49,18 @@ function comparison(activeSteer: unknown, withIdentity = true): ChatSendRetryCom
     source: "pending",
   };
 }
+it("requires a verifiable recording identity even when the retained words match", () => {
+  const text = { ...request, activeSteer: undefined, requestIdentity: undefined };
+  const retained = comparison(undefined, false);
+  retained.submitted = { ...retained.submitted!, content: text.rawMessage };
+  expect(compareChatSendSubmittedInput(text, session, retained)).toBe(false);
+  const audio = { ...text, hasDictationAudio: true as const };
+  expect(compareChatSendSubmittedInput(audio, session, retained)).toBe(true);
+  const identified = { ...audio, requestIdentity: "same-hmac" };
+  expect(compareChatSendSubmittedInput(identified, session, retained)).toBe(true);
+  expect(compareChatSendSubmittedInput(identified, session, comparison(undefined))).toBe(false);
+});
+
 it("fails closed on keyless transformed text but accepts unchanged retained text", () => {
   const keyless = { ...request, requestIdentity: undefined };
   const retained = comparison(marker, false);

@@ -167,6 +167,89 @@ async function historyFixture(
   return { root, origin: oracle, file, git, reader };
 }
 
+const fixtureAuthor = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
+
+it.skipIf(process.platform === "win32")(
+  "reuses the loose merge result when rebase checks its cached object directory",
+  () =>
+    withHistoryFixture(async ({ root, file, git, reader }) => {
+      const { linked, invoke, requests } = await reader();
+      const initial = git(linked, ["rev-parse", "HEAD"]).trim();
+      const target = path.join(linked, file);
+      const original = await fs.readFile(target, "utf8");
+      const topic = "topic 4\n" + original;
+      const tail = "upstream 5202\n";
+      const bucket = (text: string) => git(linked, ["hash-object", "--stdin"], text).slice(0, 2);
+      expect(bucket(topic)).toBe(bucket(topic + tail));
+
+      await fs.appendFile(target, tail);
+      git(linked, [...fixtureAuthor, "commit", "-am", "upstream"]);
+      const upstream = git(linked, ["rev-parse", "HEAD"]).trim();
+      git(linked, ["checkout", "--detach", initial]);
+      await fs.writeFile(target, topic);
+      git(linked, [...fixtureAuthor, "commit", "-am", "topic"]);
+
+      const trace = path.join(root, "rebase.trace");
+      const result = await invoke([...fixtureAuthor, "rebase", upstream], linked, {
+        GIT_TRACE2_EVENT: trace,
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["rev-parse", "HEAD^"]).trim()).toBe(upstream);
+      expect(git(linked, ["show", "HEAD:" + file])).toBe(topic + tail);
+      expect(await requests()).toEqual([]);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("--exclude-promisor-objects")).toBe(false);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps hook-restaged blobs local while allowing a missing blob during commit",
+  () =>
+    withHistoryFixture(async ({ root, origin, git, reader }) => {
+      const { base, linked, invoke, requests } = await reader();
+      const before = "revision 160\n";
+      const after = "revision 351\n";
+      const bucket = (text: string) => git(linked, ["hash-object", "--stdin"], text).slice(0, 2);
+      expect(bucket(before)).toBe(bucket(after));
+      await fs.writeFile(path.join(linked, "other.txt"), before);
+      git(linked, ["add", "--", "other.txt"]);
+      const hook = path.join(base, "test hooks/pre-commit");
+      git(base, ["config", "core.hooksPath", path.dirname(hook)]);
+      await fs.mkdir(path.dirname(hook), { recursive: true });
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh
+if test -x "$(git --exec-path)/git-upload-pack"; then
+  test -x "$GIT_EXEC_PATH/git-upload-pack" || exit 1
+fi
+printf %s ${quoteCliArg(after)} > other.txt && git add -- other.txt\n`,
+        { mode: 0o700 },
+      );
+      const trace = path.join(root, "restage.trace");
+      const commit = [...fixtureAuthor, "commit", "-m", "restage"];
+      const result = await invoke(commit, linked, { GIT_TRACE2_EVENT: trace });
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["show", "HEAD:other.txt"])).toBe(after);
+      expect(await requests()).toEqual([]);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("--exclude-promisor-objects")).toBe(false);
+
+      const missing = git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim();
+      await fs.writeFile(hook, "#!/bin/sh\nexit 0\n");
+      git(linked, ["update-index", "--cacheinfo", `100644,${missing},other.txt`]);
+      const next = await invoke(commit);
+      expect(next.code, next.stderr).toBe(0);
+      expect(git(linked, ["rev-parse", "HEAD:other.txt"]).trim()).toBe(missing);
+      expect(await requests()).toEqual([missing]);
+      const tip = git(linked, ["rev-parse", "HEAD"]);
+      await fs.writeFile(hook, "#!/bin/sh\necho rejected >&2\nexit 1\n");
+      const rejected = await invoke([...commit, "--allow-empty"]);
+      expect(rejected.code).toBe(1);
+      expect(rejected.stderr).toContain("rejected");
+      expect(git(linked, ["rev-parse", "HEAD"])).toBe(tip);
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
   { verb: "checkout", order: "legacy origin last" },

@@ -35,6 +35,8 @@ export {
   normalizeGoogleGenerativeAiBaseUrl,
 } from "./src/google-api-base-url.js";
 
+export const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
+
 type GoogleApiCarrier = {
   api?: string | null;
 };

@@ -31,7 +31,11 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
+import {
+  activeChatInputRecall,
+  chatDraftForPersistence,
+  setChatInputDraft,
+} from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -66,6 +70,7 @@ export function createChatState<TState extends ChatPageHost>(
   },
   onStateChange?: () => void,
   onQueuedMessageDiscarded?: (item: ChatQueueItem) => void,
+  discardDraftRecording?: () => void,
 ) {
   let stateValue: TState | undefined;
   const emptyMentions: readonly HumanMention[] = [];
@@ -135,8 +140,7 @@ export function createChatState<TState extends ChatPageHost>(
         if (current?.action === "edit") {
           const recall = goalEditRecalls.get(current);
           const draft = recall ?? current.previousDraft;
-          state.chatMessage = draft.chatMessage;
-          state.chatMentions = draft.chatMentions;
+          setChatInputDraft(state, draft.chatMessage, draft.chatMentions);
           state.chatInputRecall = recall?.chatInputRecall;
         }
       }
@@ -315,9 +319,14 @@ export function createChatState<TState extends ChatPageHost>(
           },
         ),
       );
+      state.discardDraftRecording = () => {
+        if (!disposed && stateValue === state) {
+          discardDraftRecording?.();
+        }
+      };
       const commitDraftChange = state.handleChatDraftChange;
-      state.handleChatDraftChange = (next, mentions) => {
-        commitDraftChange(next, mentions);
+      state.handleChatDraftChange = (...args) => {
+        commitDraftChange(...args);
         composerPersistence.schedule();
         publishComposerDraft();
       };

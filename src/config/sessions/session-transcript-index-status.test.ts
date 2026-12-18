@@ -292,6 +292,27 @@ it("bounds admission and detects writes behind its cursor without starving later
   }
 });
 
+it("reads the pending list only when the caller can use it", async () => {
+  const db = createDatabase();
+  seedSessions(db, "pending-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const pages: number[] = [];
+  let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
+  const result = await drainTranscriptIndexStatus(async () => {
+    const status = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous }),
+    );
+    previous = status.traversal;
+    pages.push(status.sessionIds.length);
+    return status;
+  });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((size) => size === 0)).toBe(true);
+  expect(result.sessionIds).toEqual(
+    Array.from({ length: 300 }, (_, index) => `pending-${String(index).padStart(3, "0")}`),
+  );
+});
+
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
   const db = createDatabase();
   settle(db);

@@ -186,8 +186,9 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     supported speed: Ultrafast → Fast → Standard. It never upgrades Fast to
     Ultrafast. The saved preference is unchanged, so it applies again when
     support returns. You don’t need to change the picker to keep chatting.
-    An unsupported explicit `service_tier` still stops locally. A model with no declaration
-    keeps the existing route behavior. Custom endpoints
+    An unsupported explicit `service_tier` stops that model’s request locally.
+    Configured fallback models can then be tried without retrying the rejected tier
+    on the same model. A model with no declaration keeps the existing route behavior. Custom endpoints
     and ChatGPT account catalogs retain their own tier policy.
 
     If a response to an Ultrafast request echoes a different `service_tier`,
