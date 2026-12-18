@@ -1139,3 +1139,17 @@ describe("openrouter provider hooks", () => {
     expect(contribution).toBeUndefined();
   });
 });
+
+it.each([
+  ["google/gemini-helium", true],
+  ["~google/gemini-helium-latest", true],
+  ["google/gemini-4-neon:batch", true],
+  ["google/gemini-3.1-pro-preview", true],
+  ["google/gemini-2.5-flash-lite", true],
+  ["google/gemini-2.0-flash-001", false],
+  ["google/gemini-pro-1.5", false],
+  ["google/gemma-3-27b-it", false],
+] as const)("arms cache-TTL pruning for %s: %s", async (modelId, expected) => {
+  const provider = await registerSingleProviderPlugin(openrouterPlugin);
+  expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId })).toBe(expected);
+});

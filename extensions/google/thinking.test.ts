@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import {
   isGoogleGemini3ThinkingLevelModel,
   resolveGoogleGemini3ThinkingLevel,
   sanitizeGoogleThinkingPayload,
 } from "./thinking-api.js";
 import { buildGoogleGenerativeAiParams } from "./transport-stream.js";
+
+const heliumRow = buildGoogleStaticCatalogProvider().models.find(
+  (model) => model.id === "gemini-helium",
+);
 
 function buildGeminiUserParams(
   model: Partial<Parameters<typeof buildGoogleGenerativeAiParams>[0]> = {},
@@ -109,6 +114,24 @@ describe("Google transport thinking config", () => {
       model: { id: "gemini-4-argon" },
       options: { reasoning },
       expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
+    })),
+    {
+      name: "catalogued Gemini Helium disabled thinking floor",
+      model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { maxTokens: 128 },
+      expected: { thinkingLevel: "MINIMAL" },
+    },
+    ...[
+      ["minimal", "MINIMAL"],
+      ["low", "LOW"],
+      ["medium", "MEDIUM"],
+      ["high", "HIGH"],
+      ["xhigh", "HIGH"],
+    ].map(([reasoning, thinkingLevel]) => ({
+      name: `catalogued Gemini Helium ${reasoning} thinking`,
+      model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { reasoning },
+      expected: { includeThoughts: true, thinkingLevel },
     })),
     {
       name: "fixture xhigh map stays HIGH on GenerateContent",

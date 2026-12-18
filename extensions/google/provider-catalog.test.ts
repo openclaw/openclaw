@@ -17,7 +17,11 @@ const geminiFields = {
   maxTokens: 65_536,
   compat: { codeMode: "preferred" },
 };
-function expectedGemini(id: string, name: string, thinkingLevelMap?: Record<string, null>) {
+function expectedGemini(
+  id: string,
+  name: string,
+  thinkingLevelMap?: Record<string, string | null>,
+) {
   return expect.objectContaining({
     id,
     name,
@@ -63,8 +67,31 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
     models.map((model) => model.id),
   );
   expect(models[0]).toEqual(
-    expectedGemini("gemini-4-carbon", "Gemini 4 Carbon", { minimal: null, xhigh: null }),
+    expectedGemini("gemini-4-carbon", "Gemini Carbon", { minimal: null, xhigh: null }),
   );
+});
+
+it("lists catalogued Gemini models under their catalog names whatever their id shape", async () => {
+  const provider = await discover(
+    inventory({
+      models: [
+        liveRow("gemini-helium", "Gemini Helium"),
+        liveRow("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+      ],
+    }),
+  );
+
+  expect(provider.models).toEqual([
+    expectedGemini("gemini-4-hydrogen", "Gemini Hydrogen", { minimal: null }),
+    expectedGemini("gemini-helium", "Gemini Helium", {
+      minimal: "minimal",
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+    }),
+  ]);
+  expect(provider.models[1]?.cost).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.075 });
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {

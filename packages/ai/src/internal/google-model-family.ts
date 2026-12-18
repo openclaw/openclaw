@@ -21,3 +21,13 @@ export function isGoogleGemini3ThinkingLevelModel(modelId: string): boolean {
     isGoogleGemini4Model(modelId)
   );
 }
+
+export function isGoogleThinkingLevelModel(model: {
+  id: string;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+}): boolean {
+  return (
+    Object.values(model.thinkingLevelMap ?? {}).some((level) => typeof level === "string") ||
+    isGoogleGemini3ThinkingLevelModel(model.id)
+  );
+}
