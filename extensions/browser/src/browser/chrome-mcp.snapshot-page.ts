@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   evaluateChromeMcpScript,
   takeChromeMcpScreenshotOnTarget,
@@ -14,42 +13,20 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage } from "./chrome-mcp-result.js";
 import { resolveChromeMcpSnapshotRef, withChromeMcpTarget } from "./chrome-mcp-routing.js";
-import type { SnapshotUrlEntry } from "./snapshot-urls.js";
+import { SNAPSHOT_URL_SCRIPT, parseSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
 
 const CHROME_MCP_OVERLAY_ATTR = "data-openclaw-mcp-overlay";
 
 export async function collectChromeMcpSnapshotUrls(
   params: ChromeMcpTargetOperation,
+  maskedAnchorRefs?: ReadonlySet<string>,
 ): Promise<SnapshotUrlEntry[]> {
   const result = await evaluateChromeMcpScript({
     ...params,
-    fn: `() => {
-      const seen = new Set();
-      const out = [];
-      for (const anchor of document.querySelectorAll("a[href]")) {
-        const href = anchor.href || "";
-        if (!href || seen.has(href)) continue;
-        const ariaLabel = anchor.getAttribute("aria-label")?.trim().slice(0, 121);
-        const text = (anchor.innerText || anchor.textContent || ariaLabel || "")
-          .replace(/\\s+/g, " ")
-          .trim()
-          .slice(0, 121) || href;
-        seen.add(href);
-        out.push({ text, url: href, ariaLabel });
-        if (out.length >= 100) break;
-      }
-      return out;
-    }`,
+    args: maskedAnchorRefs?.size ? [...maskedAnchorRefs] : undefined,
+    fn: SNAPSHOT_URL_SCRIPT,
   }).catch(() => []);
-  return Array.isArray(result)
-    ? result.filter(
-        (entry: unknown): entry is SnapshotUrlEntry =>
-          isRecord(entry) &&
-          typeof entry.text === "string" &&
-          typeof entry.url === "string" &&
-          (entry.ariaLabel === undefined || typeof entry.ariaLabel === "string"),
-      )
-    : [];
+  return parseSnapshotUrls(result);
 }
 
 export async function takeChromeMcpLabeledScreenshot(

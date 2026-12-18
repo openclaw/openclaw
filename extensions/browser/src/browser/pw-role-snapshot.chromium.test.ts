@@ -410,6 +410,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
           <input type="password" value="RiverSpruce">
+          <span id="private-name" hidden>RiverSpruce</span>
+          <a href="/one" aria-labelledby="private-name">River <span aria-hidden="true">↗</span></a>
+          <a href="/two" aria-labelledby="private-name">Spruce <span aria-hidden="true">↗</span></a>
+          <button aria-label="RiverSpruce">Copy River</button>
+          <button aria-label="RiverSpruce">Spruce now</button>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Riv</strong><em>er details</em></span><span role="group" aria-label="Spruce"><strong>Spr</strong><em>uce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>River details</strong></span><span role="group" aria-label="Spruce"><em>Spruce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>
@@ -513,6 +518,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");
           for (const result of [masked.aiFull, masked.playwrightRole]) {
             expect(result.snapshot).toContain("1. [redacted] -> https://example.test/");
+            expect(result.snapshot).toContain("[redacted] -> https://example.test/one");
+            expect(result.snapshot).toContain("[redacted] -> https://example.test/two");
             expect(result.snapshot).toContain("Proceed -> https://example.test/clean");
             expect(result.snapshot).toContain("Account settings -> https://example.test/d");
             expect(result.snapshot).not.toMatch(/Frost|Cedar|Snow|Birch|Gold|Pine|Oak|Cloud/);

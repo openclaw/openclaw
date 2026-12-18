@@ -107,6 +107,7 @@ export async function snapshotRoleViaPlaywright(
       deadlineMs: captureDeadline,
       run: async (assertCurrent) => {
         const sensitive = new SensitiveSnapshotValues();
+        const maskedLinkRefs = new Set<string>();
         const raw = await page.ariaSnapshot({ mode: "ai", timeout: ariaSnapshotTimeout });
         assertCurrent();
         const marker = SNAPSHOT_FIELD_POLICY.passwordMarker;
@@ -150,6 +151,7 @@ export async function snapshotRoleViaPlaywright(
                 return fields?.[0] ?? null;
               },
               sensitive,
+              maskedLinkRefs,
             );
           },
           Math.max(1, Math.ceil(captureDeadline - performance.now())),
@@ -166,7 +168,7 @@ export async function snapshotRoleViaPlaywright(
         if (opts.urls) {
           built.snapshot = appendSnapshotUrls(
             built.snapshot,
-            await collectSnapshotUrls(page),
+            await collectSnapshotUrls(page, maskedLinkRefs, captureDeadline),
             sensitive,
           );
         }

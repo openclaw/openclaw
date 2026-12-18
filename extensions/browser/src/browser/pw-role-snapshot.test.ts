@@ -145,6 +145,26 @@ describe("pw-role-snapshot", () => {
     ).toBe(snapshot);
   });
 
+  it("masks alternate control text without masking independent controls or ordinary values", async () => {
+    const raw = [
+      '- textbox "Password" [ref=e1]: RiverSpruce',
+      '- button "RiverSpruce" [ref=e2]: Copy River',
+      '- button "RiverSpruce" [ref=e3]: Spruce now',
+      '- button "RiverSpruce" [ref=e4]:',
+      "  - text: Copy River",
+      '  - link "Help" [ref=e5]: Support',
+      '- textbox "RiverSpruce" [ref=e6]: Ordinary',
+    ].join("\n");
+    const result = await redactAiSnapshotFieldValues(raw, async (ref) => ({
+      tagName: ref === "e1" || ref === "e6" ? "INPUT" : "BUTTON",
+      type: ref === "e1" ? "password" : "text",
+      value: "",
+    }));
+    expect(result).not.toMatch(/River|Spruce/);
+    expect(result).toContain('link "Help" [ref=e5]: Support');
+    expect(result).toContain("[ref=e6]: Ordinary");
+  });
+
   it("masks sensitive and unreferenced AI snapshot field values", async () => {
     const snapshot = [
       '- textbox "Email" [ref=e1]: visible@example.test',

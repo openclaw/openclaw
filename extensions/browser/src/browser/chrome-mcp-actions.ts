@@ -47,11 +47,13 @@ async function redactChromeMcpSensitiveFieldValues(
   params: ChromeMcpTargetOperation,
   root: ChromeMcpSnapshotNode,
   sensitive: SensitiveSnapshotValues,
+  maskedAnchorRefs?: Set<string>,
 ): Promise<void> {
   const { targetId, signal, timeoutMs } = params;
   const deadline =
     performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
   let retries = 32;
+  const anchors = new Set<ChromeMcpSnapshotNode>();
   const fieldsToMask: ChromeMcpSnapshotNode[] = [];
   const collect = (node: ChromeMcpSnapshotNode, descriptor: FieldDescriptor | null = null) => {
     // Before first fill, an uninspected password looks like any other empty textbox.
@@ -131,6 +133,15 @@ async function redactChromeMcpSensitiveFieldValues(
     const descriptors = await inspect(group.map(({ uid }) => uid));
     for (const [index, { node }] of group.entries()) {
       const descriptor = parseFieldDescriptor(descriptors[index]);
+      if (
+        maskedAnchorRefs &&
+        documentUid === target.capturedDocument?.uid &&
+        (!descriptor ||
+          descriptor.tagName.toLowerCase() === "a" ||
+          node.role?.toLowerCase() === "link")
+      ) {
+        anchors.add(node);
+      }
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
         collect(node, descriptor);
       }
@@ -156,6 +167,9 @@ async function redactChromeMcpSensitiveFieldValues(
       };
     },
     (node, name) => {
+      if (node.id && anchors.has(node)) {
+        maskedAnchorRefs?.add(node.id);
+      }
       node.name = name;
     },
   );
@@ -246,10 +260,11 @@ export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number
 export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
   sensitive = new SensitiveSnapshotValues(),
+  maskedAnchorRefs?: Set<string>,
 ): Promise<ChromeMcpSnapshotNode> {
   return await withChromeMcpTarget(params, async (target) => {
     const root = await captureChromeMcpTree(params.targetId, target);
-    await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive);
+    await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive, maskedAnchorRefs);
     return root;
   });
 }

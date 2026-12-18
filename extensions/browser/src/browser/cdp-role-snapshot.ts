@@ -20,12 +20,18 @@ import {
 } from "./pw-role-snapshot.js";
 import {
   collectSensitiveAXFields,
+  REDACTED_FIELD_VALUE,
   redactAXLabels,
   SensitiveSnapshotValues,
 } from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
-import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
+import {
+  appendSnapshotUrls,
+  SNAPSHOT_URL_SCRIPT,
+  parseSnapshotUrls,
+  type SnapshotUrlEntry,
+} from "./snapshot-urls.js";
 
 async function findCursorInteractiveElements(
   send: CdpProtocolSend,
@@ -137,6 +143,53 @@ async function findCursorInteractiveElements(
       expression: `document.querySelectorAll("[${attr}]").forEach((el) => el.removeAttribute("${attr}"))`,
       returnByValue: true,
     }).catch(() => {});
+  }
+}
+
+async function maskSnapshotAnchors(
+  send: CdpProtocolSend,
+  tree: RoleTreeNode[],
+  entries: SnapshotUrlEntry[],
+): Promise<SnapshotUrlEntry[]> {
+  if (!entries.length) {
+    return entries;
+  }
+  const links = tree.filter(
+    (node) => node.role.toLowerCase() === "link" && node.name === REDACTED_FIELD_VALUE,
+  );
+  if (!links.length) {
+    return entries;
+  }
+  // Recollect in one evaluation with the captured objects. Positional matching
+  // across evaluations would alias reordered anchors or duplicate destinations.
+  const objects: string[] = [];
+  try {
+    for (const link of links) {
+      if (!link.backendDOMNodeId) {
+        return [];
+      }
+      const resolved = asOptionalRecord(
+        await send("DOM.resolveNode", { backendNodeId: link.backendDOMNodeId }),
+      );
+      const id = asOptionalRecord(resolved?.object)?.objectId;
+      if (typeof id !== "string") {
+        return [];
+      }
+      objects.push(id);
+    }
+    const reply = asOptionalRecord(
+      await send("Runtime.callFunctionOn", {
+        objectId: objects[0],
+        functionDeclaration: SNAPSHOT_URL_SCRIPT,
+        arguments: objects.map((objectId) => ({ objectId })),
+        returnByValue: true,
+      }),
+    );
+    return parseSnapshotUrls(asOptionalRecord(reply?.result)?.value);
+  } finally {
+    await Promise.all(
+      objects.map((objectId) => send("Runtime.releaseObject", { objectId }).catch(() => {})),
+    );
   }
 }
 
@@ -471,7 +524,7 @@ export async function snapshotRoleViaCdpSession(
       built.truncated
         ? appendRoleSnapshotDepthTruncationMarker(renderedSnapshot)
         : renderedSnapshot,
-      opts.urlEntries ?? [],
+      await maskSnapshotAnchors(opts.send, built.trees[0] ?? [], opts.urlEntries ?? []),
       sensitive,
     ),
     refs: built.refs,

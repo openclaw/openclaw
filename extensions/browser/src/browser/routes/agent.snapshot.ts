@@ -466,7 +466,8 @@ export function registerBrowserAgentSnapshotRoutes(
               assertCurrentUrlAllowed,
             };
             const sensitive = new SensitiveSnapshotValues();
-            const snapshot = await takeChromeMcpSnapshot(operation, sensitive);
+            const maskedAnchorRefs = plan.urls ? new Set<string>() : undefined;
+            const snapshot = await takeChromeMcpSnapshot(operation, sensitive, maskedAnchorRefs);
             if (plan.format === "aria") {
               return jsonSnapshot(flattenChromeMcpSnapshotToAriaResult(snapshot, plan.limit));
             }
@@ -479,7 +480,7 @@ export function registerBrowserAgentSnapshotRoutes(
                   ...built,
                   snapshot: appendSnapshotUrls(
                     built.snapshot,
-                    await collectChromeMcpSnapshotUrls(operation),
+                    await collectChromeMcpSnapshotUrls(operation, maskedAnchorRefs),
                     sensitive,
                   ),
                 }

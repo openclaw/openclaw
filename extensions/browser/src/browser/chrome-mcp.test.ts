@@ -36,7 +36,10 @@ import {
   listChromeMcpTabs,
   openChromeMcpTab,
 } from "./chrome-mcp-tabs.js";
-import { takeChromeMcpLabeledScreenshot } from "./chrome-mcp.snapshot-page.js";
+import {
+  collectChromeMcpSnapshotUrls,
+  takeChromeMcpLabeledScreenshot,
+} from "./chrome-mcp.snapshot-page.js";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
   flattenChromeMcpSnapshotToAriaResult,
@@ -479,6 +482,49 @@ describe("chrome MCP page parsing", () => {
       REDACTED_FIELD_VALUE,
     ]);
     expect(root.children?.[2]?.children?.[0]?.name).toBe(REDACTED_FIELD_VALUE);
+  });
+
+  it("marks decorated Links by captured anchor identity, not display text", async () => {
+    const anchors = ["public", "private", "second"].map((href) => ({
+      href,
+      innerText: href === "second" ? "Spruce ↗" : "River ↗",
+      getAttribute: () => null,
+    }));
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
+          snapshotWithControls(
+            { id: "otp", role: "textbox", value: "RiverSpruce" },
+            { id: "public", role: "link", name: "Help" },
+            { id: "private", role: "link", name: "RiverSpruce" },
+            { id: "second", role: "link", name: "RiverSpruce" },
+          ),
+        ),
+      evaluate_script: (call) => {
+        const fn = String(call.arguments?.function);
+        if (!fn.includes("querySelectorAll")) {
+          return textResult(
+            JSON.stringify([
+              { tagName: "INPUT", type: "text", autocomplete: "one-time-code" },
+              ...anchors.map(() => ({ tagName: "A", type: null, autocomplete: null })),
+            ]),
+          );
+        }
+        expect(call.arguments?.args).toEqual(["private", "second"]);
+        const value: unknown = runInNewContext(`(${fn})(...args)`, {
+          args: anchors.slice(1),
+          document: { querySelectorAll: () => anchors },
+        });
+        return textResult(JSON.stringify(value));
+      },
+    });
+    const refs = new Set<string>();
+    await takeChromeMcpSnapshot(targets[0]!, undefined, refs);
+    expect(await collectChromeMcpSnapshotUrls(targets[0]!, refs)).toEqual([
+      { url: "public", text: "River ↗", masked: false },
+      { url: "private", text: "River ↗", masked: true },
+      { url: "second", text: "Spruce ↗", masked: true },
+    ]);
   });
 
   it("masks split text in a copied label and preserves independent controls", async () => {

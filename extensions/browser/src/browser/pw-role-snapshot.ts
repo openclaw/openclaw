@@ -334,6 +334,7 @@ export async function redactAiSnapshotFieldValues(
   aiSnapshot: string,
   describeRef: (ref: string) => Promise<FieldDescriptor | null>,
   sensitive = new SensitiveSnapshotValues(),
+  maskedLinkRefs?: Set<string>,
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
   const localNames = new Map<number, SensitiveSnapshotValues>();
@@ -411,6 +412,7 @@ export async function redactAiSnapshotFieldValues(
   if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
+  const maskedControls = new Set<number>();
   const fragments = new SnapshotLabelFragments(sensitive);
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
@@ -433,6 +435,15 @@ export async function redactAiSnapshotFieldValues(
         ? nameToken.replaceAll("'", "''")
         : nameToken;
       const maskName = () => {
+        if (INTERACTIVE_ROLES.has(role)) {
+          maskedControls.add(index);
+        }
+        if (role === "link" && maskedLinkRefs) {
+          const ref = parseAiSnapshotRef(parsed.ref);
+          if (ref) {
+            maskedLinkRefs.add(ref);
+          }
+        }
         lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
       };
       fragments.add(depth, name, maskName, role);
@@ -461,6 +472,27 @@ export async function redactAiSnapshotFieldValues(
     }
   }
   fragments.flush();
+  // Fragment matching can mask a name late. Only rewrite that control's own
+  // scalar and direct text rows, never another control's subtree or input value.
+  for (const { lineIndex, values } of fields) {
+    if (!maskedControls.has(lineIndex)) {
+      continue;
+    }
+    for (const { index, head } of values) {
+      if (ordinaryValueRows.has(index)) {
+        continue;
+      }
+      const line = lines[index]!;
+      if (index !== lineIndex) {
+        lines[index] = head + REDACTED_FIELD_VALUE;
+        continue;
+      }
+      const tail = parseSnapshotLine(line)?.tail;
+      if (tail?.startsWith(": ") && line.endsWith(tail)) {
+        lines[index] = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+      }
+    }
+  }
   return lines.join("\n");
 }
 
