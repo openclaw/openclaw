@@ -556,7 +556,7 @@ class Monitor {
           : undefined;
         this.recordRecoveredChildTurn(state, child, recovery);
         if (recovery.resumable) {
-          this.settleResumableChild(child);
+          this.settleResumableChild(state, child);
         } else if (recovery.threadState === "active") {
           this.observeActiveChild(child);
         } else {
@@ -1494,11 +1494,12 @@ class Monitor {
     this.retainParentThreadForChild(childState.parentThreadId);
   }
 
-  private settleResumableChild(childState: ChildState): void {
+  private settleResumableChild(state: ParentState, childState: ChildState): void {
     if (childState.terminal) {
       return;
     }
     childState.settledWithoutCompletion = true;
+    this.submissions.releaseChildInput(state, childState);
     releaseCompletionCustody(childState);
     childState.emitEvent = undefined;
     childState.fallbackCompletion = undefined;
@@ -1566,7 +1567,7 @@ class Monitor {
       if (childState.cancellationRequested) {
         await this.cancelInterruptedChild(state, childState);
       } else {
-        this.settleResumableChild(childState);
+        this.settleResumableChild(state, childState);
       }
       return;
     }
@@ -1720,7 +1721,7 @@ class Monitor {
       this.recovery.clearSystemErrorFallback(childState);
     }
     if (recovery.resumable) {
-      this.settleResumableChild(childState);
+      this.settleResumableChild(state, childState);
       return false;
     }
     const completion = this.processRecoveredCompletion(state, childState, recovery);
@@ -1857,6 +1858,7 @@ class Monitor {
     const acceptedCompletion = resolveNativeModelCompletion(childState, completion);
     releaseNativeModelExecution(childState);
     childState.terminal = true;
+    this.submissions.releaseChildInput(state, childState);
     const known = this.knownChildren.get(childState.childThreadId);
     if (known?.assignment.runId === childState.runId) {
       known.assignment.terminal = true;

@@ -856,6 +856,12 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
+  releaseChildInput(state: ParentState, child: ChildState): void {
+    for (const { receipt } of this.childSubmissions(state, child)) {
+      this.dependencies.admissionCustody.submissionInteraction(state, receipt)?.release();
+    }
+  }
+
   settleChild(state: ParentState, child: ChildState): void {
     for (const custody of this.childSubmissions(state, child)) {
       if (custody.phase === "settled") {

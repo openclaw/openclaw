@@ -3707,7 +3707,12 @@ describe("native pending assignment inventory through registered monitor admissi
         }
         return applied;
       });
-      const next = await f.settle(peer);
+      const next = await f.register(peer);
+      await next.ready;
+      if (delayed) {
+        assert(await retainCodexAppServerLiveThread(peer.client, "parent-thread", async () => {}));
+      }
+      await next.unregister();
       if (delayed) {
         expect(storedReceipts(f).some((receipt) => receipt.submissionId === "third-turn")).toBe(
           true,

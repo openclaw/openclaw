@@ -1547,7 +1547,7 @@ it.each(["delayed", "missing"] as const)(
     const { client, capture, expectDelivered } = await queueFollowups(custody.root);
     await startTurn(client, "turn-b");
     (await capture("turn-b"))?.release();
-    const history = threadRead({ turnId: "turn-a", result: "result A" });
+    const history = threadRead({ turnId: "turn-a", result: "result A", threadStatus: "active" });
     history.thread.turns?.push(
       ...(threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? []),
       ...(threadRead({ turnId: "turn-c", status: "inProgress" }).thread.turns ?? []),
@@ -1619,7 +1619,7 @@ it.each([
       source?.cancel();
     }
     if (interrupted) {
-      const history = threadRead({ turnId: "turn-a", result: "result A" });
+      const history = threadRead({ turnId: "turn-a", result: "result A", threadStatus: "active" });
       history.thread.turns?.push(
         ...(threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? []),
         ...(threadRead({ turnId: "turn-c", status: "inProgress" }).thread.turns ?? []),
@@ -1697,6 +1697,68 @@ it.each([
     expect(consume).toHaveBeenCalledTimes(2);
     expect(await submissionStore.read()).toEqual([]);
     expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["interrupted", "previously active", "without model", "delivery retry"] as const)(
+  "settles the input when history first reports the worker has stopped (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, holds, submit, readWorkerStatus, runtime, submissionStore, consume } =
+      await createSubmissionFixture(true, custody.root, mode !== "without model");
+    await submit("turn-b");
+    const saved = await submissionStore.read();
+    const first = threadRead({ turnId: "turn-a", result: "result A" });
+    const setTurn = (response: typeof first) => {
+      response.thread.turns?.unshift(...(first.thread.turns ?? []));
+      client.setThreadRead("child-thread", response);
+    };
+    expect(custody.executions.size).toBe(0);
+    if (mode === "previously active") {
+      setTurn(threadRead({ turnId: "turn-b", threadStatus: "active", status: "inProgress" }));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(custody.executions.size).toBeGreaterThan(0);
+    }
+    const deliver = runtime.deliverAgentHarnessCompletion;
+    if (mode === "delivery retry") {
+      deliver.mockResolvedValueOnce({
+        delivered: false,
+        path: "direct",
+        error: "requester temporarily unavailable",
+      });
+      setTurn(threadRead({ turnId: "turn-b", result: "result B", resultPhase: "final_answer" }));
+    } else {
+      setTurn(threadRead({ turnId: "turn-b", status: "interrupted" }));
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(readWorkerStatus()).toBe(mode === "delivery retry" ? "completed" : "interrupted");
+    expect(await submissionStore.read()).toEqual(saved);
+    expect(consume).not.toHaveBeenCalled();
+    const late = await codexNativeSubagentMonitorRuntime.captureModelSource({
+      client: client.client,
+      threadId: "child-thread",
+      turnId: "turn-b",
+      parentThreadId: "parent-thread",
+      parentTurnId: "parent-turn-b",
+      rootTurnId: "parent-turn-b",
+    });
+    late?.release();
+    expect(late).toBeUndefined();
+    expect(custody.executions.size).toBe(0);
+    expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
+    if (mode === "delivery retry") {
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(consume).toHaveBeenCalledOnce();
+      expect(await submissionStore.read()).toEqual([]);
+      expect(custody.live()).toEqual([]);
+    } else {
+      expect(deliver).not.toHaveBeenCalled();
+    }
   },
 );
 
