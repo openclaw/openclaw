@@ -2343,7 +2343,7 @@ install_node_with_apk() {
     active_version="$(node -v 2>/dev/null || echo "missing")"
     sqlite_version="$(node_binary_sqlite_version node)"
     ui_error "Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite; found ${active_version} with SQLite ${sqlite_version} (${active_path})"
-    echo "Use an official node:26.12.1-alpine container or a glibc-based host until Alpine ships patched SQLite, then rerun the installer."
+    echo "Use an official node:26.15.1-alpine container or a glibc-based host until Alpine ships patched SQLite, then rerun the installer."
     exit 1
 }
 
