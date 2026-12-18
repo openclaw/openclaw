@@ -48,6 +48,7 @@ export async function createEmbeddedFallbackEntryRunner() {
     options: {
       runId?: string;
       sessionId?: string;
+      timeoutMs?: number;
       config?: OpenClawConfig;
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
@@ -90,6 +91,7 @@ export async function createEmbeddedFallbackEntryRunner() {
         runCandidate: (provider, model, attemptOptions) => {
           return runEmbeddedAgent({
             ...embeddedParams({ ...workspace, runId, sessionKey }, cfg, sessionId),
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             preparedRunAdmission,
             ...(modelFallbackAvailability ? { modelFallbackAvailability } : {}),
             provider,

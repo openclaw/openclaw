@@ -17,6 +17,7 @@ import {
   withModelFallbackWorkspace,
   writeFallbackMultiProfileAuthStore,
 } from "./model-fallback.run-embedded.e2e.test-support.js";
+import { SettingsManager } from "./sessions/settings-manager.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -108,6 +109,84 @@ it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
         }
         expectAttemptOrder(Array.from({ length: 3 }, () => ["openai", "openai:p1"]));
       }
+    });
+  },
+);
+
+it.each(["persistent", "brief"] as const)(
+  "recovers a refused primary without rotating or cooling its accounts (%s outage)",
+  async (outage) => {
+    await withModelFallbackWorkspace(async (workspace) => {
+      const cfg = makeModelFallbackConfig();
+      cfg.auth = { order: { openai: ["openai:p1", "openai:p2"] } };
+      await writeFallbackMultiProfileAuthStore(workspace.agentDir, { openAiProfileCount: 2 });
+      const providerRetry = SettingsManager.inMemory().getProviderRetrySettings();
+      let restored = false;
+      let primaryRequests = 0;
+      runEmbeddedAttemptMock.mockImplementation(async ({ provider, modelId }) => {
+        const primary = provider === "openai";
+        if (primary) {
+          primaryRequests += 1;
+        }
+        const failed = primary && !restored && (outage === "persistent" || primaryRequests === 1);
+        const text = primary ? "Primary recovered" : "Backup answered";
+        return makeEmbeddedRunnerAttempt({
+          providerRetryMaxDelayMs: providerRetry.maxRetryDelayMs,
+          providerRetryMaxRetries: providerRetry.maxRetries,
+          lastAssistant: buildEmbeddedRunnerAssistant({
+            provider,
+            model: modelId,
+            stopReason: failed ? "error" : "stop",
+            content: failed ? [] : [{ type: "text", text }],
+            ...(failed
+              ? {
+                  errorMessage: "Connection error.",
+                  errorCode: "ECONNREFUSED",
+                  diagnostics: [
+                    {
+                      type: "provider_transport_failure",
+                      timestamp: Date.now(),
+                      error: { message: "connect ECONNREFUSED" },
+                      details: { eventsEmitted: false, phase: "before_message_stream_start" },
+                    },
+                  ],
+                }
+              : {}),
+          }),
+          assistantTexts: failed ? [] : [text],
+        });
+      });
+      const first = await runEntryGuard(workspace, `refused-${outage}`, {
+        config: cfg,
+        timeoutMs: 60_000,
+      });
+      expect(first.result.payloads?.[0]?.text).toBe(
+        outage === "persistent" ? "Backup answered" : "Primary recovered",
+      );
+      expectAttemptOrder(
+        outage === "persistent"
+          ? [
+              ["openai", "openai:p1"],
+              ["openai", "openai:p1"],
+              ["openai", "openai:p1"],
+              ["groq", "groq:p1"],
+            ]
+          : [
+              ["openai", "openai:p1"],
+              ["openai", "openai:p1"],
+            ],
+      );
+      const stats = (await readFallbackUsageStats(workspace.agentDir))["openai:p1"];
+      expect(stats?.cooldownUntil).toBeUndefined();
+      expect(stats?.failureCounts?.timeout).toBeUndefined();
+      restored = true;
+      const next = await runEntryGuard(workspace, `restored-${outage}`, {
+        config: cfg,
+        timeoutMs: 60_000,
+      });
+      expect(next.result.payloads?.[0]?.text).toBe("Primary recovered");
+      expect(runEmbeddedAttemptMock.mock.lastCall?.[0].provider).toBe("openai");
+      expect(runEmbeddedAttemptMock.mock.lastCall?.[0].authProfileId).toBe("openai:p1");
     });
   },
 );
