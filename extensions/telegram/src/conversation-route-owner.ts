@@ -68,9 +68,13 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     if (
       scope === "effective" &&
       threadSpec.id !== undefined &&
-      isNumericTelegramChatId(chatId) &&
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
+      // Usernames can move between forums. Only a numeric parent can prove
+      // which deletion record and binding apply to a saved topic.
+      if (!isNumericTelegramChatId(chatId)) {
+        return null;
+      }
       const botId = isDmTopic
         ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", fileBotIds)
         : undefined;
