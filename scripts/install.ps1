@@ -445,11 +445,19 @@ process.stdout.write(JSON.stringify(result));
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
                 $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
-                if (-not $script:NodeSecurityWarningPrinted -and (
-                    ($release.Major -eq 24 -and $release -lt [version]'24.24.0') -or
-                    ($release.Major -eq 26 -and $release -lt [version]'26.15.1')
-                )) {
-                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and misses Node.js security fixes, including the critical JSON.parse memory corruption (CVE-2026-143945) on Node 26 before 26.15.1. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. Continuing with this compatible runtime.")
+                $affectedAlpha = $nodeVersion -cmatch '^v?27\.0\.0-alpha\.0\.[0-3]\.\d+(\+|$)'
+                $risk = ""
+                $upgrade = "Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+                if ($release.Major -eq 24 -and $release -lt [version]'24.24.0') {
+                    $risk = "misses the December 9, 2026 Node.js security fixes"
+                } elseif ($affectedAlpha -or ($release.Major -eq 26 -and $release -lt [version]'26.15.1')) {
+                    $risk = "is affected by critical JSON.parse memory corruption (CVE-2026-143945)"
+                    if ($affectedAlpha) {
+                        $upgrade = "Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+                    }
+                }
+                if ($risk -and -not $script:NodeSecurityWarningPrinted) {
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime.")
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true
