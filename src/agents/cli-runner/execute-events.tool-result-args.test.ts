@@ -1,5 +1,3 @@
-// Correlated CLI tool results already carry their started args; display-only
-// results must not duplicate that potentially large payload.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
@@ -245,7 +243,6 @@ describe("cli tool result events", () => {
           ["start", toolName],
           ["result", toolName],
         ]);
-        // Scalar CLI text becomes a text block so the Control UI still shows it as output.
         expect(toolEvents[1]?.data.result).toEqual(
           mode === "host-record"
             ? { content: cliText, details: { cli: "kept", browserTab } }
@@ -259,7 +256,6 @@ describe("cli tool result events", () => {
     },
   );
 
-  // A URL elicitation (-32042) reaches the CLI as a failed call whose result carries the action.
   it.each(["completed", "failed"] as const)(
     "restores a loopback sign-in action on the %s result Claude relays as text",
     (outcome) => {
@@ -316,7 +312,6 @@ describe("cli tool result events", () => {
     const context = buildContext("spawn-receipt");
     const { handlers, events } = eventFixture(context);
     const parser = displayParser(handlers);
-    // Claude reports a successful MCP result as bare blocks without `is_error`.
     const receipt = { status: "accepted", childSessionKey: "agent:main:subagent:child" };
     const blocks = [{ type: "text", text: JSON.stringify(receipt) }];
     parser.push(startRecord("spawn", "mcp__openclaw__sessions_spawn", { label: "Child" }));
@@ -598,7 +593,6 @@ describe("CLI progress-card plan projection", () => {
         emitResult("display-clear", name);
       }
       parser.push(resultRecord("display-clear", "done"));
-      // Neither ordering may promote a display-only start into authoritative plan state.
       if (!trackedResultFirst) {
         emitResult("display-clear", name);
       }

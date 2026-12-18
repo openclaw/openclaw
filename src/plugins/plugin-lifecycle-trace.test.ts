@@ -1,4 +1,3 @@
-// Covers plugin lifecycle trace formatting and sanitization.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureEnv } from "../test-utils/env.js";
 import {
@@ -10,10 +9,10 @@ describe("plugin lifecycle trace", () => {
   const originalEnv = captureEnv(["OPENCLAW_PLUGIN_LIFECYCLE_TRACE"]);
   let errorSpy: ReturnType<typeof vi.spyOn>;
 
-  function requireErrorMessage(index = 0): unknown {
-    const call = errorSpy.mock.calls[index];
+  function requireErrorMessage(): unknown {
+    const call = errorSpy.mock.calls[0];
     if (!call) {
-      throw new Error(`expected console.error call ${index}`);
+      throw new Error("expected console.error call 0");
     }
     return call[0];
   }

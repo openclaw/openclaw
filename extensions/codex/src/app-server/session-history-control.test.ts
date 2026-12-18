@@ -41,7 +41,6 @@ function deliveredResultHistory() {
       runId: "private-run",
     },
   };
-  // Native Codex drops an interrupted partial; OpenClaw's stopped-partial row stays out too.
   const stopped = {
     ...assistantMessage("Stopped partial text.", 3),
     provider: "openclaw",

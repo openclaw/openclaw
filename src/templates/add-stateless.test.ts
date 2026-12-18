@@ -167,6 +167,18 @@ describe("stateless Template Add", () => {
       path.join(root, "CLAW.md"),
       "---\nschemaVersion: 1\nagent: { id: incident-agent }\nskills:\n  - path: bundles/incident-guide\n---\nHelp triage incidents.\n",
     );
+    if (process.platform !== "win32") {
+      await writeFile(path.join(skill, "run"), "echo hello\n", { mode: 0o755 });
+      const published = await buildTemplateProject(
+        root,
+        path.join(stateDir, "public.tgz"),
+        "clawhub",
+      );
+      await using extracted = await extractBuiltTemplateArtifact(published.artifact);
+      const optional = "template-scripts/skills/incident-guide/run";
+      expect((await stat(path.join(extracted.packageRoot, optional))).mode & 0o111).not.toBe(0);
+      expect(published.files).not.toContain("bundles/incident-guide/run");
+    }
     const built = await buildTemplateProject(root, path.join(stateDir, "template.tgz"));
     await using artifact = await extractBuiltTemplateArtifact(built.artifact);
     const read = await readTemplateManifestFile(artifact.packageRoot);

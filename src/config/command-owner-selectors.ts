@@ -6,7 +6,6 @@ function canonicalChannelId(value: string): string {
   return normalizeChatChannelId(value) ?? value.trim().toLowerCase();
 }
 
-/** The explicit account envelope; sender syntax remains owned by its channel. */
 export function parseAccountQualifiedCommandOwner(entry: string):
   | {
       channelId: string;
@@ -24,7 +23,6 @@ export function parseAccountQualifiedCommandOwner(entry: string):
   return { channelId: canonicalChannelId(channelId), accountId, senderId };
 }
 
-/** Project a config selector into the existing channel-wide grammar, or exclude it. */
 export function resolveCommandOwnerEntryForAccount(
   entry: string | number,
   scope: { channelId?: string | null; accountId?: string | null },
@@ -42,7 +40,6 @@ export function resolveCommandOwnerEntryForAccount(
     : undefined;
 }
 
-/** Config facts for native approvals and delivery; this does not admit a turn. */
 export function resolveCommandOwnerEntries(params: {
   cfg: OpenClawConfig;
   channelId: string;
@@ -54,7 +51,6 @@ export function resolveCommandOwnerEntries(params: {
   });
 }
 
-/** Doctor guidance for channels whose sender IDs are local to a server or tenant. */
 export function collectAccountCommandOwnerWarnings(params: {
   cfg: OpenClawConfig;
   channelId: string;

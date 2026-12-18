@@ -8,11 +8,9 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessions from "./session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
-// An automatic reset keeps the recent tail; a placed background result must not stop it.
 it.each([
   ["idle", false],
   ["daily", false],
-  // Compressed rows without active facts, as rows written before those facts existed.
   ["idle", true],
 ] as const)(
   "keeps the recent tail through a %s reset after a placed background result (compressed, no facts: %s)",
@@ -31,7 +29,6 @@ it.each([
         timestamp: 1,
       });
       await manager.appendMessageAsync({ ...assistantText("started"), timestamp: 2 });
-      // A pending result, as a background run records it while the chat is mid-turn.
       const pending = {
         ...assistantText(legacyRows ? "report line. ".repeat(400) : "report ready"),
         provider: "openclaw",

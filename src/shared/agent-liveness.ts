@@ -16,7 +16,6 @@ export function formatAbandonedLivenessError(error: unknown): string {
   return message || "Agent run ended before producing a complete result.";
 }
 
-/** Coerce any blocked liveness state into an error status while preserving other statuses. */
 export function normalizeBlockedLivenessWaitStatus<
   TStatus extends "ok" | "error" | "timeout" | "pending",
 >(params: {

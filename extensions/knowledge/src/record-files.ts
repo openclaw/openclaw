@@ -4,7 +4,6 @@ import type { Page } from "./page-context.js";
 import { button, el, type RecordDetail } from "./page-dom.js";
 import { icon } from "./ui-icons.js";
 
-/** The File details disclosure: identity facts, raw Markdown and revision history slots. */
 export function fileDetails(ui: Page, r: RecordDetail, id: string, n: number) {
   const { s, feature, failure } = ui;
   const files = el("details", undefined, "knowledge-file-details");

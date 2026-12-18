@@ -47,7 +47,6 @@ export type ModelCatalogPresentation = ModelCatalogResult & {
   retired: boolean;
 };
 
-/** Settings readers share the catalog's accepted display receipt and retirement boundary. */
 export function readModelCatalog(
   client: ModelCatalogClient | null | undefined,
   scope: ModelCatalogReadScope | null | undefined,
@@ -107,14 +106,12 @@ export function resolveModelCatalogState(
   };
 }
 
-/** A failed listing with no last-good rows leaves pickers without a choice. */
 export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
   return result.refreshFailed && !result.models.length
     ? t("chat.modelControls.modelsUnavailable")
     : null;
 }
 
-/** A synchronous display read; the Gateway remains the authority for sending and mutations. */
 export function peekModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams,
@@ -123,7 +120,6 @@ export function peekModelCatalog(
   return peekModelCatalogByKey(client, modelCatalogKey(modelCatalogParams(options)), allowStale);
 }
 
-/** Cache exact Gateway projections; concurrent readers share deadline and refresh intent. */
 export async function loadModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
@@ -190,7 +186,6 @@ export async function loadModelCatalog(
         if (!isAgentDatabaseInspectionPendingError(error)) {
           throw error;
         }
-        // Agent preparation can take minutes after an ordinary Gateway restart.
         await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), controller.signal);
       }
     }
@@ -209,6 +204,7 @@ export async function loadModelCatalog(
     } else {
       complete();
     }
+
   };
   void request()
     .then(

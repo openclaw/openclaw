@@ -9,7 +9,6 @@ vi.mock("../hooks/update.js", async (importOriginal) => ({
     updateNpmInstalledHookPacksMock(...args),
 }));
 
-// These command tests use synthetic install paths; source publication has real-worker coverage.
 vi.mock("../plugins/plugin-source-snapshot-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-source-snapshot-install.js")>()),
   preparePluginInstallSourceSnapshots: async () => ({

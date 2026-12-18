@@ -109,7 +109,6 @@ export function boardDeclarationIsSubset(
   return (
     (requested?.netOrigins ?? []).every((origin) => grantedOrigins.has(origin)) &&
     (requested?.tools ?? []).every((tool) => grantedTools.has(tool)) &&
-    // Definitions are canonical. Every query edit, including narrowing, needs a new decision.
     JSON.stringify(requested?.queries ?? []) === JSON.stringify(granted?.queries ?? [])
   );
 }

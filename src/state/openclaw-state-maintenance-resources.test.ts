@@ -76,7 +76,6 @@ async function expectSession(store: CaptureStore, id: string, expected: object) 
   expect((await store.listSessions()).find((session) => session.id === id)).toMatchObject(expected);
 }
 
-// Plugin state keeps cause text out of its public message; the maintenance refusal is the cause.
 async function expectMissingMaintenanceScope(operation: Promise<unknown>) {
   const error = await operation.then(() => undefined).catch((caught: unknown) => caught);
   const messages: string[] = [];
@@ -300,8 +299,6 @@ it.each(["Doctor", "Gateway lock"] as const)(
         const captureEof = captureBodyEofs.get(response);
         assert(captureEof, "Expected capture to clone the fixture response");
         await captureEof;
-        // TransformStream flush resolves before the consumer observes its terminal read.
-        // Let capture record EOF before this fixture can begin maintenance finalization.
         await nextEventLoopTurn();
       };
       defer(() => finalizeDebugProxyCaptureAsync(settings, deps));

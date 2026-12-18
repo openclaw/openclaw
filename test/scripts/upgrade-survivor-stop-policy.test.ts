@@ -244,7 +244,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       const f = fixture();
       f.writeUnit(seconds);
       f.reload();
-      // An un-reloaded edit must not affect either consumer.
       f.writeUnit(1);
       if (seconds === 330) {
         f.writeUnit(30);
@@ -254,7 +253,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       const { timers, advance } = clock;
 
       if (seconds === 330) {
-        // Repair the manager policy after supervisor launch, before its stop.
         f.writeUnit(330);
         f.reload();
         f.writeUnit(1);
@@ -266,7 +264,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       expect(exit).not.toHaveBeenCalled();
       advance(deadline);
       expect(signalNames()).toEqual(seconds === "infinity" ? ["SIGTERM"] : ["SIGTERM", "SIGKILL"]);
-      // Sending SIGKILL is not extinction; settlement waits for the group observer.
       expect(exit).not.toHaveBeenCalled();
       group.alive = false;
       advance(deadline + 25);
@@ -305,7 +302,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       writeJson(runtimePath, { ...JSON.parse(readFileSync(runtimePath, "utf8")), controlGroup });
       f.writeUnit(30, "KillMode=mixed\n");
       f.reload();
-      // Both the signal policy and deadline must come from the loaded definition.
       f.writeUnit(1, "KillMode=control-group\n");
       let descendantAlive = true;
       let lateDescendantAlive = false;
@@ -318,7 +314,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
               return `populated ${group.alive || descendantAlive || lateDescendantAlive ? 1 : 0}\n`;
             }
             if (file === `/sys/fs/cgroup${controlGroup}/cgroup.procs`) {
-              // PID 45 moved out between enumeration and membership validation.
               return `${group.alive ? "42\n" : ""}${descendantAlive ? "44\n" : ""}45\n${lateDescendantAlive ? "46\n" : ""}`;
             }
             if (/^\/proc\/(42|44|46)\/cgroup$/.test(file)) {
@@ -358,8 +353,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       expect(signals).toEqual(expectedSignals);
       expect(exit).not.toHaveBeenCalled();
       expect(runtime()).toMatchObject({ pid: 0, groupPid: 42, supervisorPid: 43 });
-      // A fork first observed during settlement is owned work too. The previous
-      // member stays live, but must not receive a second signal attempt.
       lateDescendantAlive = true;
       advance(clock.now + 25);
       expectedSignals.push([46, "SIGKILL"]);
@@ -393,7 +386,6 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       expect(log.mock.calls.flat().join(" ")).toContain("stop policy read failed");
       expect(exit).not.toHaveBeenCalled();
       expect(runtime()).toMatchObject({ groupPid: 42, supervisorPid: 43 });
-      // A failed forced kill cannot turn into a clean exit or restart.
       clock.advance(25);
       expect(exit).not.toHaveBeenCalled();
       group.alive = false;
@@ -451,7 +443,6 @@ sendReceipt(${JSON.stringify(ready)}, "ready"); setInterval(() => {}, 1000);`,
       } finally {
         if (existsSync(runtimeFile)) {
           const owned = runtime();
-          // Retire only fixture-owned PIDs; stop then joins the supervisor's zero-ID receipt.
           for (const [pid, killSignal] of [
             [owned.supervisorPid, "SIGTERM"],
             [-owned.groupPid, "SIGKILL"],
@@ -484,7 +475,6 @@ sendReceipt(${JSON.stringify(ready)}, "ready"); setInterval(() => {}, 1000);`,
     expect(probe).toBeDefined();
     const pidFile = join(f.home, "pid");
     writeFileSync(pidFile, "4242\n");
-    // The container reaper may retire an exited supervisor right after the first probe.
     const result = spawnSync(
       "bash",
       [

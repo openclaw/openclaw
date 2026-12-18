@@ -19,7 +19,7 @@ type ModelCatalogInvalidationScope = ModelCatalogReadScope & {
   catalogChanged?: boolean;
   sessionModelRevision?: string;
 };
-export type ModelCatalogCacheUpdate = {
+type ModelCatalogCacheUpdate = {
   type: "published" | "invalidated";
   matches: (scope: ModelsListParams, key: string) => boolean;
 };
@@ -86,10 +86,9 @@ export type ModelCatalogEntry = {
   expiresAt?: number;
 };
 
-// Application lifecycle invalidation must not eagerly load catalog readers or presentation.
 export const modelCatalogCache = new WeakMap<ModelCatalogClient, ModelCatalogCache>();
 
-export const modelCatalogObservers = new WeakMap<
+const modelCatalogObservers = new WeakMap<
   ModelCatalogClient,
   Set<(update: ModelCatalogCacheUpdate) => void>
 >();
@@ -210,7 +209,6 @@ export function publishModelCatalogResult(
   }
   entry.invalidated =
     !discoverySucceeded || (statusChanged && Boolean(result.pendingProviders?.length));
-  // Cooldown expiry changes readiness without publishing a new Gateway generation.
   entry.expiresAt = discoverySucceeded
     ? result.models.reduce(
         (expiresAt, model) => Math.min(expiresAt, model.unavailableUntil ?? Infinity),
@@ -224,8 +222,6 @@ export function publishModelCatalogResult(
   const admissionChanged = requiredSnapshot !== cache.requiresSnapshot;
   for (const pending of cache.requests.get(key)?.values() ?? []) {
     if (discoverySucceeded && (!pending.scope.refresh || (params.refresh && !pending.retired))) {
-      // The partial is already usable. A reader rechecking after a status notice
-      // needs a new wire instead of rejoining this already settled request.
       if (entry.invalidated) {
         pending.retired = true;
       }
@@ -282,7 +278,6 @@ export function peekModelCatalogByKey(
   return entry.result;
 }
 
-/** A connection boundary retires even the last accepted display snapshot. */
 export function clearModelCatalogCache(
   client: ModelCatalogClient,
   options?: { requireSnapshot?: boolean },
@@ -304,7 +299,6 @@ export function clearModelCatalogCache(
   notifyModelCatalogCache(client, () => true);
 }
 
-/** Configuration and identity changes retire display facts until this scope is published again. */
 export function isModelCatalogRetired(
   client: ModelCatalogClient,
   scope: ModelsListParams,
@@ -316,7 +310,6 @@ export function isModelCatalogRetired(
   );
 }
 
-/** An accepted unrestricted receipt also covers another cold view on this connection. */
 export function hasUnrestrictedModelCatalogSnapshot(
   client: ModelCatalogClient | null | undefined,
 ): boolean {
@@ -324,7 +317,6 @@ export function hasUnrestrictedModelCatalogSnapshot(
   return Boolean(cache?.entries.size && cache.requiresSnapshot === false);
 }
 
-/** Retire read eligibility while preserving the last accepted, scoped display snapshot. */
 export function invalidateModelCatalogCache(
   client: ModelCatalogClient,
   scope?: ModelCatalogInvalidationScope,
@@ -353,7 +345,6 @@ export function invalidateModelCatalogCache(
     if (!sessionDefaults) {
       return readScope.sessionKey === scope.sessionKey;
     }
-    // Before routing facts arrive, a bare saved alias cannot be ruled out.
     if (
       readScope.sessionKey !== undefined &&
       !hasUiSessionDefaults(sessionDefaults) &&
@@ -369,8 +360,6 @@ export function invalidateModelCatalogCache(
       readScope.agentId,
     );
   };
-  // A catalog publication retires matching wires. A status notice only asks whether a
-  // still-pending receipt needs one further read; other agents can emit the same notice.
   if (scope?.catalogChanged || scope?.pendingOnly) {
     for (const requests of cache.requests.values()) {
       for (const request of requests) {

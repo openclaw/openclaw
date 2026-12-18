@@ -68,7 +68,7 @@ export function registerCatalogPageHostTests() {
         expect(retainedHost()).toEqual(exhaustedHost);
       };
       expect(request).toHaveBeenNthCalledWith(1, "sessions.catalog.list", listRequest);
-      expect(catalogRows()).toHaveLength(6); // Five of seven exhausted-host rows are visible.
+      expect(catalogRows()).toHaveLength(6);
       expect(loadMore()?.disabled).toBe(false);
       loadMore()?.click();
       await settleCatalog(sidebar);

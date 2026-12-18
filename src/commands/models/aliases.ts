@@ -63,7 +63,6 @@ export async function modelsAliasesAddCommand(
   let warning: string | undefined;
   await updateConfig(
     (cfgLocal, context) => {
-      // Alias resolution must share the snapshot whose hash fences this write.
       const resolved = resolveModelTarget({ raw: modelRaw, cfg: context.runtimeConfig });
       warning = requireKnownModelProvider(
         context.runtimeConfig,
@@ -73,7 +72,6 @@ export async function modelsAliasesAddCommand(
       const nextModels = { ...cfgLocal.agents?.defaults?.models };
       const modelKey = upsertCanonicalModelConfigEntry(nextModels, resolved, context);
       target = modelKey;
-      // Model selection folds alias case, so case variants must not collide.
       for (const [key, entry] of Object.entries(nextModels)) {
         const existing = entry?.alias?.trim();
         if (existing && existing.toLowerCase() === normalizedAlias && key !== modelKey) {
@@ -109,8 +107,6 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
       }
     }
     if (!found) {
-      // Built-in aliases are runtime defaults, not authored config. Match list output's
-      // normalized model keys while retaining explicit alias opt-outs.
       const builtinTarget = DEFAULT_MODEL_ALIASES[normalizedAlias];
       const normalizedModels = normalizeAgentModelMapForConfig(nextModels);
       if (

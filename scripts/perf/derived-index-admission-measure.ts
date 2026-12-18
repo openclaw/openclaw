@@ -1,24 +1,3 @@
-/**
- * Synthetic native agent-open benchmark. No Team data or Gateway/model readiness claim.
- * nice -n 19 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/derived-index-admission-measure.ts --state-dir .local/index-admission --baseline-dir /absolute/prepared-baseline-checkout
- * Both arms load their complete checkout, including its dependencies and tsconfig paths.
- * Choose a pre-fix baseline that supports the seed's schema; incompatible historical schemas refuse normally.
- * Launch standalone samples from their arm's checkout; paired runs do this automatically.
- * Stale-lease samples run inside a native worker; thread CPU includes synchronous SQLite.
- * Stale-lease alternative: add --scenario stale-lease with its matching pre-fix baseline checkout.
- * Its real child opens an alias, commits a row, begins another write, then receives SIGKILL.
- * The admitted parent reopens the canonical file; the old lease path forces baseline FULL.
- * --mode resume reuses an explicitly prepared synthetic seed. Workspaces are not read by this owner.
- * Default: 300k transcript events at 36 KiB, 10k sessions, 12,497 completions, 14 deliveries.
- * --rows 100 --payload-bytes 512 --samples 1 is a setup smoke. Use a fresh state directory.
- * A synthetic prior-catalog seal preserves a real seed close's proof and changes its schema
- * identity after removing the two indexes. This models the upgrade refusal, not an older binary.
- * Each open uses a fresh process; filesystem caches remain warm. Five counterbalanced pairs
- * follow two candidate A/A controls. Separate sampling passes count main-isolate JS allocation.
- * Acceptance: zero full checks in candidate, both indexes restored, lower median open/CPU,
- * and no material JS allocation regression. Owner CPU includes worker threads; external time also records complete process-tree CPU
- * including imports, validation, close and integrity children. Native allocations are excluded. No btrfs/fragmentation or cold-cache claim.
- */
 import assert from "node:assert/strict";
 import { fork, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -208,7 +187,6 @@ if (values.mode === "run" || values.mode === "resume") {
     }
   }
 } else if (staleLease && values.mode === "sample" && isMainThread) {
-  // Match the runtime worker: synchronous SQLite CPU belongs to this measured isolate.
   const worker = new Worker(new URL(import.meta.url), {
     argv: process.argv.slice(2),
     execArgv: ["--import", sourceUrl("scripts/tsx.mjs")],
@@ -397,13 +375,10 @@ if (values.mode === "run" || values.mode === "resume") {
     await new Promise(() => {});
   } else {
     if (staleLease) {
-      // A surviving process already admitted this physical file. The alias gives the
-      // dead peer a real, nonmatching lease path: baseline cannot downgrade to QUICK.
       openOpenClawAgentDatabase(options);
       if (!existsSync(`${options.path}.alias`)) {
         symlinkSync(options.path, `${options.path}.alias`);
       }
-      // Lend the child's exact alias path the surviving owner's physical admission.
       openOpenClawAgentDatabase({ ...options, path: `${options.path}.alias` });
       const holder = fork(
         fileURLToPath(import.meta.url),

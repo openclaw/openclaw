@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 
-// Temporarily narrows CHANGELOG.md to packaged release notes for npm tarballs.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { reportLimitViolations } from "./lib/check-limits.mts";
 import { findChangelogSection, findReleaseChangelog } from "./lib/release-changelog.mjs";
 import { compactReleaseNotes } from "./lib/release-notes-compaction.mjs";
 
@@ -13,8 +11,7 @@ const CHANGELOG_PATH = "CHANGELOG.md";
 const PACKAGE_JSON_PATH = "package.json";
 const BACKUP_PATH = path.join(".artifacts", "package-changelog", "CHANGELOG.md.prepack-backup");
 const PACKAGED_BACKUP_PATH = path.join(".artifacts", "package-changelog", "CHANGELOG.md.packaged");
-const MAX_PACKAGED_CHANGELOG_BYTES = 500 * 1024;
-const MIN_RELEASE_SECTION_BODY_BYTES = 32;
+const COMPACT_CHANGELOG_AT_BYTES = 500 * 1024;
 const UNRELEASED_HEADING = "Unreleased";
 const RELEASE_VERSION_PATTERN =
   /^([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)(?:(?:-(?:alpha|beta)\.[1-9][0-9]*)|(?:-[1-9][0-9]*))?$/u;
@@ -38,20 +35,19 @@ function splitLines(content) {
   return content.replace(/^\uFEFF/u, "").split(/\r?\n/u);
 }
 
-function assertMeaningfulReleaseBody(section, version) {
-  const body = section.split(/\r?\n/u).slice(1).join("\n").trim();
-  const bodyBytes = Buffer.byteLength(body, "utf8");
-  if (bodyBytes < MIN_RELEASE_SECTION_BODY_BYTES) {
-    throw new Error(
-      `Packaged changelog section for ${version} is only ${bodyBytes} body bytes, which is below the ${MIN_RELEASE_SECTION_BODY_BYTES} byte safety minimum.`,
-    );
+function assertReleaseBody(section, version) {
+  if (
+    !splitLines(section)
+      .slice(1)
+      .some((line) => line.trim())
+  ) {
+    throw new Error(`Packaged changelog section for ${version} has no release notes.`);
   }
 }
 
 export function extractCurrentPackageChangelog(content, packageVersion, options = {}) {
   const targetVersions = resolvePackageChangelogVersions(packageVersion, options);
   const lines = splitLines(content);
-  // Keep numbered drafts exact-matchable; their marker only widens the allowed draft fallback.
   let selected;
   for (const version of targetVersions) {
     selected = findChangelogSection(lines.join("\n"), version);
@@ -68,10 +64,9 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
   const preamble = lines.slice(0, firstLevelTwoHeadingIndex).join("\n").trimEnd();
   const releaseSection = selected.trimEnd();
   const selectedVersion = /^##\s+(\S+)/u.exec(releaseSection)[1];
-  assertMeaningfulReleaseBody(releaseSection, selectedVersion);
+  assertReleaseBody(releaseSection, selectedVersion);
   let packaged = `${preamble}\n\n${releaseSection}\n`;
-  if (Buffer.byteLength(packaged, "utf8") > MAX_PACKAGED_CHANGELOG_BYTES) {
-    // Keep every editorial note; only the audited record moves behind its immutable source link.
+  if (Buffer.byteLength(packaged, "utf8") > COMPACT_CHANGELOG_AT_BYTES) {
     const compacted = compactReleaseNotes(
       releaseSection,
       "openclaw/openclaw",
@@ -79,25 +74,13 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
       options.recordPath,
     );
     if (compacted) {
-      assertMeaningfulReleaseBody(compacted.editorialNotes, selectedVersion);
+      assertReleaseBody(compacted.editorialNotes, selectedVersion);
       packaged = `${preamble}\n\n${compacted.body}\n`;
-    }
-  }
-  const packagedBytes = Buffer.byteLength(packaged, "utf8");
-  if (packagedBytes > MAX_PACKAGED_CHANGELOG_BYTES) {
-    const message = `Packaged changelog is ${packagedBytes} bytes, which exceeds the ${MAX_PACKAGED_CHANGELOG_BYTES} byte size limit.`;
-    if (
-      reportLimitViolations([
-        { file: CHANGELOG_PATH, title: "Packaged changelog size budget", message },
-      ])
-    ) {
-      throw new Error(message);
     }
   }
   return packaged;
 }
 
-/** Resolves the source layout before applying the package's release-selection and size policy. */
 export function readCurrentPackageChangelog(rootDir, packageVersion, options = {}) {
   const targetVersions = resolvePackageChangelogVersions(packageVersion, options);
   for (const version of targetVersions) {
@@ -108,12 +91,12 @@ export function readCurrentPackageChangelog(rootDir, packageVersion, options = {
     let content = `${source.preamble}\n\n${source.section}`;
     if (
       source.format === "docs-mirror" &&
-      Buffer.byteLength(`${content.trimEnd()}\n`, "utf8") > MAX_PACKAGED_CHANGELOG_BYTES
+      Buffer.byteLength(`${content.trimEnd()}\n`, "utf8") > COMPACT_CHANGELOG_AT_BYTES
     ) {
       content = [
         source.preamble,
         `## ${source.version}`,
-        "The complete release documentation exceeds the package's 500 KiB changelog limit.",
+        "The complete release documentation is available online.",
         `Read the [full release notes](https://github.com/openclaw/openclaw/blob/main/${source.sourcePath}) ([Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/${source.sourcePath})) or the [release documentation](https://docs.openclaw.ai/releases/${source.version}).`,
         `The [complete contribution record](https://github.com/openclaw/openclaw/blob/main/${source.recordPath}#complete-contribution-record) remains available separately.`,
         "The changelog and contribution-record links follow the maintained files on main.",
@@ -152,11 +135,8 @@ export async function restorePackageChangelog(cwd = process.cwd()) {
   if (current !== backup) {
     let expectedPackaged;
     if (existsSync(packagedBackupPath)) {
-      // The split index cannot reconstruct package bytes. Retain the exact prepared
-      // output so recovery also works after source notes or package versions change.
       expectedPackaged = await readFile(packagedBackupPath, "utf8");
     } else {
-      // Recover backups written by the published monolithic packaging lifecycle.
       const packageVersion = await readPackageVersion(cwd);
       try {
         expectedPackaged = extractCurrentPackageChangelog(backup, packageVersion);

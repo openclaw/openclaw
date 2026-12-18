@@ -4,6 +4,7 @@ import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { SessionEventSubscriberRegistry } from "./server-chat-state.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
@@ -142,7 +143,7 @@ export function createSessionLifecyclePublisher(
         },
         sessionEventConnIds,
         {
-          dropIfSlow: true,
+          dropIfSlow: phase !== "end" && phase !== "error",
           sessionEventSubscriptionKeys: [
             agentId ? resolveSessionSubscriptionKey(sessionKey, agentId) : sessionKey,
           ],
@@ -175,8 +176,6 @@ export function createSessionLifecyclePublisher(
             }
           });
         };
-        // Terminal writes serialize with restart markers. Reload only after the
-        // write so subscribers see the canonical post-race session state.
         void persistence
           .then(
             async () => {
@@ -190,6 +189,7 @@ export function createSessionLifecyclePublisher(
             },
           )
           .catch((error: unknown) => {
+            emitSessionLifecycleEvent({ sessionKey, agentId, reason: "run-settled" });
             logError(
               `gateway: terminal session snapshot publication failed: ${formatErrorMessage(error)}`,
             );
@@ -239,7 +239,6 @@ export function createSessionLifecyclePublisher(
             return;
           }
           broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
-          // Failed preparation/publication must leave the next observation publishable.
           if (runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);
           }

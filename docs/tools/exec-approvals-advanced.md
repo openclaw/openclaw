@@ -79,6 +79,10 @@ your safe-bin executable lives in package-manager/user paths (for example
 `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/snap/bin`), add them
 explicitly to `tools.exec.safeBinTrustedDirs`.
 
+Trust is checked against the resolved real path. When a safe bin is a link to a
+binary with a different name (for example `/usr/bin/tr -> /bin/busybox`), it
+runs through the link so multi-call binaries start the named tool.
+
 ### Shell chaining, wrappers, and multiplexers
 
 Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment
@@ -106,6 +110,16 @@ inner executable path instead of the wrapper path. Shell multiplexers
 (`busybox`, `toybox`) are unwrapped for shell applets (`sh`, `ash`, etc.) the
 same way. If a wrapper or multiplexer cannot be safely unwrapped, no allowlist
 entry is persisted automatically.
+
+Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
+`yarn exec|dlx`, `bunx`) resolve commands through the project or registry. Their
+allowlist entries therefore match the package manager itself. "Always allow
+here" binds the manager's complete arguments and working directory, so repeating
+the approved command does not prompt again. An entry for `git` does not cover
+`npx git status`; existing inner-command grants require a fresh approval for
+the package-manager command. A manual path-only entry for `npx` grants broad
+access to that package manager. The existing one-shot restrictions for
+`--package`, `-C`, `--workspace`, and inline shell commands still apply.
 
 If you allowlist interpreters like `python3` or `node`, prefer
 `tools.exec.strictInlineEval=true` so inline eval still requires reviewer or
@@ -435,6 +449,9 @@ old approval ID.
 
 ### macOS IPC flow
 
+This flow applies to the app's built-in node and to headless nodes started with
+`OPENCLAW_NODE_EXEC_HOST=app`. A headless node runs commands locally by default.
+
 ```
 Gateway -> Node Service (WS)
                  |  IPC (UDS + token + HMAC + TTL)
@@ -503,11 +520,16 @@ a target without `threadId` posts to the top-level destination.
 No. Session delivery only controls where the prompt appears. It does not by itself authorize every
 participant in that chat to approve.
 
-For generic same-chat `/approve`, the sender must already be authorized for commands in that
-channel session. If the channel exposes explicit approval approvers, those approvers can authorize
-the `/approve` action even when they are not otherwise command-authorized in that session.
+On external channels without an approval adapter, such as LINE, command access alone is not
+enough. For same-chat `/approve`, OpenClaw must recognize the sender as a command owner when
+it accepts the command. The channel and account must also be eligible to receive the approval
+request. If you have command access but are not an owner, ask an owner to review the pending request.
 
-Some channels are stricter. Discord, Telegram, Matrix, Slack native approval DMs, and similar
+Channels with an approval adapter keep their own approver rules. Explicit approvers can use
+`/approve` even without general command access in that session. Gateway clients with the required
+approval scope can still decide requests directly.
+
+Discord, Telegram, Matrix, Slack native approval DMs, and similar
 native approval clients use their resolved approver lists for approval authorization. For example,
 a Telegram forum-topic approval prompt can be visible to everyone in the topic, but only numeric
 Telegram user IDs resolved from `channels.telegram.execApprovals.approvers` or

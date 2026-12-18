@@ -1,11 +1,10 @@
-// On-demand syntax census for the remaining Solid migration work.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import { loadCheckSources } from "./lib/check-sources.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 export const PLUGIN_UI_SOURCE_ROOTS = [
   "extensions/workboard/browser",
@@ -66,7 +65,7 @@ export function readInventorySources(
     ),
   ].toSorted();
   if (ref || staged) {
-    return loadRatchetSources(root, paths, ref);
+    return loadCheckSources(root, paths, ref);
   }
   return new Map(
     paths
@@ -163,7 +162,6 @@ export function bindingScope(node: ts.Node, tree: ts.SourceFile, functionOnly = 
   return tree;
 }
 
-// Sibling views may use the same local name for different Lit exports.
 function createLitNameResolver(tree: ts.SourceFile) {
   const scopes = new WeakMap<ts.Node, Map<string, LitBinding>>();
   const bind = (scope: ts.Node, name: string, binding: LitBinding) => {
@@ -335,8 +333,6 @@ export function countMigrationSources(root: string, sources: ReadonlyMap<string,
     const metrics = emptyMetrics();
     const canonicalName = createLitNameResolver(tree);
     const visit = (node: ts.Node): void => {
-      // Count module references, including side-effect imports, exports, import types,
-      // and dynamic imports. Comments and ordinary strings never become imports.
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         isLitModule(node.moduleSpecifier)

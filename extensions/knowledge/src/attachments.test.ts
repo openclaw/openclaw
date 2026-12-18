@@ -39,7 +39,6 @@ async function fixture() {
   };
 }
 
-// Register the plugin on the fixture API, capturing session actions and tool factories.
 async function register(f: any) {
   const actions = new Map(),
     factories = new Map();
@@ -103,6 +102,8 @@ it("large Unicode source survives chunking, bounded preview, restart, search and
   const stored = await readFile(path.join(f.root, "private", evidence.path));
   expect(stored.equals(bytes), "stored original bytes").toBe(true);
   const receipt = await f.service.save_page(draft([evidence]), f.owner);
+  const committed = execFileSync("git", ["show", `HEAD:private/${evidence.path}`], { cwd: f.root });
+  expect(committed.equals(bytes), "Git original bytes").toBe(true);
   const service = createKnowledgeService(f.api),
     read = await service.record_detail({ includeEvidence: true, id: receipt.id }, f.owner);
   expect(read.record!.valid).toBeTruthy();
@@ -128,8 +129,9 @@ it("large Unicode source survives chunking, bounded preview, restart, search and
   expect(search, "No undefined line locators for whole-file evidence").toStrictEqual(
     jsonRoundTrip(search),
   );
-  const committed = execFileSync("git", ["show", `HEAD:private/${evidence.path}`], { cwd: f.root });
-  expect(committed.equals(bytes), "Git original bytes").toBe(true);
+  expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).trim()).toBe(
+    receipt.git?.commit,
+  );
 });
 
 it("binary/PDF originals are never coerced into UTF-8; media remains outside automatic Git", async () => {
@@ -196,6 +198,26 @@ it("upload resumes across reload, exact chunks replay, divergent chunks and meta
     (await service.records_detail({}, f.owner)).total,
     "Uploading is independent of page publication",
   ).toBe(0);
+});
+
+it("keeps grouped uploads recoverable if an earlier original changes during installation", async () => {
+  const f = await fixture(),
+    access = accessFor(f.owner, true);
+  const first = uploadInput({ data: Buffer.from("first").toString("base64") });
+  const second = uploadInput({ data: Buffer.from("second").toString("base64") });
+  const file = path.join(f.root, "private", "artifacts", first.requestId, first.filename);
+  let staged = 0;
+  const writer = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "attachment-after-stage" && ++staged === 2) {
+      fs.writeFileSync(file, "other");
+    }
+  });
+  await expect(writer.attachMany([first, second], access)).rejects.toThrow(/hash or size/);
+  expect(await readFile(file, "utf8")).toBe("other");
+  await rm(file);
+  const retried = await new KnowledgeStorage(f.config).attachMany([second, first], access);
+  expect(retried.map((result) => result.requestId)).toEqual([second.requestId, first.requestId]);
+  expect(await readFile(file, "utf8")).toBe("first");
 });
 
 it("attachment authority, record-scoped reads, tampering, paths and links are enforced", async () => {
@@ -367,8 +389,6 @@ it("conversation uploads and downloads cannot reach private originals or receipt
   );
 });
 
-// Exercise the public SDK boundary, not just the storage service. Base64 must
-// fit host JSON validation on both upload and download.
 it("native feature adapter accepts full-size upload and download chunks", async () => {
   const f = await fixture(),
     { actions } = await register(f);

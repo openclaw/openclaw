@@ -11,9 +11,6 @@ import {
   type IMessageCatchupCursor,
 } from "../state-contract.js";
 
-// Legacy opt-in catchup replays missed chat.db rows through the live inbound
-// evaluation and dispatch path.
-
 const DEFAULT_MAX_AGE_MINUTES = 120;
 const MAX_MAX_AGE_MINUTES = 12 * 60;
 const DEFAULT_PER_RUN_LIMIT = 50;
@@ -28,7 +25,6 @@ type IMessageCatchupConfig = NonNullable<IMessageAccountConfig["catchup"]>;
 export type IMessageCatchupRow = {
   guid: string;
   rowid: number;
-  /** Timestamp in ms since epoch. */
   date: number;
   isFromMe?: boolean;
 };
@@ -177,15 +173,8 @@ export type CatchupFetchFn = (params: {
 }) => Promise<{
   resolved: boolean;
   rows: IMessageCatchupRow[];
-  /** Raw response watermark, including unparseable rows, to prevent replay stalls. */
   highWatermarkRowid?: number;
-  /** Companion to `highWatermarkRowid` — highest `date` seen in the raw response. */
   highWatermarkMs?: number;
-  /**
-   * True when the fetcher reached every eligible source row for this pass.
-   * False means a best-effort partial pass occurred (for example one chat
-   * history fetch failed, or the global cap left rows for a later startup).
-   */
   fullyCaughtUp?: boolean;
 }>;
 
@@ -257,10 +246,8 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
     fetchedCount: 0,
     replayed: 0,
     skippedFromMe: 0,
-    // GUIDs already at the retry ceiling before this pass.
     skippedGivenUp: 0,
     failed: 0,
-    // GUIDs that reached the retry ceiling during this pass.
     givenUp: 0,
   };
 
@@ -283,13 +270,9 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
   summary.fullyCaughtUp = fetchResult.fullyCaughtUp !== false;
   summary.fetchedCount = fetchResult.rows.length;
 
-  // Stable order: process oldest-first so the cursor advances monotonically
-  // and a mid-run failure leaves a usable lastSeenRowid for the next pass.
   const rows = fetchResult.rows.toSorted((a, b) => a.rowid - b.rowid);
   const failureRetries = { ...cursor?.failureRetries };
 
-  // Held failures cap the persisted cursor below their rowid so the next pass
-  // retries them. Durable ingress tombstones reject replayed successes above it.
   const cursorBeforeMs = cursor?.lastSeenMs ?? windowStartMs;
   const cursorBeforeRowid = cursor?.lastSeenRowid ?? 0;
   let highWatermarkMs = cursorBeforeMs;
@@ -300,12 +283,9 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
     if (row.rowid <= sinceRowid) {
       continue;
     }
-    // A held failure clamps the final cursor below this watermark.
     highWatermarkMs = Math.max(highWatermarkMs, row.date);
     highWatermarkRowid = Math.max(highWatermarkRowid, row.rowid);
     if (row.date < ageBoundMs) {
-      // Row predates the recency ceiling. Skip but advance the cursor so we
-      // don't re-fetch it next pass.
       continue;
     }
     if (row.isFromMe) {
@@ -349,15 +329,11 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
       );
       continue;
     }
-    // Below the retry ceiling: hold the cursor BEFORE this row so the next
-    // pass retries it. Rows are sorted ascending, so the first held failure
-    // is the lowest-rowid one — clamp the persisted cursor at its rowid - 1.
     if (earliestHeldFailureRow === null || row.rowid < earliestHeldFailureRow.rowid) {
       earliestHeldFailureRow = row;
     }
   }
 
-  // Advance past unparseable source rows unless a held failure requires a retry.
   if (earliestHeldFailureRow === null) {
     if (typeof fetchResult.highWatermarkMs === "number") {
       highWatermarkMs = Math.max(highWatermarkMs, fetchResult.highWatermarkMs);

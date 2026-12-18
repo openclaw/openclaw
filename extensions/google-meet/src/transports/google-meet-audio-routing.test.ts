@@ -161,7 +161,11 @@ it.each([
   }
 });
 
-it.each([true, false])("requires current Meet capture ownership (%s)", async (owns) => {
+it.each([
+  [true, "https://meet.google.com/abc-defg-hij"],
+  [true, "https://meet.google.com/meet/abc-defg-hij?hl=en"],
+  [false, "https://meet.google.com/abc-defg-hij"],
+])("requires current Meet capture ownership (%s, %s)", async (owns, href) => {
   const url = "https://meet.google.com/abc-defg-hij";
   const source = GOOGLE_MEET_PLATFORM_ADAPTER.browser.buildAudioCaptureScript?.({
     action: "start",
@@ -171,7 +175,7 @@ it.each([true, false])("requires current Meet capture ownership (%s)", async (ow
   });
   const result = runInNewContext(`(${source})()`, {
     URL,
-    location: { href: url },
+    location: { href },
     window: {
       __openclawMeetAudioSession: owns ? "session-1" : "session-2",
       __openclawMeetPlayback: { early: true },

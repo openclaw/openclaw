@@ -1,4 +1,3 @@
-// Revision counters each admission shares with its workers.
 export const SqliteDatabaseGenerationSlot = {
   schemaRevision: 0,
   factRevision: 1,

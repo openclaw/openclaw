@@ -3,9 +3,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, test, vi } from "vitest";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
-/**
- * Gateway session store RPC tests.
- */
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { CronJob } from "../cron/types.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -319,7 +316,6 @@ test("sessions.list configuredAgentsOnly keeps configured-agent children and hid
       agentId: "local",
       entries: { main: { sessionId: "sess-local", updatedAt: 10 } },
     });
-    // Physical stores hydrate once before either warm selection policy runs.
     await directSessionHandlerReq("sessions.list", { includeGlobal: false, includeUnknown: false });
     const configuredOnly = await directSessionHandlerReq<SessionsListResult>("sessions.list", {
       includeGlobal: false,
@@ -358,7 +354,6 @@ test("write-scoped operators manage chat organization but not admin session sett
       "topic-a": {
         sessionId: "sess-topic-a",
         updatedAt: now - 60_000,
-        // Stored channel-derived name; a user rename (label) must beat it.
         displayName: "channel topic",
       },
       "topic-b": { sessionId: "sess-topic-b", updatedAt: now - 30_000 },
@@ -366,7 +361,6 @@ test("write-scoped operators manage chat organization but not admin session sett
   });
 
   const { getRuntimeConfig, writeConfigFile } = await getGatewayConfigModule();
-  // Catalog workers need the fixture model in configuration, not a host-only discovery mock.
   await writeConfigFile({
     ...getRuntimeConfig(),
     models: {
@@ -454,8 +448,6 @@ test("write-scoped operators manage chat organization but not admin session sett
       modelOverride: "gpt-test-a",
       providerOverride: "openai",
     });
-    // Sticky configured-default persistence is handler policy and is covered by
-    // sessions-mutations.sticky-model.test.ts; this dispatch proof asserts session state only.
   } finally {
     ws.close();
   }
@@ -477,7 +469,6 @@ test("chat.inject writes to the transcript owner after the requested row's facts
   const rowsBefore = (await ownerRows()).length;
   const { ws } = await openClient();
   try {
-    // Reading the base row must not make it the owner of the shared transcript.
     expect((await rpcReq(ws, "sessions.abort", { key: baseKey })).ok).toBe(true);
     for (const message of ["first", "second"]) {
       const injected = await rpcReq(ws, "chat.inject", { sessionKey: baseKey, message });
@@ -568,7 +559,6 @@ test.each([false, true])(
       ["bound", { enabled: false }],
     ]);
 
-    // Restoring must not silently re-arm schedules that archive disabled.
     update.mockClear();
     const restored = await directSessionHandlerReq(
       "sessions.patch",
@@ -583,8 +573,6 @@ test.each([false, true])(
     expect(restored.ok).toBe(true);
     expect(update).not.toHaveBeenCalled();
 
-    // Cron mutations are admin surface: a write-scoped operator can archive but
-    // must not cascade into disabling admin-managed schedules.
     const writeScopedClient = {
       connect: { scopes: ["operator.write"] },
     } as unknown as NonNullable<Parameters<typeof directSessionHandlerReq>[2]>["client"];

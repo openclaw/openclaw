@@ -419,7 +419,6 @@ describe("requester-settle processing survives later user turns", () => {
       }
       rotateAgentEventLifecycleGeneration();
       const replay = await prepare();
-      // Timeouts remain nonfinal; they must not become a successful duplicate acknowledgement.
       expectNoReconciliation(replay);
       await release(replay);
     },
@@ -519,7 +518,6 @@ it("persists subagent completion handoff prompts as hidden inter-session turns",
       ],
     },
   });
-  // The completion's runtime context is saved after this turn; replay needs the turn itself.
   await withTurn(params, async (recorder) => {
     expect(await recorder.persistApproved()).toMatchObject({ appended: true });
   });
@@ -611,7 +609,6 @@ it.each([
       const retained = await pendingInputs.listSessionPendingInputs(target);
       expect(retained.items).toMatchObject([{ state: "queued", message: input }]);
       const prepareAndRelease = (candidate: TurnParams) => withTurn(candidate, async () => {});
-      // A renamed connection still matches the accepted input, but cannot take its live custody.
       await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
       for (const mismatch of [
         { message: "Changed result", effectiveTranscriptInputText: "Changed result" },

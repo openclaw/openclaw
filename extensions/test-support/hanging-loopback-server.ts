@@ -48,8 +48,6 @@ export async function startHangingLoopbackServer(): Promise<{
     }
   };
 
-  // Accept the request and deliberately never respond, so the guarded fetch
-  // stays pending until the deadline aborts it.
   const server = createServer((req, _res) => {
     requests.push(req.url ?? "");
     req.resume();

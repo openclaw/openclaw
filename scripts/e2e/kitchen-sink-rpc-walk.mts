@@ -1,4 +1,3 @@
-// Walks the kitchen-sink gateway RPC scenario for E2E smoke coverage.
 import childProcess, {
   type ChildProcess,
   type SpawnOptions,
@@ -12,7 +11,6 @@ import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-// The target cwd may be outside this checkout, without our tsconfig aliases.
 import { asRecord, isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { hasNonEmptyString } from "../../packages/normalization-core/src/string-coerce.ts";
 import { appendBoundedTail } from "../lib/bounded-output-tail.mjs";
@@ -966,7 +964,6 @@ async function rpcCall(method: string, params: unknown, options: RpcCallOptions)
   const module = await loadCallGatewayModule(options.runner);
   const payload = module
     ? await module.callGateway({
-        // Match gateway call: plugin RPCs are unknown to the backend scope map.
         mode: "cli",
         config: readJson(options.env.OPENCLAW_CONFIG_PATH),
         configPath: options.env.OPENCLAW_CONFIG_PATH,
@@ -1092,8 +1089,6 @@ async function retryRpcCall(method: string, params: unknown, options: RpcCallOpt
 function isRetryableGatewayCallError(error: unknown) {
   const text = error instanceof Error ? error.message : String(error);
   return (
-    // Typed request errors carry the Gateway's own retry verdict, such as a
-    // cold `talk.catalog` read answering UNAVAILABLE while its snapshot warms.
     asRecord(error).retryable === true ||
     isRetryableTransientNetworkError(error) ||
     text.includes("gateway starting") ||
@@ -2543,8 +2538,6 @@ function tailText(text: string) {
 }
 
 export function kitchenSinkResourceEnv(env: ProcessEnv = process.env): ProcessEnv {
-  // The runner owns network/resource isolation. Do not carry developer secrets,
-  // loader flags, proxy credentials, or unrelated OpenClaw state into the child.
   return {
     PATH: env.PATH,
     LANG: "C.UTF-8",
@@ -2677,7 +2670,6 @@ export async function runKitchenSinkResourceToolWorkload(
   );
 }
 
-/** One frozen host package root as cwd per process; callers own outer deadlines and mock cleanup. */
 export async function runResourceGatewayCase(options: {
   result: GatewayResourceCase;
   runtime: ReturnType<typeof resolveResourceGatewayRuntime>;
@@ -2690,7 +2682,6 @@ export async function runResourceGatewayCase(options: {
   } = options;
   delete result.error;
   const { root, env }: { root: string; env: KitchenSinkEnv } = makeEnv(kitchenSinkResourceEnv());
-  // The shared host must not select a fixture personality for other workloads.
   delete env.OPENCLAW_KITCHEN_SINK_PERSONALITY;
   const logPath = path.join(root, "gateway.log");
   let child: ChildProcess | undefined;
@@ -2717,7 +2708,6 @@ export async function runResourceGatewayCase(options: {
         auth: { mode: "token", token: TOKEN },
         controlUi: { enabled: false },
       },
-      // A memory slot can activate a plugin outside the allowlist.
       plugins: { enabled: false, slots: { memory: "none" } },
     });
     const context = {
@@ -2809,7 +2799,6 @@ export async function runResourceGatewayCase(options: {
           signal: child.signalCode,
         };
         assertKitchenSinkResourceShutdown(result.shutdown);
-        // Service-stop errors arrive during shutdown; inspect only after join.
         assertNoErrorLogs(logPath);
       } catch (error) {
         fail(`Shutdown failed: ${String(error)}`);
@@ -2932,8 +2921,6 @@ async function profileKitchenSinkResources(reportPath: string) {
             await rpc("plugins.list", {}),
             enabled,
           );
-          // Equal warmup and neutral work isolate enabled-plugin host overhead.
-          // Never retry measured RPCs: a failed response must remain a failed operation.
           assertGatewayHealthPayload(await rpc("health", { probe: true }));
           const idle = async (phase: string) => {
             const before = await sample();

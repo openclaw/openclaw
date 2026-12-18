@@ -49,6 +49,8 @@ import {
   isUnassignedPreparation,
   showPreparationRow,
   type SnapshotImage,
+  type SnapshotPinPreview,
+  type SnapshotPinTarget,
   type SnapshotsResult,
 } from "./cloud-worker-environment-model.ts";
 import { CloudWorkerMachinePool } from "./cloud-worker-machine-pool.tsx";
@@ -66,6 +68,8 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 type MutationKind = "preparing" | "mutating" | "recovering" | "destroying";
 type MutationSlot = "preparing" | "image" | "destroying";
+type PinReceipt = SnapshotPinTarget & { pinned: SnapshotImage["pinned"] };
+type InventoryRead = { images?: { pinReceipt?: PinReceipt } };
 const preparationErrors = new Map([
   ["capacity", "capacity"],
   ["invalid_project", "invalidProject"],
@@ -75,6 +79,14 @@ const preparationErrors = new Map([
 
 function isUnreadableEnvironment(environment: EnvironmentSummary) {
   return environment.type === "worker" && environment.status === "error" && !environment.worker;
+}
+
+function applyPinReceipt(result: SnapshotsResult | null, receipt: PinReceipt) {
+  const image = result?.images.find((candidate) => candidate.profileKey === receipt.profileKey);
+  const checkpoint = receipt.previous ? image?.previous : image;
+  if (checkpoint?.checkpointId === receipt.checkpointId) {
+    checkpoint.pinned = receipt.pinned;
+  }
 }
 
 export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) {
@@ -94,7 +106,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   const readPending = createMemo<boolean>(() => loadRequest()?.promise.then(() => false) ?? false, {
     loadingValue: true,
   });
-  // Keep accepted inventory visible while optional image details are still loading.
   const loading = () => isPending(readPending) || latest(readPending);
   const [notice, setNotice] = createSignal<string | null>(null);
   const operations: Partial<Record<MutationSlot, GatewayConnectionScope>> = {};
@@ -104,14 +115,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function showFeedback(promise: Promise<void>) {
     void setFeedback(() => promise);
-    // The error boundary may retire before its admitted work settles.
     void promise.catch(() => {});
   }
 
   const dismissed = new Set<string>();
 
   let refreshAgain = false;
-  let activeLoad: object | undefined;
+  let activeLoad: InventoryRead | undefined;
 
   const polling = createTimeout(() => void load(), 10_000);
   let previousInputs: readonly [string | null | undefined, boolean] | undefined;
@@ -166,11 +176,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     const [preparing, setPreparing] = createOptimistic(false);
     const [image, setImage] = createOptimistic(false);
     const [destroying, setDestroying] = createOptimistic(false);
+    const [pin, setPin] = createOptimistic<SnapshotPinPreview | undefined>(undefined);
     return {
       epoch,
       preparing: { read: preparing, write: setPreparing },
       image: { read: image, write: setImage },
       destroying: { read: destroying, write: setDestroying },
+      pin: { read: pin, write: setPin },
     };
   });
   const presentMutation = action(function* (
@@ -178,9 +190,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     slot: MutationSlot,
     settled: Promise<void>,
     retired: Promise<void>,
+    pin?: SnapshotPinPreview,
   ) {
     if (current.epoch === gateway.readEpoch()) {
       current[slot].write(true);
+      if (pin) {
+        current.pin.write(pin);
+      }
     }
     yield Promise.race([settled, retired]);
   });
@@ -196,7 +212,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     }
   }
   onSettled(() => {
-    // Config and permission receipts invalidate the inventory at their synchronous owners.
     const stop = runtime.subscribe(syncInventoryInputs);
     syncInventoryInputs();
     return () => {
@@ -230,7 +245,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (!scope || !canCallNow("environments.list") || document.visibilityState === "hidden") {
       return undefined;
     }
-    const request = {};
+    const request: InventoryRead = {};
     activeLoad = request;
     const promise = (async () => {
       try {
@@ -260,11 +275,15 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         ) {
           setNotice(null);
         }
-        // Capture settles before worker readiness; read images after that readiness snapshot.
-        const result = canCallNow("crabbox.images.list")
-          ? await scope.client.request<SnapshotsResult>("crabbox.images.list", {})
-          : null;
+        let result: SnapshotsResult | null = null;
+        if (canCallNow("crabbox.images.list")) {
+          request.images = {};
+          result = await scope.client.request<SnapshotsResult>("crabbox.images.list", {});
+        }
         if (gateway.isCurrent(scope)) {
+          if (result && request.images?.pinReceipt) {
+            applyPinReceipt(result, request.images.pinReceipt);
+          }
           setView((draft) => {
             draft.result = result;
           });
@@ -283,7 +302,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         if (gateway.isCurrent(scope) && activeLoad === request) {
           activeLoad = undefined;
           polling.cancel();
-          // This native microtask samples settled state once for polling, without subscribing.
           queueMicrotask(() => {
             if (!gateway.isCurrent(scope)) {
               return;
@@ -371,8 +389,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     await runSnapshotMutation(scope, "destroying", async () => {
       await scope.client.request("environments.destroy", { environmentId });
       if (gateway.isCurrent(scope)) {
-        // The Gateway keeps a terminal build record until its retention window ends, so
-        // clearing the row is a local view decision that lasts until this page reloads.
         if (dismiss) {
           dismissed.add(environmentId);
           setView((draft) => {
@@ -466,7 +482,12 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     ) {
       return;
     }
-    void runSnapshotMutation(scope, "mutating", async () => {
+    const pinned = !checkpoint.pinned;
+    const pin =
+      operation === "pin" && (image.projectKey || image.projectLabel || image.projectRoot)
+        ? { profileKey: image.profileKey, checkpointId, previous, pinned }
+        : undefined;
+    const mutate = async () => {
       if (operation !== "pin") {
         const confirmed = await confirm({
           title: i18n.t(`cloudWorkersPage.snapshots.${operation}Title`),
@@ -490,23 +511,40 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         if (result.status === "retiring") {
           resultNotice = i18n.t("cloudWorkersPage.snapshots.deletionRetiring");
         }
-      } else {
-        await scope.client.request<SnapshotImage>(method, {
+      } else if (operation === "pin") {
+        const receipt = await scope.client.request<SnapshotImage>(method, {
           checkpointId,
-          ...(operation === "pin" ? { pinned: !checkpoint.pinned } : {}),
+          pinned,
         });
+        const written = previous ? receipt.previous : receipt;
+        if (
+          pin &&
+          gateway.isCurrent(scope) &&
+          receipt.profileKey === pin.profileKey &&
+          written?.checkpointId === checkpointId
+        ) {
+          const confirmed = { ...pin, pinned: written.pinned };
+          setView((draft) => applyPinReceipt(draft.result, confirmed));
+          if (activeLoad?.images) {
+            activeLoad.images.pinReceipt = confirmed;
+          }
+        }
+      } else {
+        await scope.client.request(method, { checkpointId });
       }
       if (gateway.isCurrent(scope)) {
         setNotice(resultNotice);
         await load();
       }
-    });
+    };
+    void runSnapshotMutation(scope, "mutating", mutate, pin);
   }
 
   async function runSnapshotMutation(
     scope: GatewayConnectionScope,
     kind: MutationKind,
     mutate: () => Promise<void>,
+    pin?: SnapshotPinPreview,
   ) {
     const slot = kind === "mutating" || kind === "recovering" ? "image" : kind;
     if (operations[slot]) {
@@ -549,12 +587,11 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (kind !== "mutating") {
       showFeedback(pending);
     }
-    // Commit owner receipts before starting a presentation-only action transition.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
     if (operations[slot] === scope && gateway.isCurrent(scope)) {
-      await presentMutation(current, slot, settled, retired);
+      await presentMutation(current, slot, settled, retired, pin);
     }
     return settled;
   }
@@ -590,7 +627,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     const key = selected();
     return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
   });
-  // First-load readiness survives credential changes; scoped inventory still clears.
   return (
     <Show
       when={!canCall("environments.list") || view.initialInventorySettled}
@@ -670,6 +706,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
                     busy={presentation().image.read() || presentation().preparing.read()}
                     refreshing={loading()}
                     canCall={canCall}
+                    pinPreview={presentation().pin.read()}
                     deleteReason={deleteReason}
                     onRebuild={prepare}
                     onMutate={mutateImage}

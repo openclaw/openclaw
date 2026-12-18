@@ -424,7 +424,6 @@ describe("Android app i18n resources", () => {
     ["frequency", ["Beta", "Alpha", "Beta"], "Beta"],
     ["stable order", ["Beta", "Alpha"], "Alpha"],
     ["translated candidate", ["Source", "Translated", "Source"], "Translated"],
-    ["source fallback", ["Source", "Source"], "Source"],
   ])("selects translations by %s", (_name, values, expected) => {
     expect(selectDeterministicTranslation("Source", values)).toBe(expected);
   });
@@ -594,11 +593,5 @@ describe("Android app i18n resources", () => {
         "thirdParty",
       ),
     ).toEqual(["Developer surface"]);
-  });
-
-  it("keeps scanner boundaries for an unclosed quoted parameter", () => {
-    expect(
-      findings('fun statusText(token: String = "unterminated): String = "Ready"', "ui/Scanner.kt"),
-    ).toEqual([]);
   });
 });

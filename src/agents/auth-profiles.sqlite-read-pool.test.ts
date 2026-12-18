@@ -170,7 +170,6 @@ it("reuses admitted auth table facts across readers and refreshes them after own
     reads.queries.length = 0;
     expect(inspectStore(dbPath)).toEqual(store);
     expect(readRows(dbPath)).toMatchObject({ store, state });
-    // Both readers borrow the same admitted facts after each committed write.
     expect(inspectStore(dbPath)).toEqual(store);
     expect(reads.matching(/\b(?:sqlite_master|sqlite_schema)\b/iu)).toEqual([]);
   };
@@ -312,7 +311,6 @@ it("closes each idle reader after thirty minutes and refreshes only reused reade
     expect(first.isOpen).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
     expect(loadStore(agentDir)).toMatchObject(apiKeyStore("qa-main"));
-    // A previously queued expiry must not close the replacement at the same path.
     staleCallback();
     expect(loadStore(agentDir)).toMatchObject(apiKeyStore("qa-main"));
     expect(open).toHaveBeenCalledTimes(3);

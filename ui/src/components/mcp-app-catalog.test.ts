@@ -69,12 +69,19 @@ const result: McpAppDiscoverResult = {
   ],
 };
 
-function createDiscoveryGateway(request: Parameters<typeof createTestGatewayClient>[0]) {
+function mainAgentSelection() {
+  return { state: { selectedId: "main" }, subscribe: () => () => {} };
+}
+
+function createDiscoveryGateway(
+  request: Parameters<typeof createTestGatewayClient>[0],
+  scopes = ["operator.admin"],
+) {
   return {
     snapshot: {
       client: { request },
       phase: "connected",
-      hello: gatewayHelloForMethods(["mcp.app.discover"]),
+      hello: gatewayHelloForMethods(["mcp.app.discover"], scopes),
     },
     connectionRevision: 1,
     subscribe: () => () => {},
@@ -82,25 +89,22 @@ function createDiscoveryGateway(request: Parameters<typeof createTestGatewayClie
   };
 }
 
-function discoveryContext(request: ReturnType<typeof vi.fn>, scopes = ["operator.admin"]) {
+function discoveryContext(
+  request: Parameters<typeof createTestGatewayClient>[0],
+  scopes = ["operator.admin"],
+) {
   const events = new Set<(event: GatewayEventFrame) => void>();
   return {
     events,
     context: {
       gateway: {
-        snapshot: {
-          client: { request },
-          phase: "connected",
-          hello: gatewayHelloForMethods(["mcp.app.discover"], scopes),
-        },
-        connectionRevision: 1,
-        subscribe: () => () => {},
+        ...createDiscoveryGateway(request, scopes),
         subscribeEvents: (listener: (event: GatewayEventFrame) => void) => {
           events.add(listener);
           return () => events.delete(listener);
         },
       },
-      agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+      agentSelection: mainAgentSelection(),
       sessions: {
         describe: async () => ({
           session: { key: "agent:main:one", kind: "direct" as const, updatedAt: 1 },
@@ -417,7 +421,7 @@ describe("app launch catalog", () => {
         {
           gateway,
           sessions,
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+          agentSelection: mainAgentSelection(),
         },
         { sessionKey: "agent:main:one", agentId: "main" },
       );
@@ -790,7 +794,7 @@ describe("app launch catalog", () => {
         state: { error: null },
         describe: describeSession,
       },
-      agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+      agentSelection: mainAgentSelection(),
     } as unknown as ApplicationContext;
     const { container: element } = mountSolid(
       () => createComponent(AppsPage, { appSearch: "?server=parts&tool=library" }),
@@ -839,7 +843,7 @@ describe("app launch catalog", () => {
       const mounted = mountCatalog(
         {
           gateway: createDiscoveryGateway(request),
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+          agentSelection: mainAgentSelection(),
           agents: { state: { agentsList: null } },
           sessions: {
             state: { result: null },
@@ -919,26 +923,23 @@ describe("app launch catalog", () => {
     await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
     expect(element.querySelector(".mcp-app-catalog__entries")).toBe(entries);
   });
-  it.each(["file"] as const)(
-    "hides unsupported %s controls after empty discovery",
-    async (surface) => {
-      const read = createDeferred<McpAppDiscoverResult>();
-      const { element } = mountCatalog(
-        {
-          gateway: createDiscoveryGateway(() => read.promise),
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
-        },
-        { surface, sessionKey: "agent:main:empty" },
-      );
-      flush();
-      read.resolve({ servers: [], onboarding: [] });
-      await read.promise;
-      await Promise.resolve();
-      flush();
-      expect(element.querySelector("button")).toBeNull();
-      expect(element.querySelector('[role="alert"]')).toBeNull();
-    },
-  );
+  it("hides unsupported file controls after empty discovery", async () => {
+    const read = createDeferred<McpAppDiscoverResult>();
+    const { element } = mountCatalog(
+      {
+        gateway: createDiscoveryGateway(() => read.promise),
+        agentSelection: mainAgentSelection(),
+      },
+      { surface: "file", sessionKey: "agent:main:empty" },
+    );
+    flush();
+    read.resolve({ servers: [], onboarding: [] });
+    await read.promise;
+    await Promise.resolve();
+    flush();
+    expect(element.querySelector("button")).toBeNull();
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+  });
   it("ignores discovery from a replaced conversation", async () => {
     const first = createDeferred<McpAppDiscoverResult>();
     const second = createDeferred<McpAppDiscoverResult>();
@@ -946,7 +947,7 @@ describe("app launch catalog", () => {
     const mounted = mountCatalog(
       {
         gateway: createDiscoveryGateway(request),
-        agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+        agentSelection: mainAgentSelection(),
       },
       { surface: "sidebar", sessionKey: "agent:main:one" },
     );
@@ -982,7 +983,7 @@ describe("app launch catalog", () => {
     const { element } = mountCatalog(
       {
         gateway,
-        agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+        agentSelection: mainAgentSelection(),
       },
       { surface: "thread", sessionKey: "agent:main:one", agentId: "main" },
     );

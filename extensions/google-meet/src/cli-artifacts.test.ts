@@ -161,13 +161,10 @@ it("selects the first current Meet when another event ends at the same instant",
 });
 
 it.each([
-  // Local day has begun in Kiritimati and is still in progress in Los Angeles.
   ["Pacific/Kiritimati", "2024-02-28T10:00:15Z", "2024-02-29", "2024-03-01"],
   ["America/Los_Angeles", "2024-03-01T04:00:15Z", "2024-02-29", "2024-03-01"],
-  // Equal future starts, including Havana's first occurrence of midnight.
   ["Pacific/Kiritimati", "2024-02-28T09:59:00Z", "2024-02-29", "2024-03-01"],
   ["America/Havana", "2024-11-03T03:59:00Z", "2024-11-03", "2024-11-04"],
-  // Sep 7 ends when Santiago jumps directly to 01:00 on Sep 8.
   ["America/Santiago", "2024-09-08T03:58:00Z", "2024-09-07", "2024-09-08"],
   ["UTC", "2024-02-29T00:00:15Z", "2024-02-29", "2024-03-01"],
 ])("selects the all-day Meet in calendar zone %s at %s", async (timeZone, clock, start, end) => {
@@ -202,7 +199,6 @@ it.each([
   }
 });
 
-// Both zones use these offsets throughout the generated Jan–early Mar 2024 dates.
 it.each([
   ["Asia/Kathmandu", "+05:45"],
   ["America/St_Johns", "-03:30"],
@@ -224,7 +220,6 @@ it.each([
         const startDay = 27 + draw(32);
         const start = date(startDay);
         const end = date(startDay + 1 + draw(4));
-        // Explicit wire offsets provide an independent instant for the date-only end.
         const midnight = `${end}T00:00:00${offset}`;
         const items = [
           { id: "all-day", start: { date: start }, end: { date: end }, hangoutLink: MEET_URL },

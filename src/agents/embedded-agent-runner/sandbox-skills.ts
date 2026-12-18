@@ -1,7 +1,3 @@
-/**
- * Sandboxed runs must build prompt-facing skill entries from readable in-sandbox
- * copies instead of reusing host-path snapshots.
- */
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
@@ -101,8 +97,6 @@ export function mapSandboxSkillEntriesForPrompt(params: {
 
 export function resolveSandboxSkillRuntimeInputs(params: {
   sandbox?: SandboxSkillRuntimeContext | null;
-  // Fallback skill discovery anchors to the configured agent workspace so
-  // snapshot and fallback paths agree.
   skillsAnchorWorkspace: string;
   skillsSnapshot?: SkillSnapshot;
 }): {
@@ -159,7 +153,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ...(sourceReadPath && sourceReadPath !== entry.skillFile ? { sourceReadPath } : {}),
       };
     });
-    // An explicit empty snapshot excludes instructions; it has no host paths to remap.
     let selectedSnapshot =
       params.skillsSnapshot &&
       !params.skillsSnapshot.prompt.trim() &&
@@ -185,14 +178,12 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       const resolvedSkills = snapshot.resolvedSkills
         ?.filter((skill) => snapshot.librarySelections?.length || usageBySkillName.has(skill.name))
         .map(mapSkill);
-      // Discovery cannot advertise host resources absent from this sandbox's delivery.
       const discoverySkills = snapshot.discoverySkills
         ?.filter((skill) => usageBySkillName.has(skill.name))
         .map(mapSkill);
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");
       }
-      // Keep the producer's bounded catalog; only delivered entries move into the sandbox.
       const prompt = projectSkillsPromptCatalog(snapshot.prompt, resolvedSkills);
       selectedSnapshot = { ...snapshot, resolvedSkills, discoverySkills, prompt };
       prepareSkillReadIndex(selectedSnapshot);
@@ -217,7 +208,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   };
 }
 
-/** Rewrites host-generated explicit skill references to the prepared runtime's exact copies. */
 export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],

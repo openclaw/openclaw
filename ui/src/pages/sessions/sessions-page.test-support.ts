@@ -42,7 +42,7 @@ export function createLiveSessionContext(client: GatewayBrowserClient) {
   return { connection, sessions, context: createContext(connection.gateway, sessions) };
 }
 
-export type TestSessionsPage = HTMLElement &
+type TestSessionsPage = HTMLElement &
   SessionsPageOwner["actions"] &
   ReturnType<SessionsPageOwner["view"]> & {
     readonly context: ApplicationContext;

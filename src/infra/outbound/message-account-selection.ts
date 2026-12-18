@@ -24,10 +24,6 @@ export type MessageBroadcastAccountPlan = {
   secretChannels: ChannelId[];
 };
 
-/**
- * Binds a caller-supplied message account to one listed channel account.
- * Host-derived defaults and binding accounts bypass this helper by design.
- */
 export async function validateExplicitMessageAccountSelection(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -103,7 +99,6 @@ export async function validateExplicitMessageAccountSelection(params: {
   return accountId;
 }
 
-/** Checks configured and enabled state after channel availability is resolved. */
 export async function isPotentialConfiguredMessageChannel(params: {
   cfg: OpenClawConfig;
   plugin: ChannelPlugin;
@@ -130,11 +125,6 @@ export async function isPotentialConfiguredMessageChannel(params: {
   }
 }
 
-/**
- * Plans an unscoped broadcast before SecretRefs are resolved. Rejected routes
- * stay in candidateChannels for per-channel errors but cannot expose secrets.
- * Host-derived binding/default accounts do not use this explicit-account plan.
- */
 export async function resolveMessageBroadcastAccountPlan(params: {
   cfg: OpenClawConfig;
   accountId: unknown;
@@ -167,8 +157,6 @@ export async function resolveMessageBroadcastAccountPlan(params: {
         plugin,
         checkResolvedAccount: false,
       });
-      // Prefer the SecretRef-safe metadata view. Legacy plugins without it keep
-      // their existing resolver contract; a resolver that cannot read refs fails closed.
       const inspection = plugin.config.inspectAccount?.(params.cfg, accountId);
       const account =
         inspection ?? (await resolveChannelAccount({ plugin, cfg: params.cfg, accountId }));
@@ -180,9 +168,7 @@ export async function resolveMessageBroadcastAccountPlan(params: {
       if (enabled) {
         secretChannels.push(plugin.id);
       }
-    } catch {
-      // Accounts whose runtime state cannot be resolved are excluded from secret redemption.
-    }
+    } catch {}
   }
 
   return {

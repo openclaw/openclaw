@@ -16,7 +16,10 @@ import {
   peekModelCatalog,
   subscribeModelCatalogCache,
 } from "../lib/model-catalog-store.ts";
-import { requestSessionList } from "../lib/sessions/session-requests.ts";
+import {
+  buildSessionListParams,
+  requestSessionListParams,
+} from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
 import { resolveBootstrapModelCatalogTarget } from "./bootstrap-location.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
@@ -124,7 +127,6 @@ describe("createApplicationGateway connection ownership", () => {
       const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
       ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
       gateway.start();
-      // Authentication is unrelated to whether this peer negotiated catalog publication.
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
@@ -746,8 +748,8 @@ describe("createApplicationGateway connection ownership", () => {
       const stale = current();
       const row = { key: "agent:main:held", kind: "direct" as const };
       stale.request.mockResolvedValue({ sessions: [row], rowsRevision: "held-revision" });
-      const query = { rowMode: "sidebar" as const };
-      await requestSessionList(gateway.snapshot.client!, query, () => true);
+      const query = buildSessionListParams({ rowMode: "sidebar" });
+      await requestSessionListParams(gateway.snapshot.client!, query, () => true);
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
@@ -755,7 +757,6 @@ describe("createApplicationGateway connection ownership", () => {
           }
         });
       }
-      // The protocol drops the gapped frame and owns socket reconnection.
       stale.testOptions.onGap?.({ expected: 2, received: 5 });
       expect(clients).toHaveLength(observer ? 2 : 1);
       if (observer) {
@@ -768,11 +769,9 @@ describe("createApplicationGateway connection ownership", () => {
           rowsRevision: "held-revision",
           rowsUnchanged: true,
         });
-        expect(await requestSessionList(gateway.snapshot.client!, query, () => true)).toMatchObject(
-          {
-            sessions: [row],
-          },
-        );
+        expect(
+          await requestSessionListParams(gateway.snapshot.client!, query, () => true),
+        ).toMatchObject({ sessions: [row] });
         expect(stale.request).toHaveBeenLastCalledWith(
           "sessions.list",
           expect.objectContaining({ ifRowsRevision: "delta:held-revision" }),

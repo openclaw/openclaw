@@ -8,7 +8,6 @@ import {
 } from "../infra/sqlite-worker-database-admission-relay.js";
 import { PostgresSchemaAdmissionUnavailableError } from "./openclaw-state-db-schema-version.js";
 
-/** Callers own replay safety; retries require a settled PostgreSQL transaction. */
 export function withPostgresSchemaAdmissionRetry<T>(
   database: EngineConnection,
   operation: () => T,
@@ -32,8 +31,6 @@ export function withPostgresSchemaAdmissionRetry<T>(
     );
     const deadline = performance.now() + Math.max(0, deadlineAtMs - Date.now());
     const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-    // Committed facts can still be in transit. Longer gaps fail with the original
-    // error; cancellation and owner loss still win.
     return withSqliteDatabaseAdmissionWait({ deadlineAtMs }, () => {
       for (let delayMs = 10; ; delayMs = Math.min(delayMs * 2, 100)) {
         assertSqliteDatabaseAdmissionWaitActive();

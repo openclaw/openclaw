@@ -37,7 +37,6 @@ export function readBorrowedLegacyHandoffParent(
   };
 }
 
-/** The shipped runner may supervise a respawned updater instead of execing it. */
 export function isBorrowedLegacyHandoffParentCurrent(
   parent: BorrowedLegacyHandoffParent,
   readRow: () => LeaseRow | undefined,

@@ -137,16 +137,26 @@ function heldResponse(model: Model, signal?: AbortSignal) {
 function mockHeldRun(nextAnswer: string) {
   const requests: Context[] = [];
   let finish: (() => void) | undefined;
-  streamMocks.streamSimple.mockImplementation((model: Model, context: Context) => {
-    requests.push(context);
-    if (requests.length > 1) {
-      return textStream(model, nextAnswer);
-    }
-    const response = heldResponse(model);
-    finish = () => response.finish("first answer");
-    return response.stream;
-  });
-  return { requests, finish: () => finish?.() };
+  let active: SimpleStreamOptions["onActiveResponse"];
+  streamMocks.streamSimple.mockImplementation(
+    (model: Model, context: Context, options?: SimpleStreamOptions) => {
+      requests.push(context);
+      active = options?.onActiveResponse;
+      if (requests.length > 1) {
+        return textStream(model, nextAnswer);
+      }
+      const response = heldResponse(model);
+      finish = () => response.finish("first answer");
+      return response.stream;
+    },
+  );
+  return {
+    requests,
+    finish: () => finish?.(),
+    activate: (
+      steer: Parameters<NonNullable<SimpleStreamOptions["onActiveResponse"]>>[0]["steer"],
+    ) => active?.({ steer }),
+  };
 }
 
 type QueuedMessage = Parameters<AgentSession["agent"]["steer"]>[0];
@@ -283,7 +293,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
         };
       });
       hookRelease.resolve();
-      // A missing preparation boundary completes the request instead of entering the barrier.
       await Promise.race([settled, preparationEntered.promise]);
       try {
         expect(requests).toEqual([]);
@@ -611,6 +620,75 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       await session.prompt("new legitimate turn");
       expect(nextRequests.length).toBeGreaterThan(0);
       expect(JSON.stringify(nextRequests)).not.toContain("cancel only this steering");
+    },
+  );
+
+  it.each(["queued", "live", "declined", "stopped"])(
+    "saves an edit after steering acceptance only if submitted (%s)",
+    async (mode) => {
+      const { requests, finish, activate } = mockHeldRun("second answer");
+      const { session, sessionManager } = await createTestSession();
+      guardSessionManager(sessionManager);
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "Old caption" },
+        target: createTestUserTurnTranscriptTarget(),
+      });
+      let caption = "Old caption";
+      const context = {
+        text: "",
+        refreshQueuedMessage: async () => {
+          if (mode === "stopped") {
+            session.agent.abort();
+          }
+          return {
+            prompt: `File attached\n${caption}`,
+            transcriptPrompt: `File attached\n${caption}`,
+            message: { role: "user" as const, content: caption, timestamp: 1 },
+          };
+        },
+      };
+      const run = session.prompt("First request");
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      await session.steer(
+        "File attached\nOld caption",
+        undefined,
+        recorder,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        context,
+      );
+      caption = "New caption";
+      if (mode === "live" || mode === "declined") {
+        const steer = vi.fn(async () => mode === "live");
+        activate(steer);
+        await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+        expect(steer).toHaveBeenCalledWith([
+          expect.objectContaining({
+            content: [{ type: "text", text: "File attached\nNew caption" }],
+          }),
+        ]);
+        caption = "Later caption";
+      }
+      finish();
+      await run;
+      const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
+      if (mode === "stopped") {
+        expect(requests).toHaveLength(1);
+        expect(saved).toHaveLength(1);
+        return;
+      }
+      const used = mode === "declined" ? "Later caption" : "New caption";
+      if (mode !== "live") {
+        expect(requests[1]?.messages).toContainEqual(
+          expect.objectContaining({
+            role: "user",
+            content: [{ type: "text", text: `File attached\n${used}` }],
+          }),
+        );
+      }
+      expect(saved).toMatchObject([{ role: "user" }, { content: used }]);
     },
   );
 

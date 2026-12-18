@@ -56,7 +56,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
       {
         path: [UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.path],
         message: UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.message,
-        // Advice may inspect resolved values; applying the migration still requires authored input.
         match: (_value, root) =>
           materializeUtilityModelSeparation(structuredClone(root)).changes.length > 0,
       },
@@ -65,12 +64,10 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
       if (context?.preserveImplicitPrimary === false) {
         return;
       }
-      // Includes need the writer's resolved authored env map; a resolved literal cannot prove intent.
       if (context && containsAuthoredInclude(context.authoredRaw)) {
         return;
       }
       const migrated = materializeUtilityModelSeparation(raw, context?.authoredRaw ?? raw);
-      // A marker-only conversion must not change routing during an unrelated Doctor repair.
       if (migrated.changes.length === 0) {
         return;
       }

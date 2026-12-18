@@ -4,7 +4,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { deleteIncognitoSessionForReset } from "./session-reset-incognito.js";
 
-// Durable publication receipts have their own owner; this suite isolates memory lifecycle.
 vi.mock("../state/github-personal-publication-lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/github-personal-publication-lifecycle.js")>()),
   preparePersonalGitHubSessionReceiptDeletion: async () => async () => {},

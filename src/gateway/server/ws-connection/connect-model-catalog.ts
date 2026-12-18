@@ -19,7 +19,6 @@ import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
 const revisionKey = randomBytes(32);
 
-/** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
 export async function publishConnectModelCatalog(
   handler: Pick<
     GatewayWsMessageHandlerParams,
@@ -38,7 +37,6 @@ export async function publishConnectModelCatalog(
   ) {
     return;
   }
-  // Hello can precede catalog preparation; this one-shot publication must not lose its request.
   if (handler.startupMethodsReady) {
     await racePromiseWithAbortSignal(handler.startupMethodsReady, client.connectionSignal);
   }

@@ -46,7 +46,6 @@ async function installCompletionForDoctor(
       "Shell completion",
     );
   } catch (err) {
-    // Completion is optional; permission and encoding failures stay nonfatal with session recovery.
     const failure = findOptionalCompletionInstallFailure(err);
     if (!failure) {
       throw err;
@@ -85,7 +84,6 @@ async function generateCompletionCache(
     args.push("--shell", options.shell);
   }
   const env = { ...process.env };
-  // The mode is explicit so ambient repair state cannot silently change a full user-facing cache.
   if (options.generationMode === "core-only") {
     env[COMPLETION_SKIP_PLUGIN_COMMANDS_ENV] = "1";
   } else {
@@ -173,13 +171,6 @@ export function shellCompletionStatusToRepairEffects(
   return effects;
 }
 
-/**
- * Repairs shell completion setup when doctor runs interactively.
- *
- * Slow dynamic profiles are upgraded to cached completion; configured profiles with a missing
- * cache regenerate it; missing completion prompts unless non-interactive mode is active.
- */
-/** A finding is repaired; a missing profile is offered only when Doctor can ask. */
 function planShellCompletionRepair(
   status: ShellCompletionStatus,
   options: { nonInteractive?: boolean },
@@ -191,7 +182,6 @@ function planShellCompletionRepair(
   };
 }
 
-/** Read-only: whether `doctorShellCompletion` would write the cache or a shell profile. */
 export async function checkShellCompletionRepairPending(
   options: { nonInteractive?: boolean } = {},
 ): Promise<DoctorMaintenancePending> {
@@ -207,7 +197,6 @@ export async function doctorShellCompletion(
   const regenerate = !status.usesSlowPattern && status.profileInstalled;
   const { finding, offerInstall } = planShellCompletionRepair(status, options);
 
-  // Slow dynamic completion runs the CLI during shell startup; cache it to keep login shells fast.
   if (finding) {
     note(
       `${finding.message}\n${status.usesSlowPattern ? "Upgrading to cached completion for faster shell startup..." : "Regenerating cache..."}`,
@@ -240,7 +229,6 @@ export async function doctorShellCompletion(
   await installCompletionForDoctor(status, status.usesSlowPattern ? "upgraded" : "installed");
 }
 
-/** Ensures the shell completion cache exists without prompting during setup/update flows. */
 export async function ensureCompletionCacheExists(
   binName: string,
   options: CompletionCacheGenerationOptions,

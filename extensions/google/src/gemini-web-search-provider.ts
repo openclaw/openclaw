@@ -86,8 +86,6 @@ export function createGeminiWebSearchProvider(): WebSearchProviderPlugin {
         if (provider.baseUrl !== undefined) {
           gemini.providerBaseUrl = provider.baseUrl;
         }
-        // Provider headers stay scoped to the provider base URL. Web-search headers
-        // are configured explicitly under the Google plugin for its own endpoint.
         Object.defineProperty(mergedSearchConfig, "gemini", {
           value: gemini,
           enumerable: geminiDescriptor?.enumerable ?? false,

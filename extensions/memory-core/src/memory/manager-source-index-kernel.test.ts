@@ -529,7 +529,6 @@ describe("memory source index session delta", () => {
     };
   }
 
-  // Mirrors the publication producer: retained rows precede written rows.
   function writeDelta(
     value: Replacement,
     retainedLines: number[],

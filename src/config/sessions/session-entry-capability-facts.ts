@@ -1,6 +1,5 @@
 import type { SessionEntryCurrentFacts } from "./session-entry-current.types.js";
 
-/** Capability readers share authority facts; model/auth routing belongs to the admitted turn. */
 export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFacts) {
   return {
     sessionId: entry.sessionId,
@@ -22,6 +21,7 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     permissionMode: entry.permissionMode,
     sessionRoot: entry.sessionRoot,
     spawnedBy: entry.spawnedBy,
+    forkSource: structuredClone(entry.forkSource),
     spawnDepth: entry.spawnDepth,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     subagentRole: entry.subagentRole,

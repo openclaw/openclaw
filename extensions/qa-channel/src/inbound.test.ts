@@ -60,7 +60,6 @@ describe("handleQaInbound", () => {
   let runtime: ReturnType<typeof createPluginRuntimeMock>;
   beforeEach(() => {
     vi.clearAllMocks();
-    // The real builder, as the handler used before it read the builder from its runtime.
     runtime = createPluginRuntimeMock({
       channel: { inbound: { buildContext: buildChannelInboundEventContext } },
     });
@@ -309,7 +308,6 @@ describe("QA preview terminal ownership", () => {
     if (preview) {
       turn.error("later dispatch failure");
     }
-    // Drain the cleanup lock as well as testing late-partial admission.
     await turn.partial("late draft");
     expect(sendQaBusMessage).toHaveBeenCalledOnce();
     expect(editQaBusMessage).toHaveBeenCalledTimes(Number(preview));

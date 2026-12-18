@@ -50,7 +50,6 @@ it.each([
     state.archive = path.join(root, "original.tgz");
     await fs.writeFile(state.archive, "archive");
     const lock = '{"lockfileVersion":3,"packages":{}}\n';
-    // npm is the external boundary: it sees the exact archive and a fresh project, never host credentials.
     const npm = vi
       .spyOn(commands, "runCommandWithTimeout")
       .mockImplementation(async (_argv, options) => {

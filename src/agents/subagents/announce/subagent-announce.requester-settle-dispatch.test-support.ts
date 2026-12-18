@@ -191,7 +191,6 @@ export function settledChild(): SubagentRunRecord {
 export function createRequesterSettleContext(): GatewayRequestContext {
   const methodRegistry = createGatewayMethodRegistry([]);
   const context = createGatewayTestContext();
-  // This fixture deliberately leaves session-target preparation to its caller.
   delete context.resolveSessionRequestTargets;
   return Object.assign(context, {
     agentRunSeq: new Map(),

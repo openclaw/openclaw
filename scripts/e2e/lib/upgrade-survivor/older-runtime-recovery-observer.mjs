@@ -1,5 +1,3 @@
-// Test-only preload: insert a concurrent notice after the real updater settles.
-// Forward its original close event only after the canonical writer commits it.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -29,8 +27,6 @@ if (specPath && path.basename(process.argv[2] ?? "") === "handoff.json") {
   const appendFileSync = fs.appendFileSync;
   fs.appendFileSync = function (file, data, options) {
     const result = appendFileSync.call(this, file, data, options);
-    // The canonical refusal has committed before this diagnostic. Recovery may
-    // already be healthy, so no later native restart or inspection is required.
     if (
       file === params.logPath &&
       typeof data === "string" &&
@@ -86,8 +82,6 @@ if (specPath && path.basename(process.argv[2] ?? "") === "handoff.json") {
                 .toString()
                 .replace(/^park\n/u, ""),
             );
-            // The published writer commits in its own runtime, before the
-            // candidate helper observes close and begins restoration.
             const written = JSON.parse(
               childProcess.execFileSync(
                 process.execPath,

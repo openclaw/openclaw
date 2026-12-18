@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
@@ -23,13 +24,13 @@ import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
 } from "./chat-send-admission-errors.js";
-import { prepareGoalChatSendRetry } from "./chat-send-goal-retry.js";
 import type { ChatSendPreAdmissionParams } from "./chat-send-pre-admission.types.js";
-import { inspectGoalChatSendRetry, readChatSendDedupeResponse } from "./chat-send-reservation.js";
+import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import {
   chatSendRequestConflictError,
   compareChatSendSubmittedInput,
   readChatSendRetryComparison,
+  respondRecordedChatSend,
   type ChatSendRetryComparison,
 } from "./chat-send-retry-comparison.js";
 
@@ -39,7 +40,6 @@ type ChatSendRetryParams = Pick<
 > & {
   request: Pick<
     ChatSendPreAdmissionParams["request"],
-    | "goalOperation"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -69,9 +69,6 @@ export function resolveChatSendRequestConflict(
   comparison?: ChatSendRetryComparison,
   ownPendingAttemptId?: string,
 ) {
-  if (request.goalOperation) {
-    return undefined;
-  }
   const entries = [
     context.dedupe.get(`chat:${session.clientRunId}`),
     context.dedupe.get(session.pendingChatSendKey),
@@ -126,11 +123,10 @@ export function prepareChatSendRetryComparison(
     if (!isSessionTranscriptProjectionUnavailableError(error)) {
       throw error;
     }
-    return readChatSendRetryComparison(params.session, params.request.activeSteer !== undefined);
+    return readChatSendRetryComparison(params.session);
   }
 }
 
-/** Consume current authority in one synchronous frame after any required worker preparation. */
 export async function consumeChatSendCurrent<T>(
   params: Pick<ChatSendPreAdmissionParams, "assertCurrent" | "assertCurrentAsync" | "withCurrent">,
   consume: () => T,
@@ -155,9 +151,7 @@ async function respondPreparedChatSendRetry(
   try {
     const pending =
       prepareChatSendRetryComparison(params) ??
-      (readRecordedInput
-        ? readChatSendRetryComparison(params.session, params.request.activeSteer !== undefined)
-        : undefined);
+      (readRecordedInput ? readChatSendRetryComparison(params.session) : undefined);
     const comparison = pending ? await pending : undefined;
     return await consumeChatSendCurrent(params, () => respondChatSendRetry(params, comparison));
   } catch (error) {
@@ -169,7 +163,6 @@ async function respondPreparedChatSendRetry(
   }
 }
 
-/** Consume prepared comparison and current RAM ownership without yielding before reservation. */
 export function respondChatSendRetry(
   params: ChatSendRetryParams,
   comparison?: ChatSendRetryComparison,
@@ -182,7 +175,6 @@ export function respondChatSendRetry(
     respond(false, undefined, conflict);
     return true;
   }
-  // A staged active-only input is never re-admitted, even after restart or a lost native reply.
   if (params.request.activeSteer && comparison?.submitted) {
     const receipt = comparison.completion?.activeSteer;
     const live = getRpcSourceForGateway(clientRunId, context.resolveGatewayContext);
@@ -224,7 +216,21 @@ export function respondChatSendRetry(
   }
   const cached = readChatSendDedupeResponse(context.dedupe, clientRunId);
   if (cached && comparison?.state !== "queued") {
-    respond(cached.ok, cached.payload, cached.error, { cached: true });
+    const error =
+      !params.request.activeSteer &&
+      !cached.ok &&
+      cached.error?.code === ErrorCodes.UNAVAILABLE &&
+      comparison?.completion?.status === "error" &&
+      !comparison.completion.activeSteer
+        ? {
+            ...cached.error,
+            details: {
+              ...asOptionalRecord(cached.error.details),
+              reason: "chat-input-failed",
+            },
+          }
+        : cached.error;
+    respond(cached.ok, cached.payload, error, { cached: true });
     return true;
   }
   if (abortMarker !== undefined && comparison?.state !== "queued") {
@@ -259,7 +265,6 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
-      // Log-only metadata: ties this refusal to its session in the Gateway log.
       { sessionKey: session.sessionKey },
     );
     return true;
@@ -274,23 +279,14 @@ export function respondChatSendRetry(
       queued.sessionKey === session.sessionKey &&
       queued.sessionId === session.entry?.sessionId
     ) {
-      // A gracefully retained queued input re-enters ordinary admission before it can run.
       return false;
     }
-    // RAM reservations cover concurrent sends before their durable input exists.
-    // A crash before either record leaves the original key available for retry.
-    const payload = {
-      runId: clientRunId,
-      status: comparison.state === "queued" ? ("in_flight" as const) : ("ok" as const),
-      ...(comparison.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
-    };
-    respond(true, payload, undefined, { cached: true, runId: clientRunId });
+    respondRecordedChatSend(respond, clientRunId, comparison);
     return true;
   }
   return false;
 }
 
-/** Settle stop/retry/dedupe cases before reserving lifecycle admission. */
 export async function runChatSendPreAdmission(
   params: ChatSendPreAdmissionParams,
 ): Promise<boolean> {
@@ -308,7 +304,6 @@ export async function runChatSendPreAdmission(
   } = session;
 
   const consumeNewDispatchDecision = () => {
-    // Cached/in-flight retries stay bound to their original target. Gate only a new dispatch.
     if (sessionRoutingChanged(cfg)) {
       respondChatSessionRoutingChanged(respond);
       return false;
@@ -340,22 +335,17 @@ export async function runChatSendPreAdmission(
       );
       return false;
     }
-    if (!request.goalOperation) {
-      try {
-        const handled = respondChatSendRetry(params);
-        if (handled) {
-          return false;
-        }
-      } catch (error) {
-        if (!isSessionTranscriptProjectionUnavailableError(error)) {
-          throw error;
-        }
-        // Missing comparison facts are prepared below, then consumed with fresh authority.
+    try {
+      if (respondChatSendRetry(params)) {
+        return false;
+      }
+    } catch (error) {
+      if (!isSessionTranscriptProjectionUnavailableError(error)) {
+        throw error;
       }
     }
     return true;
   };
-  // Stop owns its current-authority checks and typed cancellation errors below.
   if (
     !(stopCommand
       ? consumeInitialDecision()
@@ -364,25 +354,7 @@ export async function runChatSendPreAdmission(
     return false;
   }
 
-  if (request.goalOperation) {
-    const prepared = await prepareGoalChatSendRetry(params);
-    const retry = await consumeChatSendCurrent(params, () =>
-      inspectGoalChatSendRetry({ ...params, prepared }),
-    );
-    if (retry.kind === "settled") {
-      return false;
-    }
-    if (retry.kind === "replay") {
-      respond(true, { ...retry.receipt, replayed: true }, undefined, {
-        cached: true,
-        runId: clientRunId,
-      });
-      return false;
-    }
-  }
-
   if (stopCommand) {
-    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
     const stopRequester = resolveChatAbortRequester(
       client,
       params.sessionMutationAuthorization,
@@ -404,7 +376,6 @@ export async function runChatSendPreAdmission(
     };
     let res: ChatSessionAbortResult;
     try {
-      // Load before the retry and routing checks so cancellation uses their current decision.
       const { abortChatRunsForSessionKeyWithPartials } = await import("./chat-abort-runtime.js");
       if (await respondPreparedChatSendRetry(params, true)) {
         return false;
@@ -437,7 +408,6 @@ export async function runChatSendPreAdmission(
         diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
-        // The controller keeps the selected store locator; persistence uses its physical DB.
         controllerTargets: [
           captureSessionTarget({
             storeScope: storePath,
@@ -456,14 +426,11 @@ export async function runChatSendPreAdmission(
         },
         assertCurrent,
         cascadeDescendants: true,
-        // A Gateway chat.send "/stop" is an explicit user Stop.
         announceRunStopped: true,
       });
-      // Descendant cancellation can aggregate a later authority failure.
       assertCurrent();
     } catch (error) {
       const admissionError = guard.failure ? guard.failure.error : error;
-      // Settlement retains the persistence failure as its cause.
       const reportedError =
         guard.failure && error instanceof AggregateError && error.cause instanceof Error
           ? error.cause
@@ -478,7 +445,6 @@ export async function runChatSendPreAdmission(
             });
       }
       respondChatSendAdmissionError(admissionError, (ok, payload, failure) => {
-        // Classify the original admission error without discarding an attached cause.
         respond(
           ok,
           payload,
@@ -506,9 +472,7 @@ export async function runChatSendPreAdmission(
     return false;
   }
 
-  // A completed input can outlive its RAM receipt; compare stored bytes before
-  // admitting its ID as fresh work, without adopting the old input's custody.
-  if (!request.goalOperation && (await respondPreparedChatSendRetry(params, true))) {
+  if (await respondPreparedChatSendRetry(params, true)) {
     return false;
   }
 

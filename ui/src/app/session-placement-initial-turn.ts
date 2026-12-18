@@ -1,7 +1,6 @@
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import type { SessionPlacementRecovery } from "../lib/sessions/session-placement-recovery.ts";
 
-// Getters rebuild this on every pane render; transcript caches key queued turns by identity.
 const initialTurns = new WeakMap<SessionPlacementRecovery, ChatQueueItem>();
 
 export function buildPlacementStartupInitialTurn(params: {

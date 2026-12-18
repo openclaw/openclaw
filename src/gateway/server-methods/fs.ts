@@ -1,5 +1,3 @@
-// Host directory browsing for the new-session folder picker. Write-scoped
-// callers stay inside configured agent workspaces; admin retains host access.
 import { safeParseJson } from "@openclaw/normalization-core";
 import {
   ErrorCodes,
@@ -64,8 +62,6 @@ export const fsHandlers: GatewayRequestHandlers = {
           params: params.path ? { path: params.path } : {},
         });
         if (!result.ok) {
-          // Keep node request errors (missing or non-directory paths) as request errors so the
-          // picker can fall back to the device home; transport failures stay unavailable.
           respondError(
             respond,
             result.error?.code === "INVALID_REQUEST"

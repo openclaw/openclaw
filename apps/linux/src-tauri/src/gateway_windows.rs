@@ -2329,7 +2329,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -3112,9 +3112,22 @@ pub(crate) async fn gateway_profile_request(
             return Err(STALE.into());
         }
         let owner = app.state::<GatewayWindows>();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if action == "use-bundled-runtime" {
+            crate::tray::confirm_runtime_action(app);
+            return Ok((Value::Null, Vec::new()));
+        }
         if action == "list" {
-            let result =
-                json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?});
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            let bundled_runtime = {
+                let mut enabled = false;
+                app.state::<crate::DesktopState>()
+                    .with_tray(|tray| enabled = tray.runtime_action_enabled());
+                enabled
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let bundled_runtime = false;
+            let result = json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?,"bundledRuntime":bundled_runtime});
             owner.publish(app);
             return Ok((result, Vec::new()));
         }

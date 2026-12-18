@@ -77,8 +77,6 @@ async function advanceUploadCleanup(root: string, ms: number): Promise<void> {
   const remove = rmMock.getMockImplementation()!;
   rmMock.mockImplementation((target, options) => {
     if (path.dirname(String(target)) === root) {
-      // Observe timer-driven removal before joining recovery. Deletion alone
-      // precedes scan completion and lock release, stranding retries on fake time.
       completed.resolve(ensureTerminalUploadCleanup({ tempRoot: root }));
     }
     return remove(target, options);

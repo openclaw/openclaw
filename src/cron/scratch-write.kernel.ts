@@ -22,7 +22,6 @@ function prepareScratchWriteGuard(db: EngineConnection) {
   const cronDb = getCronStoreKysely(db);
   return prepareSqliteQueryTakeFirstSync<ScratchWriteKey, ScratchWriteGuard>(db, (parameter) =>
     cronDb
-      // The singleton preserves orphan revisions and the no-scratch state.
       .selectFrom(cronDb.selectNoFrom((eb) => eb.lit(1).as("one")).as("current"))
       .leftJoin("cron_job_scratch as scratch", (join) =>
         join
@@ -50,14 +49,12 @@ function prepareScratchWriteGuard(db: EngineConnection) {
             parameter((key) => key.jobId),
           ),
       )
-      // Decoding the timestamp preserves refusal of out-of-range stored integers.
       .select(["scratch.revision", "scratch.updated_at_ms", "job.job_id"]),
   );
 }
 
 const scratchWriteGuard = createSqliteQueryCache(prepareScratchWriteGuard);
 
-/** Job existence and scratch revision remain one authoritative transaction boundary. */
 export function writeCronJobScratchInDatabase(
   db: EngineConnection,
   input: CronJobScratchWriteInput,

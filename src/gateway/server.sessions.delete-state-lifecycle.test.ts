@@ -4,12 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AgentHarnessSessionCleanupError } from "../agents/harness/errors.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
@@ -47,6 +44,7 @@ import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
+  seedLinearSessionTranscript,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -62,8 +60,6 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
 
 function afterSessionStateMaterialization(after: () => void | Promise<void>) {
   const materialize = sessionArchive.materializeSessionStateDeletePlans;
-  // Earlier files can load the owner in this non-isolated shard. Observe its
-  // real export instead of replacing a module after that owner has captured it.
   vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementation(
     async (...args) => {
       const result = await materialize(...args);
@@ -155,6 +151,56 @@ test.each(["sessions.reset", "sessions.delete"] as const)(
     }
   },
 );
+
+test("permanent purge removes indexed history without deleting a same-key successor", async () => {
+  const { sessionKey, sessionId, storePath } = await createStoredSession();
+  const query = "PurgeIndexNeedle";
+  await seedLinearSessionTranscript({ sessionKey, sessionId, storePath, contents: [query] });
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Purge fixture has no physical agent database");
+  }
+  using database = new DatabaseSync(databasePath, { readOnly: true });
+  const matches = database.prepare(
+    "SELECT session_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH ?",
+  );
+  const search = () => directSessionReq("sessions.search", { query, sessionKeys: [sessionKey] });
+  expect(matches.all(sessionId, query)).toEqual([{ session_id: sessionId }]);
+  expect(await search()).toMatchObject({
+    ok: true,
+    payload: { results: [{ sessionKey, sessionId }] },
+  });
+  const params = { key: sessionKey, purge: true, expectedSessionId: sessionId };
+  for (const rejected of [
+    { key: sessionKey, purge: true },
+    { ...params, expectedSessionId: null },
+    { ...params, expectedSessionId: "replaced-session" },
+    { ...params, deleteTranscript: false },
+    { ...params, deleteTranscript: true },
+  ]) {
+    expect(await directSessionReq("sessions.delete", rejected)).toMatchObject({ ok: false });
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
+  }
+  const response = await directSessionReq("sessions.delete", params);
+  expect(response).toMatchObject({
+    ok: true,
+    payload: { deleted: true, archived: [], purgeStatus: "purged" },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(matches.all(sessionId, query)).toEqual([]);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: true,
+    payload: { deleted: false, archived: [], purgeStatus: "already-absent" },
+  });
+  const successor = sessionStoreEntry("successor-generation");
+  replaceSessionEntrySync({ sessionKey, storePath }, successor);
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: false,
+    error: { details: { reason: "session-changed" } },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(successor.sessionId);
+});
 
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -268,7 +314,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
       }
       const key = boundary === "folded sibling" ? sessionKey.toLowerCase() : sessionKey;
       const json = placeholder ? "{}" : "{";
-      // Malformed and historical fixtures intentionally bypass the canonical writer.
       peer.exec("BEGIN IMMEDIATE");
       try {
         insertNode.run(key, successor.sessionId, json, successor.updatedAt);
@@ -313,7 +358,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
         facts.workspace === undefined
       ) {
         nativeAbsent = wrapped !== undefined && wrapped.entry === undefined;
-        // Commit through the owner after host guards and before releasing the native grant.
         admit(request, () => {
           inject();
           return grant();
@@ -485,7 +529,6 @@ test.each(["archive-publication", "worker-queue"] as const)(
             generation: claim.placementGeneration,
             turnClaim: null,
           });
-          // The orphan wins FIFO after deletion's host check, before its worker CAS.
           await Promise.all([
             retire(...args).then(() => {
               retired = true;
@@ -540,7 +583,6 @@ const ask = (
   sessionKey: string,
   question: string,
   agentId = "main",
-  // Unauthenticated direct requests resolve to the shared Side chat owner.
 ) => service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}`, ownerId: "shared" });
 
 async function readState(service: SessionCompanionService, sessionKey: string, agentId = "main") {
@@ -613,7 +655,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
 }) => {
   const { sessionKey } = await createStoredSession("active-generation");
   const pending = createDeferred<string>();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const service = await createCompanion(() => {
     started.resolve();
     return pending.promise;
@@ -624,10 +666,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
     pending.resolve("Late answer from the deleted session.");
     await active.catch(() => undefined);
   });
-  await withinTest(
-    awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start"),
-    signal,
-  );
+  await started.waitBefore(active, "Side chat settled before model start", signal);
   await deleteSession(sessionKey);
   expect(runLoop.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
   pending.resolve("Late answer from the deleted session.");

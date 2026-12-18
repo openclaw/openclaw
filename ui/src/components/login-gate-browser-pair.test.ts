@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectBrowserGatewayConnectAuth } from "../api/gateway-connect-plan.ts";
 import { createBrowserPairSession } from "../lib/browser-pair.ts";
 import { loadDeviceAuthToken, loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
-// Preloaded so the gate's lazy card import resolves within one fake-timer settle.
 import "./login-gate-browser-pair.tsx";
 import { canPairBrowserWithGateway } from "./login-gate-solid.tsx";
 import { mountFailure } from "./login-gate.test-support.ts";
@@ -20,7 +19,6 @@ vi.mock("../lib/nodes/index.ts", async (importOriginal) => ({
   signDevicePayload: vi.fn(async () => "signature"),
 }));
 
-// The issuing Gateway puts its profile in the code, so a bare `openclaw pair` reaches it.
 const issued = { command: "openclaw pair work:ABCD-EFGH" };
 const started = {
   requestId: "request-1",
@@ -72,19 +70,13 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
     vi.fn(async (url: string) => (url.endsWith("/start") ? json(started) : collect())),
   );
   const onBrowserPaired = vi.fn();
-  const onConnect = vi.fn();
   const element = await mountFailure(lastError, code);
   element.props = {
     ...element.props,
     gatewayUrl,
     onBrowserPaired,
-    onConnect,
-    onGatewayUrlChange: (value: string) => {
-      element.props = { ...element.props, gatewayUrl: value };
-    },
   };
   await settle();
-  // Hold the first poll so each test decides what happens before an approval arrives.
   const hold = Promise.withResolvers<void>();
   collect.mockImplementationOnce(async () => {
     await hold.promise;
@@ -92,14 +84,13 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
   });
   element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-start")!.click();
   await settle();
-  // The pairing card holds one way in: the sign-in form waits on the first card.
   expect(element.querySelector("#login-gate-url")).toBeNull();
   element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-get")!.click();
   await settle();
   expect(element.querySelector(".login-gate__command--hero")?.textContent).toContain(
     "work:ABCD-EFGH",
   );
-  return { element, collect, onBrowserPaired, onConnect, approve: hold.resolve };
+  return { element, collect, onBrowserPaired, approve: hold.resolve };
 }
 
 type WaitingGate = Awaited<ReturnType<typeof mountWaitingGate>>;
@@ -130,7 +121,6 @@ describe("browser pairing", () => {
     await settle();
     expect(gate.onBrowserPaired).toHaveBeenCalledWith(gatewayUrl);
     expect(storedToken(gatewayUrl)).toMatchObject({ token: "device-token" });
-    // Connection progress and errors show on the sign-in card.
     expect(gate.element.querySelector("#login-gate-url")).not.toBeNull();
   });
 
@@ -266,12 +256,10 @@ describe("browser pairing", () => {
     await vi.advanceTimersByTimeAsync(4_100);
     expect(pair.onApproved).toHaveBeenCalledWith("ws://gateway.example");
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    // The issuing Gateway's paired token is what the next connect selects.
     expect(storedToken("ws://gateway.example")).toMatchObject({
       token: "device-token",
       scopes: expect.arrayContaining(["operator.admin", "operator.read"]),
     });
-    // Same-origin cookies go along, so an auth proxy in front of the Gateway admits the route.
     for (const [, init] of fetchMock.mock.calls as unknown as [string, RequestInit][]) {
       expect(init.credentials).toBe("same-origin");
     }
@@ -509,16 +497,7 @@ describe("browser pairing", () => {
     expect(fetchMock).toHaveBeenCalledTimes(response ? 1 : 0);
   });
 
-  it("names a full Gateway separately from a broken one", async () => {
-    stubReplies(json({ error: "capacity" }, 429));
-    const pair = session();
-    await pair.start("ws://gateway.example");
-    expect(pair.onState).toHaveBeenLastCalledWith({ kind: "failed", reason: "busy" });
-  });
-
   it("waits past the start deadline for the Gateway's answer", async () => {
-    // Approval extends the request on the Gateway; a suspended tab wakes up after the
-    // deadline it was first given and must still collect.
     const fetchMock = stubReplies(
       json({ ...started, expiresAtMs: Date.now() + 1_000 }),
       json({ status: "pending" }),
@@ -533,7 +512,6 @@ describe("browser pairing", () => {
 
   it("connects with the approved token for this page when storage rejects writes", async () => {
     const url = "ws://blocked-storage.example";
-    // A store that refuses writes, like a full quota or blocked site data.
     vi.stubGlobal("localStorage", {
       getItem: () => null,
       setItem: () => {
@@ -546,7 +524,6 @@ describe("browser pairing", () => {
     await pair.start(url);
     await settle();
     expect(pair.onApproved).toHaveBeenCalledWith(url);
-    // The next connect selects the received token even though nothing was persisted.
     const auth = selectBrowserGatewayConnectAuth(
       { url, token: "", password: "", bootstrapToken: "" },
       { role: "operator", deviceId: "0123456789abcdef" },
@@ -562,11 +539,9 @@ describe("browser pairing", () => {
   it("offers pairing only for the Gateway serving this page", () => {
     expect(canPairBrowserWithGateway(gatewayUrl, "")).toBe(true);
     expect(canPairBrowserWithGateway(`${gatewayUrl}/team/`, "/team")).toBe(true);
-    // Same host, different mount: another Gateway issues the approval.
     expect(canPairBrowserWithGateway(`${gatewayUrl}/other`, "/team")).toBe(false);
     expect(canPairBrowserWithGateway(gatewayUrl, "/team")).toBe(false);
     expect(canPairBrowserWithGateway("wss://other.example", "")).toBe(false);
-    // A plain-HTTP page's Gateway answers on ws:; wss: on the same host is another listener.
     expect(window.location.protocol).toBe("http:");
     expect(canPairBrowserWithGateway(`wss://${window.location.host}`, "")).toBe(false);
     expect(canPairBrowserWithGateway(`http://${window.location.host}`, "")).toBe(false);

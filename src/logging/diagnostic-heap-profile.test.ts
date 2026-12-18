@@ -114,8 +114,6 @@ it("reports an unavailable inspector method as unsupported heap sampling", async
 describe("diagnostic heap profile owner", () => {
   it("preserves the sanitized bytes of a recorded synthetic native profile", async () => {
     const { sanitizeDiagnosticHeapProfile } = await import("./diagnostic-heap-profile.js");
-    // Recorded on Node 26; only the fixture installation path was normalized.
-    // Expected bytes came from the synchronous sanitizer before this change.
     const split = vi.spyOn(String.prototype, "split");
     const result = await sanitizeDiagnosticHeapProfile(
       recordedProfile.raw,
@@ -595,7 +593,6 @@ describe("diagnostic heap profile owner", () => {
     "retains allocation listeners and outer callers beyond recursive=%s dependency stacks",
     async (recursive) => {
       const value = profile();
-      // Zero-byte siblings force the public capture into its bounded summary path.
       value.head.children = Array.from({ length: 9000 }, (_, index) => ({
         id: index + 2,
         selfSize: 0,

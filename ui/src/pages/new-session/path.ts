@@ -44,7 +44,6 @@ export function sameAbsolutePath(a: string, b: string): boolean {
   return path !== null && path === comparableAbsolutePath(b);
 }
 
-/** Client-side affordance check; the Gateway remains the realpath authority. */
 export function isKnownWorkspacePath(
   workspaceRoots: readonly string[],
   candidate: string,

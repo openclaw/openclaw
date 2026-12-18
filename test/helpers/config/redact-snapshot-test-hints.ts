@@ -1,5 +1,3 @@
-// Keep this fixture minimal so redaction tests exercise the hint-matching
-// behavior they care about without paying to build the full config schema graph.
 type ConfigUiHints = NonNullable<
   Parameters<typeof import("../../../src/config/redact-snapshot.js").restoreRedactedValues>[2]
 >;

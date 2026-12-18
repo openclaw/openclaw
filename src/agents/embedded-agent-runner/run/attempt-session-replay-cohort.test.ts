@@ -3,27 +3,241 @@ import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { loadTranscriptEventsSync } from "../../../config/sessions/session-accessor.sqlite-read.js";
 import * as transcriptReaders from "../../../config/sessions/session-transcript-execution-read.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../../config/sessions/session-transcript-projection-error.js";
-import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import * as historyReaders from "../../../config/sessions/session-transcript-worker-readers.js";
-import { SessionWorkStartChangedError } from "../../../config/sessions/work-start-error.js";
+import {
+  SessionReplayAdmissionConflictError,
+  SessionWorkStartChangedError,
+} from "../../../config/sessions/work-start-error.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import type { Context } from "../../../llm/types.js";
+import { recordGatewaySessionRunFailure } from "../../../sessions/session-run-error.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../../state/openclaw-agent-db.js";
 import {
   createAssistant,
+  holdAssistantResponse,
   registerAgentSessionLoopTestLifecycle,
+  streamMocks,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { sessionManagerPrepareCurrentTurnReplay } from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { withInterruptedTurn } from "./attempt-session-replay.test-support.js";
+import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
 import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.js";
 
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["metadata", "new-user", "keeps-advancing"] as const)(
+  it.each([
+    "foreign",
+    "same-run",
+    "newer-user",
+    "prior-work",
+    "branch",
+    "two-receipts",
+    "same-run-trailing-space",
+    "foreign-trailing-space",
+  ] as const)(
+    "protects the original input when a %s failure receipt lands before admission",
+    async (change) => {
+      await withInterruptedTurn(
+        false,
+        async (fixture) => {
+          const sameRun = change === "same-run" || change === "same-run-trailing-space";
+          const failedRunId = sameRun
+            ? fixture.attempt.runId
+            : change === "foreign-trailing-space"
+              ? "run-1 "
+              : "foreign-run";
+          const replays = change === "foreign" || change === "foreign-trailing-space";
+          const image = {
+            type: "image" as const,
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X6sAAAAASUVORK5CYII=",
+          };
+          const requests: Context["messages"][] = [];
+          streamMocks.streamSimple.mockImplementation((_model, context) => {
+            requests.push(structuredClone(context.messages));
+            const answer = holdAssistantResponse("Original request answered.");
+            answer.release();
+            return answer.response;
+          });
+          await withReplaySession(
+            fixture,
+            async (session, submit) => {
+              const result = await submit().catch((error: unknown) => error);
+              expect(requests).toHaveLength(replays ? 1 : 0);
+              if (!replays) {
+                expect(result).toBeInstanceOf(
+                  change === "branch"
+                    ? SessionTranscriptProjectionUnavailableError
+                    : SessionReplayAdmissionConflictError,
+                );
+                if (change === "same-run-trailing-space") {
+                  expect(loadTranscriptEventsSync(fixture.target)).toContainEqual(
+                    expect.objectContaining({
+                      customType: "run-failed-before-reply",
+                      details: expect.objectContaining({ runId: "run-1 " }),
+                    }),
+                  );
+                }
+                return;
+              }
+              expect(result).toBeUndefined();
+              expect(session.getLastAssistantText()).toBe("Original request answered.");
+              expect(
+                requests[0]?.filter(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === fixture.attempt.runId + ":user",
+                ),
+              ).toEqual([
+                expect.objectContaining({
+                  content: expect.arrayContaining([
+                    expect.objectContaining({
+                      type: "text",
+                      text: expect.stringContaining(fixture.attempt.prompt),
+                    }),
+                    image,
+                  ]),
+                }),
+              ]);
+              expect(JSON.stringify(requests[0])).toContain("Current runtime context");
+              expect(JSON.stringify(requests[0])).not.toContain("Synthetic competing run refusal");
+              const branch = (await SessionManager.openAsync(fixture.target)).getBranch();
+              expect(
+                branch.filter((entry) => entry.type === "message" && entry.message.role === "user"),
+              ).toHaveLength(1);
+              expect(
+                branch.filter(
+                  (entry) =>
+                    entry.type === "custom_message" &&
+                    entry.customType === "run-failed-before-reply",
+                ),
+              ).toEqual([
+                expect.objectContaining({
+                  display: true,
+                  excludeFromContext: true,
+                  details: expect.objectContaining({ runId: failedRunId }),
+                }),
+              ]);
+            },
+            {
+              images: [image],
+              afterReplayPreparation: async () => {
+                if (change === "newer-user" || change === "prior-work" || change === "branch") {
+                  const writer = await SessionManager.openAsync(fixture.target);
+                  if (change === "newer-user") {
+                    await writer.appendMessageAsync({
+                      role: "user",
+                      content: "A newer request",
+                      timestamp: 2,
+                    });
+                  } else if (change === "prior-work") {
+                    await writer.appendMessageAsync(
+                      Object.assign(
+                        createAssistant(
+                          testModel,
+                          [
+                            {
+                              type: "toolCall",
+                              id: "previous-effect",
+                              name: "read",
+                              arguments: {},
+                            },
+                          ],
+                          "toolUse",
+                        ),
+                        { __openclaw: { runId: fixture.attempt.runId } },
+                      ),
+                    );
+                  } else {
+                    await writer.appendLeafControlAsync({ targetId: null, appendParentId: null });
+                  }
+                }
+                await recordGatewaySessionRunFailure({
+                  target: fixture.target,
+                  runId: failedRunId,
+                  error: "Synthetic competing run refusal",
+                  notice: "Synthetic competing run refusal",
+                });
+                if (change === "two-receipts") {
+                  await recordGatewaySessionRunFailure({
+                    target: fixture.target,
+                    runId: "another-foreign-run",
+                    error: "Synthetic second competing run refusal",
+                  });
+                }
+              },
+            },
+          );
+        },
+        {
+          interruptedTurn: false,
+          selectedOwner: true,
+          admittedReceipt: true,
+          ...(change === "same-run-trailing-space" ? { runId: "run-1 " } : {}),
+          ...(change === "foreign-trailing-space" ? { runId: "run-1" } : {}),
+        },
+      );
+    },
+  );
+
+  it.each(["metadata", "new-user"] as const)(
+    "revalidates the current input when %s lands during replay hydration without a selected reader",
+    async (change) => {
+      await withInterruptedTurn(false, async (fixture) => {
+        const prepared = await fixture.prepare();
+        const admit = await prepared.prepareInitialUserTurnReplay?.();
+        const writer = await SessionManager.openAsync(fixture.target);
+        const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+        let appends = 0;
+        const spy = vi
+          .spyOn(historyReaders, "createSessionHistoryWorkerReaders")
+          .mockImplementation((runRequest) => {
+            const readers = createReaders(runRequest);
+            return {
+              ...readers,
+              async readTranscript(input, signal) {
+                const snapshot = await readers.readTranscript(input, signal);
+                if (input.caller === "model-reload" && appends < (change === "metadata" ? 2 : 1)) {
+                  appends++;
+                  if (change === "metadata") {
+                    await writer.appendThinkingLevelChange(appends === 1 ? "high" : "low");
+                  } else {
+                    await writer.appendMessageAsync({
+                      role: "user",
+                      content: "A newer request",
+                      timestamp: 2,
+                    });
+                  }
+                }
+                return snapshot;
+              },
+            };
+          });
+        try {
+          const admitted = vi.fn();
+          if (change === "new-user") {
+            await expect(admit!(admitted)).rejects.toBeInstanceOf(SessionWorkStartChangedError);
+            expect(admitted).not.toHaveBeenCalled();
+            expect(appends).toBe(1);
+          } else {
+            await admit!(admitted);
+            expect(admitted).toHaveBeenCalledOnce();
+            expect(appends).toBe(2);
+            expect(prepared.sessionManager.getLeafEntry()?.type).toBe("thinking_level_change");
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each(["metadata", "new-user"] as const)(
     "re-prepares initial admission once after concurrent %s",
     async (change) => {
       await withInterruptedTurn(false, async (fixture) => {
@@ -34,7 +248,7 @@ describe("transcript replay cohorts", () => {
           .mockImplementation(async function (this: SessionManager, ...args) {
             const prepared = await select.apply(this, args);
             selections++;
-            if (selections === 1 || change === "keeps-advancing") {
+            if (selections === 1) {
               const writer = await SessionManager.openAsync(fixture.target);
               if (change === "new-user") {
                 await writer.appendMessageAsync({
@@ -49,17 +263,13 @@ describe("transcript replay cohorts", () => {
             return prepared;
           });
         try {
-          if (change !== "metadata") {
-            await expect(fixture.prepare()).rejects.toBeInstanceOf(
-              change === "new-user"
-                ? SessionWorkStartChangedError
-                : SessionTranscriptReadFenceError,
-            );
-            expect(selections).toBe(2);
+          if (change === "new-user") {
+            await expect(fixture.prepare()).rejects.toBeInstanceOf(SessionWorkStartChangedError);
+            expect(selections).toBe(1);
             return;
           }
           const prepared = await fixture.prepare();
-          expect(selections).toBe(2);
+          expect(selections).toBe(1);
           expect(prepared.sessionManager.getLeafEntry()?.type).toBe("thinking_level_change");
           const admit = await prepared.prepareInitialUserTurnReplay?.();
           const admitted = vi.fn();
@@ -329,7 +539,6 @@ describe("transcript replay cohorts", () => {
             }
             release.resolve();
             if (change === "rewrite" && phase === "selected-initial") {
-              // Hydration refreshes after the mutation; the removed user cannot authorize replay.
               const refreshed = await preparation!;
               expect(refreshed.prepareInitialUserTurnReplay).toBeUndefined();
               expect(refreshed.sessionManager.getBranch()).toEqual([]);

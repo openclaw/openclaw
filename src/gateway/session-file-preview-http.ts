@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { buildSandboxHostDocument } from "../agents/sandbox-host.js";
+import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
 import {
   assertArtifactDownloadGrantCurrent,
   resolveArtifactDownloadGrant,
@@ -13,7 +14,6 @@ import {
 } from "./ingress-attribution.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** Only a finite, session-admitted resource table is visible on this origin. */
 export async function handleSessionFilePreviewHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -57,7 +57,6 @@ export async function handleSessionFilePreviewHttpRequest(
   let retained: ReturnType<typeof retainArtifactDownloadStream> | undefined;
   try {
     assertCurrent();
-    // Keep borrowed file authority alive while a concurrent close retires the grant.
     retained = retainArtifactDownloadStream(clients, client, ticket, grant);
     const resourcePath = resourceSegments.join("/") + url.search;
     if (resourcePath === source.documentPath) {
@@ -75,7 +74,9 @@ export async function handleSessionFilePreviewHttpRequest(
       res.end(req.method === "HEAD" ? undefined : document.html);
       return true;
     }
-    const resource = await source.read(resourcePath);
+    const requestAbort = createHttpRequestAbortSignal(req, res);
+    using _ = { [Symbol.dispose]: requestAbort.cleanup };
+    const resource = await source.read(resourcePath, requestAbort.signal);
     assertCurrent();
     if (!resource) {
       respondNotFound(res);
@@ -91,7 +92,6 @@ export async function handleSessionFilePreviewHttpRequest(
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    // A resource navigated as a document never acquires executable sandbox-origin content.
     res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.end(req.method === "HEAD" ? undefined : resource.body);
   } catch {

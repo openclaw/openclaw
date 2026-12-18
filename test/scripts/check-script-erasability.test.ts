@@ -16,7 +16,6 @@ function runScripts(files: Record<string, string>, symlink: boolean) {
   fs.copyFileSync("scripts/check-script-erasability.mjs", path.join(scriptsRoot, "check.mjs"));
   const alias = path.join(fixtureRoot, "script-alias");
   fs.symlinkSync(scriptsRoot, alias, "junction");
-  // The strip-only parser is a Node contract, not the test runner's transpiler.
   const result = spawnSync(
     requireNodeTool("node"),
     [quietNode, path.join(symlink ? alias : scriptsRoot, "check.mjs")],

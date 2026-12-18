@@ -90,7 +90,6 @@ it.each(["cron_failure_repair", "restart", "session_state", "session"] as const)
           sessionKey: scope.sessionKey,
           projectionState: { assistantErrorPending: false, turnBoundaryPending: false },
         });
-        // A restart resumes interrupted work, so the live row continues its turn.
         expect(hidden.projectionState.turnBoundaryPending).toBe("restart");
         const continued = projectSessionMessagePayload({
           message: answer,

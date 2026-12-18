@@ -40,8 +40,6 @@ export function prepareSessionStoreOwnershipForWrite(params: {
         isDeepStrictEqual(entry, SESSION_STORE_OWNER_PATH),
     ),
   );
-  // Per-agent stores also retain this owner for retired-main migration. Clear a copied owner
-  // only on a store transition; an owner-specific authored path establishes the new owner.
   if (sameSessionStore || !previousOwner || suppliesDestinationOwner) {
     return { config: params.targetConfig, sameFixedSessionStore, ownershipPaths: [] };
   }

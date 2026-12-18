@@ -197,7 +197,6 @@ describe("automatic release campaigns", () => {
     };
     const runAuto = vi.fn<AutoUpdateRunner>(async ({ runId }) => {
       if (resume === "rolled back") {
-        // The updater's terminal owner records a restored previous release as rolled-back.
         finishUpdateRun(runId, {
           status: "rolled-back",
           reason: outcome.result.reason,
@@ -260,7 +259,6 @@ describe("automatic release campaigns", () => {
   it("pauses a version whose trial the launcher rolled back twice at its deadline", async () => {
     const log = { info: vi.fn() };
     const runAuto = vi.fn<AutoUpdateRunner>(async ({ runId }) => {
-      // The launcher measures each attempt; only its process facts differ between rollbacks.
       const attempt = runAuto.mock.calls.length;
       await settleTrialHistory({
         v: 2,
@@ -311,7 +309,6 @@ describe("automatic release campaigns", () => {
         const hour = 60 * 60 * 1000;
         const failedAt = Date.UTC(2026, 10, 21);
         vi.setSystemTime(failedAt - failures * hour);
-        // A manual run older than the streak does not reset it.
         finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, { status: "succeeded" });
         for (let index = 0; index < failures; index += 1) {
           vi.setSystemTime(failedAt - (failures - 1 - index) * hour);
@@ -345,7 +342,6 @@ describe("automatic release campaigns", () => {
           );
         }
         await expect(attempt(failedAt + wait * hour + 60_000)).resolves.toBe(1);
-        // A new candidate is not held by the previous target's streak.
         await expect(attempt(failedAt + wait * hour + 60_000, "2.0.0-beta.2")).resolves.toBe(2);
       } finally {
         vi.useRealTimers();

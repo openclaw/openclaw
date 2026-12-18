@@ -20,7 +20,6 @@ function hasReadableNativeCatalogConfig(): boolean {
     fs.accessSync(configPath, fs.constants.R_OK);
     return true;
   } catch {
-    // Missing, unreadable, and dangling paths cannot establish the legacy default.
     return false;
   }
 }

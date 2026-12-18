@@ -144,7 +144,6 @@ function expectMusic(outcome: { value?: GenerateMusicRuntimeResult; error?: unkn
 
 afterEach(async () => {
   try {
-    // Drain admitted work before releasing the inspections or closing native resources.
     unblocks.forEach((unblock) => unblock());
     await Promise.allSettled(pending);
     await Promise.all(releases.map((release) => release()));

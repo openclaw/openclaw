@@ -1,4 +1,3 @@
-// Smoke-tests the built plugin loader singleton and bundled plugin runtime overlay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,7 +14,6 @@ installProcessWarningFilter();
 const repoRoot = resolveRepoRoot(import.meta.url);
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-build-smoke-"));
 const smokeEnv = createBuildSmokeEnv(tempRoot);
-// Built modules can resolve state during import, before loader options are passed.
 Object.assign(process.env, smokeEnv);
 async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
   signal.throwIfAborted();
@@ -152,8 +150,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     clearPluginCommands();
 
     const smsStatsBefore = getPluginModuleLoaderStats();
-    // Prepared runtimes carry this context into late, plugin-scoped loads. Prove that the load-options
-    // projection retains the built-artifact choice instead of reopening source transformation.
     const smsRegistry = loadOpenClawPlugins(
       buildPluginRuntimeLoadOptions(
         resolvePluginRuntimeLoadContext({
@@ -200,8 +196,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       "compiled SMS runtime reached the source transformer",
     );
 
-    // Exercise the real built load owner with omitted preferences, as provider and
-    // tool callers do. Source-owned metadata must not force source execution.
     const { resolvePluginDiscoveryProvidersRuntime } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "plugins", "provider-discovery.runtime.js")).href
     );
@@ -325,8 +319,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       }
     }
 
-    // Implicit built-host policy leaves installed source alone; explicit true can
-    // use its package-local output. Neither cache call order may contaminate the other.
     for (const [orderIndex, preferences] of [
       [undefined, true],
       [true, undefined],
@@ -401,7 +393,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     signal.throwIfAborted();
     assert.deepEqual(result, { text: "paired:now" });
 
-    // Keep these imports after the cold native checks so they cannot prewarm the loader.
     const { buildBundleMcpToolsFromCatalog } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "agents", "agent-bundle-mcp-materialize.js")).href
     );
@@ -476,8 +467,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       { temperature: 0.2, parallel_tool_calls: false, text_verbosity: "high" },
     );
 
-    // No provider instance supplies the hooks: the built host must extract its
-    // selected owner's compiled public artifact, without source transformation.
     const profileStatsBefore = getPluginModuleLoaderStats();
     const profileParams = {
       provider: "openai",
@@ -542,7 +531,6 @@ try {
   await withDistArtifactOwnership(repoRoot, async () => {
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
-    // Imports cannot be interrupted; keep ownership until each pending read joins.
     await runBuiltPluginSingletonSmoke(controller.signal);
   });
   controller.signal.throwIfAborted();
@@ -554,6 +542,5 @@ try {
 } finally {
   process.off("SIGINT", onSigint);
   process.off("SIGTERM", onSigterm);
-  // Imported source-capture owners close their SQLite leases in earlier exit handlers.
   process.once("exit", () => fs.rmSync(tempRoot, { recursive: true, force: true }));
 }

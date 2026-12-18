@@ -3,12 +3,10 @@ import type { PluginNativeCaptureRoot } from "./plugin-native-root.types.js";
 
 const leases = new WeakMap<object, { root: PluginNativeCaptureRoot; release(): void }>();
 
-/** Only leases made by the custody owner may cross the preparation transport. */
 export function snapshotPluginNativeRootLease(value: object) {
   return leases.get(value);
 }
 
-/** A transferred root holds independent custody until its receiving owner releases it. */
 export function retainPluginNativeRoot(root: PluginNativeCaptureRoot) {
   const owner = {};
   const owners = snapshotOwners.get(root)!;

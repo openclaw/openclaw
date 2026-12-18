@@ -125,9 +125,6 @@ type ResponsesFailedNoDetailsObservation = ReturnType<
 type ResponsesFailedEventSummary = {
   message: string;
   responseId?: string;
-  // Structured provider error code (e.g. "server_error") preserved from
-  // response.failed so downstream failover classification can route on it
-  // instead of guessing from the prose message.
   code?: string;
   observation?: ResponsesFailedNoDetailsObservation;
 };
@@ -340,7 +337,6 @@ function resolveOpenAITransportAbortReason(signal?: AbortSignal): string | undef
   }
   const reason = isRecord(signal.reason) ? signal.reason : undefined;
   const defaultReason = reason?.name === "TimeoutError" ? "request_deadline" : "caller_abort";
-  // Only classify the request signal; provider errors can echo message/tool content.
   const reasonKey = reason?.code ?? reason?.name;
   return (
     (typeof reasonKey === "string" ? ABORT_REASON_LABELS.get(reasonKey) : undefined) ??
@@ -371,7 +367,6 @@ function summarizeOpenAITransportError(error: unknown, signal?: AbortSignal): st
   return parts.join(" ");
 }
 
-/** Protocol-specific labels join the shared failure line; caller aborts keep their own diagnostic. */
 export function observeResponsesTransportFailure(params: {
   error: unknown;
   model: Model;

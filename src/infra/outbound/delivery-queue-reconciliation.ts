@@ -77,7 +77,6 @@ export function buildUnknownSendContext(params: {
   };
 }
 
-/** Reconciles provider state without applying or rediscovering outbound policy. */
 export async function reconcileUnknownQueuedDelivery(params: {
   entry: UnknownSendQueueEntry;
   payloads: readonly ReplyPayload[];
@@ -106,8 +105,6 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
-    // A thrown reconciler gives no verdict on the send; classify it like a direct-send failure so a
-    // permanent target error settles now instead of spending the retry budget.
     return { status: "unresolved", error: message, retryable: !isPermanentDeliveryError(message) };
   }
 }

@@ -591,7 +591,6 @@ describe("embedded desktop panel presentation", () => {
           focus: { kind: "desktop", source: selected.id, control: true },
         });
 
-      // A document URL selects its own source even after the user chose another viewer.
       const connections = connect.mock.calls.length;
       updatePanel(panel, { sessionKey: null, requestedSource: desktopEnvironment.id });
       await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(connections + 1));

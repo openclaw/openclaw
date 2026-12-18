@@ -1,4 +1,3 @@
-// Manages exec approval policy, allowlist entries, and host targeting.
 import {
   resolveExecApprovalsDisplayPath,
   resolveExecApprovalsSocketPath,
@@ -48,7 +47,6 @@ export function redactExecApprovals(
 ): Omit<ExecApprovalsSnapshot, "raw"> {
   const { raw: _raw, ...rest } = snapshot;
   const socketPath = snapshot.file.socket?.path?.trim();
-  // Socket connection material is runtime-only; presentation boundaries need only its path.
   return {
     ...rest,
     file: {

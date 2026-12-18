@@ -268,7 +268,7 @@ Every selected project discovers Chromium. The first selected bundle-consuming p
 
 Ordinary and real-Gateway Control UI jobs upload allowlisted `failure.public.json` summaries and retain them for seven days, with separate artifact paths for each job and run attempt. When the ordinary mocked-Gateway E2E test step fails, it also uploads the existing `failure.private.json` reports and `failure.private.png` screenshots as `control-ui-e2e-failure-<shard>-<attempt>`. The reports include the final page URL and a bounded, timestamped browser event trace (main-frame navigations, console messages, page errors, and failed requests), rather than a Playwright Trace Viewer archive. Collection runs only after failure, adds no recording work to passing tests, and caps the additional artifact at 64 MiB per shard before compression; omitted files produce warnings. Real-Gateway jobs retain the public-summary-only boundary. Older frozen targets without matching captures produce no upload.
 
-The dedicated real-Gateway lane partitions its complete selected inventory into two jobs through `createUiRealGatewayTestShards` in `scripts/lib/ci-ui-test-plan.mts` and `test/vitest/vitest.ui-e2e-prebuilt.config.ts`. The planner balances files outside the audited parallel allowlist across both rows before placing allowlisted parallel files. Selected standalone companions share each row's existing two-worker phase after serial execution without acquiring a bundled preview. The real node/SSH desktop resize composition is release-only; its bootstrap runs once on the first row only when the desktop spec belongs to the already selected inventory. Full manual/release runs and direct desktop-spec edits select it. Frequent authenticated-resize, view-only filtering, revocation, takeover, and UI sizing tests remain in ordinary CI; real guest geometry and the complete two-browser/two-transport composition remain in release verification. The planner owns row placement; it and the Vitest config consume the same parallel-eligibility allowlist in `vitest.ui-paths.mjs`. Each job requires a clean checkout and completed runtime, private QA, and standard Control UI artifacts from `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build`; `build-artifacts` retains SDK declaration generation and validation. Source and built outputs stay unchanged until all workers and children finish, and readiness failures stop without rebuilding or falling back. Audited fixtures keep their private HOME, state, ports, cleanup, and existing two-worker bound. Selected invocation-preview consumers and the platform-family fixture serve the validated standard Control UI assets through private previews without rebuilding them. The preview passes the artifact identity to default mocked Gateway hellos; explicit identity overrides and build-skew checks remain intact. Ordinary local runs retain private UI builds. Frozen targets and planners predating the split retain one complete job; the ordinary local config keeps its serial policy.
+The real-Gateway lane uses three concurrent jobs for main-tier validation, three jobs capped at two concurrent for eligible releases, and two jobs otherwise. Measured timings balance serial work before audited parallel files and order cold starts. Selected standalone companions share each row's existing two-worker phase after serial execution without acquiring a bundled preview. The real node/SSH desktop resize composition is release-only; its bootstrap runs once on the first row only when the desktop spec belongs to the already selected inventory. Full manual/release runs and direct desktop-spec edits select it. Frequent authenticated-resize, view-only filtering, revocation, takeover, and UI sizing tests remain in ordinary CI; real guest geometry and the complete two-browser/two-transport composition remain in release verification. The planner owns row placement; it and the Vitest config consume the same parallel-eligibility allowlist in `vitest.ui-paths.mjs`. Each job requires a clean checkout and completed runtime, private QA, and standard Control UI artifacts from `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build`; `build-artifacts` retains SDK declaration generation and validation. Source and built outputs stay unchanged until all workers and children finish, and readiness failures stop without rebuilding or falling back. Audited fixtures keep their private HOME, state, ports, cleanup, and existing two-worker bound. Selected invocation-preview consumers and the platform-family fixture serve the validated standard Control UI assets through private previews without rebuilding them. The preview passes the artifact identity to default mocked Gateway hellos; explicit identity overrides and build-skew checks remain intact. Ordinary local runs retain private UI builds. Frozen targets and planners predating the split retain one complete job; the ordinary local config keeps its serial policy.
 
 The original two-worker rollout had a controlled Linux comparison covering its then-complete inventory of 14 files and 25 tests, reducing invocation elapsed time from 309.374 to 202.027 seconds. Those historical results do not measure later allowlist additions, complete CI timing, or achievement of the CI latency target.
 
@@ -276,7 +276,7 @@ Eligible `control-ui` rows request `blacksmith-16vcpu-ubuntu-2404`; the browser-
 
 In [run 35028248954, UI job 6/7](https://github.com/openclaw/openclaw/actions/runs/35028248954/job/104582299257), the six-shard Control UI plan requested the 16-class and reported four CPUs. Setup took about 3m45s before the test command. The job recorded 168 passing tests and three failures before cancellation about 25m07s after runner startup; a test completed three seconds before cancellation. The twelve-shard plan still needs native CI timing proof, and widening the plan does not resolve those assertions or guarantee completion within the unchanged deadline.
 
-The two real-Gateway rows request the 16-class for current targets and retain the 32-class for frozen or unclassified targets. The split adds one job and one possible registration when this proof lane is selected; ordinary PRs omit it. Blacksmith real-Gateway rows have a 30-minute job budget and hosted fallbacks retain 40 minutes. This scoped allowance adds no jobs, registrations, or workers and leaves test deadlines unchanged. It follows a confirmed 20-minute job timeout with 16 of 17 files complete in [run 38590548763](https://github.com/openclaw/openclaw/actions/runs/38590548763/job/115948443520); a natural run must establish whether the allowance is sufficient. The split does not change backend, contributor-trust, retry, or cache routing.
+Real-Gateway rows request the 16-class for current targets and retain the 32-class for frozen or unclassified targets. Main-tier validation adds one job and possible registration over the two-row plan; ordinary PRs omit this lane. Blacksmith real-Gateway rows have a 30-minute job budget and hosted fallbacks retain 40 minutes. This scoped allowance adds no jobs, registrations, or workers and leaves test deadlines unchanged. It follows a confirmed 20-minute job timeout with 16 of 17 files complete in [run 38590548763](https://github.com/openclaw/openclaw/actions/runs/38590548763/job/115948443520); a natural run must establish whether the allowance is sufficient. The split does not change backend, contributor-trust, retry, or cache routing.
 
 The browser-extension row prepares only its native-host runtime JavaScript and assets through the existing `qaRuntime` build profile rather than rebuilding declarations and the Control UI. Both the ten-row ordinary plan and thirteen-row full-inventory plan stay inside the existing conservative registration bound. A failed-job-only retry retains its previously emitted matrix, including older plans with six Control UI shards. PR retries and hybrid push retries select hosted Ubuntu through live routing, so they may take longer; the existing 25-minute timeout is unchanged. Rerunning preflight selects nine Control UI shards for an ordinary known-inventory plan, or twelve for complete validation, plus the browser-extension row. Matrices emitted before worker metadata existed retain the two-worker fallback. Upstream push retries on the Blacksmith profile retain Blacksmith routing. The `max-parallel` ceiling stays 14 for historical targets without the named-project contract, which retain their previous width. Physical capacity must be checked separately from the registration bound.
 
@@ -506,9 +506,21 @@ invocations fall from 72 to 35, without changing process isolation or coverage.
 The model reserves 104 seconds per row for observed setup, shared worker
 compilation, and wrapper transitions, plus 68 seconds for the one runtime
 preparation. It retains a three-second fallback for unmeasured files.
-Four rows predict 489 seconds each; five predict 412 seconds each. These are
-estimates requiring hosted verification, including actual runner queue time.
-All 133 files and the shared worker-artifact fixture remain intact.
+That initial calibration predicted 489 seconds with four rows and 412 seconds
+with five. It retained all 133 reference files and the shared worker-artifact
+fixture. Those estimates did not include the later worker-deployment slowdown.
+
+The worker-deployment file passed in 665.5 seconds in
+[run 49627317712](https://github.com/openclaw/openclaw/actions/runs/49627317712)
+and 826.737 seconds in the
+[exact Windows replay](https://github.com/openclaw/openclaw/actions/runs/49636698183).
+Its price is now 826.8 seconds, rounding the slower observation upward to the
+model's 0.1-second precision. The existing packing algorithm gives this whole
+file its own row; its 931-second prediction includes the 104-second setup reserve.
+The five-row cap, complete inventory, worker policy, and deadlines stay unchanged.
+This corrects placement and the estimate; it does not speed up the test itself
+or prove a hosted wall-time reduction. The worker-artifact price stays unchanged
+pending a separate calibration.
 
 The worker-artifact fixture remains a Windows follow-up: the reference logged
 one shared 18.087-second compile, then at least 139.608 seconds before its last
@@ -516,13 +528,15 @@ case finished (213.267 seconds summed concurrent cases). The first five-row run 
 versus 217.299 summed concurrent case seconds. Profile generation
 copy/verification and borrower startup on Windows before another optimization.
 
-Proof tiering alone leaves the reference 924-second critical path unchanged.
-With five Windows rows and every C1–C6 target shard at or below 500 seconds,
+The original calibration's historical projections left the reference
+924-second critical path unchanged through proof tiering alone.
+With that five-row Windows model and every C1–C6 target shard at or below 500 seconds,
 retaining the recorded Node matrix waits gives 793 seconds, led by compact-small-46.
 If all job queues instead stay below eight seconds, compact-small-4 still gives
 680 seconds. The 96-row Node concurrency cap caused observed waits of 140–160
 seconds; reducing proof admission does not prove those waits disappear. Neither
-scenario claims the ten-minute goal is already achieved.
+scenario claims the ten-minute goal is already achieved. These projections
+predate the worker-deployment recalibration and do not describe its 931-second row.
 
 Full-tier Windows expansion adds at most three non-Node registrations. Without
 spending any PR proof savings, use 83 potentially eligible non-Node rows and the
@@ -848,10 +862,11 @@ The collector recognizes ordinary, `changed-compact`, and
 These tests execute the PR merge-ref; `source` records that provenance separately
 from upstream main and release runs. PR plans may select a subset, so their
 measurements never prune unobserved compact, runtime, or tooling weights.
-PR compact samples update only exact selector child keys: a selected subset can
-share the reduced full inventory's parent name, so neither its children nor
-unqualified direct spans can reprice that parent. Main's direct sampling and
-complete-generation folding remain unchanged.
+PR and manually dispatched release compact samples update only exact selector
+child keys: a selected subset can share the reduced full inventory's parent name,
+so neither its children nor unqualified direct spans can reprice that parent.
+Capture replay derives this selection policy from the recorded source. Main's
+direct sampling and complete-generation folding remain unchanged.
 Compact samples retain their emitted inventory keys and runner profile. When a
 historical key has different or ambiguous worker ceilings, the refit retains its
 previous price instead of averaging unlike policies, including folded parent
@@ -1028,12 +1043,26 @@ older allocation's contention, so these predictions are not a measured speedup.
 Verify the restored eight-CPU/two-child admission, longest compact jobs, total
 wall time and emitted registration counts on the PR and first main run.
 
+The collector reads complete job inventories for up to four runs at a time,
+bounded by the contributing samples still needed. Runs share four concurrent
+requests, with up to three subsequent pages per run. Run selection, validation,
+and reporting remain in source order. A ready run can fetch logs while later
+inventories are pending; later failures wait for their position in that order.
+Each run validates pages in order and shares a 25-page budget across attempts,
+including pending reads. On failure, started reads finish without scheduling
+further pages.
+
+When a sampled job's log returns HTTP 404, the collector waits for sibling log
+reads, discards every attempt from that run, and samples an older run. The omitted
+run supplies neither measurements nor pruning evidence. Other log-read failures
+remain fatal, including a sibling failure alongside the 404. Explicit
+`--tooling-run` requests also fail when a requested log is missing.
+
 Fewer than two independent main compact contributors fails the invocation.
 It also fails if neither a compact key nor a runtime-placement observation meets the existing independent-run sampling rules.
 Retained baseline weights and release measurements cannot satisfy these checks.
 Both failures leave the timing file unchanged.
-Measurements come only from successful UI E2E, Gateway E2E, and compact jobs; compact groups
-also require an `exit 0` marker. Each entry needs at least two run samples;
+Measurements use successful ordinary UI, real-Gateway UI, Gateway E2E, and compact jobs; compact groups require an `exit 0` marker. Each entry needs at least two run samples;
 multiple attempts within one run still contribute only one sample per key and
 profile. Keys are pruned only when that profile has at least one observation in
 each of at least three sampled successful workflows, and only if the key is absent from every
@@ -1042,6 +1071,11 @@ incomplete inventory cannot become pruning evidence by changing their order.
 Profiles with fewer complete-inventory contributing runs retain all previous
 keys; missing or unparseable logs do not count toward the threshold. Removals
 remain explicit in the dry-run and PR change tables.
+Compact and runtime-placement costs retain the largest completed native test-runner
+duration reported for the same active group as a lower bound. This prevents buffered
+GitHub log timestamps from understating execution time while preserving larger outer
+spans that include setup and cleanup. Groups without a matched native duration retain
+their outer-span timing; overlapping invocation durations are not added together.
 Samples above 2.5 times the key's median are discarded before taking the median,
 and existing weights stay unchanged when the new median is within 15%. UI E2E
 overhead is the median shard `(wall - body) / fileCount`, clamped to 0–5 seconds.
@@ -1060,15 +1094,24 @@ The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
 the complete report and generated JSON artifact, retained for 30 days. The JSON
-is captured after successful collection, before planner admission or publication,
+is captured after successful replay, before planner admission or publication,
 so rejected or deferred candidates remain available for diagnosis. Failed
-collection retains only the report. The full changed-entry table
+collection retains only its report; later checkout or setup failures also retain
+that collection report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR
 update. The gitignored `.artifacts/vitest-shard-timings.json` remains a separate
 whole-config timing cache for the local test-project runner, not an input to
 these CI packers.
+
+Collection runs once. If publication defers because generator inputs changed on
+`main`, the workflow checks out fresh source and retries replay, all eight planner
+admission checks, and publication once using the retained capture. Each attempt
+has a separate report and artifact; the PR links the artifact from its published
+attempt. Overlapping generated output and failed publication do not trigger this
+retry. A second stale-input deferral leaves the existing PR protected for the next
+refit.
 
 The shared generated-PR publisher refreshes `main` and rejects stale generator
 inputs or overlapping timing-file changes before its leased branch push. It

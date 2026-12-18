@@ -1,4 +1,3 @@
-// Ensure Extension Memory Build tests cover ensure extension memory build script behavior.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ensureExtensionMemoryBuild,

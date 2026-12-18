@@ -36,20 +36,16 @@ export {
   parseParentLinkedOpaqueEntry,
 } from "../../config/sessions/session-entry-codec.js";
 
-/** Hydrated entries own envelopes; writable SDK exposure detaches their shared payloads once. */
 export function prepareSessionManagerEntries(entries: readonly unknown[]) {
   const partitioned = partitionSessionFileEntries(entries);
   const ownerSealed = isOwnedTranscriptPayload(entries);
   const pendingWritableTranscriptEntries = new Set<object>();
-  // Probe the root once: JavaScriptCore scans every index of an array on each
-  // Object.isFrozen call, so a per-entry probe is quadratic in history length.
   const entriesFrozen = Object.isFrozen(entries);
   const ownEnvelope = <T>(entry: T, shared = entriesFrozen || Object.isFrozen(entry)): T => {
     if (!entry || typeof entry !== "object" || !shared) {
       return entry;
     }
     const container: object = Array.isArray(entry) ? entry.slice() : {};
-    // Hydration's sealed root outlives the generic freezer's rotating memo.
     const envelope = Object.assign(container, ownerSealed ? entry : freezeJsonSnapshot(entry));
     pendingWritableTranscriptEntries.add(envelope);
     return envelope;
@@ -100,7 +96,6 @@ export function prepareSessionManagerBoundedIndexes(
 ) {
   const boundedFirstKeptById = new Map<string, string>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
-    // An empty retained slice starts at its boundary; opaque rows are not model cut points.
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
       const entry = entriesByOriginalIndex[index];
@@ -164,7 +159,6 @@ export function collectSessionEntryChildren(
   return children;
 }
 
-/** Rows that record history without consuming the open turn's keyed input. */
 export function isOutOfTurnHistoryEntry(entry: SessionEntry): boolean {
   return (
     isTalkRealtimeVoiceEntry(entry) ||
@@ -280,7 +274,6 @@ export function getLatestCompactionEntry(entries: SessionEntry[]): CompactionEnt
   return boundary?.type === "compaction" ? boundary : null;
 }
 
-/** Data projection only; an exclusive preparation worker does not publish a shared snapshot. */
 export function projectSessionModelContextData(branch: readonly SessionEntry[]): SessionEntry[] {
   const events = [...branch];
   for (let index = 0; index < events.length; index++) {
@@ -296,17 +289,13 @@ export function projectSessionModelContextData(branch: readonly SessionEntry[]):
 }
 
 export function projectSessionModelContextEntries(branch: readonly SessionEntry[]): SessionEntry[] {
-  // Stored snapshots stay shared; mutable SDK edits detach before internal publication.
   return cloneTranscriptView(projectSessionModelContextData(branch), { freeze: true });
 }
 
-/** Reuse sealed messages or immutable text; writable SDK messages stay detached. */
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
 ): void {
-  // Admitted payloads are JSON. Preserve property order as well as values so reusing
-  // a sealed resident message also preserves the incoming serialized bytes.
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
       return true;
@@ -361,7 +350,6 @@ export function reuseResidentSessionEntryStrings(
       entry.message = residentMessage;
       continue;
     }
-    // Fresh reloads own their string replacement; retained immutable payloads already share it.
     if (Object.isFrozen(entry.message)) {
       entry.message = cloneTranscriptView(entry.message, { shareImmutablePayloads: false });
     }
@@ -375,7 +363,6 @@ export function buildInitialContext(
   restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
 ): SessionContext {
   if (residentEntries) {
-    // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
     return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }

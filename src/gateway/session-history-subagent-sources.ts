@@ -18,7 +18,6 @@ type SessionHistorySubagentSource = Pick<CurrentTranscriptProjection, "database"
   resolved: Pick<CurrentTranscriptProjection["resolved"], "agentId">;
 };
 
-/** Auxiliary metadata never chooses one of several matching canonical source rows. */
 function readGatewaySessionEntryFromSources(
   sessionKey: string,
   sources: readonly SessionEntryReadSource[],
@@ -51,7 +50,6 @@ function readGatewaySessionEntryFromSources(
         );
         return result.found && result.value ? { [sessionKey]: result.value } : {};
       } catch {
-        // Preserve the existing unavailable auxiliary store as an unclassified source.
         return {};
       }
     },
@@ -59,7 +57,6 @@ function readGatewaySessionEntryFromSources(
   return selected.canonicalValidationError ? undefined : selected.match?.entry;
 }
 
-/** Source lineage is independent of which live or archived transcript is being displayed. */
 export function createBoundSessionHistorySubagentSource(
   readSnapshot: <T>(read: (source: SessionHistorySubagentSource) => T) => T,
   stateDatabase: PreparedSessionHistoryReadTarget["stateDatabase"],
@@ -78,8 +75,6 @@ export function createBoundSessionHistorySubagentSource(
       sources.set(sessionKey, true);
       return true;
     }
-    // Retired native children retain their canonical key. ACP lineage additionally
-    // requires current metadata from its separately bound shared-state owner.
     const sourceAgentId = parseAgentSessionKey(sessionKey)?.agentId;
     const sourceDatabases = readSourceDatabases();
     const ownSource = { agentId: projection.database.agentId, path: projection.database.path };

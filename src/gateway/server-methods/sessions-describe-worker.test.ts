@@ -434,7 +434,12 @@ it.each(["agent", "main alias"] as const)(
         agentId: route === "agent" ? "work" : "main",
         sessionId: route === "agent" ? "work-global" : "main-global",
         thinkingLevels:
-          route === "agent" ? expect.arrayContaining([{ id: "low", label: "low" }]) : [],
+          route === "agent"
+            ? expect.arrayContaining([
+                { id: "low", label: "low", fallback: true },
+                { id: "ultra", label: "ultra" },
+              ])
+            : [],
       });
     }),
 );

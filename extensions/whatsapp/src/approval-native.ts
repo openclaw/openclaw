@@ -36,8 +36,6 @@ const whatsappApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
     resolveDefaultAccountId: resolveDefaultWhatsAppAccountId,
     normalizeTo: normalizeWhatsAppMessagingTarget,
     resolveApprovers: getWhatsAppApprovalApprovers,
-    // Group conversations require explicit approvers; implicit same-chat auth
-    // would otherwise let any participant approve the request.
     isOriginTargetAllowed: ({ cfg, accountId, target }) =>
       !isWhatsAppGroupJid(target.to) || getWhatsAppApprovalApprovers({ cfg, accountId }).length > 0,
   },

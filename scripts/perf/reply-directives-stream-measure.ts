@@ -1,7 +1,3 @@
-// Replay synthetic provider events through the real embedded subscriber; no provider or Gateway I/O.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/reply-directives-stream-measure.ts
-// Optionally pass a workload name to isolate a cell; imports are untimed.
-// Compare identical runs on base/candidate, interleaving five A/A/B rounds.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";
@@ -34,7 +30,6 @@ async function replay(text: string, block: boolean) {
   let listener: Listener | undefined;
   let lastPartial = "";
   const blocks: ReplyPayload[] = [];
-  // The session supplies only the event source; parsing, projection, chunking and delivery are real.
   const session = {
     agent: new Agent(),
     sessionManager: { [sessionManagerReadTranscriptStart]: () => null },

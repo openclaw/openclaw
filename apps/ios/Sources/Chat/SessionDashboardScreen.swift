@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -80,6 +81,7 @@ struct SessionDashboardScreen: View {
         .navigationTitle("Dashboard")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            OpenClawSheetCloseItem(identifier: "SessionDashboard.Close") { self.dismiss() }
             if self.appModel.isDesktopObserveAvailable {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -90,14 +92,6 @@ struct SessionDashboardScreen: View {
                     }
                     .accessibilityLabel("Open Desktop")
                     .accessibilityIdentifier("SessionDashboard.Desktop")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    self.dismiss()
-                } label: {
-                    Text("Done")
-                        .font(OpenClawType.subheadSemiBold)
                 }
             }
         }

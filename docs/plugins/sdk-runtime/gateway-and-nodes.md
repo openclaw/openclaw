@@ -394,6 +394,32 @@ applicable policy also requires fresh publication admission.
     `idempotencyKey` returns the original message with `replayed: true`
     instead of writing another.
 
+    Use `api.runtime.gateway.notifyPage` in a signed-in user's request to
+    mention someone and link the Inbox **Open** action to your plugin's page.
+    Both bundled and user-installed plugins can call it.
+
+    ```typescript
+    await api.runtime.gateway.notifyPage({
+      sessionKey,
+      profileId,
+      page: { id: "report", params: { reportId } },
+      idempotencyKey: requestId,
+    });
+    ```
+
+    The caller needs write access to the existing conversation. Choose someone
+    who can already read it. OpenClaw supplies the plugin identity, writes the
+    mention without running a model, and uses the caller as the Inbox sender.
+    If the message is posted but the Inbox cannot save the notification,
+    `notifyPage` rejects. Retry with the same key, recipient, and page to
+    finish delivery. The retry reuses the original message and mention,
+    even if the recipient has changed their display name.
+
+    Use your registered Control UI page ID and short string parameters.
+    Recipients can see the parameters in the Inbox response and URL. Pass
+    references only and check access when the page requests its content.
+    Ordinary mentions continue to open chat.
+
     `api.runtime.gateway.withSessionFacts(select, async (snapshot) => result)`
     selects immutable facts through the same session-list filtering owner,
     without pagination. Selection supports agent, archive, automation, subagent,
@@ -601,7 +627,10 @@ applicable policy also requires fresh publication admission.
 
     `ctx.approvals.request(...)` returns the approval ID and decision. The
     result can also include `reviewerId` when an authenticated person decided.
-    A reused grant does not identify a new reviewer.
+    A reused grant does not identify a new reviewer. After display escaping, a
+    `title` over 80 characters or a `description` over 512 is shortened in the
+    middle with a `…[N chars hidden]…` marker, so its start and end stay
+    visible. Escaped text over 16 KiB is first cut to its start.
 
     A policy for `mcp.tools.call.v1` can provide
     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning

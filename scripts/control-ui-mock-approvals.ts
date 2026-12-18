@@ -8,7 +8,6 @@ import type {
 import type { ExecApprovalRequest } from "../ui/src/app/exec-approval.ts";
 import type { ControlUiMockGateway } from "../ui/src/test-helpers/control-ui-e2e.ts";
 
-/** Runs in the preview document; one record owns Inbox, replay, and resolution. */
 function installApprovalMock(includeInbox: boolean, options: { cwd?: string }): void {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;
@@ -87,7 +86,6 @@ function installApprovalMock(includeInbox: boolean, options: { cwd?: string }): 
       }
     }
     gateway.setMethodResponse("exec.approval.list", inbox);
-    // Keep the generic subscription path so transcript stream tracking still runs.
     gateway.setMethodResponse("sessions.messages.subscribe", {
       cases: seeds.map((seed) => {
         const sessionKey = seed.sourceSessionKey;

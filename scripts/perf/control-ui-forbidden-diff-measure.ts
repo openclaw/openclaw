@@ -1,9 +1,3 @@
-// Client-owner proof only: no Gateway, SQLite database, filesystem, or network.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/control-ui-forbidden-diff-measure.ts
-// --module selects the unchanged owner API from a baseline checkout; --allocations
-// samples a separate pass whose instrumented timings must not be compared.
-// Acceptance: 5,000 denied diff activations issue zero RPCs, with lower CPU and
-// allocation. Five interleaved pairs plus A/A controls quantify host/JIT variance.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -36,7 +30,6 @@ const integer = (name: "activations" | "rows") =>
   parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min: 1, fallback: 5000 });
 const activations = integer("activations");
 assert(global.gc, "Run with --expose-gc");
-// SAFETY: --module selects the same diff owner API from the baseline or candidate.
 const { resolveSessionWorkspaceDiff } = (await import(
   pathToFileURL(path.resolve(values.module)).href
 )) as {
@@ -84,12 +77,10 @@ const host: SessionWorkspaceHost & Pick<ChatPageHost, "sessionsResult"> = {
   },
 };
 function selectedRow() {
-  // SAFETY: This synthetic non-global pane supplies every field read by the selector.
   return selectedChatSessionRow(host as ChatPageHost);
 }
 async function run(count: number) {
   for (let index = 0; index < count; index++) {
-    // The pane already selects its row before either version resolves the diff.
     selectedRow();
     const content = resolveSessionWorkspaceDiff(
       host,

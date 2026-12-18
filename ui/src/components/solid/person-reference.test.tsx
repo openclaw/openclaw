@@ -2,6 +2,7 @@
 import { getQueriesForElement } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import * as idleImport from "../../lib/idle-import.ts";
@@ -68,15 +69,25 @@ function openReference(host: PersonReferenceElement) {
   return { trigger, card: queries().getByRole("dialog") };
 }
 
-it("shares the admitted directory read and only resolves the currently open card", async () => {
-  const pending = Promise.withResolvers<ReturnType<typeof sessionOwnerProfiles>>();
-  const { context: ownerContext, request } = createSessionOwnerMenuHarness(() => pending.promise);
-  const context = { ...ownerContext, router: createSidebarTestRouter() };
+function mountProvider(context: ApplicationContext) {
   const provider = document.createElement("div");
   const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
     container: provider,
   });
   document.body.append(provider);
+  async function dispose() {
+    provider.remove();
+    view.unmount();
+    await settle();
+  }
+  return { provider, dispose };
+}
+
+it("shares the admitted directory read and only resolves the currently open card", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof sessionOwnerProfiles>>();
+  const { context: ownerContext, request } = createSessionOwnerMenuHarness(() => pending.promise);
+  const context = { ...ownerContext, router: createSidebarTestRouter() };
+  const { provider, dispose } = mountProvider(context);
   try {
     const alice = await createReference("profile-alice", "Alice", provider);
     const bob = await createReference("profile-bob", "Bob", provider);
@@ -99,9 +110,7 @@ it("shares the admitted directory read and only resolves the currently open card
     expect(second.card.getAttribute("aria-label")).toBe("Activity for Bob");
     expect(second.trigger.getAttribute("aria-expanded")).toBe("true");
   } finally {
-    provider.remove();
-    view.unmount();
-    await settle();
+    await dispose();
   }
 });
 
@@ -119,11 +128,7 @@ it("observes the connection only for the open card and samples reconnects before
     };
   });
   onTestFinished(() => subscription.mockRestore());
-  const provider = document.createElement("div");
-  const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-    container: provider,
-  });
-  document.body.append(provider);
+  const { provider, dispose } = mountProvider(context);
   try {
     const alice = await createReference("profile-alice", "Alice", provider);
     const idleListeners = activeListeners.size;
@@ -148,9 +153,7 @@ it("observes the connection only for the open card and samples reconnects before
     expect(reopened.card.isConnected).toBe(false);
     expect(activeListeners.size).toBe(idleListeners);
   } finally {
-    provider.remove();
-    view.unmount();
-    await settle();
+    await dispose();
   }
   expect(activeListeners.size).toBe(0);
 });
@@ -192,11 +195,7 @@ it.each(["immediate", "deferred", "reconnected"] as const)(
       globalThis.addEventListener(SESSION_NAVIGATION_INTENT_EVENT, hold);
       onTestFinished(() => globalThis.removeEventListener(SESSION_NAVIGATION_INTENT_EVENT, hold));
     }
-    const provider = document.createElement("div");
-    const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-      container: provider,
-    });
-    document.body.append(provider);
+    const { provider, dispose } = mountProvider(context);
     try {
       const host = await createReference("profile-ada", "Ada", provider);
       const { card } = openReference(host);
@@ -226,9 +225,7 @@ it.each(["immediate", "deferred", "reconnected"] as const)(
         });
       }
     } finally {
-      provider.remove();
-      view.unmount();
-      await settle();
+      await dispose();
     }
   },
 );
@@ -321,11 +318,7 @@ it.each(["escape", "profile", "disconnect", "connection"] as const)(
     });
     const { context: ownerContext, request, publish } = createSessionOwnerMenuHarness();
     const context = { ...ownerContext, router: createSidebarTestRouter() };
-    const provider = document.createElement("div");
-    const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-      container: provider,
-    });
-    document.body.append(provider);
+    const { provider, dispose } = mountProvider(context);
     try {
       const host = await createReference("profile-ada", "Ada", provider);
       const directoryReads = request.mock.calls.filter(
@@ -354,8 +347,7 @@ it.each(["escape", "profile", "disconnect", "connection"] as const)(
       );
     } finally {
       gate.resolve();
-      provider.remove();
-      view.unmount();
+      await dispose();
     }
   },
 );
@@ -374,11 +366,9 @@ const guestRoster = {
   truncated: false,
 };
 
-/** A guest holds session scopes only, so the people directory is never admitted. */
 async function mountPersonContext(options: {
   guest: boolean;
   handler: Parameters<typeof createSessionOwnerMenuHarness>[0];
-  /** Guests may start sessions unless a test removes that access. */
   methods?: string[];
 }) {
   const harness = createSessionOwnerMenuHarness(options.handler);
@@ -395,21 +385,12 @@ async function mountPersonContext(options: {
     });
   }
   const context = { ...harness.context, router: createSidebarTestRouter() };
-  const provider = document.createElement("div");
-  const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-    container: provider,
-  });
+  const { provider, dispose } = mountProvider(context);
+  onTestFinished(dispose);
   const session = document.createElement("section");
   session.dataset.chatSessionKey = welcomeKey;
-  // Inbox, side panels and pending creates render chips without an owning session key.
   const outside = document.createElement("section");
   provider.append(session, outside);
-  document.body.append(provider);
-  onTestFinished(async () => {
-    provider.remove();
-    view.unmount();
-    await settle();
-  });
   const calls = (method: string) =>
     harness.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
   const roster = (query: string, placement: "session" | "outside") =>
@@ -461,7 +442,6 @@ it("resolves a guest's mention outside a session through the selected agent's ro
   expect(calls("users.list")).toEqual([]);
   expect(calls("users.mentionable")).toEqual([{ agentId, query: "josh" }]);
 
-  // The agent and session forms of one label keep separate cache entries.
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   openReference(host);
   const inSession = await createReference("profile-josh", "@josh", session);

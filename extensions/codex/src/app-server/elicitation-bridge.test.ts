@@ -1,4 +1,3 @@
-// Codex tests cover elicitation bridge plugin behavior.
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,

@@ -176,8 +176,6 @@ async function expectBuiltArtifactNodeRequireFastPath(
 
     const { pluginRoot, importerPath } = createSidecarRoot(artifactRoot);
     const sidecarPath = path.join(pluginRoot, "fast-path-sidecar.cjs");
-    // CommonJS so `nodeRequire` succeeds without falling back to the source loader, even
-    // inside built plugin artifacts with a `type: "module"` package boundary.
     fs.writeFileSync(sidecarPath, "module.exports = { sentinel: 7 };\n", "utf8");
 
     expect(

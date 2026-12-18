@@ -1,4 +1,3 @@
-// Fixed owner workloads; run serially on base/head with node --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";

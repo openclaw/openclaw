@@ -51,14 +51,11 @@ export async function writeHostWorkspaceFile(
   strictWorkspaceRoot?: boolean,
 ) {
   const selectedRoot = await resolveHostRootAsync(root, absolutePath, strictWorkspaceRoot);
-  // Reject lexical escapes before opening the lazily created workspace root.
   const relative = toRelativeWorkspacePath(selectedRoot, absolutePath);
   const rootHandle = await getRoot(selectedRoot).catch(async (error: unknown) => {
     if (!(error instanceof FsSafeError) || error.code !== "not-found") {
       throw error;
     }
-    // The write owns target parents. Only a missing workspace root needs a
-    // separate effect, since fs-safe must open the root before it can write.
     const { rootCanonicalPath } = await resolveRootPath({
       absolutePath: path.dirname(path.resolve(selectedRoot, relative)),
       rootPath: selectedRoot,

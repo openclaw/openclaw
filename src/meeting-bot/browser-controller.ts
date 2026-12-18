@@ -233,8 +233,6 @@ export async function openMeetingWithBrowser<
         ? params.adapter.browser.classifyManualAction(browser)
         : undefined;
       browser = applyMeetingManualAction(browser, manual);
-      // Some web clients render their in-call media controls after admission. Let the
-      // platform retry those transient states before treating them as user action.
       const shouldRetry = browser
         ? params.adapter.browser.shouldRetryJoinStatus?.(browser) === true
         : false;
@@ -285,8 +283,6 @@ function findRecoverableTab(params: {
     params.adapter.urls.isRecoverableTab(tab, params.requestedMeetingUrl),
   );
   if (!params.requestedMeetingUrl) {
-    // Untargeted recovery also admits login fallbacks. Prefer a real meeting
-    // identity so browser enumeration order cannot select a sign-in tab first.
     const meetingCandidates = candidates.filter((tab) =>
       params.adapter.urls.normalizeForReuse(tab.url),
     );
@@ -367,8 +363,6 @@ export async function recoverMeetingBrowserTab<
     trackedCandidate?.url,
     params.requestedMeetingUrl,
   );
-  // Meeting SPAs may replace the join URL after admission. Keep the persisted
-  // target for non-identifying URLs, but never follow it into another meeting.
   const trackedTab =
     trackedCandidate &&
     trackedIdentityMatches &&

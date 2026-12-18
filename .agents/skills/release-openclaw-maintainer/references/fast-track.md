@@ -19,8 +19,9 @@ release use.
 There is no separate fast-track approval service, Firebase record, chat/group
 conversation, issue comment, approval URL, or manually supplied approver/time.
 Do not ask the requester to create one. Agents may prepare exception evidence
-and dispatch within their task authority, but must never approve the GitHub
-environment using a human's token. Leave that approval to the release manager.
+and dispatch within their task authority. Follow the
+[approval scope](../SKILL.md#approve-workflow-gates-promptly) for the core
+publisher's initial `npm-release` gate and later or detached gates.
 
 ## Prepare a request
 

@@ -83,9 +83,6 @@ const ACCENT_PRESETS = [
   },
 ] as const;
 
-/* Builtin cards preview their real palette (chip colors live in config.css,
-   mirrored from the base.css theme blocks). Catalog cards use their cached palette.
-   Only the inactive custom import card falls back to the download icon. */
 function ThemeCardVisual(props: {
   id: ThemeName;
   activeTheme: ThemeName;
@@ -95,7 +92,6 @@ function ThemeCardVisual(props: {
   const previewStyle = createMemo(() => {
     const palette = props.palette;
     if (!palette) {
-      // Catalog cards stay neutral until their own palette is available.
       return props.id.includes("/")
         ? {
             "--theme-chip-bg": "var(--bg-hover)",
@@ -152,7 +148,6 @@ export function AppearanceSection(props: ConfigProps) {
     { rootMargin: "400px 0px" },
   );
   const [importing, setImporting] = createOptimistic(false, { equals: false });
-  // Pending work belongs to the action; terminal receipts feed the error region.
   const importResult = createMemo(() => props.customThemeImportCompletion);
   const presentImport = action(function* (completion: Promise<void>) {
     setImporting(true);
@@ -161,9 +156,7 @@ export function AppearanceSection(props: ConfigProps) {
   function importTheme() {
     const completion = props.onImportCustomTheme();
     if (completion) {
-      // Commit synchronous admission before starting the pending frame.
       onSettled(() => {
-        // The same receipt reports failures through the inline error boundary.
         void presentImport(completion).catch(() => undefined);
       });
     }
@@ -245,19 +238,11 @@ export function AppearanceSection(props: ConfigProps) {
       props.themeModeProvenance,
       props.accentProvenance,
     ]);
-  // The theme swatch is selected whenever resetting would land on the current
-  // accent. A boolean `overridden` cannot express that: the resolver reports an
-  // inherited server or profile accent as overridden too, which is what left the
-  // swatch permanently unselectable and its reset click without a visible effect.
-  // Accepted cost: an override equal to its reset target reads as inherited
-  // until the two diverge, when the swatches correct themselves.
   const themeAccentSelected = () => props.accent === "theme";
   const accentColor = createMemo(() => (themeAccentSelected() ? undefined : props.accent));
   const defaultAccentSelected = () =>
     props.accent === props.accentResetValue ||
     (themeAccentSelected() && props.accentResetValue === undefined);
-  // Preview the accent a reset lands on, never var(--accent): the live override
-  // would render this swatch as a duplicate of the selected preset.
   const themeAccentColor = () =>
     props.accentResetValue && props.accentResetValue !== "theme"
       ? props.accentResetValue

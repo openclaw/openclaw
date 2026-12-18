@@ -1,7 +1,19 @@
 import fs from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
+import { resolveSessionArchiveReadPathPrefix } from "../../src/config/sessions/archive-compression.js";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../../src/config/sessions/transcript-file-names.js";
 
-/** Reads an archive with Node's own decoder so fixtures never validate the encoder against itself. */
+export function resolveSessionArchiveReadPath(
+  filePath: string,
+  sourceStat: Pick<fs.Stats, "size" | "mtimeMs">,
+  cacheDir?: string,
+): string {
+  if (!filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+    return filePath;
+  }
+  return `${resolveSessionArchiveReadPathPrefix(filePath, cacheDir)}${sourceStat.size}-${Math.trunc(sourceStat.mtimeMs)}.jsonl`;
+}
+
 export function readSessionArchiveText(filePath: string): string {
   const bytes = fs.readFileSync(filePath);
   return (filePath.endsWith(".zst") ? zstdDecompressSync(bytes) : bytes).toString("utf8");
@@ -21,7 +33,6 @@ function skewedPick<T>(items: readonly T[], next: () => number): T {
   return items[Math.floor(next() ** 1.5 * items.length)]!;
 }
 
-// One session shares its vocabulary; transcripts repeat phrases, paths, and tool output.
 const vocabularyRandom = xorshift(0x5eed);
 const words = Array.from({ length: 600 }, () =>
   Array.from({ length: 2 + Math.floor(vocabularyRandom() * 9) }, () =>
@@ -34,10 +45,6 @@ const sentences = Array.from({ length: 400 }, () =>
   ).join(" "),
 );
 
-/**
- * Deterministic prose that zstd compresses like production transcripts
- * (about 10x; team archives: p50 6.5x, p90 11.7x), unlike repeated characters.
- */
 export function realisticTranscriptText(bytes: number, seed = 1): string {
   const next = xorshift(seed);
   const parts: string[] = [];

@@ -1,5 +1,3 @@
-// Logbook prompt builders. Two-stage pipeline (observe frames, then revise
-// timeline cards) adapted from the approach popularized by Dayflow (MIT).
 import type { LogbookCard, LogbookObservation } from "./types.js";
 
 const CARD_MIN_MINUTES = 10;

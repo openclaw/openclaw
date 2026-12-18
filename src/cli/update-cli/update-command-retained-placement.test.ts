@@ -5,7 +5,6 @@ import * as locks from "../../daemon/service-operation-lock.js";
 import * as authority from "../../daemon/service-update-authority.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 
-// Real scopes and read lifetime; inert external owners (not custody proof).
 vi.mock("../../infra/file-lock.js", () => ({
   withFileLock: async (_file: string, _options: unknown, operation: () => Promise<unknown>) =>
     operation(),

@@ -13,7 +13,6 @@ const reporters = resolveGlobalSingleton<AsyncLocalStorage<VisibleWorkSessionRep
   () => new AsyncLocalStorage<VisibleWorkSessionReporter | undefined>(),
 );
 
-/** Child runs start a fresh scope even when their caller has a channel reporter. */
 export async function withVisibleWorkSessionReporter<T>(
   params: {
     requesterSessionKey?: string;
@@ -34,7 +33,6 @@ export async function withVisibleWorkSessionReporter<T>(
   }
 }
 
-/** Await channel-owned initialization before a fresh visible child's first turn. */
 export async function reportCreatedVisibleWorkSession(params: {
   requesterSessionKey: string;
   sessionKey: string;

@@ -28,9 +28,6 @@ export async function snapshotReloginAuthProfiles(params: {
   if (!(params.method.matchesSharedAccount ?? params.method.matchesPersonalAccount)) {
     return undefined;
   }
-  // Main-agent OAuth writes are redirected to the shared owner. Read that owner
-  // directly so its profiles are local candidates, while derived agents still
-  // exclude credentials inherited from the shared store.
   const storeAgentDir =
     path.resolve(params.agentDir) === path.resolve(resolveSharedMainAuthAgentDir())
       ? undefined
@@ -64,16 +61,12 @@ export function resolveReloginProfileIdentity(params: {
       profileId: requestedProfileId,
     };
     const previous = params.existingProfiles?.[requestedProfileId];
-    // An explicit slot can intentionally replace an account. Preserve the name
-    // only when the provider confirms the same account; never change slot routing.
     if (previous?.displayName && matcher) {
       try {
         if (matcher(profile.credential, previous)) {
           return { profiles: [keepReloginDisplayName(profile, previous)] };
         }
-      } catch {
-        // Unknown identity means no carried name, not a failed explicit sign-in.
-      }
+      } catch {}
     }
     return { profiles: [profile] };
   }
@@ -90,7 +83,6 @@ export function resolveReloginProfileIdentity(params: {
           return;
         }
         const profile = params.profiles.find((candidate) => candidate.profileId === profileId);
-        // The writer supplies the authoritative row, including other providers.
         if (
           !profile ||
           current.provider !== profile.credential.provider ||

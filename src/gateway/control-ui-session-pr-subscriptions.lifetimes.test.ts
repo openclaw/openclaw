@@ -445,8 +445,6 @@ describe("recipient publication lifetimes", () => {
     operations.push(active.replace("joining", ["shared"]));
     await joining.entered;
     access.abort(new Error("Recipient access retired"));
-    // The recipient finishes preparation first; admission then updates the shared
-    // target before the recipient's queued send can resume.
     recipient.release();
     joining.release();
     await Promise.all(operations);
@@ -534,8 +532,6 @@ describe("recipient publication lifetimes", () => {
       }
       held.release();
       if (boundary === "prepared") {
-        // The owner's earlier promise reaction installs the prepared target;
-        // retire membership before the queued publication continuation runs.
         await held.promise;
         active.unsubscribe("removed");
       }

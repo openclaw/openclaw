@@ -14,6 +14,7 @@ import type { PresenceViewer } from "../lib/presence-users.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { pluginPageLocation } from "../plugins/page-location.ts";
 import { SidebarApprovalRow } from "./exec-approval-card-solid.tsx";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
@@ -38,7 +39,7 @@ type SidebarIssueItemHandlers = {
 
 export function renderSidebarMentionItem(params: {
   mention: MentionInboxItem;
-  context: Pick<ApplicationContext, "basePath">;
+  context: Pick<ApplicationContext, "basePath" | "gateway">;
   dismissing: boolean;
   canDismiss: boolean;
   onDismiss: () => void;
@@ -53,16 +54,25 @@ export function renderSidebarMentionItem(params: {
     watchedSessions: [],
   }));
   const label = createMemo(() => t("attention.mentions.from", { sender: mention().senderLabel }));
-  const target = createMemo(() =>
-    sessionNavigationTarget({
-      face: "chat",
-      sessionKey: mention().sessionKey,
-      fallbackAgentId: mention().agentId,
-      basePath: params.context.basePath,
-      row: { key: mention().sessionKey, displayName: mention().sessionTitle },
-      exactKey: true,
-    }),
-  );
+  const target = createMemo(() => {
+    const page = mention().pluginPage;
+    if (page) {
+      const tabs = params.context.gateway.snapshot.hello?.controlUiTabs;
+      const options = pluginPageLocation(tabs, page.pluginId, page, params.context.basePath);
+      return { route: options.route, options, href: options.pathname + options.search };
+    }
+    return {
+      route: "chat" as const,
+      ...sessionNavigationTarget({
+        face: "chat",
+        sessionKey: mention().sessionKey,
+        fallbackAgentId: mention().agentId,
+        basePath: params.context.basePath,
+        row: { key: mention().sessionKey, displayName: mention().sessionTitle },
+        exactKey: true,
+      }),
+    };
+  });
   return (
     <Show when={mention().id} keyed>
       {(id) => (
@@ -93,7 +103,7 @@ export function renderSidebarMentionItem(params: {
                     href={target().href}
                     onClick={(event) =>
                       handleNavigationClick(event, () => {
-                        params.onNavigate("chat", target().options);
+                        params.onNavigate(target().route, target().options);
                       })
                     }
                   >

@@ -12,7 +12,6 @@ import type {
   SessionRuntimeTargetWorkerResult,
 } from "./session-entry-read.types.js";
 
-/** Runtime targets consume the existing reader without importing the caller's memory/write adapters. */
 export function readSessionRuntimeTargetWorkerRequest(
   request: SessionRuntimeTargetWorkerInput,
 ): SessionRuntimeTargetWorkerResult {

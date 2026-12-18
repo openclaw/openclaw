@@ -117,7 +117,6 @@ it.each([
         includePluginTools: false,
       },
     });
-    // ask_user stays listed for the session; the inbound channel decides whether it can ask.
     const askUser = tools.find((tool) => tool.name === "ask_user");
     expect(askUser !== undefined).toBe(!deny);
     expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);

@@ -1,4 +1,3 @@
-// Matrix tests cover logger plugin behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LogService, setMatrixConsoleLogging } from "./logger.js";
 

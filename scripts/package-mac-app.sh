@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# Build and bundle OpenClaw with its matching private worker runtime.
-# Outputs to dist/OpenClaw.app, or the explicitly selected cloud-worker app.
+
+
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/plistbuddy.sh"
@@ -74,12 +74,12 @@ if [[ "$CLOUD_WORKER_HOST" == "1" && "$SIGNING_VARIANT" != standard ]]; then
   echo "ERROR: Cloud worker packaging cannot use the elevation-host signing variant." >&2
   exit 1
 fi
-# OPENCLAW_SKIP_MLX_TTS=1 packages the app without the local MLX voice helper.
-# The helper pulls in the full mlx-swift Metal shader stack, which some beta
-# Xcode toolchains cannot compile (flaky `metal` diagnostics), needlessly
-# blocking unrelated dev/proof builds. Release builds must always ship the
-# helper (notarization verifies it), so refuse the skip there instead of
-# producing a silently incomplete release bundle.
+
+
+
+
+
+
 SKIP_MLX_TTS="${OPENCLAW_SKIP_MLX_TTS:-0}"
 if [[ "$SKIP_MLX_TTS" == "1" && "$BUILD_CONFIG" == "release" ]]; then
   echo "ERROR: OPENCLAW_SKIP_MLX_TTS is not allowed for release builds; the MLX voice helper must ship in release." >&2
@@ -107,7 +107,7 @@ APP_BUILD="${APP_BUILD:-}"
 if [[ -n "${BUILD_ARCHS:-}" ]]; then
   BUILD_ARCHS_VALUE="${BUILD_ARCHS}"
 elif [[ "$BUILD_CONFIG" == "release" ]]; then
-  # Release packaging should be universal unless explicitly overridden.
+
   BUILD_ARCHS_VALUE="all"
 else
   BUILD_ARCHS_VALUE="$(uname -m)"
@@ -239,8 +239,8 @@ assemble_framework_machos() {
   while IFS= read -r -d '' file; do
     if /usr/bin/file "$file" | /usr/bin/grep "Mach-O" >/dev/null; then
       local rel="${file#"$primary"/}"
-      # SwiftPM copies binary frameworks intact, including nested helper slices.
-      # Select the app architecture on our copy before the signing pass seals it.
+
+
       if [[ -n "$thin_arch" ]]; then
         thin_macho_for_arch "$dest/$rel" "$thin_arch"
         continue
@@ -313,8 +313,8 @@ if [[ "$AUTO_CHECKS" == "true" && ! "$APP_BUILD" =~ ^[0-9]+$ ]]; then
 fi
 
 if [[ "$REUSE_SOURCE_BUILD" == "1" ]]; then
-  # Preserve the admitted generation's identity; a new timestamp would relabel
-  # the running Gateway and fail the private runtime's exact provenance proof.
+
+
   BUILD_TS="$(node --import "$ROOT_DIR/scripts/tsx.mjs" \
     "$ROOT_DIR/scripts/verify-mac-source-build.mts" "$ROOT_DIR" "$APP_VERSION" "$BUILD_GIT_COMMIT")"
   export OPENCLAW_BUILD_TIMESTAMP="$BUILD_TS"
@@ -324,8 +324,8 @@ else
     echo "📦 SKIP_TSC no longer skips the app's private runtime; using the content-checked build cache"
   fi
   echo "📦 Building JS (pnpm build)"
-  # The private app runtime consumes JavaScript, not the published SDK declarations.
-  # Keep an explicit zero available for developers who also need the typed build.
+
+
   export OPENCLAW_RUN_NODE_SKIP_DTS_BUILD="${OPENCLAW_RUN_NODE_SKIP_DTS_BUILD:-1}"
   run_pnpm build
 fi
@@ -341,8 +341,8 @@ NODE
 
 node "$ROOT_DIR/scripts/prepare-apple-mermaid.mjs"
 
-# pnpm build owns the Control UI and content-checked build stamps as well.
-# Private Swift and worker staging must stay outside the published dist tree.
+
+
 mkdir -p "$(dirname "$APP_DESTINATION")" "$ROOT_DIR/.artifacts"
 APP_STAGE_DIR="$(mktemp -d "$ROOT_DIR/.artifacts/.openclaw-package.XXXXXX")"
 APP_ROOT="$APP_STAGE_DIR/$APP_BUNDLE_NAME"
@@ -420,7 +420,7 @@ if [[ "${#BUILD_ARCHS[@]}" -gt 1 ]]; then
   /usr/bin/lipo -create "${BIN_INPUTS[@]}" -output "$APP_ROOT/Contents/MacOS/OpenClaw"
 fi
 chmod +x "$APP_ROOT/Contents/MacOS/OpenClaw"
-# SwiftPM outputs ad-hoc signed binaries; strip the signature before install_name_tool to avoid warnings.
+
 /usr/bin/codesign --remove-signature "$APP_ROOT/Contents/MacOS/OpenClaw" 2>/dev/null || true
 
 echo "🚚 Copying macOS control CLI"
@@ -449,7 +449,7 @@ else
   fi
   chmod +x "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT"
   /usr/bin/codesign --remove-signature "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT" 2>/dev/null || true
-  # The helper is a separate executable: it cannot inherit OpenClaw's Frameworks rpath.
+
   /usr/bin/install_name_tool -change @rpath/libswiftCompatibilitySpan.dylib \
     @executable_path/../Frameworks/libswiftCompatibilitySpan.dylib \
     "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT"
@@ -559,8 +559,8 @@ SWIFTPM_BUILD_PRODUCTS=("$(build_path_for_arch "$PRIMARY_ARCH")/$BUILD_CONFIG")
 if [[ "$SKIP_MLX_TTS" != "1" ]]; then
   SWIFTPM_BUILD_PRODUCTS+=("$(helper_products_for_arch "$PRIMARY_ARCH")")
 fi
-# Main app and helper dependencies share the signed Resources directory.
-# MLX loads its compiled Metal library from its resource bundle there.
+
+
 for build_products in "${SWIFTPM_BUILD_PRODUCTS[@]}"; do
   for resource_bundle_src in "$build_products"/*.bundle; do
     [[ -d "$resource_bundle_src" ]] || continue
@@ -675,7 +675,7 @@ for arch in "${BUILD_ARCHS[@]}"; do
 done
 codesign --verify --deep --strict "$APP_ROOT"
 
-# Nothing touches the previous app until build, provisioning and signing pass.
+
 stop_packaged_app_if_running
 replace_mac_app_bundle "$APP_ROOT" "$APP_DESTINATION"
 

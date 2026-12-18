@@ -12,7 +12,6 @@ import type { InheritedTranscriptMessage } from "./session-transcript-anchor-rea
 import { readInheritedThrough } from "./transcript-header.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 
-/** Payload resolution belongs to one admitted history snapshot, never to a process cache. */
 export function createSessionColdPayloadReader(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -43,7 +42,6 @@ export function createSessionColdPayloadReader(
     if (loadedIndex !== index) {
       payloads = new Map();
       const selected = readVerifiedSessionColdChunk(database.db, database.path, archive, chunk);
-      // Exhaust verification before returning any selected payload. Keep only this bounded chunk.
       for (const record of decodeSessionColdRecords(selected.bytes, selected.archive)) {
         if (record.kind === "event") {
           payloads.set(record.row.seq, record.row.event_json);

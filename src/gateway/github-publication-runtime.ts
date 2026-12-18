@@ -4,7 +4,6 @@ import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { createGitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import {
   listRepositoryGitHubPublicationsAsync,
   listSharedGitHubPublicationsAsync,
@@ -20,17 +19,12 @@ import type {
 export function createGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Parameters<typeof createGitHubPublicationCoordinator>[0]["environments"];
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   loadSessionRuntime: Parameters<typeof reportGitHubPublicationTranscript>[0];
   warn: (message: string) => void;
 }) {
   const context = captureOpenClawStateWorkerContext();
   const scope = createGitHubPublicationWorkerScope(context);
-  const recovery = {
-    shared: createGitHubPublicationRecoveryBackoff(),
-    repository: createGitHubPublicationRecoveryBackoff(),
-  };
   const pendingRequests = new Set<string>();
   let pendingKnown = false;
   let reconcileNeeded = true;
@@ -78,7 +72,6 @@ export function createGitHubPublicationRuntime(params: {
     loadingUpdates = updates;
     pendingKnown = true;
     try {
-      // Read serially so startup can reuse the same state-reader worker.
       const shared = await listSharedGitHubPublicationsAsync({ pending: true });
       const repository = await listRepositoryGitHubPublicationsAsync({
         ownerProfileId: null,
@@ -91,11 +84,9 @@ export function createGitHubPublicationRuntime(params: {
       for (const row of repository) {
         pendingRequests.add(JSON.stringify(["repository", row.request_id]));
       }
-      // Receipts committed while the startup snapshot loaded take precedence over that snapshot.
       for (const [key, pending] of updates) {
         updatePending(key, pending);
       }
-      // This invocation can skip empty recovery only until a receipt changes the loaded facts.
       return (kind: "shared" | "repository") =>
         (kind === "shared" ? shared : repository).length === 0 &&
         updates.size === 0 &&
@@ -107,7 +98,6 @@ export function createGitHubPublicationRuntime(params: {
   };
   const coordinator = createGitHubPublicationCoordinator({
     ...params,
-    recovery,
     assertCurrent: scope.assertCurrent,
     signal: scope.signal,
   });
@@ -115,7 +105,6 @@ export function createGitHubPublicationRuntime(params: {
     params.placements.workspaceResultInstanceId(),
     scope.assertCurrent,
   );
-  // Startup and every runtime operation join the same failure; avoid an unhandled early rejection.
   void ready.catch(() => {});
   const reportDeferred = async (
     publication: Parameters<typeof reportGitHubPublicationTranscript>[2],
@@ -140,9 +129,6 @@ export function createGitHubPublicationRuntime(params: {
   };
   const publishAcceptedWorkspace = async (claim: WorkerSessionTurnClaim) => {
     await ready;
-    // The accepted snapshot is durable before this handoff. Release its claim binding
-    // through the existing writer; the lifecycle sweep publishes after workspace
-    // settlement, including after a restart, without holding settlement on network I/O.
     await coordinator.deferClaimPreparationAsync(claim);
     reconcileNeeded = true;
   };
@@ -161,8 +147,6 @@ export function createGitHubPublicationRuntime(params: {
         return;
       }
       if (!reconcileNeeded && pendingRequests.size === 0) {
-        recovery.shared.clear();
-        recovery.repository.clear();
         return;
       }
       reconcileNeeded = false;
@@ -201,8 +185,6 @@ export function createGitHubPublicationRuntime(params: {
     ready,
     close: () => {
       stopFacts();
-      recovery.shared.clear();
-      recovery.repository.clear();
       return scope.close();
     },
     coordinator,

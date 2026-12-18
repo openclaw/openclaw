@@ -100,7 +100,6 @@ function seedFleet(state: OpenClawTestState, invalidFirst = false) {
       hasPersistedOpenClawAgentCanonicalValidation(openOpenClawAgentDatabase({ agentId, env })),
     ).toBe(false);
   }
-  // Exercise cold certification rather than reusing clean-close admission.
   closeOpenClawAgentDatabasesForTest(env.OPENCLAW_STATE_DIR);
   for (const agentId of agentIds) {
     revokeSqliteDatabaseAdmissionsForPath(resolveOpenClawAgentSqlitePath({ agentId, env }));
@@ -367,7 +366,6 @@ it("drains sibling startup work and the worker pool before closing cold database
     try {
       await gate.waitFor(2, startup);
       gate.held.find(({ agentId }) => agentId === startupAgents[0])!.release();
-      // The third task starts only after the first completes; its sibling is still held.
       await gate.waitFor(2, startup);
       expect(gate.tasks).toHaveLength(3);
       expect(coldCloses).toEqual([]);

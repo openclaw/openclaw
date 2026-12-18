@@ -122,7 +122,7 @@ export async function runUpdateLane({
       {
         step: "verify installed update",
         exitCode: code,
-        durationMs: 0, // Fixture checks are not product latency.
+        durationMs: 0,
         observations: {
           installedExpectedBuild: offline.installedExpectedBuild,
           integrity: offline.integrity,
@@ -172,7 +172,7 @@ export async function runUpdateLane({
     {
       step: "verify published-driver update",
       exitCode: code,
-      durationMs: 0, // Includes harness teardown, not a separately timed product step.
+      durationMs: 0,
       observations: {},
       errorSignatures: [],
     },

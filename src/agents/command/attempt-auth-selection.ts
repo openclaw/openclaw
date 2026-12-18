@@ -15,7 +15,6 @@ type HarnessAuthProfileSelection = {
   authProfileMode?: string;
 };
 
-/** A successful fallback credential becomes automatic; the selected credential keeps its origin. */
 export function createCommandSuccessfulAuthProfileCallback(
   params: Pick<AgentAttemptParams, "onSuccessfulAuthProfile">,
   selection: CommandMaintenanceProfiles,
@@ -40,8 +39,6 @@ export function resolveCommandAuthProfileSelection(params: {
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
   const sessionAuthProfileId = params.sessionEntry?.authProfileOverride?.trim();
   const sessionAuthProfileSource = resolveCollapsedSessionAuthPinSource(params.sessionEntry);
-  // An explicit session choice owns the conversation. Otherwise the profile
-  // bound to the configured model replaces a stale automatic session choice.
   return sessionAuthProfileId && sessionAuthProfileSource !== "auto"
     ? { id: sessionAuthProfileId, source: sessionAuthProfileSource }
     : params.configuredAuthProfileId?.trim()
@@ -66,8 +63,6 @@ export async function resolveHarnessAuthProfileSelection(params: {
   allowHarnessAuthProfileForwarding: boolean;
 }): Promise<HarnessAuthProfileSelection> {
   const sessionAuthProfileId = params.sessionAuthProfileId?.trim();
-  // A command-owned provider must not acquire the Codex harness’s default OpenAI account.
-  // Explicit pins still reach auth preparation, which rejects mixed credential ownership.
   if (
     resolveMergedModelProviderConfig(params.config, params.provider)?.auth === "native-command" &&
     (!sessionAuthProfileId || params.sessionAuthProfileSource === "auto")

@@ -51,8 +51,6 @@ export function runQaScenarioCommandLifecycle(
       env: execution.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    // Logs are diagnostics, not native test verdicts: bound retention without
-    // failing noisy commands or truncating their live onOutput stream.
     const stdout = createQaChildOutputCapture();
     const stderr = createQaChildOutputTail();
     const commandLabel = path.basename(execution.command);

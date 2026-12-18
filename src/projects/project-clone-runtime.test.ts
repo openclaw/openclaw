@@ -147,7 +147,6 @@ it.each(["clone", "inventory", "publication"] as const)(
       await fs.writeFile(faultPath, phase === "inventory" ? "invalid packed ref\n" : "");
     }
     setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
-    // Invalid inherited Git configuration fails before any network access.
     const error = await capture(
       phase === "clone"
         ? cloneProjectCheckout({ url: source, target }, { env: { GIT_CONFIG_COUNT: "invalid" } })
@@ -179,7 +178,6 @@ it.each(["clone", "inventory", "publication"] as const)(
     if (phase === "clone") {
       await expectMissing(target);
     } else {
-      // Correct only the fixture's filesystem fault; the same checkout can retry.
       await fs.unlink(faultPath);
       await expect(refreshProjectCheckout({ url: source, target })).resolves.toBeUndefined();
     }
@@ -206,7 +204,6 @@ it.each(["clone", "refresh", "denied"] as const)(
           })
         : run(argv, options),
     );
-    // Refresh runs real local Git before the mocked fetch; a 60 ms budget would bound those too.
     const error = await capture(
       operation === "refresh"
         ? refreshProjectCheckout({ url, target })

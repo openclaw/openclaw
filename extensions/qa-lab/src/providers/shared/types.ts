@@ -21,7 +21,6 @@ export type QaMockRequestSnapshot = {
   toolOutputStructuredError?: true;
 };
 
-/** Provider observation only; Gateway run/receipt identity must be collected separately. */
 export type QaMockContinuationCheckpoint = Readonly<{
   cursor: number;
   sessionId: string;
@@ -39,6 +38,10 @@ export type QaMockProviderServer = {
   sessionObserverUrl?: string;
   terminalRequesters?: QaTerminalRequesterSettlement;
   holdNextContinuation?: (sessionId: string, signal: AbortSignal) => QaMockContinuationHold;
+  holdTelegramPolicyPreview?: (
+    marker: string,
+    signal: AbortSignal,
+  ) => { release(): void; cancel(): void };
   stop(): Promise<void>;
 };
 

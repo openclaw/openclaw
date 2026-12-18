@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mockExtractMessageContent,
@@ -40,6 +40,19 @@ function download(message: Record<string, unknown>, maxBytes?: number) {
   return downloadInboundMedia({ message } as never, mockSock as never, maxBytes);
 }
 
+function trackOutcome(promise: Promise<unknown>) {
+  const outcome: { error?: string; saved?: boolean } = {};
+  promise.then(
+    () => {
+      outcome.saved = true;
+    },
+    (error: unknown) => {
+      outcome.error = error instanceof Error ? error.name : String(error);
+    },
+  );
+  return outcome;
+}
+
 describe("downloadInboundMedia", () => {
   beforeEach(() => {
     downloadMediaMessage.mockReset().mockImplementation(() => Readable.from([Buffer.alloc(15)]));
@@ -73,6 +86,54 @@ describe("downloadInboundMedia", () => {
     await expect(download(IMAGE, 7)).rejects.toBe(error);
     expect(downloadMediaMessage.mock.calls[0]?.[1]).toBe("stream");
     expect(saveMediaStream).toHaveBeenCalledWith(stream, "image/jpeg", "inbound", 7, undefined);
+  });
+
+  describe("download deadline", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      return () => vi.useRealTimers();
+    });
+
+    it("stops a download that is still streaming after four minutes", async () => {
+      const stream = new PassThrough();
+      stream.write(Buffer.alloc(1));
+      downloadMediaMessage.mockResolvedValueOnce(stream);
+      saveMediaStream.mockImplementationOnce(async (source: AsyncIterable<unknown>) => {
+        // Drain like the media store does.
+        for await (const chunk of source) {
+          expect(chunk).toBeInstanceOf(Buffer);
+        }
+        return SAVED;
+      });
+
+      const outcome = trackOutcome(download(IMAGE));
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(outcome).toEqual({});
+      expect(stream.destroyed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(outcome).toEqual({ error: "TimeoutError" });
+      expect(stream.destroyed).toBe(true);
+    });
+
+    it("discards a stream that only arrives after the deadline", async () => {
+      const stream = new PassThrough();
+      let respond!: (value: PassThrough) => void;
+      downloadMediaMessage.mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+
+      const outcome = trackOutcome(download(IMAGE));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(outcome).toEqual({ error: "TimeoutError" });
+
+      respond(stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stream.destroyed).toBe(true);
+      expect(saveMediaStream).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
