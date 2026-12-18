@@ -186,6 +186,20 @@ validator generator also brings that generator's inputs and TSX loader into the
 audit. Updating only the digest does not prove that the read set is complete.
 Keep full-tree isolation until that review and runtime qualification are complete.
 
+Cold dependency preparation requires at least 8 GiB available on the destination
+volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowance
+and 4 GiB reserve. Frozen installs check before exporting a stage and again
+immediately before pnpm. Shared-tooling replacements check before creating their
+checkout and again before pnpm. Matching installed donors and cache hits skip
+these checks. Unavailable or invalid capacity readings refuse a new installation.
+A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
+reports the retained path for inspection.
+
+Each check measures the space available at that moment. Another writer can still
+consume space afterward. Lifecycle hooks and a pnpm store on another volume can
+also require additional space. Collection limits, dependency keys, and cache
+ownership remain unchanged.
+
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
 

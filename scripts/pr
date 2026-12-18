@@ -1185,7 +1185,7 @@ function repository(url, root) {
 
 const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const { assertDependencyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
@@ -1287,9 +1287,12 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  const use = (lock) => holdDependencyCache(lock, entry, anchor);
-  if (!withDependencyCacheLock(cache, use)) {
-    const stage = withDependencyCacheLock(cache, lock => stageDependencyCache(lock, entry, anchor));
+  const stage = withDependencyCacheLock(cache, (lock) => {
+    if (holdDependencyCache(lock, entry, anchor)) return;
+    assertDependencyInstallSpace(cache);
+    return stageDependencyCache(lock, entry, anchor);
+  });
+  if (stage) {
     try {
       execFileSync("python3", ["-I", "-B", join(dirname(process.argv[6]), "export-tree.py"),
         gitBinary, canonical, revision, stage], { stdio: "inherit" });
@@ -1318,12 +1321,13 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
         }
       };
       verifyInventory(stage);
-      console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
       const bin = join(stage, ".pr-bin");
       mkdirSync(bin, { mode: 0o700 });
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
       // Lifecycle Git calls must not inherit a hook's checkout or index ownership.
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete installEnv[name];
+      assertDependencyInstallSpace(stage);
+      console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
       const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
         stdio: "inherit", env: installEnv,
       });

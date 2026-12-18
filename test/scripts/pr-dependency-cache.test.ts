@@ -944,6 +944,22 @@ describePosix("frozen PR dependency identity", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
   });
 
+  it.each(["frozen installs", "shared tooling", "capacity uses"])(
+    "checks dependency capacity: %s",
+    (name) => {
+      const result = spawnSync(
+        requireNodeTool("node"),
+        [
+          "--test",
+          `--test-name-pattern=${name}`,
+          resolve("test/scripts/pr-dependency-capacity.node.mjs"),
+        ],
+        { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    },
+  );
+
   it("imports the shared input projection without entering either materializer CLI", () => {
     const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
     const result = spawnSync(

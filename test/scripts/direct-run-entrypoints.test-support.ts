@@ -102,6 +102,7 @@ export async function withShimFixture<T>(
       "scripts/lib/tsx-cli-shim.mjs",
       "scripts/lib/local-check-runtime.mts",
       "scripts/lib/tooling-dependencies.mjs",
+      "scripts/pr-lib/materialize-dependencies.mjs",
       "scripts/lib/managed-child-process.mts",
       "scripts/lib/managed-cleanup-handoff.mts",
       "scripts/lib/vitest-resource-ownership.mts",

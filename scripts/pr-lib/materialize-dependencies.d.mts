@@ -4,6 +4,8 @@ export type DependencyInputAudit = {
   presence: readonly string[];
 };
 
+export function assertDependencyInstallSpace(directory: string): void;
+
 export function projectDependencyInputs(
   rows: readonly string[],
   audit: DependencyInputAudit,

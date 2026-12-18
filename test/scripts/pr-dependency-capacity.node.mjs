@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const owner = resolve("scripts/pr-lib/materialize-dependencies.mjs");
+const lifetime = resolve("scripts/pr-lib/cache-lifetime.mjs");
+const bootstrap = readFileSync("scripts/pr", "utf8")
+  .split("<<'EOF_TOOLING'\n")[1]
+  .split("\nEOF_TOOLING")[0];
+const floor = 8 * 1024 ** 3;
+const lock = "lockfileVersion: '9.0'\n";
+
+function succeeded(result, phase = "command") {
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, phase + ": " + result.stdout + result.stderr);
+}
+
+function measured(result, readings) {
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, new RegExp(`capacity-probes=${readings.length}\\n$`));
+  return result;
+}
+
+function fixture(t) {
+  // openclaw-temp-dir: allow dependency-free producer fixture with exact cleanup.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pr-install-capacity-")));
+  t.after(() => {
+    rmSync(root, { recursive: true });
+    assert.equal(existsSync(root), false);
+  });
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  mkdirSync(repo);
+  mkdirSync(join(repo, ".git"));
+  mkdirSync(bin);
+  const env = {
+    PATH: bin + delimiter + process.env.PATH,
+    HOME: root,
+    TMPDIR: root,
+    TMP: root,
+    TEMP: root,
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    NODE_DISABLE_COMPILE_CACHE: "1",
+    TSX_DISABLE_CACHE: "1",
+  };
+  const run = (command, args, options = {}) =>
+    spawnSync(command, args, {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+      maxBuffer: 1024 ** 2,
+      ...options,
+    });
+  const dependencies = { tsx: "1.0.0" };
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies }));
+  writeFileSync(join(repo, "pnpm-lock.yaml"), lock);
+  const revision = "a".repeat(40);
+  const files = ["package.json", "pnpm-lock.yaml"];
+  const listing = files
+    .map((name) => {
+      const bytes = readFileSync(join(repo, name));
+      return `100644 blob ${createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")}\t${name}\0`;
+    })
+    .join("");
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const root = process.argv[2] === '-C' ? process.argv[3] : process.cwd();
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+for (const [name, version] of Object.entries({...manifest.devDependencies, ...manifest.dependencies})) {
+  const target = path.join(root, 'node_modules', name);
+  fs.mkdirSync(target, {recursive:true});
+  fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({name, version}));
+}
+fs.mkdirSync(path.join(root, 'node_modules/.pnpm'), {recursive:true});
+fs.copyFileSync(path.join(root, 'pnpm-lock.yaml'), path.join(root, 'node_modules/.pnpm/lock.yaml'));
+fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
+`,
+    { mode: 0o700 },
+  );
+  const preload = (readings, refuseRemoval = false) =>
+    "data:text/javascript," +
+    encodeURIComponent(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import cp from 'node:child_process';
+import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const readings = ${JSON.stringify(readings)}; let calls = 0;
+const repo = ${JSON.stringify(repo)}, revision = ${JSON.stringify(revision)};
+const git = (args) => {
+  const [option, cwd, command, ...rest] = args;
+  assert.equal(option, '-C');
+  if (command === 'config' && rest.includes('--get')) return '';
+  if (command === 'remote') return 'file://' + repo;
+  if (command === 'merge-base') return revision;
+  if (command === 'show') return fs.readFileSync(join(repo, rest[0].split(':')[1]), 'utf8');
+  if (command === 'ls-tree') return ${JSON.stringify(listing)};
+  if (command === 'rev-parse') {
+    if (rest.includes('--git-common-dir')) return join(repo, '.git');
+    if (rest.includes('--is-inside-work-tree')) return 'true';
+    if (rest.includes('--show-toplevel')) return cwd;
+    return revision;
+  }
+  if (command === 'worktree' && rest[0] === 'list') {
+    return fs.readdirSync(${JSON.stringify(root)}).filter(name => name.startsWith('shared-pr-tooling-'))
+      .map(name => 'worktree ' + join(${JSON.stringify(root)}, name) + '\\0\\0').join('');
+  }
+  if (command === 'worktree' && rest[0] === 'repair') {
+    assert.ok(fs.existsSync(rest[1]));
+    return '';
+  }
+  if (command === 'worktree' && rest[0] === 'remove') {
+    assert.equal(rest[1], '--force');
+    assert.ok(rest[2].startsWith(${JSON.stringify(join(root, "shared-pr-tooling-staging-"))}));
+    fs.rmSync(rest[2], {recursive:true});
+    return '';
+  }
+  if (command === 'worktree' && rest[0] === 'add') {
+    for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(rest[2], name));
+    return '';
+  }
+  assert.fail('unexpected fixture Git command');
+};
+const spawn = cp.spawnSync;
+cp.spawnSync = (command, args, options) => {
+  if (command === 'git' || command === '/usr/bin/git') {
+    if (${JSON.stringify(refuseRemoval)} && args[2] === 'worktree' && args[3] === 'remove') {
+      return {status:1, stdout:'', stderr:'fixture removal refused'};
+    }
+    const stdout = git(args);
+    return {status:args[2] === 'config' ? 1 : 0, stdout, stderr:''};
+  }
+  if (command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+    const [, modules, target] = args;
+    assert.ok(modules.startsWith(${JSON.stringify(root + "/")}));
+    assert.ok(target.startsWith(${JSON.stringify(root + "/")}));
+    if (!fs.existsSync(modules)) return {status:78, stderr:''};
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(target);
+      for (const name of fs.readdirSync(modules)) fs.symlinkSync(join(modules, name), join(target, name), 'dir');
+    }
+    return {status:0, stderr:''};
+  }
+  return spawn(command, args, options);
+};
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' || command === '/usr/bin/git') return git(args);
+  assert.equal(command, 'python3');
+  assert.ok(args[2].endsWith('/export-tree.py'));
+  for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(args[6], name));
+  return '';
+};
+fs.statfsSync = (path) => {
+  assert.ok(String(path) === ${JSON.stringify(root)} || String(path).startsWith(${JSON.stringify(root + "/")}));
+  assert.ok(calls < readings.length, 'unexpected capacity probe');
+  const value = readings[calls++];
+  if (value === 'error') throw new Error('fixture statfs failure');
+  return {bsize: 1n, bavail: BigInt(value), bfree: 100n * 1024n ** 3n};
+};
+syncBuiltinESMExports();
+process.on('exit', () => console.error('capacity-probes=' + calls));
+`);
+  return { root, repo, env, run, revision, preload };
+}
+
+test(
+  "frozen installs check capacity around export while reuse stays probe-free",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.capacity`);
+    mkdirSync(anchor, { mode: 0o700 });
+    writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+    const fd = openSync(anchor, "r");
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const run = (readings) =>
+      measured(
+        f.run(
+          process.execPath,
+          [
+            "--import",
+            f.preload(readings),
+            "--input-type=module",
+            "-",
+            owner,
+            f.repo,
+            join(anchor, "node_modules"),
+            f.revision,
+            lifetime,
+          ],
+          {
+            input: bootstrap,
+            env: {
+              ...f.env,
+              OPENCLAW_PR_GIT: "/usr/bin/git",
+              OPENCLAW_PR_CACHE_COLLECTION_PID: String(process.pid),
+            },
+            stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+          },
+        ),
+        readings,
+      );
+    try {
+      for (const readings of [[floor - 1], [floor, floor - 1]]) {
+        const result = run(readings);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(
+          result.stderr,
+          /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
+        );
+        assert.equal(existsSync(join(f.root, "installed")), false);
+        assert.equal(
+          readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
+          false,
+        );
+      }
+      succeeded(run([floor, floor]), "cold install");
+      const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
+      assert.equal(entries.length, 1);
+      rmSync(join(anchor, "node_modules"), { recursive: true });
+      const hit = run([]);
+      succeeded(hit, "cache or donor hit");
+      assert.match(hit.stderr, /capacity-probes=0/);
+      const projected = run([]);
+      succeeded(projected, "existing projection");
+      assert.match(projected.stderr, /capacity-probes=0/);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+test(
+  "shared tooling checks replacement allocation and install without blocking existing donors",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const donor = join(f.root, "donor");
+    const checkout = join(f.root, "linked-checkout");
+    mkdirSync(checkout);
+    for (const name of ["package.json", "pnpm-lock.yaml"]) {
+      writeFileSync(join(checkout, name), readFileSync(join(f.repo, name)));
+    }
+    for (const directory of [donor, f.repo]) {
+      mkdirSync(join(directory, "node_modules/.pnpm"), { recursive: true });
+      writeFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "lockfileVersion: '6.0'\n");
+    }
+    const baseline = readdirSync(f.root).sort();
+    const moduleUrl = pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href;
+    const run = (readings, requested = donor, refuseRemoval = false) =>
+      measured(
+        f.run(
+          process.execPath,
+          [
+            "--import",
+            f.preload(readings, refuseRemoval),
+            "--input-type=module",
+            "-e",
+            `import { toolingDependencyOptions } from ${JSON.stringify(moduleUrl)};
+try { toolingDependencyOptions(${JSON.stringify(checkout)}, 'watch-pr-ci'); }
+catch (error) { console.error(error.message); process.exitCode = 1; }`,
+          ],
+          { env: { ...f.env, OPENCLAW_PR_TOOLING_ROOT: requested } },
+        ),
+        readings,
+      );
+    for (const requested of [donor, ""]) {
+      for (const readings of [[floor - 1], ["error"]]) {
+        const result = run(readings, requested);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(
+          result.stderr,
+          /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
+        );
+        assert.doesNotMatch(result.stderr, /Install dependencies in this checkout/);
+        assert.deepEqual(readdirSync(f.root).sort(), baseline);
+      }
+    }
+    const late = run([floor, floor - 1]);
+    assert.equal(late.status, 1, late.stdout + late.stderr);
+    assert.match(late.stderr, /Insufficient disk space/);
+    assert.doesNotMatch(
+      late.stderr,
+      /tooling cleanup failed|Install dependencies in this checkout/,
+    );
+    assert.deepEqual(readdirSync(f.root).sort(), baseline);
+    assert.equal(existsSync(join(f.root, "installed")), false);
+    const refused = run([floor, floor - 1], donor, true);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /Insufficient disk space/);
+    assert.match(refused.stderr, /tooling cleanup failed.*fixture removal refused/);
+    assert.equal(existsSync(join(f.root, "installed")), false);
+    const retained = readdirSync(f.root).filter((name) =>
+      name.startsWith("shared-pr-tooling-staging-"),
+    );
+    assert.equal(retained.length, 1);
+    assert.ok(refused.stderr.includes(join(f.root, retained[0])));
+    assert.equal(existsSync(join(f.root, retained[0], "package.json")), true);
+    rmSync(join(f.root, retained[0]), { recursive: true });
+    succeeded(run([floor, floor]), "cold install");
+    const ready = readdirSync(f.root).filter((name) =>
+      /^shared-pr-tooling-[a-f0-9]{16}$/.test(name),
+    );
+    assert.equal(ready.length, 1);
+    const published = join(f.root, ready[0]);
+    for (const requested of [published, donor, ""]) {
+      succeeded(run([], requested), "donor or keyed cache hit");
+    }
+    rmSync(join(published, "node_modules/.pnpm/lock.yaml"));
+    succeeded(run([floor, floor], ""), "numbered replacement");
+    const numbered = published + "-1";
+    assert.equal(existsSync(join(numbered, "node_modules/.pnpm/lock.yaml")), true);
+    assert.equal(existsSync(join(published, "node_modules")), true);
+    for (const requested of [donor, ""]) {
+      succeeded(run([], requested), "numbered cache hit");
+    }
+    assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\ninstall\n");
+    assert.equal(
+      readdirSync(f.root).some((name) => name.startsWith("shared-pr-tooling-staging-")),
+      false,
+    );
+    for (const directory of [donor, f.repo]) {
+      assert.equal(
+        readFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "utf8"),
+        "lockfileVersion: '6.0'\n",
+      );
+    }
+  },
+);
+
+test("capacity uses available blocks and rejects unknown or invalid measurements", async () => {
+  const { assertDependencyInstallSpace } = await import(pathToFileURL(owner));
+  const original = fs.statfsSync;
+  let reading;
+  fs.statfsSync = (path, options) => {
+    assert.equal(path, "synthetic-installation");
+    assert.deepEqual(options, { bigint: true });
+    return reading;
+  };
+  syncBuiltinESMExports();
+  try {
+    for (reading of [
+      { bsize: 0n, bavail: BigInt(floor) },
+      { bsize: -1n, bavail: 1n },
+      { bsize: 1n, bavail: -1n },
+      { bsize: 1n, bavail: Number.NaN },
+      { bsize: 1, bavail: Infinity },
+      { bsize: 1n },
+      null,
+    ]) {
+      assert.throws(
+        () => assertDependencyInstallSpace("synthetic-installation"),
+        /Cannot determine disk space/,
+      );
+    }
+    reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
+    assert.throws(
+      () => assertDependencyInstallSpace("synthetic-installation"),
+      /Insufficient disk space/,
+    );
+    reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
+    assertDependencyInstallSpace("synthetic-installation");
+  } finally {
+    fs.statfsSync = original;
+    syncBuiltinESMExports();
+  }
+});

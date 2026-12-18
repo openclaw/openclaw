@@ -7,6 +7,11 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
   const tooling = join(root, "tooling #root");
   const lib = join(checkout, "scripts", "lib");
   mkdirSync(lib, { recursive: true });
+  mkdirSync(join(checkout, "scripts/pr-lib"));
+  copyFileSync(
+    resolve("scripts/pr-lib/materialize-dependencies.mjs"),
+    join(checkout, "scripts/pr-lib/materialize-dependencies.mjs"),
+  );
   for (const directory of [checkout, tooling]) {
     for (const args of [
       ["init", "--quiet", directory],
