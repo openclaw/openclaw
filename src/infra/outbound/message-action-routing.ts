@@ -3,7 +3,10 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { readToolStringParam } from "../../agents/tools/common.js";
-import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
+import {
+  type ConversationReadInvocationOrigin,
+  normalizeConversationReadInvocationOrigin,
+} from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
   prepareExternalMessageActionTargetForResolution,
@@ -325,6 +328,7 @@ export async function resolveMessageTarget(params: {
   deferExternalTargetResolution?: boolean;
   telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
+  conversationReadOrigin?: ConversationReadInvocationOrigin;
 }): Promise<ResolvedMessagingTarget | undefined> {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
   const restrictions = params.telegramPostingRestrictions;
@@ -388,6 +392,7 @@ export async function resolveMessageTarget(params: {
     toolContext: params.toolContext,
     cfg: params.cfg,
     agentId: params.agentId,
+    conversationReadOrigin: params.conversationReadOrigin,
   });
   return resolvedTarget;
 }

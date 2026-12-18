@@ -847,6 +847,72 @@ describe("runMessageAction core send routing", () => {
     await expect(send).resolves.toMatchObject({ kind: "send", channel: "feishu" });
   });
 
+  // A Feishu reply posts into the chat that holds its anchor, so a turn outside any thread can
+  // name its own chat as the target and still reach another chat through the anchor.
+  it.each([
+    { name: "its own message", params: { replyTo: "om_trigger" } },
+    { name: "a message in another chat", params: { replyTo: "om_elsewhere" }, denied: true },
+    {
+      name: "a thread under another chat's message",
+      params: { threadId: "om_elsewhere" },
+      denied: true,
+    },
+    {
+      name: "another chat's message by thread-reply",
+      action: "thread-reply" as const,
+      params: { messageId: "om_elsewhere" },
+      denied: true,
+    },
+    {
+      name: "a message in another chat when unconfined",
+      params: { replyTo: "om_elsewhere" },
+      unconfined: true,
+    },
+  ])(
+    "judges a top-level Feishu group turn's reply to $name",
+    async ({ action = "send" as const, params, denied, unconfined }) => {
+      const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
+        pluginId: "feishu",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+      );
+      const cfg: OpenClawConfig = {
+        channels: { feishu: { appId: "cli_test", appSecret: "test" } },
+        ...(unconfined
+          ? {}
+          : { tools: { message: { crossContext: { confineChatTypes: ["group"] } } } }),
+      };
+      const send = runMessageAction({
+        cfg,
+        action,
+        params: { channel: "feishu", target: "chat:oc_group", message: "probe", ...params },
+        toolContext: {
+          ...feishuPlugin.threading?.buildToolContext?.({
+            cfg,
+            context: {
+              To: "chat:oc_group",
+              NativeChannelId: "oc_group",
+              ChatType: "group",
+              CurrentMessageId: "om_trigger",
+            },
+          }),
+          currentChannelProvider: "feishu",
+        },
+        dryRun: true,
+      });
+      if (denied) {
+        await expect(send).rejects.toMatchObject({
+          reasonCode: "message_cross_context_denied",
+          message: expect.stringContaining('reply to message="om_elsewhere"'),
+        });
+        return;
+      }
+      await expect(send).resolves.toMatchObject({ kind: "send", channel: "feishu" });
+    },
+  );
+
   // Discord sends a sticker into the thread a thread id names, otherwise to its target channel.
   it.each([
     { name: "its own channel", target: "channel:111", threadId: undefined, denied: false },
@@ -1062,6 +1128,7 @@ describe("runMessageAction core send routing", () => {
             binding?: { currentThreadTs?: string };
             targetTopic?: number;
             dryRun?: boolean;
+            operator?: boolean;
           }) =>
             runMessageAction({
               cfg: { ...cfg, tools: { message: { crossContext: params.crossContext } } },
@@ -1080,7 +1147,9 @@ describe("runMessageAction core send routing", () => {
                 currentMessageId: "77",
                 currentChatType: "group",
               },
-              requesterAccountId: "default",
+              ...(params.operator
+                ? { conversationReadOrigin: "direct-operator" as const }
+                : { requesterAccountId: "default" }),
               dryRun: params.dryRun ?? false,
             }).then(
               (result) =>
@@ -1142,6 +1211,30 @@ describe("runMessageAction core send routing", () => {
             ]),
           );
           expect(handleAction).toHaveBeenCalledTimes(6);
+          // A direct operator's change (`/tools/invoke` bound by its headers) reaches Telegram's
+          // handler unchecked, so a confined one keeps the policy's rule; an unconfined one acts.
+          const operatorOutcomes: string[] = [];
+          for (const [confined, chatId] of [
+            [true, -1001234567893],
+            [false, -1001234567894],
+          ] as const) {
+            const calls = botApiCalls.length;
+            const outcome = await change({
+              action: "delete",
+              chatId,
+              messageId: 700,
+              crossContext: confined ? { confineChatTypes: ["group"] } : {},
+              operator: true,
+            });
+            const reached = botApiCalls
+              .slice(calls)
+              .map((fields) => `${String(fields.chat_id)}/${String(fields.message_id)}`);
+            operatorOutcomes.push(`${outcome} [${reached.join(",")}]`);
+          }
+          expect(operatorOutcomes).toEqual([
+            "message_cross_context_denied []",
+            "changed [-1001234567894/700]",
+          ]);
           // Another topic is still refused by the policy, and so is an earlier message through an
           // unverified registration, which keeps the policy's own rule.
           const restricted = { allowWithinProvider: false };

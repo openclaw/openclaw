@@ -79,6 +79,55 @@ it.each([
   }
 });
 
+// `/tools/invoke` reaches Telegram as a direct operator, whose message changes its topic binding
+// leaves unchecked, so a confined call bound to topic 42 must not change message 500 elsewhere in
+// the chat. Without confinement the operator keeps acting anywhere in the chat.
+it.each([
+  { action: "delete", confined: true },
+  { action: "edit", confined: true },
+  { action: "react", confined: true },
+  { action: "delete", confined: false },
+])(
+  "judges a header-bound operator $action of another message (confined: $confined)",
+  async ({ action, confined }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([
+        { pluginId: "telegram", plugin: telegramPlugin, source: "test", origin: "bundled" },
+      ]),
+    );
+    const operatorCfg: OpenClawConfig = confined ? cfg : { ...cfg, tools: {} };
+    setRuntimeConfigSnapshot(operatorCfg);
+    const { tools } = await resolveGatewayScopedTools({
+      cfg: operatorCfg,
+      sessionKey: "agent:main:main",
+      surface: "http",
+      senderIsOwner: true,
+      conversationReadOrigin: "direct-operator",
+      ...topicHints,
+    });
+    const change = tools
+      .find((tool) => tool.name === "message")
+      ?.execute("direct-1", {
+        action,
+        channel: "telegram",
+        target: `${chat}:topic:42`,
+        messageId: 500,
+        message: "edited",
+        emoji: "👀",
+        dryRun: true,
+      });
+    if (confined) {
+      await expect(change).rejects.toThrow('message="500"');
+    } else {
+      expect(JSON.stringify(await change)).toContain('"dryRun":true');
+    }
+  },
+);
+
 // A header-bound call's kind is read from its target. Only a user target confirms it: a Slack
 // `D...` id is a DM that reads as a channel, and a Matrix DM room reads as a room. An unconfirmed
 // call is confined under any listed kind, and its refusal says why.

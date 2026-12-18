@@ -260,6 +260,12 @@ export type ChannelOutboundSessionRoute = {
 
 export type ChannelThreadingAdapter = {
   threadAddressing?: "address" | "message";
+  /**
+   * Set when a reply posts into the conversation that holds the message it answers, whatever its
+   * target names. A cross-context restriction then lets a turn reply only to a message it knows is
+   * in its own conversation.
+   */
+  replyFollowsAnchor?: boolean;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
     target: string;
@@ -632,7 +638,8 @@ export type ChannelMessageActionAdapter = {
   /**
    * Actions on a message named by id whose handler confirms, before any provider call, that the
    * message is in the caller's current thread or topic and refuses one it cannot place there.
-   * Core's cross-context policy leaves that membership to the handler for bundled registrations.
+   * Core's cross-context policy leaves that membership to the handler for delegated calls on
+   * bundled registrations and keeps its own rule for a direct operator's call.
    */
   providerOwnedThreadMembership?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
