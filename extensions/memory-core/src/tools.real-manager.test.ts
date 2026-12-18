@@ -19,10 +19,14 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetMemoryEntries } from "./memory-forget.js";
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
 import * as generationLease from "./memory/manager-index-generation-lease.js";
-import { createManagerIndexFixture } from "./memory/manager-index.test-support.js";
+import {
+  createManagerIndexFixture,
+  memoryIndexFixtureWriter,
+} from "./memory/manager-index.test-support.js";
 import { createMemoryGetTool, createMemorySearchTool, testing } from "./tools.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
@@ -87,6 +91,37 @@ describe("memory_search real manager", () => {
       messages: [{ role, content, timestamp: "2026-08-30T09:00:00.000Z" }],
     });
   }
+
+  it("keeps unrelated facts searchable after forgetting an index-only session citation", async () => {
+    const cfg = keywordConfig();
+    const filePath = path.join(fixture.paths.workspace, memoryPath);
+    const content = "My project codename is Amberwombat.";
+    await fs.writeFile(filePath, content);
+    const manager = await indexedManager(cfg);
+    const retained = expect.arrayContaining([
+      expect.objectContaining({
+        path: memoryPath,
+        snippet: expect.stringContaining("Amberwombat"),
+      }),
+    ]);
+    expect(await manager.search("Amberwombat", { minScore: 0 })).toEqual(retained);
+    const db = memoryIndexFixtureWriter(manager);
+
+    // Model a stale session citation in the index without changing the source hash.
+    const changed = db
+      .prepare("UPDATE memory_index_chunks SET text = ? WHERE source = 'memory' AND path = ?")
+      .run(`Session ID: target\n${content}`, memoryPath);
+    expect(Number(changed.changes)).toBeGreaterThan(0);
+    await manager.close();
+    await closeAllMemorySearchManagers();
+    await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
+    expect(await fs.readFile(filePath, "utf8")).toBe(content);
+    const reopened = await fixture.getFreshManager(cfg);
+    await reopened.sync({ reason: "cli" });
+    const results = await reopened.search("Amberwombat", { minScore: 0 });
+    expect(results).toEqual(retained);
+    expect(results.map((hit) => hit.snippet).join("\n")).not.toContain("Session ID: target");
+  });
 
   beforeEach(() => testing.resetMemorySearchToolCooldowns());
   afterEach(() => {
