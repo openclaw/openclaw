@@ -222,7 +222,13 @@ describe("telegram thread bindings", () => {
     await manager.stop();
     cfg.channels.telegram.botToken = "654321:replacement";
     const restored = await createManager({ accountId, cfg });
-    expect(restored.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
+    expect(restored.getByConversationId(conversationId)).toBeUndefined();
+    expect(restored.listBindings()).toEqual([]);
+    expect(await storedBindings()).toMatchObject([{ botUserId: 123456 }]);
+    await restored.stop();
+    cfg.channels.telegram.botToken = "123456:renewed";
+    const original = await createManager({ accountId, cfg });
+    expect(original.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
   });
 
   it("drains accepted mutations in order before restart and rejects retired writes", async () => {
