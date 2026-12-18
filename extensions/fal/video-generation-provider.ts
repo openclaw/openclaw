@@ -394,10 +394,8 @@ function resolveFalQueueRemainingMs(
   }
 }
 
-function buildFalVideoModeCapabilities(
-  model = DEFAULT_FAL_VIDEO_MODEL,
-): VideoGenerationModeCapabilities {
-  const controls = resolveFalVideoControls(model);
+function buildFalVideoModeCapabilities(model?: string): VideoGenerationModeCapabilities {
+  const controls = model === undefined ? undefined : resolveFalVideoControls(model);
   return {
     maxVideos: 1,
     aspectRatios: controls?.aspectRatios,

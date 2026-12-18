@@ -91,8 +91,14 @@ describe("fal video generation provider", () => {
     },
   );
 
-  it("retains effective input limits and roles in model catalog entries", () => {
+  it("lists custom forwarding controls and complete model capabilities", () => {
     const provider = buildFalVideoGenerationProvider();
+    expect(provider.capabilities.generate).toMatchObject({
+      supportsSize: true,
+      supportsAspectRatio: true,
+      supportsResolution: true,
+      supportsDuration: true,
+    });
     const catalogCapabilities = (model: string) =>
       provider.catalogByModel?.[model]?.capabilities ?? provider.capabilities;
     expect(catalogCapabilities("fal-ai/wan/v2.2-a14b/image-to-video").imageToVideo).toMatchObject({
