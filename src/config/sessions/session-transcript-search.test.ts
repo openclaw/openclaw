@@ -449,7 +449,7 @@ describe("searchSessionTranscripts", () => {
               messageId: `${id}-${String(index).padStart(3, "0")}`,
               text: `needle common payload${index < 10 ? "" : ` ${"padding ".repeat(40)}`}${index === 79 ? "sparse" : ""}`,
               role: index % 2 ? "assistant" : "user",
-              timestamp: String(Math.floor(index / 4)),
+              timestamp: index === 0 ? null : String(Math.floor(index / 4)),
             })),
           );
         }

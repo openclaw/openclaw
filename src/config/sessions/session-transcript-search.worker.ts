@@ -265,9 +265,10 @@ function* readSessionTranscriptSearch(
     ]);
     const recent = params.order === "recent";
     const timestamp = expression.ref("session_transcript_fts.timestamp");
-    const recentTimestamp = postgres
-      ? timestamp
-      : expression.fn.coalesce(expression.cast<number>(timestamp, "real"), expression.lit(0));
+    const recentTimestamp = expression.fn.coalesce(
+      postgres ? timestamp : expression.cast<number>(timestamp, "real"),
+      expression.lit(0),
+    );
     const order = recent
       ? sql`${recentTimestamp} desc, fts_rowid desc`
       : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, session_transcript_fts.timestamp desc, session_transcript_fts.message_id asc`;
