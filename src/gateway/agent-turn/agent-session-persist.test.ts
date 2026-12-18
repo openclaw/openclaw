@@ -226,3 +226,65 @@ it.each([
     },
   ),
 );
+
+it("hands the committed reset revision to the request that triggered it", () =>
+  withPersistFixture(
+    { sessions: { others: "view" }, agents: ["main"], scopes: [] },
+    async (params) => {
+      const now = new Date(2026, 9, 20, 12).getTime();
+      const expiredAt = new Date(2026, 9, 19, 12).getTime();
+      const target = {
+        agentId: "main",
+        sessionKey: params.canonicalSessionKey,
+        sessionId: "durable-transcript",
+        storePath: params.storePath,
+      };
+      const entry = {
+        sessionId: target.sessionId,
+        lifecycleRevision: "before-expiry",
+        updatedAt: expiredAt,
+        sessionStartedAt: expiredAt,
+        lastInteractionAt: expiredAt,
+      };
+      await replaceSessionEntry(target, entry);
+      await appendTranscriptMessage(target, {
+        message: makeUserMessage("Before: AMBER731", expiredAt),
+      });
+      await replaceSessionEntry(target, entry);
+      params.entry = entry;
+      params.expectedSession = {
+        sessionId: entry.sessionId,
+        lifecycleRevision: entry.lifecycleRevision,
+      };
+      const seen = vi.fn();
+      params.assertAdmissionCurrent = Object.assign(() => {}, {
+        onSessionResetCommitted: seen,
+      });
+      params.buildSessionPatch = (freshEntry) =>
+        buildAgentSessionPatch({
+          ...params,
+          freshEntry,
+          initialEntry: entry,
+          normalizedSpawned: {},
+          requestDeliveryHint: undefined,
+          peerInput: true,
+          expectedExistingSessionId: entry.sessionId,
+          resetPolicy: resolveSessionResetPolicy({
+            sessionCfg: { reset: { mode: "daily", atHour: 4 } },
+            resetType: "direct",
+          }),
+          now,
+          isSystemGatewayRun: false,
+          visibleRequest: true,
+          touchInteraction: true,
+        });
+      params.initialPatchBuild = await params.buildSessionPatch(entry);
+      const result = await persistAgentSessionPhase(params);
+      expect(seen).toHaveBeenCalledOnce();
+      expect(params.expectedSession.lifecycleRevision).toBe(
+        result?.sessionEntry?.lifecycleRevision,
+      );
+      expect(params.expectedSession.lifecycleRevision).not.toBe(entry.lifecycleRevision);
+      expect(result?.sessionEntry?.sessionId).toBe(entry.sessionId);
+    },
+  ));
