@@ -539,7 +539,7 @@ struct ChatViewModelSessionActionTests {
     @Test func `batch mutation includes selected server-search entry outside live roster`() async {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        let searchResult = self.entry(key: "older-search-result")
+        let searchResult = OpenClawChatSessionEntry(key: "older-search-result")
 
         let result = await viewModel.performSessionBatch(sessions: [searchResult], action: .pin)
 
@@ -554,8 +554,8 @@ struct ChatViewModelSessionActionTests {
 
         let result = await viewModel.performSessionBatch(
             sessions: [
-                self.entry(key: "durable", sessionId: "session-durable"),
-                self.entry(key: "missing"),
+                OpenClawChatSessionEntry(key: "durable", sessionId: "session-durable"),
+                OpenClawChatSessionEntry(key: "missing"),
             ],
             action: .archive)
 
@@ -604,7 +604,7 @@ struct ChatViewModelSessionActionTests {
             preview: nil)]
 
         let result = await viewModel.performSessionBatch(
-            sessions: [self.entry(key: "worker")],
+            sessions: [OpenClawChatSessionEntry(key: "worker")],
             action: .delete)
 
         #expect(result.succeededKeys.isEmpty)
@@ -814,7 +814,7 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         // Roster entries must not decide the current agent: "main" is unscoped and
         // no active agent is set, so agent selection crosses an ownership boundary.
-        viewModel.sessions = [self.entry(key: "agent:worker:main")]
+        viewModel.sessions = [OpenClawChatSessionEntry(key: "agent:worker:main")]
         let lease = try await viewModel.newSessionRouteLease()
 
         await viewModel.startNewSession(
@@ -1449,7 +1449,7 @@ struct ChatViewModelSessionActionTests {
     @Test func `fork routes active sessions through the completed-message boundary`() async {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        viewModel.sessions = [self.entry(key: "main", hasActiveRun: true)]
+        viewModel.sessions = [OpenClawChatSessionEntry(key: "main", hasActiveRun: true)]
 
         await viewModel.forkSession(key: "main")
 
@@ -1535,34 +1535,6 @@ extension ChatViewModelSessionActionTests {
                 updatedAt: nil,
                 active: activeLeafEntryID == "leaf-new"),
         ]
-    }
-
-    private func entry(
-        key: String,
-        sessionId: String? = nil,
-        hasActiveRun: Bool? = nil) -> OpenClawChatSessionEntry
-    {
-        OpenClawChatSessionEntry(
-            key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: sessionId,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
-            hasActiveRun: hasActiveRun)
     }
 }
 

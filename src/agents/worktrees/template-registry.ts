@@ -23,11 +23,7 @@ export function worktreeTemplateMutationKey(cacheKey: string): string {
 }
 
 export type ManagedTemplateRequest = {
-  template: Pick<
-    WorktreeTemplateRecord,
-    "cacheKey" | "repoRoot" | "commonDir" | "worktreeRoot" | "sourceCommit"
-  >;
-  initialBuild?: true;
+  template: WorktreeTemplateRecord;
   sourceOnly: boolean;
   targetCommit?: string;
   backgroundUsedAt?: number;
@@ -36,7 +32,7 @@ export type ManagedTemplateRequest = {
 export type RecentWorktreeTemplate = {
   request: ManagedTemplateRequest;
   usedAt: number;
-  nextFetchAt: number;
+  discovery: { nextFetchAt: number };
   targetCommit: string;
-  preparedCommit?: string;
+  preparedCommit: string;
 };

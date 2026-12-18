@@ -9,6 +9,7 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_IDS } from "./provider-catalog.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
@@ -63,7 +64,10 @@ export function isGoogleTextGenerationModelId(id: string): boolean {
   if (GOOGLE_NON_TEXT_MODEL_ID_MARKERS.some((marker) => lower.includes(marker))) {
     return false;
   }
-  return GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower));
+  return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
+    GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower))
+  );
 }
 
 export function isGoogleGeminiTextModelId(id: string): boolean {
@@ -284,6 +288,7 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
 export function isModernGoogleModel(modelId: string): boolean {
   const lower = normalizeOptionalLowercaseString(modelId) ?? "";
   return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
     lower.startsWith("gemini-2.5") ||
     lower.startsWith("gemini-3") ||
     GEMINI_4_RE.test(lower) ||

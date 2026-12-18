@@ -1,2 +1,0 @@
-112
-# Muse harness: prove session host reuse, interrupt/force-close isolation, and terminated-host registry eviction.
