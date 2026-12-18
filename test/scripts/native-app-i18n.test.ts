@@ -37,9 +37,8 @@ function testEntry(
   surface: "android" | "apple",
   source: string,
   sitePath = `apps/${surface}/Fixture.${surface === "apple" ? "swift" : "kt"}`,
-  kind = "ui-call",
 ): NativeI18nEntry {
-  return { id, source, surface, sites: [{ kind, path: sitePath }] };
+  return { id, source, surface, sites: [{ kind: "ui-call", path: sitePath }] };
 }
 
 function testCandidate(
