@@ -49,6 +49,12 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
 
 const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
 
+export type AgentBackgroundWriteBudget = { deferredMs: number };
+
+function currentHolder(storePath: string) {
+  return admission.queues.get(storePath)?.holder;
+}
+
 export function runOpenClawAgentWriteAcquisition<T, Prepared>(
   prepared: Prepared | undefined,
   prepare: () => Promise<Prepared>,
@@ -239,7 +245,7 @@ export function hasOpenClawAgentExclusiveWriteAdmission(pathname: string): boole
   if (!isActiveStoreWriter(admission.queues, pathname)) {
     return false;
   }
-  if (admission.queues.get(pathname)?.holder?.worker) {
+  if (currentHolder(pathname)?.worker) {
     throw new Error("Cannot borrow an active agent database worker reservation");
   }
   return true;
@@ -396,7 +402,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 acquire: (key) => lane.acquire(key === "pg-session-lane:0" ? 0 : 1),
               }
             : undefined,
-          reentrant: !lane && reentrant && !admission.queues.get(storePath)?.holder?.worker,
+          reentrant: !lane && reentrant && !currentHolder(storePath)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= new Set());
@@ -482,7 +488,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         const reentrantIdentity =
           reentrant &&
           retained &&
-          !admission.queues.get(retained.identity.canonicalPath)?.holder?.worker &&
+          !currentHolder(retained.identity.canonicalPath)?.worker &&
           isActiveStoreWriter(
             admission.queues,
             retained.identity.canonicalPath,
@@ -512,25 +518,30 @@ export async function runOpenClawAgentWorkerWrite<T>(
   run: () => Promise<T>,
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
-  priority?: "background",
+  priority?: "background" | AgentBackgroundWriteBudget,
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
   preparedIdentity?: DatabasePathIdentity,
 ): Promise<T> {
-  if (priority === "background") {
+  const budget = priority === "background" ? { deferredMs: 0 } : priority;
+  if (budget && budget.deferredMs < MAX_BACKGROUND_DEFERRAL_MS) {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
-    const deadline = performance.now() + MAX_BACKGROUND_DEFERRAL_MS;
     let queue = admission.queues.get(storePath);
     while (queue?.drainPromise) {
-      const remaining = deadline - performance.now();
+      const remaining = MAX_BACKGROUND_DEFERRAL_MS - budget.deferredMs;
       if (
         remaining <= 0 ||
-        (!queue.holder?.worker && isActiveStoreWriter(admission.queues, storePath))
+        (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath))
       ) {
         break;
       }
-      await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      const waitingAt = performance.now();
+      try {
+        await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      } finally {
+        budget.deferredMs += performance.now() - waitingAt;
+      }
       queue = admission.queues.get(storePath);
     }
   }
@@ -577,7 +588,7 @@ export function runOpenClawAgentBoardReadAdmission<T>(
             storePath: identity.canonicalPath,
             label: "agent database board read admission",
             keys: ["board"],
-            reentrant: !admission.queues.get(identity.canonicalPath)?.holder?.worker,
+            reentrant: !currentHolder(identity.canonicalPath)?.worker,
             fn: run,
           }),
         [],
@@ -660,11 +671,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
         : undefined;
     const conflicting = paths.find(
       (pathname) =>
-        inherited.includes(pathname) &&
-        (paths.length !== 1 || admission.queues.get(pathname)?.holder?.worker),
+        inherited.includes(pathname) && (paths.length !== 1 || currentHolder(pathname)?.worker),
     );
     if (conflicting !== undefined) {
-      const holder = admission.queues.get(conflicting)?.holder;
+      const holder = currentHolder(conflicting);
       const database = shortenHomePath(conflicting);
       const facts = {
         database: database.length > 160 ? `...${database.slice(-157)}` : database,
@@ -683,6 +693,13 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     }
     if (paths.some((pathname) => inherited.some((held) => held > pathname))) {
       throw new Error("Session read batch would invert inherited SQLite writer admission order");
+    }
+    const readIdentities = new Map<string, DatabasePathIdentity>();
+    for (const [pathname, option] of selected) {
+      const identity = option.readIdentity ?? captured.get(pathname)!;
+      if (option.readIdentity || !hasSqliteDatabaseSchemaAdmissionForIdentity(identity)) {
+        readIdentities.set(pathname, identity);
+      }
     }
     return runWithSqliteDatabaseAdmissionTurn(
       paths,
@@ -732,16 +749,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
         }),
       [],
       signal,
-      {
-        readIdentities: new Map(
-          [...selected].flatMap(([pathname, option]) => {
-            const identity = option.readIdentity ?? captured.get(pathname)!;
-            return option.readIdentity || !hasSqliteDatabaseSchemaAdmissionForIdentity(identity)
-              ? [[pathname, identity] as const]
-              : [];
-          }),
-        ),
-      },
+      readIdentities.size > 0 ? { readIdentities } : undefined,
     );
   };
   return runOpenClawAgentWriteAcquisition(

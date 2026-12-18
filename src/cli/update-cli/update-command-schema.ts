@@ -1,7 +1,7 @@
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { isNamedProfile, resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
@@ -38,6 +38,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   gitPinDowngradeRisk,
@@ -206,7 +207,11 @@ export async function previewUpdateCommand(params: {
         `Prepare package release ${target.packageInstallSpec ?? target.tag} ${firstRelease ? "under the state directory" : "beside the serving release"}`,
       );
       if (firstRelease) {
-        actions.push("Make the global openclaw command forward to the managed release launcher");
+        actions.push(
+          process.platform === "linux" && isNamedProfile(env)
+            ? "Leave the global openclaw command unchanged if this profile’s service uses its own launcher"
+            : "Make the global openclaw command forward to the managed release launcher",
+        );
       }
     } else if (target.packageAlreadyCurrent) {
       actions.push(
@@ -667,6 +672,7 @@ export async function captureUpdateActivationSchemas(params: {
           env: params.env,
           timeoutMs: params.timeoutMs,
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;

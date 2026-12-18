@@ -38,7 +38,6 @@ import * as agentWriteOwner from "../../state/openclaw-agent-write-admission.js"
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureEnv } from "../../test-utils/env.js";
 import * as retentionOwner from "../../trajectory/runtime-retention.js";
-import { trajectoryRuntimeRetentionState } from "../../trajectory/runtime-retention.sqlite.js";
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { closeProvider, listenProvider } from "../gateway-provider-fixture.test-support.js";
@@ -227,7 +226,6 @@ it
     let selectionObserved:
       | { sessionId: string; writer: string | undefined; revision: string | undefined }
       | undefined;
-    const retentionScope = new AsyncLocalStorage<boolean>();
     const nestedTrajectoryScope = new AsyncLocalStorage<boolean>();
     const trajectoryWriteScope = new AsyncLocalStorage<boolean>();
     const fifoScope = new AsyncLocalStorage<"trajectory" | "terminal">();
@@ -236,17 +234,6 @@ it
     const fifoMode = mode === "trajectory-same-session" || mode === "trajectory-maintenance";
     const nestedQueueAbort = new AbortController();
     let nestedQueueWitness: { keys: readonly string[]; holder: string | undefined } | undefined;
-    const retentionCalls: Array<{
-      sessionId: string;
-      pendingBefore: boolean;
-      pendingAfter: boolean;
-      returned: boolean;
-      sweptAt: number | undefined;
-    }> = [];
-    const retentionAdmissions: Array<{
-      priority: "background" | undefined;
-      timing: NonNullable<Parameters<typeof agentWriteOwner.runOpenClawAgentWorkerWrite>[2]>;
-    }> = [];
     using probes = new DisposableStack();
     const persistRestart = restartMarkerOwner.persistRunningSessionsForRestart;
     cleanup.use(
@@ -485,42 +472,13 @@ it
           return result;
         }),
     );
-    const detachedRun = detachedOwner.runInDetachedAsyncContext;
-    probes.use(
-      vi
-        .spyOn(detachedOwner, "runInDetachedAsyncContext")
-        .mockImplementation(<T>(run: () => T): T => {
-          const retention = retentionScope.getStore() === true;
-          return detachedRun(retention ? () => retentionScope.run(true, run) : run);
-        }),
-    );
-    const scheduleRetention = retentionOwner.scheduleSqliteTrajectoryRuntimeRetention;
-    probes.use(
-      vi
-        .spyOn(retentionOwner, "scheduleSqliteTrajectoryRuntimeRetention")
-        .mockImplementation((params) => {
-          const state = trajectoryRuntimeRetentionState(params.identity);
-          const pendingBefore = Boolean(state.pending);
-          const result = retentionScope.run(true, () => scheduleRetention(params));
-          retentionCalls.push({
-            sessionId: params.sessionId,
-            pendingBefore,
-            pendingAfter: Boolean(state.pending),
-            returned: result !== undefined,
-            sweptAt: state.sweptAt,
-          });
-          return result;
-        }),
-    );
+    const scheduleRetention = vi.spyOn(retentionOwner, "scheduleSqliteTrajectoryRuntimeRetention");
+    probes.use(scheduleRetention);
     const admitWrite = agentWriteOwner.runOpenClawAgentWorkerWrite;
     probes.use(
       vi
         .spyOn(agentWriteOwner, "runOpenClawAgentWorkerWrite")
         .mockImplementation(<T>(...args: Parameters<typeof admitWrite<T>>) => {
-          if (trajectoryMode && retentionScope.getStore()) {
-            const timing = (args[2] ??= {});
-            retentionAdmissions.push({ priority: args[4], timing });
-          }
           if (trajectoryWriteScope.getStore() && args[7]?.kind === "trajectory-append") {
             const run = args[1];
             args[1] = async () => {
@@ -1096,7 +1054,6 @@ it
     const describeQueue = () => {
       const queue = agentDatabaseWriteAdmissionState.queues.get(file);
       return {
-        retentionCalls,
         active: queue?.holder?.operation,
         label: queue?.holder?.operationLabel,
         pending: queue?.pending.map((task) => ({
@@ -1104,12 +1061,6 @@ it
           keys: task.keys && [...task.keys],
           sharedKeys: task.sharedKeys && [...task.sharedKeys],
           alternatives: task.alternatives,
-        })),
-        retention: retentionAdmissions.map(({ priority, timing }) => ({
-          priority,
-          started: timing.startedAt !== undefined,
-          finished: timing.finishedAt !== undefined,
-          blockedBy: timing.holderAtEnqueue?.operation,
         })),
       };
     };
@@ -1302,7 +1253,11 @@ it
     }
     if (mode === "trajectory") {
       try {
-        await expect.poll(() => retentionAdmissions.length, { timeout: 8_000 }).toBeGreaterThan(0);
+        await withinTest(trajectoryFlush!, signal);
+        await observeTrajectoryCommit();
+        expect(scheduleRetention).not.toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: a }),
+        );
       } finally {
         await annotate(
           JSON.stringify({

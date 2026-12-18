@@ -36,6 +36,7 @@ import {
 } from "../sessions/terminal-cancellation-save.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -265,7 +266,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         data: params.event.data,
       },
       currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-      lastRunError: resolveLifecycleFailureSummary(params.event),
+      lastRunError: resolveLifecycleFailureSummary(
+        params.event,
+        isProviderErrorDetailsEnabled(config, "history"),
+      ),
       canonicalKey: sessionEntry.canonicalKey,
       lifecycleRevision,
       exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,

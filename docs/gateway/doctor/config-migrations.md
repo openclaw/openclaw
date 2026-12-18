@@ -561,12 +561,19 @@ fingerprints remain null; account startup retains responsibility for token
 rotation and any required ingress purge. Updates run this repair before account
 startup. After a manual package replacement, run `openclaw doctor --fix` first.
 
-Old `openclaw.extension.json` npm declaration stubs are ignored by discovery and
-Doctor. They are not plugin manifests, and their files remain unchanged. Reinstall
-the package with `openclaw plugins install npm:<package>` and update any explicit
-`plugins.load.paths` entry to the installed plugin root. To use the old automatic
-stub repair, run `openclaw doctor --fix` on `2026.9.7` before upgrading. Current
+If Doctor recognizes an entry as an alias for an available bundled plugin,
+`openclaw doctor --fix` removes it from `plugins.load.paths`. Keep independent
+`--link` paths.
+
+Discovery and Doctor ignore `openclaw.extension.json` stubs. Run
+`openclaw plugins install npm:<package>` and repoint explicit paths to the
+installed root. For automatic stub repair, run `openclaw doctor --fix` on
+`2026.9.7` before upgrading. Current
 `openclaw.plugin.json` manifests and npm package installation remain supported.
+
+Doctor refuses Telegram `dm` objects and Matrix `dm.policy: "trusted"` at
+channel or account level. Follow Doctor's intermediate upgrade instructions.
+Other [Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
 
 Discord `voice.tts.<provider>` blocks and guild-channel `allow` and `agentId`
 settings are also retired, including account overrides. Doctor preserves the
@@ -1009,21 +1016,15 @@ does not reopen its old port. Existing listener-only source configurations gain
 
 ## Talk realtime inheritance
 
-Doctor copies previously inherited Voice Call realtime provider settings into
-`talk.realtime` through its normal validated, backed-up config write. Explicit
-Talk settings win, including whole provider blocks and a sole configured Talk
-provider. SecretRefs remain references. Voice Call's own realtime and streaming
-settings stay unchanged for telephony and Talk transcription.
+Doctor fills missing `talk.realtime` settings from Voice Call with validation
+and backup. Explicit Talk settings win, including whole provider blocks and a
+sole configured provider. SecretRefs stay references. Voice Call keeps its
+telephony and Talk transcription settings.
 
-After repair, realtime Talk reads only `talk.realtime`; changing Voice Call
-settings no longer changes Talk sessions. A sole migrated provider follows Talk's
-normal single-provider selection rule. Doctor fills missing Talk provider settings
-when the Voice Call inputs remain, and repeated repair is unchanged until those
-inputs or missing destinations change. This repair also runs during updates driven
-by a published updater that invokes Doctor without `--fix`.
-Voice Call-only settings remain valid configuration. Doctor detects this pending
-inheritance repair independently of schema errors; ordinary config reads never
-copy the settings into Talk.
+Doctor detects inheritance even in valid configs. Published updaters that run
+Doctor without `--fix` also migrate. Repeating the repair only fills missing
+destinations from remaining inputs. Realtime Talk reads only `talk.realtime`.
+Ordinary config reads never copy settings.
 
 ## ACP session metadata
 
@@ -1413,7 +1414,11 @@ against the current SQLite owners before the import can rename profiles.
   <Accordion title="1. Config normalization">
     GitHub Copilot now requires explicit provider config, a saved Copilot auth profile, or `COPILOT_GITHUB_TOKEN`. Generic `GH_TOKEN` and `GITHUB_TOKEN` no longer activate it. Doctor reports this change once when only a generic GitHub token is present. Doctor removes the retired `plugins.entries.github-copilot.config.discovery.enabled` setting, including malformed values, before validating and saving the config. Ordinary config reads require the repaired config.
 
-    Doctor normalizes legacy value shapes into the current schema. Current Talk speech config is `talk.provider` + `talk.providers.<provider>`, with realtime voice config under `talk.realtime.*`. Doctor rewrites old `talk.voiceId` / `talk.voiceAliases` / `talk.modelId` / `talk.outputFormat` / `talk.apiKey` shapes into the provider map. Top-level realtime selectors are retired under the retention policy above.
+    Doctor trims Talk provider IDs. The ElevenLabs plugin fills missing speech
+    fields using `talk.provider`, the sole provider, or `elevenlabs` if none
+    exists. With several providers and no selection, Doctor leaves the old fields
+    in place. First set `talk.provider` to a key in `talk.providers`, then run
+    `openclaw doctor --fix`. Keep realtime settings under `talk.realtime.*`.
 
     Doctor also warns when `plugins.allow` is non-empty and tool policy uses wildcard or plugin-owned tool entries. `tools.allow: ["*"]` only matches tools from plugins that actually load; it does not bypass the exclusive plugin allowlist.
 
@@ -1456,6 +1461,12 @@ against the current SQLite owners before the import can rename profiles.
       format, follow Doctor's intermediate-upgrade instructions before retrying.
     </Note>
 
+    Flat TTS provider settings move into `tts.providers` at the top level and in
+    Voice Call defaults. For channel and account overrides, use the channel's
+    supported schema. Feishu accepts `tts.providers.<provider>`. For old Discord
+    `voice.tts.<provider>` blocks, follow the
+    [intermediate upgrade steps](/gateway/doctor/config-migrations#retention-policy).
+
     Active migrations:
 
     | Legacy key                                                                                    | Current key                                                                 |
@@ -1465,18 +1476,19 @@ against the current SQLite owners before the import can rename profiles.
     | `tools.toolSearch.codeTimeoutMs` | removed (Tool Search activation is preserved) |
     | `tools.codeMode.runtime: "quickjs-wasi"` (global and per-agent)                                | `tools.codeMode.executor: "quickjs"` (an existing executor selection wins) |
     | `tools.codeMode.languages`, `agents.entries.*.tools.codeMode.languages`                         | removed (Code Mode executes JavaScript; activation and limits are preserved) |
-    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey`        | `talk.provider` + `talk.providers.<provider>`                               |
+    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey` | ElevenLabs fills missing `talk.providers.<provider>` fields |
     | `messages.tts`                                                                                  | top-level `tts`                                                              |
     | `messages.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)                             | `tts.providers.<provider>`                                                   |
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |
+    | `tts.enabled` (root, agents, supported channels/accounts, Discord `voice.tts`, Voice Call defaults) | Local `auto` wins. `true` → `"always"`, `false` → `"off"`. Omit both to inherit a parent mode. |
     | `tools.exec.security` + `tools.exec.ask`                                                         | `tools.exec.mode`                                                            |
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
+    | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
+    | Discord, Google Chat, Slack `dm.policy`, `dm.allowFrom` | `dmPolicy`, `allowFrom` at the same scope. Review conflicts manually. |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
-    | `channels.<id>.tts.<provider>` / `channels.<id>.accounts.<accountId>.tts.<provider>` (all channels except Discord)                                          | `...tts.providers.<provider>`                                                |
-    | `channels.<id>.voice.tts.<provider>` / `channels.<id>.accounts.<accountId>.voice.tts.<provider>` (all channels except Discord)                          | `...voice.tts.providers.<provider>`                                          |
     | `plugins.entries.voice-call.config.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)     | `plugins.entries.voice-call.config.tts.providers.<provider>`                |
     | `plugins.entries.voice-call.config.tts.provider: "edge"` / `...tts.providers.edge`                | `provider: "microsoft"` / `...tts.providers.microsoft`                      |
     | `plugins.entries.voice-call.config.provider: "log"`                                              | `"mock"`                                                                      |
@@ -1512,6 +1524,7 @@ against the current SQLite owners before the import can rename profiles.
     | `cron.failureDestination`                                                                        | destination fields on `cron.failureAlert`                                     |
     | `gateway.controlUi.chatMessageMaxWidth`, presentation-only `ui.prefs` keys                       | removed (text scale, chat width, and live sidebar activity are browser-local) |
     | `agents.list`                                                                                    | keyed `agents.entries`                                                        |
+    | `bindings[].match.peer.kind: "dm"` | `"direct"` for route and ACP bindings. Only the exact lowercase value changes. Existing `"direct"` and `"group"` matches keep their peer IDs. |
     | top-level `defaultModel`                                                                         | `agents.defaults.model`                                                      |
     | `session.maintenance.pruneDays`, `session.resetByType.dm`                                        | `session.maintenance.pruneAfter`, `session.resetByType.direct`               |
     | top-level `tui`                                                                                  | removed (the TUI footer uses the compact default)                            |

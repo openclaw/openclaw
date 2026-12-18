@@ -262,7 +262,7 @@ execution environment needs a task admitted for that scope.
   tool names used for session reuse stay unchanged; its next turn uses the updated
   tool definitions.
 - An upgrade that restores native search can start one fresh Claude Code session
-  for an existing optional-sandbox chat. For example, if the chat advertised
+  for an existing optional-sandbox or workspace-only chat. For example, if the chat advertised
   managed `web_search` through an automatically detected provider such as Brave,
   with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
   that MCP tool. This changes the tool names used for session reuse. If the other
@@ -275,8 +275,8 @@ execution environment needs a task admitted for that scope.
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
 - Restricted senders, delegated execution, turns with an explicit tool cap,
-  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` still
-  receive no native execution tools. Optional sandboxed Claude turns can retain
+  guarded permissions, and node-command routing still receive no native execution
+  tools. Workspace-only and optional sandboxed Claude turns can retain
   only the server-side `WebSearch`, subject to the search policy below; native
   file, shell, and orchestration tools remain excluded. Required sandboxes still
   cannot launch a host CLI. Read-only
@@ -570,7 +570,7 @@ personal provider default takes precedence. The pin applies only to that primary
 other models retain their own account selection. An invalid pin remains unavailable
 even when native Claude login is ready.
 
-Fresh plugin completions, including Memory Dreaming, use the same account order.
+Fresh plugin completions use the same account order.
 An explicit profile on the requested model stays authoritative; an empty account
 order preserves native Claude login.
 

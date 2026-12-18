@@ -104,20 +104,23 @@ try {
         renewals.map(
           ({ scope, key, owner, leaseMs }) =>
             new Promise<number | undefined>((resolve, reject) => {
-              const timeout = setTimeout(
-                () => reject(new Error("Lease renewal did not settle")),
-                10_000,
-              );
+              let active = true;
+              const timeout = setTimeout(() => {
+                active = false;
+                reject(new Error("Lease renewal did not settle"));
+              }, 10_000);
               scheduler.schedule(
                 {
                   identity: { scope, key, owner },
                   leaseMs,
                   intervalMs: 0,
+                  isActive: () => active,
                   execute(operation) {
                     batchExecutions += 1;
                     return operation();
                   },
                   complete(result) {
+                    active = false;
                     clearTimeout(timeout);
                     if ("error" in result) {
                       reject(

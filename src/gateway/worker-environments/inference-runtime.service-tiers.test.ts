@@ -170,6 +170,23 @@ it("continues one Persistent worker deadline through a local tool result", async
   });
 });
 
+it("keeps the gateway cache preference on the approved route only", async () => {
+  const { runtime, model } = setupDirect("gpt-6.1-sol");
+  const resolveCachePreference = vi.fn(() => ({ retention: "long" as const }));
+  runtime.readPromptCacheContext.mockReturnValue({ resolveCachePreference });
+  await complete(runtime, request(model.id));
+  expect(resolveCachePreference).toHaveBeenCalledWith({
+    provider: PROVIDER,
+    modelId: model.id,
+    model: expect.objectContaining({ id: model.id, api: model.api, baseUrl: model.baseUrl }),
+  });
+  expect(transport.requests[0]?.prompt_cache_options).toEqual({ ttl: "30m" });
+  runtime.readPromptCacheContext.mockReturnValue({});
+  await complete(runtime, request(model.id));
+  expect(transport.requests[1]?.prompt_cache_options).toBeUndefined();
+  expect(resolveCachePreference).toHaveBeenCalledOnce();
+});
+
 it("uses session speed and publishes a downgrade for a direct credential", async () => {
   const { runtime, accountCatalog, model } = setupDirect();
   const route = {

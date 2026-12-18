@@ -204,3 +204,16 @@ it.each<{
     }
   });
 });
+
+it.each([
+  ["invalid-config", "configuration is invalid", '{"tools":{"web":{"x_search":{}}}}'],
+  ["config-read-failed", "configuration could not be read", null],
+])("preserves %s during schema preflight", async (reason, detail, raw) => {
+  await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {
+    await (raw ? fs.writeFile(configPath, raw) : fs.mkdir(configPath));
+    const schemaVersions = { state: 1, agent: 1 };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+    const result = await preflight({ runningRoot: root, target, prefix: root, env });
+    expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(detail) });
+  });
+});

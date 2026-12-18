@@ -70,7 +70,8 @@ it("restores current automation names, schedules and menus without rereading on 
   card.unmount();
   const history = card.render();
   expect(history.queryAllByRole("status")).toHaveLength(0);
-  expect(history.getByRole("button", { name: "More actions for Evening digest" })).toBeDefined();
+  const actions = history.getByRole("button", { name: "More actions for Evening digest" });
+  expect(actions.hasAttribute("title")).toBe(false);
   expect(history.getByRole("link", { name: /Saved job/ }).textContent).toContain("Paused");
   expect(card.request).toHaveBeenCalledTimes(2);
 });

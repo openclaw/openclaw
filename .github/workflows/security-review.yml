@@ -173,6 +173,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml
@@ -201,6 +202,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml
