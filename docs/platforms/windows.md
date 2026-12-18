@@ -414,7 +414,7 @@ that later refusal can be masked by a cleanup error in the old repair path.
 This containment does not complete the automatic update.
 
 Wait for the updater to exit and review its result. To upgrade, create a
-[verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
+[verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 and use the existing [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
 from an independent shell. Keep the original service account, package prefix,
 profile, and state/config overrides. Stop the Gateway through its owner before
