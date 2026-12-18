@@ -27,13 +27,12 @@ export function createPanelTrigger(notify: (activity: ToolActivity) => void): Co
           if (
             disposed ||
             signal.aborted ||
-            !context.presented ||
             !host.connection.connected ||
             !host.connection.canRead
           ) {
             return {
               agentId,
-              sessionKey: props.sessionKey,
+              sessionKey: "",
               presented: false,
               visible: false,
               placement: undefined,
@@ -46,7 +45,7 @@ export function createPanelTrigger(notify: (activity: ToolActivity) => void): Co
             sessionId: row?.sessionId,
             lifecycleRevision: row?.lifecycleRevision,
             placement: row && "placement" in row ? row.placement : undefined,
-            presented: true,
+            presented: context.presented,
             visible:
               document.visibilityState === "visible" &&
               host.sessions.normalizeKey(host.sessions.selectedKey) ===

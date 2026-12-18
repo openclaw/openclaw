@@ -60,9 +60,12 @@ export function watchCrabboxCalls(
       }
     }
   }
-  function show(item: Activity) {
-    const { sessionKey, sessionId, lifecycleRevision, agentId, name, state, run } = item;
+  function report({ sessionKey, sessionId, lifecycleRevision, agentId, name, state }: Activity) {
     notify?.({ sessionKey, sessionId, lifecycleRevision, agentId, name, state });
+  }
+  function show(item: Activity) {
+    const { sessionKey, agentId, run } = item;
+    report(item);
     if (!wasHandled(run, item)) {
       remember(run, item);
       open({ sessionKey, agentId });
@@ -90,32 +93,37 @@ export function watchCrabboxCalls(
     const { sessionKey, agentId, presented, visible, placement, sessionId, lifecycleRevision } =
       current();
     if (
-      !presented ||
-      !visible ||
       !sessionKey ||
       event.sessionKey !== sessionKey ||
       (event.agentId !== undefined && event.agentId !== agentId) ||
-      (sessionId && event.sessionId !== undefined && event.sessionId !== sessionId) ||
-      (lifecycleRevision &&
-        event.lifecycleRevision !== undefined &&
-        event.lifecycleRevision !== lifecycleRevision)
+      (event.sessionId !== undefined &&
+        (typeof event.sessionId !== "string" || !event.sessionId)) ||
+      (event.lifecycleRevision !== undefined &&
+        (typeof event.lifecycleRevision !== "string" || !event.lifecycleRevision))
     ) {
       return;
     }
+    const supplied = { sessionId: event.sessionId, lifecycleRevision: event.lifecycleRevision };
+    if (!sameGeneration({ sessionId, lifecycleRevision }, supplied)) {
+      return;
+    }
     const run = JSON.stringify([agentId, sessionKey, runId]);
-    const generation = { sessionId, lifecycleRevision };
+    const generation = {
+      sessionId: sessionId ?? supplied.sessionId,
+      lifecycleRevision: lifecycleRevision ?? supplied.lifecycleRevision,
+    };
     if (data.phase !== "start") {
       if (latest?.run === run && latest.call === call && sameGeneration(latest, generation)) {
         latest.state = data.isError === true ? "failed" : "finished";
         if (wasHandled(run, latest)) {
-          show(latest);
+          report(latest);
           latest = undefined;
         }
       }
       return;
     }
     const name = data.name;
-    if (typeof name !== "string" || !name) {
+    if (!presented || !visible || typeof name !== "string" || !name) {
       return;
     }
     const args = record(data.args) ? data.args : {};
@@ -135,17 +143,19 @@ export function watchCrabboxCalls(
       agentId,
       run,
       call,
-      sessionId,
-      lifecycleRevision,
+      ...generation,
       name: name.slice(0, 80),
       state: "running",
     };
-    if (active(placement) || names.has(name)) {
+    const explicit = names.has(name);
+    const verifyIdentity =
+      (!sessionId && supplied.sessionId) || (!lifecycleRevision && supplied.lifecycleRevision);
+    if ((active(placement) || explicit) && !verifyIdentity) {
       latest = item;
       show(item);
       return;
     }
-    if (placement || !lookup || wasHandled(run, generation)) {
+    if ((placement && !active(placement) && !explicit) || !lookup || wasHandled(run, generation)) {
       return;
     }
     latest = item;
@@ -158,20 +168,23 @@ export function watchCrabboxCalls(
           return;
         }
         const view = current();
+        const resolved = value.session;
         if (
           view.sessionKey !== sessionKey ||
           view.agentId !== agentId ||
           !view.presented ||
           !view.visible ||
-          !sameGeneration(view, item) ||
-          (view.lifecycleRevision && view.lifecycleRevision !== value.session.lifecycleRevision) ||
-          (lifecycleRevision && value.session.lifecycleRevision !== lifecycleRevision) ||
-          (sessionId && sessionId !== value.session.sessionId) ||
-          (view.sessionId && view.sessionId !== value.session.sessionId)
+          (value.session.key !== undefined && value.session.key !== sessionKey) ||
+          (value.session.agentId !== undefined && value.session.agentId !== agentId) ||
+          ![view, item].every(
+            (scope) =>
+              (!scope.sessionId || scope.sessionId === resolved.sessionId) &&
+              (!scope.lifecycleRevision || scope.lifecycleRevision === resolved.lifecycleRevision),
+          )
         ) {
           return;
         }
-        if (active(view.placement ?? value.session.placement)) {
+        if (explicit || active(view.placement ?? value.session.placement)) {
           if (
             typeof value.session.sessionId === "string" &&
             typeof value.session.lifecycleRevision === "string"

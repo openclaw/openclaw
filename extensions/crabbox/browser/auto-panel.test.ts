@@ -22,6 +22,67 @@ function setup() {
   return { open, current, receive, tool };
 }
 describe("automatic Crabbox panel", () => {
+  it.each(["result", "end"])(
+    "settles an existing call while hidden on %s without opening a panel",
+    (phase) => {
+      const { current, tool, open } = setup();
+      const notify = vi.fn();
+      const view = {
+        ...current,
+        sessionId: "same",
+        lifecycleRevision: "first",
+        placement: { providerId: "crabbox", state: "active" },
+      };
+      const receive = watchCrabboxCalls(() => view, open, notify);
+      const start = tool("exec");
+      receive(start);
+      view.visible = false;
+      receive(tool("exec", "not-visible"));
+      receive({ ...start, sessionId: "replacement", data: { ...start.data, phase } });
+      expect(notify).toHaveBeenCalledTimes(1);
+      receive({ ...start, data: { ...start.data, phase, isError: phase === "end" } });
+      view.visible = true;
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          name: "exec",
+          state: phase === "result" ? "finished" : "failed",
+        }),
+      );
+      expect(open).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each([
+    { sessionId: "previous" },
+    { lifecycleRevision: "previous" },
+    { sessionId: "same", lifecycleRevision: "previous" },
+  ])("does not relabel an off-roster event using a replacement identity: %o", async (identity) => {
+    const { current, tool, open } = setup();
+    const notify = vi.fn();
+    const read = vi.fn(async () => ({
+      session: {
+        key: current.sessionKey,
+        sessionId: "same",
+        lifecycleRevision: "current",
+        placement: { providerId: "crabbox", state: "active" },
+      },
+    }));
+    const receive = watchCrabboxCalls(() => current, open, notify, read);
+    receive({ ...tool("exec", "worker"), ...identity });
+    await Promise.resolve();
+    await Promise.resolve();
+    receive({ ...tool("crabbox_run", "direct"), ...identity });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(open).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    receive({ ...tool("exec", "matching"), sessionId: "same", lifecycleRevision: "current" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: "same", lifecycleRevision: "current", name: "exec" }),
+    );
+  });
   it("keeps tool status and dismissal isolated across a reset of the same conversation", () => {
     const { current, open, tool } = setup();
     let sessionId = "first";
