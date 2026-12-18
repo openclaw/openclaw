@@ -3,7 +3,10 @@ import {
   resolveThreadBindingLifecycle,
   unregisterSessionBindingAdapter,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -68,6 +71,12 @@ type TelegramThreadBindingManagerParams = {
   enableSweeper?: boolean;
   prepareAcpSession?: Parameters<typeof reconcileTelegramAcpBindingsOnStartup>[0]["prepareSession"];
 };
+
+class TelegramTopicCreationDisabledError extends PlatformMessageNotDispatchedError {
+  constructor(message: string) {
+    super(message, { cause: undefined, retryable: false });
+  }
+}
 
 export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
@@ -334,7 +343,7 @@ async function initializeThreadBindingManager(
           if (prepared.placement === "child") {
             const blocked = telegramTopicCreationBlock({ cfg: params.readConfig(), accountId });
             if (blocked) {
-              throw new Error(blocked);
+              throw new TelegramTopicCreationDisabledError(blocked);
             }
           }
           if (privateTopic && (!botUserId || botUserId !== currentBotUserId())) {
@@ -417,6 +426,9 @@ async function initializeThreadBindingManager(
             });
             nativeTopicCreated = true;
           } catch (err) {
+            if (err instanceof TelegramTopicCreationDisabledError) {
+              throw err;
+            }
             logVerbose(
               `telegram: child thread-binding failed for ${chatId}: ${formatErrorMessage(err)}`,
             );

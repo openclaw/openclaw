@@ -147,9 +147,10 @@ describe("telegram thread bindings", () => {
             setRuntimeConfigSnapshot(config(false));
           }
           release.resolve();
-          await expect(pending).rejects.toThrow(
-            stage === "queued" ? /actions\.createForumTopic/ : /failed to bind/,
-          );
+          await expect(pending).rejects.toMatchObject({
+            message: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
+            retryable: false,
+          });
           expect(createForumTopicMock).toHaveBeenCalledTimes(stage === "queued" ? 0 : 1);
           expect(nativeCreates).toBe(0);
           expect(manager.getByConversationId("-100200300:topic:88")).toBeUndefined();
@@ -626,6 +627,21 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toMatchObject([
       { conversationId: "second", lastActivityAt: touchedAt },
     ]);
+  });
+
+  it("keeps an ordinary topic creation failure separate from a policy refusal", async () => {
+    const accountId = "default";
+    const manager = await createManager({ accountId });
+    createForumTopicMock.mockRejectedValueOnce(new Error("Telegram rejected the request"));
+    await expect(
+      bind(accountId, "agent:main:subagent:rejected", {
+        conversation: conversationFor(accountId, "-100200300"),
+        placement: "child",
+      }),
+    ).rejects.toThrow("failed to bind");
+    expect(createForumTopicMock).toHaveBeenCalledOnce();
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
   });
 
   it.each(["before-create", "after-create"] as const)("topic admission: %s", async (revokeAt) => {

@@ -148,8 +148,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
           metadata: { threadName: title, boundBy: params.senderId },
           assertCurrent: () => {
             assertCurrent();
-            // The manager can still hold a different account snapshot after a reload.
-            // Compare its bot at commit without consuming a caller's metadata key.
+            // A reload can replace the binding manager's bot after topic creation.
             if (
               expectedBotUserId !== undefined &&
               getTelegramThreadBindingManager(params.accountId)?.currentBotUserId() !==
