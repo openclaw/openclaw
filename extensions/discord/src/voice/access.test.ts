@@ -44,9 +44,13 @@ describe("authorizeDiscordVoiceIngress", () => {
     expect((await check()).ok).toBe(false);
   });
 
+  it("never authorizes a speaker by the incoming server name", async () => {
+    const discordConfig = { guilds: { ops: { channels: { c1: ownerChannel } } } };
+    expect((await authorize({ discordConfig, guildName: "Ops" })).ok).toBe(false);
+  });
+
   it.each([
     { name: "direct guild and channel", guildKey: "g1", channelKey: "c1", guildName: undefined },
-    { name: "slug-keyed guild", guildKey: "guild-one", channelKey: "*", guildName: "Guild One" },
     { name: "wildcard guild", guildKey: "*", channelKey: "*", guildName: undefined },
   ])(
     "allows matching speakers through $name configs",

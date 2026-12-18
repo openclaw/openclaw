@@ -114,6 +114,48 @@ it.each([
   expect(readSessionSentTools(entries, active)).toBeUndefined();
 });
 
+it("restores sent tools only on the original wire model", () => {
+  const entries: SessionEntry[] = [];
+  const route = {
+    provider: "fixture",
+    model: "alias",
+    api: "test",
+    baseUrl: "https://fixture.example",
+  };
+  const active = (id: string) => ({
+    provider: route.provider,
+    modelId: route.model,
+    model: { ...route, id },
+  });
+  const key = (wireModel: string) => buildSystemPromptRouteKey({ ...route, wireModel });
+  const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
+  const append = checkpointWriter(entries);
+  append("openclaw.system-prompt", { routeKey: key("wire-a"), tools: [definition] });
+  expect(readSessionSentTools(entries, active("wire-a"))?.map(projectAgentToolDefinition)).toEqual([
+    { ...definition, label: "read", executionMode: undefined },
+  ]);
+  expect(readSessionSentTools(entries, active("wire-b"))).toBeUndefined();
+  expect(readSessionSentTools(entries, active("alias"))).toBeUndefined();
+  expect(key("alias")).toBe(
+    JSON.stringify([
+      route.provider,
+      route.model,
+      route.api,
+      route.baseUrl,
+      false,
+      null,
+      null,
+      null,
+    ]),
+  );
+  append("openclaw.system-prompt", {
+    routeKey: buildSystemPromptRouteKey(route),
+    tools: [definition],
+  });
+  expect(readSessionSentTools(entries, active("alias"))).toHaveLength(1);
+  expect(readSessionSentTools(entries, active("wire-a"))).toBeUndefined();
+});
+
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"
     ? { ...entryMetadata, type, id, reason: "reset" }
@@ -1406,6 +1448,54 @@ describe("session tool surface", () => {
       },
     } satisfies SessionEntry;
   }
+
+  it.each(["selected", "wire-b"])(
+    "upgrades an eight-slot prompt checkpoint for %s once",
+    async (wireModel) => {
+      // v2026.12.14 stored the selected model only. This fixture must not use the new writer.
+      const route = {
+        provider: "fixture",
+        model: "selected",
+        api: "test",
+        baseUrl: "https://fixture.example",
+      };
+      const parts = [
+        route.provider,
+        route.model,
+        route.api,
+        route.baseUrl,
+        false,
+        null,
+        null,
+        null,
+      ];
+      const saved = preLimitCheckpoint([tool("read")], JSON.stringify(parts));
+      const original = JSON.stringify(saved);
+      const entries: SessionEntry[] = [saved];
+      const direct = wireModel === route.model;
+      const key = buildSystemPromptRouteKey({ ...route, wireModel });
+      expect(key).toBe(JSON.stringify(direct ? parts : [...parts, wireModel]));
+      const prompt = direct ? saved.data.prefix : "New instructions.";
+      const name = direct ? "read" : "search";
+      const restore = async () => {
+        fixture.reload();
+        expect(names(surface([tool(name)], entries, key, saved.data.toolPolicy))).toEqual([name]);
+        const prepared = fixture.prepare(prompt, entries, key);
+        expect(prepared.systemPrompt).toBe(prompt);
+        prepared.commit();
+        await fixture.persist(entries);
+        expect(JSON.stringify(entries[0])).toBe(original);
+        // Direct routes refresh missing tool binding metadata. Aliases replace the whole pin.
+        expect(entries).toHaveLength(2);
+        expect(entries[1]).toMatchObject({
+          data: { routeKey: key, tools: [{ name, mcpIdentity: null }] },
+        });
+        return prepared.seriesStatus;
+      };
+      expect(await restore()).toBe(direct ? "pinned" : "restarted:route:wireModel");
+      expect(await restore()).toBe("pinned");
+    },
+  );
 
   it("upgrades the v2026.12.12 search policy once even at the same default limit", async () => {
     const attempt = searchAttempt(false);
