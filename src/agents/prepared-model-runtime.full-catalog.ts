@@ -58,7 +58,10 @@ const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 
 export async function prepareFullCatalogFacts(
   agentFacts: Parameters<typeof completeConfiguredRuntimeModels>[0] &
-    Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials">,
+    Pick<
+      PreparedModelRuntimeAgentFacts,
+      "templateAuthStorage" | "credentials" | "selectedProfileIds"
+    >,
   pluginGeneration: Pick<
     PreparedModelRuntimePluginGeneration,
     | "pluginMetadataSnapshot"
@@ -108,6 +111,7 @@ export async function prepareFullCatalogFacts(
     const snapshot = await buildPreparedModelCatalogSnapshot({
       agentDir: input.agentDir,
       authCredentials: agentFacts.credentials,
+      selectedProfileIds: agentFacts.selectedProfileIds,
       config: input.config,
       models: catalogModels,
       metadataSnapshot: pluginMetadataSnapshot,
