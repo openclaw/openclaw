@@ -5,55 +5,32 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import {
-  withOpenClawTestState,
-  type OpenClawTestState,
-} from "../../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useNativeProcessFixture } from "../harness/acp-native-process.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
 // Match the compiled plugin loader's host module realm so its private turn authority is shared.
 const requireHost = createRequire(import.meta.url);
-const { setActivePluginRegistry } = requireHost(
-  "../../plugins/runtime.ts",
-) as typeof import("../../plugins/runtime.js");
-const { getAcpSessionManager } = requireHost(
-  "../../acp/control-plane/manager.ts",
-) as typeof import("../../acp/control-plane/manager.js");
 const { setRuntimeConfigSnapshot } = requireHost(
   "../../config/runtime-snapshot.ts",
 ) as typeof import("../../config/runtime-snapshot.js");
-const { getAgentEventLifecycleGeneration } = requireHost(
-  "../../infra/agent-events.ts",
-) as typeof import("../../infra/agent-events.js");
-const { upsertSessionEntry } = requireHost(
+const { upsertSessionEntry, getSessionEntryAsync } = requireHost(
   "../../plugin-sdk/session-store-runtime.ts",
 ) as typeof import("../../plugin-sdk/session-store-runtime.js");
 const { readVisibleSessionTranscriptMessageEntries } = requireHost(
   "../../plugin-sdk/session-transcript-runtime.ts",
 ) as typeof import("../../plugin-sdk/session-transcript-runtime.js");
-const { withSessionTurn } = requireHost(
-  "../../sessions/session-controller.admission.ts",
-) as typeof import("../../sessions/session-controller.admission.js");
-const { prepareAgentCommandExecutionIdentity } = requireHost(
-  "../agent-command-execution-identity.ts",
-) as typeof import("../agent-command-execution-identity.js");
-const { buildConfiguredModelCatalog } = requireHost(
-  "../model-selection-shared.ts",
-) as typeof import("../model-selection-shared.js");
-const { acquireAgentRunPreparedModelRuntime, retirePreparedModelRuntimeAgent } = requireHost(
+const { agentCommandFromSystem } = requireHost(
+  "../agent-command.ts",
+) as typeof import("../agent-command.js");
+const { retirePreparedModelRuntimeAgent } = requireHost(
   "../prepared-model-runtime.ts",
 ) as typeof import("../prepared-model-runtime.js");
-const { resolveEmbeddedModelSelection } = requireHost(
-  "./model-selection.ts",
-) as typeof import("./model-selection.js");
-const { runEmbeddedAgentAttempt } = requireHost(
-  "./run-embedded-attempt.ts",
-) as typeof import("./run-embedded-attempt.js");
 
 useNativeProcessFixture();
 
@@ -61,140 +38,28 @@ const geminiModel = "gemini-3.1-pro-preview";
 const nativeGeminiId = "fixture-existing-gemini";
 const caller = "Keep this caller instruction exactly once.";
 
-async function runCommand(
-  state: OpenClawTestState,
-  cfg: OpenClawConfig,
-  sessionStore: Record<string, SessionEntry>,
-  opts: AgentCommandOpts,
-) {
-  const sessionKey = "agent:main:acpx-gemini-fallback";
-  const sessionEntry = sessionStore[sessionKey];
-  assert(sessionEntry);
-  const lifecycleGeneration = getAgentEventLifecycleGeneration();
-  const prepared: Parameters<typeof runEmbeddedAgentAttempt>[0]["prepared"] = {
-    opts,
-    cfg,
-    body: opts.message,
-    transcriptBody: opts.message,
-    configuredThinkingCatalog: buildConfiguredModelCatalog({ cfg, manifestPlugins: [] }),
-    normalizedSpawned: {},
-    agentCfg: undefined,
-    thinkOverride: undefined,
-    thinkOnce: undefined,
-    verboseOverride: undefined,
-    timeoutMs: 30_000,
-    runTimeoutOverrideMs: undefined,
-    sessionId: sessionEntry.sessionId,
-    sessionKey,
-    sessionEntry,
-    sessionStore,
-    storePath: path.join(state.sessionsDir(), "sessions.json"),
-    isNewSession: false,
-    previousSessionId: undefined,
-    persistedThinking: undefined,
-    persistedVerbose: undefined,
-    sessionAgentId: "main",
-    outboundSession: undefined,
-    workspaceDir: state.workspaceDir,
-    cwd: undefined,
-    agentDir: state.agentDir(),
-    pluginsEnabled: false,
-    manifestMetadataSnapshot: undefined,
-    modelManifestContext: { manifestPlugins: [] },
-    isSubagentLane: false,
-    acpManager: getAcpSessionManager(),
-    acpResolution: null,
-    runLease: undefined,
-    releaseParticipation: undefined,
-    runId: randomUUID(),
-  };
+async function runCommand(cfg: OpenClawConfig, opts: AgentCommandOpts) {
   setRuntimeConfigSnapshot(cfg);
-  const lease = await acquireAgentRunPreparedModelRuntime(
+  const result = await agentCommandFromSystem(
     {
+      ...opts,
+      runId: randomUUID(),
       agentId: "main",
-      agentDir: state.agentDir(),
-      workspaceDir: state.workspaceDir,
-      config: cfg,
-      loadRuntimePlugins: true,
+      sessionKey: "agent:main:acpx-gemini-fallback",
+      thinking: "low",
+      timeout: "30",
+      deliver: false,
     },
-    { catalogMode: "live" },
+    {
+      log() {},
+      error() {},
+      exit(code) {
+        throw new Error(`Agent command exited ${code}`);
+      },
+    },
   );
-  assert(lease.pluginGeneration.pluginRegistry);
-  setActivePluginRegistry(lease.pluginGeneration.pluginRegistry);
-  try {
-    return await lease.run(async () => {
-      prepared.pluginsEnabled = true;
-      prepared.manifestMetadataSnapshot = lease.pluginGeneration.pluginMetadataSnapshot;
-      prepared.modelManifestContext = {
-        manifestPlugins: lease.pluginGeneration.pluginMetadataSnapshot,
-      };
-      prepared.configuredThinkingCatalog = buildConfiguredModelCatalog({
-        cfg,
-        ...prepared.modelManifestContext,
-      });
-      await lease.snapshot.loadNativeModelCatalog?.();
-      const modelSelection = await resolveEmbeddedModelSelection({
-        ...prepared,
-        requestedThinkLevel: "low",
-        suppressVisibleSessionEffects: false,
-        runContext: {},
-      });
-      const selected = { ...prepared, sessionEntry: modelSelection.sessionEntry };
-      const admission = prepareAgentCommandExecutionIdentity({
-        opts,
-        prepared: selected,
-        ingress: { kind: "system", boundary: "acpx-gemini-fallback-test", state: "present" },
-        lifecycleGeneration,
-      });
-      try {
-        return await withSessionTurn(
-          {
-            sessionKey,
-            sessionId: sessionEntry.sessionId,
-            agentId: "main",
-            storePath: prepared.storePath,
-            abortSignal: opts.abortSignal,
-          },
-          async (replyOperation) => {
-            const admittedOpts = {
-              ...opts,
-              replyOperation,
-              abortSignal: replyOperation?.abortSignal ?? opts.abortSignal,
-            };
-            const attempt = await runEmbeddedAgentAttempt({
-              preparedRunAdmission: admission,
-              prepared: { ...selected, opts: admittedOpts },
-              opts: admittedOpts,
-              sessionEntry: selected.sessionEntry,
-              lifecycleGeneration,
-              onLifecycleGenerationChanged: () => {},
-              suppressVisibleSessionEffects: false,
-              preserveUserFacingSessionModelState: false,
-              trackInternalModelRunTarget: () => {},
-              embeddedSessionState: {
-                sessionEntry: selected.sessionEntry,
-                requestedThinkLevel: "low",
-                resolvedVerboseLevel: undefined,
-                skillsSnapshot: { prompt: "", skills: [] },
-                runContext: {},
-              },
-              modelSelection,
-            });
-            try {
-              await attempt.fallbackTrajectoryRecorder?.flush();
-              return attempt;
-            } finally {
-              await attempt.deferredLifecycle.complete();
-            }
-          },
-        );
-      } finally {
-        await admission.finish();
-      }
-    });
-  } finally {
-    await lease[Symbol.asyncDispose]();
-  }
+  assert(result);
+  return result;
 }
 
 it("keeps current profile, native bindings and compaction separate across ACP to Gemini fallback", async ({
@@ -211,7 +76,6 @@ it("keeps current profile, native bindings and compaction separate across ACP to
       };
       const entry: SessionEntry = { sessionId: target.sessionId, updatedAt: Date.now() };
       await upsertSessionEntry({ ...target, entry });
-      const sessionStore = { [target.sessionKey]: entry };
       const cfg: OpenClawConfig = {
         agents: {
           entries: { main: {} },
@@ -286,29 +150,31 @@ for (const item of [
       });
       await withEnvAsync({ PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` }, async () => {
         try {
-          const initial = await runCommand(state, cfg, sessionStore, options("Establish Gemini."));
-          expect(initial.terminal.outcome.status).toBe("ok");
+          const initial = await runCommand(cfg, options("Establish Gemini."));
+          expect(readAgentRunTerminalOutcome(initial)).toBe("completed");
           expect(
-            sessionStore[target.sessionKey]?.cliSessionBindings?.["google-gemini-cli"]?.sessionId,
+            (await getSessionEntryAsync(target))?.cliSessionBindings?.["google-gemini-cli"]
+              ?.sessionId,
           ).toBe(nativeGeminiId);
           const automatic: OpenClawConfig = {
             ...cfg,
             agents: { ...cfg.agents, entries: { main: { modelProfile: "auto" } } },
           };
-          const fallback = await runCommand(state, automatic, sessionStore, {
+          const fallback = await runCommand(automatic, {
             ...options("Answer after the ACP failure."),
             provider: "acp-antigravity",
             model: "selected",
             allowModelOverride: true,
             modelFallbacksOverride: [`google/${geminiModel}`],
           });
-          expect(fallback.fallbackExhausted).toBe(false);
-          expect(fallback.fallbackProvider).toBe("google");
-          expect(fallback.fallbackModel).toBe(geminiModel);
-          expect(fallback.result.payloads).toEqual([{ text: "Accepted fixture reply." }]);
+          expect(readAgentRunTerminalOutcome(fallback)).toBe("completed");
+          expect(fallback.meta.agentMeta).toMatchObject({ provider: "google", model: geminiModel });
+          expect(fallback.payloads.map((payload) => payload.text)).toEqual([
+            "Accepted fixture reply.",
+          ]);
           expect(
-            fallback.result.meta.agentMeta?.fallbackAttempts,
-            JSON.stringify(fallback.result.meta.agentMeta?.fallbackAttempts),
+            fallback.meta.agentMeta?.fallbackAttempts,
+            JSON.stringify(fallback.meta.agentMeta?.fallbackAttempts),
           ).toMatchObject([
             { provider: "acp-antigravity", model: "selected", status: 403, reason: "auth" },
           ]);
@@ -332,7 +198,9 @@ for (const item of [
             ).toHaveLength(2);
             expect(prompt.split("<persona_latch>")).toHaveLength(index === 0 ? 2 : 1);
             expect(prompt).not.toContain("/compact");
-            if (index === 1) expect(flag("--resume")).toBe(nativeGeminiId);
+            if (index === 1) {
+              expect(flag("--resume")).toBe(nativeGeminiId);
+            }
           }
           const transcript = await readVisibleSessionTranscriptMessageEntries(target);
           expect(
@@ -362,14 +230,14 @@ for (const item of [
             [{ type: "text", text: "Accepted fixture reply." }],
           ]);
           // Failed ACP usage is not accepted context: neither Gemini nor the resumed ACP turn compacts it.
-          const resumed = await runCommand(state, cfg, sessionStore, {
+          const resumed = await runCommand(cfg, {
             ...options("Resume the ACP candidate."),
             provider: "acp-antigravity",
             model: "selected",
             allowModelOverride: true,
             modelFallbacksOverride: [],
           });
-          expect(resumed.terminal.outcome.status).toBe("ok");
+          expect(readAgentRunTerminalOutcome(resumed)).toBe("completed");
           const names = (await fs.readdir(peerDirectory)).filter((name) => name.endsWith(".json"));
           const peers: {
             history: string[];
@@ -404,7 +272,8 @@ for (const item of [
             settled.filter((row) => !readModelFallbackNotice(row.message)).map((row) => row.role),
           ).toEqual(["user", "assistant", "user", "assistant", "user", "assistant"]);
           expect(
-            sessionStore[target.sessionKey]?.cliSessionBindings?.["google-gemini-cli"]?.sessionId,
+            (await getSessionEntryAsync(target))?.cliSessionBindings?.["google-gemini-cli"]
+              ?.sessionId,
           ).toBe(nativeGeminiId);
         } finally {
           await retirePreparedModelRuntimeAgent({ agentId: "main", agentDirs: [state.agentDir()] });
