@@ -6,6 +6,8 @@ read_when:
 title: "openclaw status"
 ---
 
+Local status reads shared-state metadata in place without staging a database copy.
+
 Diagnostics for channels + sessions.
 
 If the CLI uses a separate state directory and reaches the local profile's

@@ -22,11 +22,11 @@ it("reads deep status concurrently from a running Gateway and a stopped Gateway'
     methods: publishesCrashHistory ? ["health"] : [],
     auth: { role: "operator", scopes: ["operator.read"] },
   }));
-  const fixture = await prepareGatewayCliFixture(root, {
-    mode: "local",
-    port: gateway.port,
-    auth: { mode: "none" },
-  });
+  const fixture = await prepareGatewayCliFixture(
+    root,
+    { mode: "local", port: gateway.port, auth: { mode: "none" } },
+    { plugins: { enabled: false } },
+  );
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: fixture.stateDir });
   await fs.mkdir(path.dirname(databasePath), { recursive: true });
   {
@@ -57,7 +57,7 @@ it("reads deep status concurrently from a running Gateway and a stopped Gateway'
 const path = require("node:path");
 const record = (file) => fs.appendFileSync(${JSON.stringify(copyLog)}, String(file) + "\\n");
 const child = process.argv.indexOf("--openclaw-sqlite-readonly-child");
-if (child !== -1 && ["sync", "async", "staged-sync", "staged-async"].includes(process.argv[child + 1])) {
+if (child !== -1 && ["sync", "async", "staged-sync", "staged-async", "metadata", "consolidated"].includes(process.argv[child + 1])) {
   record(process.argv.slice(child));
 }
 const open = fs.openSync;
@@ -126,4 +126,19 @@ require("node:module").syncBuiltinESMExports();
   expect(preview.code).toBe(1);
   expect(preview.stderr).toContain("The snapshot limit is 64 MiB");
   expect(await fs.readFile(copyLog, "utf8")).toBe("");
+  const configReads = [
+    { args: ["get", "plugins"], expected: { enabled: false } },
+    { args: ["schema"], expected: { properties: { plugins: expect.any(Object) } } },
+    { args: ["validate"], expected: { valid: true } },
+  ];
+  for (const { args, expected } of configReads) {
+    const result = await runCli(["config", ...args, "--json"]);
+    expect(result, result.stderr || result.stdout).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject(expected);
+    expect(await fs.readFile(copyLog, "utf8"), `config ${args.join(" ")} SQLite copies`).toBe("");
+  }
+  const overview = await runCli(["status", "--json", "--timeout", "2000"]);
+  expect(overview, overview.stderr || overview.stdout).toMatchObject({ code: 0, signal: null });
+  expect(JSON.parse(overview.stdout)).toMatchObject({ sessions: expect.any(Object) });
+  expect(await fs.readFile(copyLog, "utf8"), "status overview SQLite copies").toBe("");
 }, 45_000);
