@@ -59,9 +59,9 @@ export const provider = (
   ...extra,
 });
 export const providerConfig = (
-  provider: string,
+  providerId: string,
   declaration: ModelProviderConfig,
-): OpenClawConfig => ({ models: { providers: { [provider]: declaration } } });
+): OpenClawConfig => ({ models: { providers: { [providerId]: declaration } } });
 export const runtimeConfig = (runtimes: Record<string, string | undefined>): OpenClawConfig => ({
   agents: {
     defaults: {
