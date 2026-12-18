@@ -361,27 +361,24 @@ test("rejects missing emissions from every initially unprepared cache-miss consu
   }
 });
 
-test("binds each cache observation to its native producer or consumer", () => {
+test("keeps cache observations inside their resource window", () => {
   for (const variant of ["baseline", "candidate"]) {
     const { entries, identity } = fixture(variant);
     const cold = requiredEntry(entries, 0);
     const save = cold.window.cacheProcesses.find((client) => client.operation === "save");
     assert.ok(save, "Missing save fixture");
     const originalSave = { ...save };
-    save.firstSeenAt = requiredPhase(cold, "pack").startedAt;
-    save.lastSeenAt = requiredPhase(cold, "pack").startedAt;
-    assert.throws(() => summarizeSdkRun(entries, identity), /Cache save observation contradicts/);
+    save.firstSeenAt = at(0);
+    save.lastSeenAt = at(0);
+    assert.throws(() => summarizeSdkRun(entries, identity), /Cache save observation escapes/);
     Object.assign(save, originalSave);
 
     const warm = requiredEntry(entries, 5);
     const restore = warm.window.cacheProcesses.find((client) => client.operation === "restore");
     assert.ok(restore, "Missing restore fixture");
-    restore.firstSeenAt = requiredPhase(warm, "restore").finishedAt;
-    restore.lastSeenAt = requiredPhase(warm, "restore").finishedAt;
-    assert.throws(
-      () => summarizeSdkRun(entries, identity),
-      /Cache restore observation contradicts/,
-    );
+    restore.firstSeenAt = at(1500);
+    restore.lastSeenAt = at(1500);
+    assert.throws(() => summarizeSdkRun(entries, identity), /Cache restore observation escapes/);
   }
 });
 
@@ -400,7 +397,7 @@ test("rejects extra cache observations instead of accepting one valid observatio
   assert.throws(() => summarizeSdkRun(entries, identity), /Missing or unexpected cache clients/);
 });
 
-test("cold cache hits cannot precede their producer's pack and observed save", () => {
+test("uses exact-key restoration rather than sampled transfer timestamps", () => {
   const { entries, identity } = fixture();
   const consumer = requiredEntry(entries, 1);
   consumer.selection.cacheHit = true;
@@ -410,8 +407,6 @@ test("cold cache hits cannot precede their producer's pack and observed save", (
   restore.startedAt = at(35);
   restore.finishedAt = at(40);
   consumer.phases.restore = restore;
-  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
-
   restore.startedAt = at(321);
   restore.finishedAt = at(325);
   const core = requiredPhase(consumer, "core");
@@ -424,14 +419,13 @@ test("cold cache hits cannot precede their producer's pack and observed save", (
   assert.ok(download);
   download.firstSeenAt = at(315);
   download.lastSeenAt = at(316);
-  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
-
-  restore.startedAt = at(340);
-  restore.finishedAt = at(345);
-  core.startedAt = at(350);
-  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
-  download.firstSeenAt = at(338);
-  download.lastSeenAt = at(339);
+  // The download can finish after its last sample, and a save can publish before
+  // its first sample. Neither observation is the transfer's completion timestamp.
+  const save = requiredEntry(entries, 0).window.cacheProcesses.find(
+    (client) => client.operation === "save",
+  );
+  assert.ok(save);
+  save.firstSeenAt = at(330);
   assert.equal(summarizeSdkRun(entries, identity).cold.sdkEmissions, 4);
 });
 
@@ -562,7 +556,7 @@ test("rejects empty, truncated, or mismatched raw timing and SDK operation files
     replaceRawFile(cold, "extensions", "time", "");
     await assert.rejects(collectSdkRun(root, identity), /Missing native extensions.time evidence/);
     replaceRawFile(cold, "extensions", "time", "0.1 0.1\n", true);
-    await assert.rejects(collectSdkRun(root, identity), /Missing complete GNU time metrics/);
+    await assert.rejects(collectSdkRun(root, identity), /one clean GNU time record/);
     replaceRawFile(cold, "extensions", "time", "9.99 0.1 0 1\n", true);
     await assert.rejects(collectSdkRun(root, identity), /Raw timing differs.*wallSeconds/);
     replaceRawFile(cold, "extensions", "time", "0.1 0.1 0 1\n", true);
@@ -633,6 +627,16 @@ test("requires actual complete successful lint leaves and native completion fram
     replaceRawFile(artifact, "core", "log", "[oxlint:core] passed\n", true);
     await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
     const lines = nativeLintLog("core", 1);
+    replaceRawFile(artifact, "core", "log", nativeLintLog("extensions", 1).join("\n") + "\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
+    replaceRawFile(
+      artifact,
+      "core",
+      "log",
+      [...lines, ...nativeLintLog("extensions", 1)].join("\n") + "\n",
+      true,
+    );
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
     replaceRawFile(artifact, "core", "log", lines.slice(0, -1).join("\n") + "\n", true);
     await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
     replaceRawFile(
@@ -643,6 +647,20 @@ test("requires actual complete successful lint leaves and native completion fram
       true,
     );
     await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects oversized native logs using actual size before receipt buffering", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-size-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const artifact = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    // Keep the claimed byte count small to exercise the on-disk bound.
+    replaceRawFile(artifact, "core", "log", "x".repeat(16 * 1024 * 1024 + 1));
+    await assert.rejects(collectSdkRun(root, identity), /Native receipt log exceeds parser bound/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -46,6 +46,20 @@ it("validates actual native success frames without an emitted outer step", () =>
   ).toBe(false);
 });
 
+it("rejects native failure trailers and more than one lint invocation", () => {
+  const log = nativeLintSuccess();
+  for (const trailer of [
+    "[oxlint] FAILED (exit 1)",
+    "[oxlint:extensions] failed (exit 1)",
+    "ELIFECYCLE Command failed with exit code 1.",
+  ]) {
+    expect(isCompleteStaticPhaseSuccess(`${log}\n${trailer}`, "oxlint")).toBe(false);
+  }
+  expect(
+    isCompleteStaticPhaseSuccess(`${log}\n${log.replaceAll("native", "second")}`, "oxlint"),
+  ).toBe(false);
+});
+
 const typeFile = "src/owner.ts";
 const typeMessage = "Invalid argument.\n  Expected a callback.";
 const realTypeDiagnostic = `${typeFile}(2,3): error TS2345: ${typeMessage}`;

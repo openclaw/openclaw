@@ -41,18 +41,15 @@ export function sdkPhaseCommand(phase, stripe) {
 
 /** @param {string} text @param {{requireClean?:boolean}} [options] */
 export function parsePhaseTime(text, options = {}) {
-  if (options.requireClean) {
-    const lines = text.split(/\r?\n/u);
-    if (lines.at(-1) === "") {
-      lines.pop();
-    }
-    if (lines.length !== 1) {
-      throw new Error("Successful SDK phase requires one clean GNU time record");
-    }
-  }
-  const match = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+)$/mu.exec(text);
-  if (!match) {
-    throw new Error("Missing complete GNU time metrics for SDK phase");
+  const match = options.requireClean
+    ? /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+)(?:\r?\n)?$/u.exec(text)
+    : /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+)$/mu.exec(text);
+  if (!match || (options.requireClean && match[0] !== text)) {
+    throw new Error(
+      options.requireClean
+        ? "Successful SDK phase requires one clean GNU time record"
+        : "Missing complete GNU time metrics for SDK phase",
+    );
   }
   return {
     wallSeconds: Number(match[1]),

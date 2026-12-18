@@ -171,7 +171,13 @@ function logLines(log) {
     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/u, ""));
 }
 
-function completeReport(lines, kind, allowSuccess = false, nativePhase = false) {
+function completeReport(
+  lines,
+  kind,
+  allowSuccess = false,
+  nativePhase = false,
+  expectedConfig = null,
+) {
   const leaves = new Map();
   const groups = new Map();
   let step;
@@ -217,7 +223,7 @@ function completeReport(lines, kind, allowSuccess = false, nativePhase = false) 
     entries.set(value.id, { ...value, index });
   }
   if (nativePhase) {
-    if (step || groups.size < 1 || groups.size > 800) {
+    if (step || groups.size !== 1) {
       return null;
     }
     // A native phase emits leaves/completions, not the outer GitHub step receipt.
@@ -277,6 +283,7 @@ function completeReport(lines, kind, allowSuccess = false, nativePhase = false) 
   for (const leaf of leaves.values()) {
     if (
       typeof leaf.config !== "string" ||
+      (expectedConfig !== null && leaf.config !== expectedConfig) ||
       !/^[\w./-]+\.json$/u.test(leaf.config) ||
       leaf.config.split("/").some((part) => part === "." || part === ".." || part === "") ||
       ![0, kind === "tsgo" ? 2 : 1].includes(leaf.exitCode) ||
@@ -316,6 +323,15 @@ function completeReport(lines, kind, allowSuccess = false, nativePhase = false) 
     }
   }
   for (const line of lines.slice(start + 1, step.index)) {
+    if (
+      nativePhase &&
+      (/^\[(?:tsgo|oxlint)(?::[\w:./-]+)?\] (?:failed|FAILED) \(exit \d+\)(?: in \d+(?:\.\d+)?s)?$/u.test(
+        line,
+      ) ||
+        /^\s*ELIFECYCLE\s+Command failed with exit code \d+\.$/u.test(line))
+    ) {
+      return null;
+    }
     if (line.startsWith(`[ci-static:${kind}:`) || isRunnerTelemetry(line, kind)) {
       continue;
     }
@@ -333,8 +349,9 @@ function completeReport(lines, kind, allowSuccess = false, nativePhase = false) 
  * Unlike GitHub failure logs, this input has no runner group or outer step frame.
  * @param {string} log
  * @param {"tsgo" | "oxlint"} kind
+ * @param {string} [expectedConfig]
  */
-export function isCompleteStaticPhaseSuccess(log, kind) {
+export function isCompleteStaticPhaseSuccess(log, kind, expectedConfig) {
   if (
     typeof log !== "string" ||
     log.length > 16 * 1024 * 1024 ||
@@ -342,7 +359,7 @@ export function isCompleteStaticPhaseSuccess(log, kind) {
   ) {
     return false;
   }
-  const result = completeReport(logLines(log), kind, true, true);
+  const result = completeReport(logLines(log), kind, true, true, expectedConfig);
   return result !== null && result.length === 0;
 }
 

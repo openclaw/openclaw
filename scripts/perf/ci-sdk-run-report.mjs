@@ -318,13 +318,12 @@ export function summarizeSdkRun(entries, expected) {
       before("extensions", "pack");
     }
     const expectedOperations = expectedPhases.has("pack") ? ["restore", "save"] : ["restore"];
-    const cacheIntervals = {};
     requireFact(
       w.cacheProcesses.length === expectedOperations.length &&
         w.cacheProcesses.every((client) => expectedOperations.includes(client.operation)),
       `Missing or unexpected cache clients in ${id}`,
     );
-    const cacheWithin = (operation, start, end) => {
+    for (const operation of expectedOperations) {
       const clients = w.cacheProcesses.filter((client) => client.operation === operation);
       requireFact(clients.length === 1, `Cache ${operation} client was not observed once in ${id}`);
       const client = clients[0];
@@ -336,24 +335,8 @@ export function summarizeSdkRun(entries, expected) {
         true,
       );
       requireFact(
-        seen.start >= start && seen.end <= end,
-        `Cache ${operation} observation contradicts native phase order in ${id}`,
-      );
-      cacheIntervals[operation] = seen;
-    };
-    const admission = s.cacheHit
-      ? "restore"
-      : s.variant === "baseline"
-        ? "core"
-        : expectedPhases.has("prepare")
-          ? "prepare"
-          : "extensions";
-    cacheWithin("restore", phaseIntervals.key.end, phaseIntervals[admission].start);
-    if (expectedPhases.has("pack")) {
-      cacheWithin(
-        "save",
-        phaseIntervals.pack.end,
-        s.variant === "candidate" ? phaseIntervals.extensions.start : windowInterval.end,
+        seen.start >= windowInterval.start && seen.end <= windowInterval.end,
+        `Cache ${operation} observation escapes resource window in ${id}`,
       );
     }
     const orderedIntervals = Object.values(phaseIntervals).toSorted((a, b) => a.start - b.start);
@@ -379,24 +362,12 @@ export function summarizeSdkRun(entries, expected) {
       emits,
       hostCpu,
       phaseIntervals,
-      cacheIntervals,
-      cacheHit: s.cacheHit,
       window: w,
     });
   }
-  const producer = validated.get("cold-1");
-  for (let stripe = 2; stripe <= 5; stripe++) {
-    const consumer = validated.get(`cold-${stripe}`);
-    if (consumer.cacheHit) {
-      // These are necessary chronology bounds, not exact cache-publication timing.
-      requireFact(
-        consumer.phaseIntervals.restore.start >= producer.phaseIntervals.pack.end &&
-          consumer.cacheIntervals.restore.end >= producer.phaseIntervals.pack.end &&
-          consumer.phaseIntervals.restore.end >= producer.cacheIntervals.save.start,
-        `Cold cache hit cold-${stripe} precedes producer publication bounds`,
-      );
-    }
-  }
+  // Sampled client sightings prove resource membership, not transfer boundaries.
+  // Reuse is established by the run-specific exact key, sole cold writer, native
+  // validated restore and matching outputs; cross-runner clocks cannot add proof.
   requireFact(
     Math.max(
       ...Array.from({ length: 5 }, (_, i) => validated.get(`cold-${i + 1}`).windowInterval.end),
@@ -590,16 +561,16 @@ export async function collectSdkRun(directory, expected) {
           `Raw timing differs from ${phaseName} JSON: ${field}`,
         );
       }
-      const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
       const logHash = createHash("sha256");
       const needsNativeReceipt = ["key", "core", "extensions"].includes(phaseName);
       const logChunks = [];
       if (needsNativeReceipt) {
         requireFact(
-          measured.logBytes <= 16 * 1024 * 1024,
+          fs.statSync(path.join(artifact, `${phaseName}.log`)).size <= 16 * 1024 * 1024,
           `Native receipt log exceeds parser bound: ${phaseName}`,
         );
       }
+      const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
       let logBytes = 0;
       log.on("data", (chunk) => {
         logBytes += chunk.length;
@@ -630,7 +601,13 @@ export async function collectSdkRun(directory, expected) {
           requireNativeKey(text, selection);
         } else {
           requireFact(
-            isCompleteStaticPhaseSuccess(text, "oxlint"),
+            isCompleteStaticPhaseSuccess(
+              text,
+              "oxlint",
+              phaseName === "core"
+                ? "config/tsconfig/oxlint.core.json"
+                : "extensions/tsconfig.json",
+            ),
             `Missing complete successful native lint evidence in ${phaseName}`,
           );
         }

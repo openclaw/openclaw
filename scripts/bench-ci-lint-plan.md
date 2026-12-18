@@ -89,8 +89,10 @@ node scripts/bench-ci-lint-plan.mts --sdk-report <artifact-directory> <run-id> <
 The report requires all ten successful artifacts, a cold producer, exact warm
 restores, matching output hashes, and actual five-way native-process overlap.
 It verifies the raw log/time byte counts and hashes, then reparses their counters
-against the recorded phase metrics. Cache-client observations must fall between
-the native phases they serve, and every cold miss must record its compilation.
+against the recorded phase metrics. Cache-client observations establish resource
+membership, not exact transfer times. Reuse requires the isolated exact key,
+sole cold writer, validated native restore, and matching outputs. Every cold
+miss must record its compilation.
 It sums CPU and worker time and takes RSS maxima; it always reports
 `qualified=false` because one run cannot establish the paired performance gate.
 Compare at least five interleaved pairs using median, p95, and spread. Cold must
