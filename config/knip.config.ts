@@ -134,7 +134,6 @@ const repositoryScriptEntries = [
   "scripts/perf/cron-own-receipts-measure.mjs!",
   "scripts/perf/spawn-broker-shutdown-measure.ts!",
   "scripts/perf/state-private-store-modes-measure.mjs!",
-  "scripts/perf/workspace-inventory-spawn-measure.ts!",
   "scripts/perf/sandbox-projection-fetch-measure.ts!",
   // ws-compression-measure.ts forks the receiving peers by exact path.
   "scripts/perf/ws-compression-peers.ts!",
