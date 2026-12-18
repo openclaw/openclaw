@@ -9,6 +9,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { waitForCliSignalExit, waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -49,6 +50,34 @@ it.each(["missing", "zero-byte"])(
     }
   },
 );
+
+it("stops local admission when interrupted during owner setup", async () => {
+  const root = roots.make("openclaw-local-owner-interrupted-");
+  const configPath = path.join(root, "openclaw.json");
+  await fs.writeFile(configPath, "{}");
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  const runLocal = vi.fn(async () => "unexpected mutation");
+  const owner = runWithLocalStateOwner({
+    method: "memory.cli",
+    params: {},
+    target: "memory stores",
+    databaseEngine: "configured",
+    onForeignOwner: "refuse",
+    runLocal,
+  });
+  const interrupted = waitForSignalExitBarriers("SIGTERM");
+  try {
+    await expect(owner).rejects.toMatchObject({ name: "AbortError" });
+    expect(runLocal).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(root, "state", "openclaw.sqlite"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    await interrupted;
+    await waitForCliSignalExit();
+  }
+});
 
 it("keeps the command's databases open until detached work it admitted settles", async () => {
   const root = roots.make("openclaw-local-detached-work-");

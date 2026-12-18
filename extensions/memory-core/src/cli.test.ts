@@ -841,6 +841,34 @@ it.each(["index", "status --index"])(
   },
 );
 
+it.each(["configuration", "secrets"] as const)(
+  "stops index preflight after cancellation during %s resolution",
+  async (phase) => {
+    const controller = new AbortController();
+    const cancelled = new Error("Command cancelled during preflight");
+    getRuntimeConfig.mockImplementation(() => {
+      if (phase === "configuration") {
+        controller.abort(cancelled);
+      }
+      return configuredAgents;
+    });
+    resolveCommandSecretRefsViaGateway.mockImplementation(async ({ config }) => {
+      controller.abort(cancelled);
+      return { resolvedConfig: config, diagnostics: [inactiveMemorySecretDiagnostic] };
+    });
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    const { runMemoryIndex } = await import("./cli.runtime.js");
+    await expect(runMemoryIndex({}, undefined, controller.signal)).rejects.toBe(cancelled);
+    if (phase === "configuration") {
+      expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+    }
+    expect(getMemorySearchManager).not.toHaveBeenCalled();
+    expectNotLogged(log, inactiveMemorySecretDiagnostic);
+    expectNotLogged(error, "failed");
+  },
+);
+
 it("does not report disabled memory when manager acquisition is cancelled", async () => {
   getRuntimeConfig.mockReturnValue(configuredAgents);
   const controller = new AbortController();

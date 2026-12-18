@@ -13,10 +13,13 @@ export async function loadMemoryCommandConfig(
   commandName: string,
   mode?: "enforce_resolved" | "read_only_status",
   providedConfig?: OpenClawConfig,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const targetIds = getMemoryEmbeddingCommandSecretTargetIds(providedConfig);
   const config =
     providedConfig ?? (await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })());
+  signal?.throwIfAborted();
   try {
     const { resolvedConfig, diagnostics, hadUnresolvedTargets } =
       await resolveCommandSecretRefsViaGateway({
@@ -25,11 +28,13 @@ export async function loadMemoryCommandConfig(
         targetIds,
         ...(mode ? { mode } : {}),
       });
+    signal?.throwIfAborted();
     if (hadUnresolvedTargets && resolveForeignMemorySlotOwner(config)) {
       throw new Error(diagnostics.join("\n"));
     }
     return { config: resolvedConfig, diagnostics };
   } catch (error) {
+    signal?.throwIfAborted();
     const { code, ownerKind, ownerId, paths } = asNullableRecord(error) ?? {};
     const message = formatErrorMessage(error);
     if (
