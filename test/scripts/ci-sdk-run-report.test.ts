@@ -198,6 +198,26 @@ function requiredPhase(entry: ReturnType<typeof requiredEntry>, name: string) {
   return phase;
 }
 
+function nativeKeyRecord(selection: ReturnType<typeof requiredEntry>["selection"]) {
+  const key = selection.cacheKey.slice(selection.cacheKey.indexOf("native-sdk-v1-"));
+  return {
+    "cache-key": key,
+    "cache-prefix": key.slice(0, -64),
+    archive: ".artifacts/ci-sdk-declarations/sdk.json.gz",
+    fresh: String(selection.sdkFreshBeforeRestore),
+  };
+}
+
+function nativeLintLog(name: string, stripe: number) {
+  const stdout = JSON.stringify({ diagnostics: [], number_of_errors: 0, number_of_warnings: 0 });
+  const id = `${name}-${stripe}`;
+  return [
+    stdout,
+    `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: `${id}:0`, config: name === "core" ? "config/tsconfig/oxlint.core.json" : "extensions/tsconfig.json", exitCode: 0, stdout, stderr: "" })}`,
+    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id, planned: 1, completed: 1, leaves: [`${id}:0`] })}`,
+  ];
+}
+
 function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entries"]) {
   for (const entry of entries) {
     const s = entry.selection;
@@ -210,7 +230,11 @@ function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entri
     writeFileSync(path.join(artifact, "window.json"), JSON.stringify(entry.window));
     for (const [name, data] of Object.entries(entry.phases)) {
       const lines = [
-        "native command output",
+        ...(name === "core" || name === "extensions"
+          ? nativeLintLog(name, s.stripe)
+          : name === "key"
+            ? [JSON.stringify(nativeKeyRecord(s))]
+            : ["native command output"]),
         ...data.sdkEmits.map((count) => `[plugin-sdk boundary dts] emitted ${count} files`),
         ...Array.from(
           { length: data.sdkFreshChecks },
@@ -376,6 +400,41 @@ test("rejects extra cache observations instead of accepting one valid observatio
   assert.throws(() => summarizeSdkRun(entries, identity), /Missing or unexpected cache clients/);
 });
 
+test("cold cache hits cannot precede their producer's pack and observed save", () => {
+  const { entries, identity } = fixture();
+  const consumer = requiredEntry(entries, 1);
+  consumer.selection.cacheHit = true;
+  requiredPhase(consumer, "extensions").sdkEmits = [];
+  const restore = structuredClone(requiredPhase(requiredEntry(entries, 6), "restore"));
+  restore.sample = consumer.window.sample;
+  restore.startedAt = at(35);
+  restore.finishedAt = at(40);
+  consumer.phases.restore = restore;
+  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
+
+  restore.startedAt = at(321);
+  restore.finishedAt = at(325);
+  const core = requiredPhase(consumer, "core");
+  core.startedAt = at(340);
+  core.finishedAt = at(360);
+  const extensions = requiredPhase(consumer, "extensions");
+  extensions.startedAt = at(370);
+  extensions.finishedAt = at(390);
+  const download = consumer.window.cacheProcesses.find((client) => client.operation === "restore");
+  assert.ok(download);
+  download.firstSeenAt = at(315);
+  download.lastSeenAt = at(316);
+  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
+
+  restore.startedAt = at(340);
+  restore.finishedAt = at(345);
+  core.startedAt = at(350);
+  assert.throws(() => summarizeSdkRun(entries, identity), /precedes producer publication bounds/);
+  download.firstSeenAt = at(338);
+  download.lastSeenAt = at(339);
+  assert.equal(summarizeSdkRun(entries, identity).cold.sdkEmissions, 4);
+});
+
 test("requires unprepared initial SDK and identical native outputs", () => {
   const { entries, identity } = fixture();
   const consumer = requiredEntry(entries, 1);
@@ -515,11 +574,93 @@ test("rejects empty, truncated, or mismatched raw timing and SDK operation files
       cold,
       "extensions",
       "log",
-      "[plugin-sdk boundary dts] emitted 15362 files\n",
+      [...nativeLintLog("extensions", 1), "[plugin-sdk boundary dts] emitted 15362 files"].join(
+        "\n",
+      ) + "\n",
       true,
     );
     replaceRawFile(warm, "restore", "log", "native command output\n", true);
     await assert.rejects(collectSdkRun(root, identity), /Raw SDK operations differ.*sdkRestores/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("requires one native key receipt matching the selected key and freshness", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-key-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const artifact = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    const record = nativeKeyRecord(requiredEntry(entries, 0).selection);
+    replaceRawFile(artifact, "key", "log", "native command output\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /exactly one JSON record/);
+    replaceRawFile(
+      artifact,
+      "key",
+      "log",
+      `${JSON.stringify(record)}\n${JSON.stringify(record)}\n`,
+      true,
+    );
+    await assert.rejects(collectSdkRun(root, identity), /exactly one JSON record/);
+    replaceRawFile(
+      artifact,
+      "key",
+      "log",
+      JSON.stringify({ ...record, "cache-key": record["cache-key"].replace(/.$/u, "0") }) + "\n",
+      true,
+    );
+    await assert.rejects(collectSdkRun(root, identity), /does not match the selected cache/);
+    replaceRawFile(
+      artifact,
+      "key",
+      "log",
+      JSON.stringify({ ...record, fresh: "true" }) + "\n",
+      true,
+    );
+    await assert.rejects(collectSdkRun(root, identity), /does not match the selected cache/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("requires actual complete successful lint leaves and native completion frames", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-lint-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const artifact = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    replaceRawFile(artifact, "core", "log", "[oxlint:core] passed\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
+    const lines = nativeLintLog("core", 1);
+    replaceRawFile(artifact, "core", "log", lines.slice(0, -1).join("\n") + "\n", true);
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
+    replaceRawFile(
+      artifact,
+      "core",
+      "log",
+      lines.join("\n").replace('"exitCode":0', '"exitCode":1') + "\n",
+      true,
+    );
+    await assert.rejects(collectSdkRun(root, identity), /Missing complete successful native lint/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects failure or signal diagnostics beside successful GNU time counters", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-report-time-test-"));
+  try {
+    const { entries, identity } = fixture();
+    writeArtifacts(root, entries);
+    const artifact = path.join(root, "sdk-benchmark-123456-1-cold-1");
+    for (const diagnostic of [
+      "Command exited with non-zero status 1",
+      "Command terminated by signal 9",
+    ]) {
+      replaceRawFile(artifact, "key", "time", `${diagnostic}\n0.01 0.1 0 1\n`, true);
+      await assert.rejects(collectSdkRun(root, identity), /one clean GNU time record/);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

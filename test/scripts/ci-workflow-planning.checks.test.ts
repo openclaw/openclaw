@@ -95,18 +95,21 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
-    [1, false, 0],
-    [1, true, 0],
-    [1, false, 1],
-    [1, true, 1],
-    [2, false, 0],
-    [2, true, 0],
-    [2, false, 1],
-    [2, false, 124],
-    [2, false, 137],
+    [1, false, 0, 0],
+    [1, true, 0, 0],
+    [1, false, 1, 0],
+    [1, true, 1, 0],
+    [2, false, 0, 0],
+    [2, true, 0, 0],
+    [2, false, 1, 0],
+    [2, false, 124, 0],
+    [2, false, 137, 0],
+    [1, false, 0, 137],
+    [1, false, 1, 1],
+    [2, false, 0, 1],
   ] as const)(
-    "shares scheduled SDK preparation after core stripe %s with cache hit %s and exit %s",
-    (stripe, hit, coreExit) => {
+    "shares scheduled SDK preparation after core stripe %s with cache hit %s, core exit %s and restore exit %s",
+    (stripe, hit, coreExit, restoreExit) => {
       const job = readCiWorkflow().jobs["check-lint-hosted-core-shard"];
       const root = tempDirs.make("scheduled-sdk-order-");
       const calls = path.join(root, "calls");
@@ -114,6 +117,11 @@ describe("ci workflow guards", () => {
       mkdirSync(path.join(root, "scripts"));
       mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
       writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "--extension-stripe");
+      writeFileSync(path.join(root, "scripts/ci-sdk-declarations.mts"), "");
+      const identity = requiredWorkflowStep(
+        readWorkflow(".github/actions/sdk-declarations/action.yml").runs.steps,
+        "Identify native SDK inputs",
+      );
       writeFileSync(
         path.join(root, ".ci-harness/scripts/ci-static-step.sh"),
         readTrackedText("scripts/ci-static-step.sh"),
@@ -124,10 +132,19 @@ describe("ci workflow guards", () => {
         '*--only=core*) echo core >> "$SDK_CALLS"; exit "${CORE_EXIT_CODE:-0}" ;;',
         '*--only=extensions*) echo extensions >> "$SDK_CALLS" ;;',
         '*prepare-extension-package-boundary-artifacts.mts*) echo prepare >> "$SDK_CALLS" ;;',
+        '*ci-sdk-declarations.mts*) exit "${RESTORE_EXIT_CODE:-0}" ;;',
         "*) exit 91 ;;",
         "esac",
       ]);
       const coreOutputs: Record<string, string> = {};
+      type StepState = NonNullable<
+        NonNullable<Parameters<typeof evaluateWorkflow>[1]>["steps"]
+      >[string];
+      const preparationState: StepState = { outputs: {}, outcome: "skipped" };
+      const sdkCacheState: StepState = {
+        outputs: { "cache-hit": String(hit) },
+        outcome: "skipped",
+      };
       const context = {
         ...planningContext("schedule", {
           runner_profile: "github",
@@ -141,11 +158,8 @@ describe("ci workflow guards", () => {
         steps: {
           bun_setup: { outputs: {}, outcome: "success" },
           scheduled_core_lint: { outputs: coreOutputs },
-          prepare_scheduled_sdk: {
-            outputs: {},
-            outcome: stripe === 1 && !hit ? "success" : "skipped",
-          },
-          "sdk-boundary-cache": { outputs: { "cache-hit": String(hit) } },
+          prepare_scheduled_sdk: preparationState,
+          "sdk-boundary-cache": sdkCacheState,
         },
       } satisfies Parameters<typeof evaluateWorkflow>[1];
       const env = Object.fromEntries(
@@ -173,6 +187,22 @@ describe("ci workflow guards", () => {
         }
         if (typeof step.with?.mode === "string") {
           writeFileSync(calls, `${step.with.mode}\n`, { flag: "a" });
+          if (step.with.mode === "restore-main") {
+            const result = runWorkflowShellScript(identity.run!, {
+              cwd: root,
+              env: {
+                ...process.env,
+                PATH: path.join(root, "bin") + path.delimiter + process.env.PATH,
+                SDK_OPERATION: "restore-main",
+                SDK_CACHE_MODE: "restore",
+                RESTORE_EXIT_CODE: String(restoreExit),
+                GITHUB_OUTPUT: path.join(root, "identity.outputs"),
+              },
+            });
+            expect(result.status, result.stderr).toBe(restoreExit);
+            context.steps["sdk-boundary-cache"].outcome = restoreExit === 0 ? "success" : "failure";
+            failed ||= restoreExit !== 0;
+          }
         } else if (step.run) {
           const script = step.run.replace(/\$\{\{[\s\S]*?\}\}/gu, (value) =>
             String(evaluateWorkflow(value, context)),
@@ -201,6 +231,9 @@ describe("ci workflow guards", () => {
             failed = coreExit !== 0;
           } else {
             expect(result.status, result.stderr).toBe(0);
+            if (step.id === "prepare_scheduled_sdk") {
+              context.steps.prepare_scheduled_sdk.outcome = "success";
+            }
           }
         }
       }
@@ -210,9 +243,13 @@ describe("ci workflow guards", () => {
           ? []
           : [
               "restore-main",
-              ...(stripe === 1 && !hit ? ["prepare"] : []),
-              ...(stripe === 1 && !failed ? ["save-main"] : []),
-              "extensions",
+              ...(restoreExit !== 0
+                ? []
+                : [
+                    ...(stripe === 1 && !hit ? ["prepare"] : []),
+                    ...(stripe === 1 && !failed ? ["save-main"] : []),
+                    "extensions",
+                  ]),
             ]),
       ]);
     },

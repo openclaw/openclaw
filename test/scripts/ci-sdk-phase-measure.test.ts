@@ -150,6 +150,16 @@ it("keeps kernel maximum RSS separate from sampled family RSS", () => {
     maxProcessRssBytes: 4 * 1024 * 1024,
   });
   expect(() => parsePhaseTime("Command failed\n")).toThrow("Missing complete");
+  for (const prefix of [
+    "Command exited with non-zero status 1\n",
+    "Command terminated by signal 9\n",
+    "1.25 0.50 0.25 4096\n",
+  ]) {
+    const output = `${prefix}1.25 0.50 0.25 4096\n`;
+    expect(parsePhaseTime(output).cpuSeconds).toBe(0.75);
+    expect(() => parsePhaseTime(output, { requireClean: true })).toThrow("one clean");
+  }
+  expect(parsePhaseTime("1.25 0.50 0.25 4096\n", { requireClean: true }).wallSeconds).toBe(1.25);
 });
 
 it("uses native SDK operations and disjoint lint stripes", () => {

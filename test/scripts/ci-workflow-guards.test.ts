@@ -3610,6 +3610,48 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
           ]);
           continue;
         }
+        if (step.with?.path === "workload/.artifacts/ci-sdk-declarations/sdk.json.gz") {
+          expect(file).toBe(".github/workflows/ci-planner-benchmark.yml");
+          expect(["sdk-cold", "sdk-warm"]).toContain(jobId);
+          expectIncludes(jobCondition, [
+            "github.repository == 'openclaw/openclaw'",
+            "github.event_name == 'workflow_dispatch'",
+            "inputs.benchmark == 'sdk'",
+          ]);
+          const workflow = readWorkflow(file);
+          const job = workflow.jobs[expectDefined(jobId, "SDK benchmark job")];
+          expect(job.env.SDK_COHORT).toBe(jobId === "sdk-cold" ? "cold" : "warm");
+          expectIncludes(step.if, [
+            "env.SDK_COHORT == 'cold'",
+            "matrix.stripe == 1",
+            "steps.restore_cache.outputs.cache-hit != 'true'",
+          ]);
+          const variant =
+            step.name === "Publish isolated early SDK cache" ? "candidate" : "baseline";
+          expect(step.name).toBe(
+            variant === "candidate"
+              ? "Publish isolated early SDK cache"
+              : "Publish isolated baseline SDK cache",
+          );
+          expectIncludes(step.if, [
+            `inputs.sdk_variant == '${variant}'`,
+            `steps.${variant}_core.outcome == 'success'`,
+          ]);
+          expect(step.with).toEqual({
+            path: "workload/.artifacts/ci-sdk-declarations/sdk.json.gz",
+            key: "${{ steps.sdk_cache.outputs.key }}",
+          });
+          const namespace = requiredWorkflowStep(job.steps, "Bind isolated SDK cache namespace");
+          expect(namespace.id).toBe("sdk_cache");
+          expect(namespace.env).toEqual({
+            NATIVE_KEY: "${{ steps.native_key.outputs.cache-key }}",
+            WORKLOAD_SHA: "${{ steps.selection.outputs.sha }}",
+          });
+          expect(namespace.run).toContain(
+            "key=ci-sdk-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WORKLOAD_SHA-$RUNNER_OS-$RUNNER_ARCH-$NATIVE_KEY",
+          );
+          continue;
+        }
         const condition = String(step.if);
         expect(
           condition.includes(".outputs.cache-mode == 'read-write'") ||

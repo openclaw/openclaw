@@ -4481,7 +4481,7 @@ jobs:
 
       - name: Prepare scheduled SDK publisher
         id: prepare_scheduled_sdk
-        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true' && matrix.stripe == 1 && steps.sdk-boundary-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true' && steps.sdk-boundary-cache.outcome == 'success' && matrix.stripe == 1 && steps.sdk-boundary-cache.outputs.cache-hit != 'true' }}
         env:
           OPENCLAW_LOCAL_CHECK: "0"
         run: node scripts/prepare-extension-package-boundary-artifacts.mts --mode=package-boundary
@@ -4511,7 +4511,7 @@ jobs:
         run: *run_changed_lint
 
       - name: Run hosted core lint stripe
-        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && !matrix.lint_selection_json && ((env.EARLY_SDK_PUBLICATION != 'true' && success()) || (env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true')) && (env.EARLY_SDK_PUBLICATION != 'true' || steps.prepare_scheduled_sdk.outcome != 'failure') }}
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && !matrix.lint_selection_json && ((env.EARLY_SDK_PUBLICATION != 'true' && success()) || (env.EARLY_SDK_PUBLICATION == 'true' && steps.scheduled_core_lint.outputs.continue == 'true' && steps.sdk-boundary-cache.outcome == 'success')) && (env.EARLY_SDK_PUBLICATION != 'true' || steps.prepare_scheduled_sdk.outcome != 'failure') }}
         env:
           CORE_STRIPE: ${{ matrix.stripe }}
           FROZEN_TARGET: *frozen_target

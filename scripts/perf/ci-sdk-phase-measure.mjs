@@ -39,8 +39,17 @@ export function sdkPhaseCommand(phase, stripe) {
   throw new Error(`Unknown SDK benchmark phase: ${phase}`);
 }
 
-/** @param {string} text */
-export function parsePhaseTime(text) {
+/** @param {string} text @param {{requireClean?:boolean}} [options] */
+export function parsePhaseTime(text, options = {}) {
+  if (options.requireClean) {
+    const lines = text.split(/\r?\n/u);
+    if (lines.at(-1) === "") {
+      lines.pop();
+    }
+    if (lines.length !== 1) {
+      throw new Error("Successful SDK phase requires one clean GNU time record");
+    }
+  }
   const match = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+)$/mu.exec(text);
   if (!match) {
     throw new Error("Missing complete GNU time metrics for SDK phase");
@@ -202,7 +211,7 @@ export async function measureSdkPhase(args) {
     const bytes = fs.readFileSync(timePath);
     timeBytes = bytes.byteLength;
     timeSha256 = createHash("sha256").update(bytes).digest("hex");
-    timing = parsePhaseTime(bytes.toString("utf8"));
+    timing = parsePhaseTime(bytes.toString("utf8"), { requireClean: status === 0 });
   } catch {
     // A watchdog can terminate GNU time before it writes its terminal counters.
   }

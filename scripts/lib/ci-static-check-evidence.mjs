@@ -171,7 +171,7 @@ function logLines(log) {
     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/u, ""));
 }
 
-function completeReport(lines, kind, allowSuccess = false) {
+function completeReport(lines, kind, allowSuccess = false, nativePhase = false) {
   const leaves = new Map();
   const groups = new Map();
   let step;
@@ -216,6 +216,14 @@ function completeReport(lines, kind, allowSuccess = false) {
     }
     entries.set(value.id, { ...value, index });
   }
+  if (nativePhase) {
+    if (step || groups.size < 1 || groups.size > 800) {
+      return null;
+    }
+    // A native phase emits leaves/completions, not the outer GitHub step receipt.
+    // This parser boundary is internal; no missing native receipt is synthesized.
+    step = { groups: groups.size, index: lines.length };
+  }
   if (!step || groups.size !== step.groups || leaves.size === 0) {
     return null;
   }
@@ -223,6 +231,9 @@ function completeReport(lines, kind, allowSuccess = false) {
     const match = /^##\[error\]Process completed with exit code (\d+)\.$/u.exec(line);
     return match ? [{ code: Number(match[1]), index }] : [];
   });
+  if (nativePhase && terminals.length !== 0) {
+    return null;
+  }
   if (
     (terminals.length !== 1 && !(allowSuccess && terminals.length === 0)) ||
     (terminals.length === 1 &&
@@ -286,11 +297,16 @@ function completeReport(lines, kind, allowSuccess = false) {
     }
     signatures.push(...parsed);
   }
-  const start = lines.lastIndexOf(
-    "##[endgroup]",
-    Math.min(...[...leaves.values()].map((leaf) => leaf.index)),
-  );
-  if (start < 0 || [...leaves.values(), ...groups.values()].some((entry) => entry.index <= start)) {
+  const start = nativePhase
+    ? -1
+    : lines.lastIndexOf(
+        "##[endgroup]",
+        Math.min(...[...leaves.values()].map((leaf) => leaf.index)),
+      );
+  if (
+    (!nativePhase && start < 0) ||
+    [...leaves.values(), ...groups.values()].some((entry) => entry.index <= start)
+  ) {
     return null;
   }
   const diagnostics = new Map();
@@ -310,6 +326,24 @@ function completeReport(lines, kind, allowSuccess = false) {
     diagnostics.set(line, remaining - 1);
   }
   return signatures;
+}
+
+/**
+ * Validates a standalone native phase's actual successful leaf/completion frames.
+ * Unlike GitHub failure logs, this input has no runner group or outer step frame.
+ * @param {string} log
+ * @param {"tsgo" | "oxlint"} kind
+ */
+export function isCompleteStaticPhaseSuccess(log, kind) {
+  if (
+    typeof log !== "string" ||
+    log.length > 16 * 1024 * 1024 ||
+    (kind !== "tsgo" && kind !== "oxlint")
+  ) {
+    return false;
+  }
+  const result = completeReport(logLines(log), kind, true, true);
+  return result !== null && result.length === 0;
 }
 
 function completeJobReport(lines, kind, expected) {

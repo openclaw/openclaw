@@ -10,6 +10,7 @@ import { test } from "vitest";
 import {
   cacheOperation,
   findRunnerRoot,
+  isNodeProcessName,
   monitorSdkWindow,
   parseHostCpu,
   parseProcessStat,
@@ -111,6 +112,10 @@ test("process identity uses start ticks and ancestry, not a matching process els
 });
 
 test("cache observation accepts only the pinned action entrypoints", () => {
+  for (const name of ["node", "node24", "MainThread"]) {
+    assert.equal(isNodeProcessName(name), true);
+  }
+  assert.equal(isNodeProcessName("other"), false);
   const base = "/runner/_actions/actions/cache/55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
   assert.equal(cacheOperation(`/node\0${base}/restore/../dist/restore-only/index.js\0`), "restore");
   assert.equal(cacheOperation(`/node\0${base}/dist/save-only/index.js\0`), "save");

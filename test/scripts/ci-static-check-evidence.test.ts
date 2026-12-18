@@ -1,8 +1,50 @@
 import { expect, it } from "vitest";
 import {
+  isCompleteStaticPhaseSuccess,
   parseStaticDiagnostics,
   parseStaticFailureReport,
 } from "../../scripts/lib/ci-static-check-evidence.mjs";
+
+function nativeLintSuccess() {
+  const stdout = JSON.stringify({ diagnostics: [], number_of_errors: 0, number_of_warnings: 0 });
+  return [
+    stdout,
+    `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: "native:0", config: "extensions/tsconfig.json", exitCode: 0, stdout, stderr: "" })}`,
+    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id: "native", planned: 1, completed: 1, leaves: ["native:0"] })}`,
+  ].join("\n");
+}
+
+it("validates actual native success frames without an emitted outer step", () => {
+  expect(isCompleteStaticPhaseSuccess(nativeLintSuccess(), "oxlint")).toBe(true);
+  expect(isCompleteStaticPhaseSuccess("[oxlint:extensions] passed", "oxlint")).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(nativeLintSuccess().split("\n").slice(0, -1).join("\n"), "oxlint"),
+  ).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(
+      nativeLintSuccess().replace('"completed":1', '"completed":0'),
+      "oxlint",
+    ),
+  ).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(
+      nativeLintSuccess().replace('"exitCode":0', '"exitCode":1'),
+      "oxlint",
+    ),
+  ).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(
+      `${nativeLintSuccess()}\n[ci-static:oxlint:step] {"version":1,"groups":1}`,
+      "oxlint",
+    ),
+  ).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(
+      `${nativeLintSuccess()}\n##[error]Process completed with exit code 1.`,
+      "oxlint",
+    ),
+  ).toBe(false);
+});
 
 const typeFile = "src/owner.ts";
 const typeMessage = "Invalid argument.\n  Expected a callback.";

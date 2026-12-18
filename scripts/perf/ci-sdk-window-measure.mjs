@@ -15,6 +15,11 @@ const SCHEMA = "openclaw-ci-sdk-window.v1";
 /** @typedef {{operation:"restore"|"save",pid:number,startTicks:string,firstSeenAt:string,lastSeenAt:string,cgroup?:string}} CacheObservation */
 const CPU_FIELDS = ["user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"];
 
+/** @param {string} name */
+export function isNodeProcessName(name) {
+  return name === "MainThread" || /^node(?:\d+)?$/u.test(name);
+}
+
 /** @param {string} raw */
 export function parseProcessStat(raw) {
   const end = raw.lastIndexOf(")");
@@ -551,7 +556,7 @@ export async function runSdkWindow(args) {
   const read = () => {
     const rows = readProcessRows();
     for (const row of processFamily(rows, root.pid)) {
-      if (!/^node(?:\d+)?$/u.test(row.comm)) {
+      if (!isNodeProcessName(row.comm)) {
         continue;
       }
       try {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { isCompleteStaticPhaseSuccess } from "../lib/ci-static-check-evidence.mjs";
 import { countSdkOperations, parsePhaseTime } from "./ci-sdk-phase-measure.mjs";
 
 /** @param {Record<string,string>} outputs @param {string} sdkRoot */
@@ -317,6 +318,7 @@ export function summarizeSdkRun(entries, expected) {
       before("extensions", "pack");
     }
     const expectedOperations = expectedPhases.has("pack") ? ["restore", "save"] : ["restore"];
+    const cacheIntervals = {};
     requireFact(
       w.cacheProcesses.length === expectedOperations.length &&
         w.cacheProcesses.every((client) => expectedOperations.includes(client.operation)),
@@ -337,6 +339,7 @@ export function summarizeSdkRun(entries, expected) {
         seen.start >= start && seen.end <= end,
         `Cache ${operation} observation contradicts native phase order in ${id}`,
       );
+      cacheIntervals[operation] = seen;
     };
     const admission = s.cacheHit
       ? "restore"
@@ -376,8 +379,23 @@ export function summarizeSdkRun(entries, expected) {
       emits,
       hostCpu,
       phaseIntervals,
+      cacheIntervals,
+      cacheHit: s.cacheHit,
       window: w,
     });
+  }
+  const producer = validated.get("cold-1");
+  for (let stripe = 2; stripe <= 5; stripe++) {
+    const consumer = validated.get(`cold-${stripe}`);
+    if (consumer.cacheHit) {
+      // These are necessary chronology bounds, not exact cache-publication timing.
+      requireFact(
+        consumer.phaseIntervals.restore.start >= producer.phaseIntervals.pack.end &&
+          consumer.cacheIntervals.restore.end >= producer.phaseIntervals.pack.end &&
+          consumer.phaseIntervals.restore.end >= producer.cacheIntervals.save.start,
+        `Cold cache hit cold-${stripe} precedes producer publication bounds`,
+      );
+    }
   }
   requireFact(
     Math.max(
@@ -475,6 +493,31 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+function requireNativeKey(log, selection) {
+  const records = log.split(/\r?\n/u).filter((line) => line.trimStart().startsWith("{"));
+  requireFact(records.length === 1, "Native key phase must contain exactly one JSON record");
+  const value = JSON.parse(records[0]);
+  const outer = `ci-sdk-benchmark-${selection.runId}-${selection.runAttempt}-${selection.workloadSha}-Linux-X64-`;
+  requireFact(
+    value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.keys(value).length === 4 &&
+      Object.keys(value).every((key) =>
+        ["cache-key", "cache-prefix", "archive", "fresh"].includes(key),
+      ) &&
+      selection.cacheKey.startsWith(outer) &&
+      value["cache-key"] === selection.cacheKey.slice(outer.length) &&
+      /^native-sdk-v1-linux-x64-[a-f0-9]{64}-$/u.test(value["cache-prefix"]) &&
+      value["cache-key"].startsWith(value["cache-prefix"]) &&
+      /^[a-f0-9]{64}$/u.test(value["cache-key"].slice(value["cache-prefix"].length)) &&
+      value.archive === ".artifacts/ci-sdk-declarations/sdk.json.gz" &&
+      typeof selection.sdkFreshBeforeRestore === "boolean" &&
+      value.fresh === String(selection.sdkFreshBeforeRestore),
+    "Native key receipt does not match the selected cache identity and freshness",
+  );
+}
+
 export async function collectSdkRun(directory, expected) {
   validateExpected(expected);
   const root = fs.realpathSync(directory);
@@ -503,6 +546,7 @@ export async function collectSdkRun(directory, expected) {
     );
     let size = 0;
     const nativePhases = {};
+    const selection = readJson(path.join(artifact, "selection.json"));
     for (const file of fs.readdirSync(artifact)) {
       const item = path.join(artifact, file);
       const itemStat = fs.lstatSync(item);
@@ -539,7 +583,7 @@ export async function collectSdkRun(directory, expected) {
           createHash("sha256").update(timeBytes).digest("hex") === measured.timeSha256,
         `Raw timing bytes differ from ${phaseName} JSON`,
       );
-      const timing = parsePhaseTime(timeBytes.toString("utf8"));
+      const timing = parsePhaseTime(timeBytes.toString("utf8"), { requireClean: true });
       for (const [field, value] of Object.entries(timing)) {
         requireFact(
           measured[field] === value,
@@ -548,10 +592,21 @@ export async function collectSdkRun(directory, expected) {
       }
       const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
       const logHash = createHash("sha256");
+      const needsNativeReceipt = ["key", "core", "extensions"].includes(phaseName);
+      const logChunks = [];
+      if (needsNativeReceipt) {
+        requireFact(
+          measured.logBytes <= 16 * 1024 * 1024,
+          `Native receipt log exceeds parser bound: ${phaseName}`,
+        );
+      }
       let logBytes = 0;
       log.on("data", (chunk) => {
         logBytes += chunk.length;
         logHash.update(chunk);
+        if (needsNativeReceipt) {
+          logChunks.push(chunk);
+        }
       });
       let operations;
       try {
@@ -569,9 +624,20 @@ export async function collectSdkRun(directory, expected) {
           `Raw SDK operations differ from ${phaseName} JSON: ${field}`,
         );
       }
+      if (needsNativeReceipt) {
+        const text = Buffer.concat(logChunks).toString("utf8");
+        if (phaseName === "key") {
+          requireNativeKey(text, selection);
+        } else {
+          requireFact(
+            isCompleteStaticPhaseSuccess(text, "oxlint"),
+            `Missing complete successful native lint evidence in ${phaseName}`,
+          );
+        }
+      }
     }
     entries.push({
-      selection: readJson(path.join(artifact, "selection.json")),
+      selection,
       window: readJson(path.join(artifact, "window.json")),
       phases: nativePhases,
     });
