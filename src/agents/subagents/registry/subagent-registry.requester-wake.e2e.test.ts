@@ -14,10 +14,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import {
-  createOperationalRunInstanceRef,
-  prepareSystemAgentRunAdmission,
-} from "../../admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import type { deliverAgentCommandResult } from "../../command/delivery.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
@@ -756,9 +753,7 @@ describe("requester settle wake product flow", () => {
   );
 
   const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
-  it.each([...lastWakeOutcomes, "worker" as const])("settles its last %s wake", async (kind) => {
-    const worker = kind === "worker";
-    const outcome = worker ? "retired" : kind;
+  it.each(lastWakeOutcomes)("settles its last %s wake", async (outcome) => {
     await activateRegistry();
     const runId = "requester-yield";
     const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
@@ -770,7 +765,6 @@ describe("requester settle wake product flow", () => {
     const completion = SessionFollowupCompletion.bind({
       runId,
       targetSessionKey: scope.sessionKey,
-      ...(worker ? { workerRequester: createOperationalRunInstanceRef("coordinator") } : {}),
       custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
     });
     completion.markAccepted(runId);

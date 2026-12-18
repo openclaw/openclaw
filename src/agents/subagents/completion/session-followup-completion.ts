@@ -9,11 +9,7 @@ import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
-import {
-  getExecYieldOwner,
-  type ProcessSession,
-  waitForExecYieldWake,
-} from "../../bash-process-registry.js";
+import { waitForExecYieldWake } from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -33,40 +29,6 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
-function isSelfSend(request: FollowupRequest | FollowupCompletionRequest) {
-  return (
-    "requesterSessionKey" in request &&
-    !request.workerRequester &&
-    request.requesterSessionKey === request.targetSessionKey &&
-    request.requesterAgentId === request.targetAgentId
-  );
-}
-
-export function selectYieldCommands(commands: ProcessSession[], runId?: string) {
-  if (commands.length === 0) {
-    return commands;
-  }
-  const owner = runId ? SessionFollowupCompletion.forYield(runId) : undefined;
-  return commands.filter((command) => {
-    const reservation = getExecYieldOwner(command);
-    if (reservation) {
-      return owner ? reservation.signal === owner.signal : reservation.selfSend;
-    }
-    return !owner?.request.workerRequester || command.startedByRunId === runId;
-  });
-}
-
-export function hasPendingWorkerReply(instance: FollowupRequest["workerRequester"]): boolean {
-  if (!instance) {
-    return false;
-  }
-  for (const owner of state.executions.values()) {
-    if (owner.request.workerRequester === instance && owner.accepted && !owner.signal.aborted) {
-      return true;
-    }
-  }
-  return false;
-}
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
   return state.requests.run(request, run);
 }
@@ -94,14 +56,12 @@ export function promoteFollowupYield(params: {
   entries: readonly SubagentRunRecord[];
   rearmGeneration: number | undefined;
 }) {
-  const { requesterTurnRunId, entries, rearmGeneration } = params;
-  if (rearmGeneration !== undefined) {
-    SessionFollowupCompletion.forYield(requesterTurnRunId)?.promoteYield(
-      requesterTurnRunId,
-      entries,
-      rearmGeneration,
-    );
+  if (params.rearmGeneration === undefined) {
+    return;
   }
+  state.executions
+    .get(params.requesterTurnRunId)
+    ?.promoteYield(params.requesterTurnRunId, params.entries, params.rearmGeneration);
 }
 export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () => T): T {
   successor.assertCurrent();
@@ -121,15 +81,11 @@ export class SessionFollowupCompletion<
     settled: Deferred;
     yielded: boolean;
     admittedCohort?: Cohort;
-    finished?: true;
     preparedReply?: FollowupReply["preparedReply"];
   };
-  private readonly cohorts = new Set<Cohort>();
+  private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
-  private command?: ReturnType<typeof waitForExecYieldWake>;
-  private failure?: FollowupReply;
-  private workerVisible = false;
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
@@ -139,28 +95,6 @@ export class SessionFollowupCompletion<
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
     this.revoked = () => this.close(new Error("Followup completion authority was revoked."));
     void this.result.promise.catch(() => {});
-  }
-
-  static forYield(runId: string) {
-    const direct = state.executions.get(runId);
-    if (direct) {
-      return direct;
-    }
-    for (const owner of state.executions.values()) {
-      if (owner.ownsCommandWake(runId)) {
-        return owner;
-      }
-    }
-    return undefined;
-  }
-
-  private ownsCommandWake(runId: string) {
-    for (const command of this.command?.commands ?? []) {
-      if (command.execWakeRunId === runId) {
-        return true;
-      }
-    }
-    return false;
   }
 
   static bind<Source extends FollowupRequest | FollowupCompletionRequest>(
@@ -202,7 +136,7 @@ export class SessionFollowupCompletion<
   assertCurrent() {
     this.signal.throwIfAborted();
     assertAgentRunLifecycleGenerationCurrent(this.lifecycleGeneration);
-    if (!this.ownsExecution(this.execution.runId)) {
+    if (state.executions.get(this.execution.runId) !== this) {
       throw new Error("Followup completion owner was replaced.");
     }
     this.request.custody.assertCurrent();
@@ -224,55 +158,18 @@ export class SessionFollowupCompletion<
     if (!this.ownsExecution(runId)) {
       return;
     }
-    if (this.cohorts.size && this.request.workerRequester) {
-      this.retainWorkerAnswer();
-    }
-    this.execution.finished = true;
     this.execution.settled.resolve();
-    this.publishIfComplete();
-  }
-  private retainWorkerAnswer() {
-    if (!this.terminal) {
-      return;
-    }
-    this.workerVisible ||=
-      this.terminal.terminalReply?.disposition === "visible" ||
-      this.terminal.sourceReplyDelivered === true ||
-      this.terminal.workerReplyVisible === true;
-    if (this.terminal.status !== "ok") {
-      this.failure ??= this.terminal;
-    }
-    this.terminal = undefined;
-    this.execution.yielded = true;
-  }
-  private publishIfComplete() {
-    if (
-      this.signal.aborted ||
-      !this.execution.finished ||
-      (this.command && (!this.terminal || this.request.workerRequester)) ||
-      (!this.terminal && (!this.execution.yielded || this.cohorts.size > 0))
-    ) {
-      return;
-    }
-    if (this.terminal && this.terminal.status !== "ok") {
+    if (this.terminal) {
       this.result.resolve(this.terminal);
-    } else if (this.failure) {
-      this.result.resolve(this.failure);
-    } else {
-      const reply: FollowupReply = this.terminal ?? {
-        status: "ok",
-        terminalReply: { disposition: this.workerVisible ? "empty" : "silent" },
-      };
-      this.result.resolve(this.workerVisible ? { ...reply, workerReplyVisible: true } : reply);
     }
   }
   ownsExecution(runId: string) {
-    return !this.signal.aborted && state.executions.get(runId) === this;
+    return !this.signal.aborted && this.execution.runId === runId;
   }
   assertExecutionCurrent(runId: string): void {
     this.assertCurrent();
     if (
-      !this.ownsExecution(runId) ||
+      this.execution.runId !== runId ||
       this.execution.yielded ||
       this.terminal ||
       !this.acceptedExecution
@@ -280,38 +177,12 @@ export class SessionFollowupCompletion<
       throw new Error("Followup no longer owns this accepted execution.");
     }
   }
-  retireWorkerYield(requesterRunId: string, generation: number | undefined, error: string) {
-    if (this.signal.aborted) {
-      return;
-    }
-    for (const cohort of this.cohorts) {
-      if (cohort.requesterRunId === requesterRunId && cohort.generation === generation) {
-        this.cohorts.delete(cohort);
-        this.failure ??= { status: "error", error };
-        this.publishIfComplete();
-        return;
-      }
-    }
-  }
-  promoteYield(requesterRunId: string, entries: readonly SubagentRunRecord[], generation: number) {
+  promoteYield(runId: string, entries: readonly SubagentRunRecord[], generation: number) {
     this.assertCurrent();
-    if (!this.ownsExecution(requesterRunId)) {
-      if (
-        !this.request.workerRequester ||
-        !this.command ||
-        !this.ownsCommandWake(requesterRunId) ||
-        !entries.length ||
-        entries.some((entry) => entry.requesterSessionKey !== this.request.targetSessionKey)
-      ) {
-        return;
-      }
-      this.command.recordChildYield(requesterRunId);
-      this.retainWorkerAnswer();
-    }
-    if (this.terminal || entries.length === 0) {
+    if (this.execution.runId !== runId || this.terminal || entries.length === 0) {
       throw new Error("Followup yield does not own the committed completion cohort.");
     }
-    this.cohorts.add({ entries, generation, requesterRunId });
+    this.cohort = { entries, generation };
     for (const entry of entries) {
       bindFollowupCohortOwner(entry, this);
     }
@@ -321,22 +192,23 @@ export class SessionFollowupCompletion<
     runId: string,
     assertBatchCurrent: () => void,
   ): FollowupSuccessor {
-    const matches = (candidate: Cohort) =>
-      entries.every((entry) =>
-        candidate.entries.some((current) => isSameSubagentRunOwner(current, entry)),
-      );
-    const admitted = this.ownsExecution(runId) ? this.execution.admittedCohort : undefined;
     const cohort =
-      admitted && matches(admitted) ? admitted : Array.from(this.cohorts).find(matches);
-    if (!cohort || entries.length === 0) {
+      this.cohort ?? (this.execution.runId === runId ? this.execution.admittedCohort : undefined);
+    if (
+      !cohort ||
+      entries.length === 0 ||
+      !entries.every((entry) =>
+        cohort.entries.some((current) => isSameSubagentRunOwner(current, entry)),
+      )
+    ) {
       throw new Error("Followup completion cohort was replaced.");
     }
     const assertCurrent = () => {
       this.assertCurrent();
       assertBatchCurrent();
       if (
-        (!this.cohorts.has(cohort) &&
-          !(this.ownsExecution(runId) && this.execution.admittedCohort === cohort)) ||
+        (this.cohort !== cohort &&
+          !(this.execution.runId === runId && this.execution.admittedCohort === cohort)) ||
         entries.some((observed) => {
           const entry = cohort.entries.find((current) => isSameSubagentRunOwner(current, observed));
           return (
@@ -366,7 +238,7 @@ export class SessionFollowupCompletion<
     if (!this.execution.yielded || this.terminal) {
       throw new Error("Followup predecessor is not paused.");
     }
-    if (!this.cohorts.delete(successor.cohort)) {
+    if (this.cohort !== successor.cohort) {
       throw new Error("Followup handoff no longer permits a new execution.");
     }
     state.executions.delete(this.execution.runId);
@@ -376,6 +248,7 @@ export class SessionFollowupCompletion<
       yielded: false,
       admittedCohort: successor.cohort,
     };
+    this.cohort = undefined;
     this.acceptedExecution = false;
     state.executions.set(successor.runId, this);
   }
@@ -386,40 +259,31 @@ export class SessionFollowupCompletion<
   ): Promise<FollowupSettlement> {
     this.assertCurrent();
     assertExecutionCurrent?.();
-    if (!this.ownsExecution(runId)) {
+    if (this.execution.runId !== runId) {
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
-      const worker = this.request.workerRequester;
-      this.workerVisible ||= Boolean(
-        worker && (reply.sourceReplyDelivered || reply.workerReplyVisible),
-      );
-      const selfSend = isSelfSend(this.request);
-      const mode = worker ? "all" : this.cohorts.size ? "reserve" : "first";
-      if (this.command) {
-        this.command.resume(runId, mode);
-      } else if (worker || selfSend) {
-        this.command = waitForExecYieldWake(
-          runId,
-          this.request.targetSessionKey,
-          this.signal,
-          mode,
-          selfSend,
-        );
-        void this.command?.settled.then((completed) => {
-          this.command = undefined;
-          if (!completed) {
-            this.failure ??= {
-              status: "error",
-              error:
-                "The command did not resume the chat. Check its result before running it again.",
-            };
+      const command =
+        !this.cohort &&
+        "requesterSessionKey" in this.request &&
+        this.request.requesterSessionKey === this.request.targetSessionKey &&
+        waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
+      if (command) {
+        void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
+          if (this.ownsExecution(runId)) {
+            this.result.resolve(
+              completed
+                ? { status: "ok", terminalReply: { disposition: "silent" } }
+                : {
+                    status: "error",
+                    error:
+                      "The command did not resume the chat. Check its result before running it again.",
+                  },
+            );
           }
-          this.workerVisible ||= Boolean(worker && completed === true);
-          this.publishIfComplete();
         });
       }
-      if (this.cohorts.size || this.command) {
+      if (this.cohort || command) {
         this.execution.yielded = true;
         return { kind: "yielded" };
       }
@@ -457,7 +321,7 @@ export class SessionFollowupCompletion<
     }
   }
   replaceCohortEntry(previous: SubagentRunRecord, next: SubagentRunRecord): void {
-    const cohorts = [...this.cohorts, this.execution.admittedCohort].filter(
+    const cohorts = [this.cohort, this.execution.admittedCohort].filter(
       (cohort): cohort is Cohort =>
         Boolean(cohort?.entries.some((entry) => isSameSubagentRunOwner(entry, previous))),
     );

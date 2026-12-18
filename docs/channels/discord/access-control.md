@@ -26,6 +26,18 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
     Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
 
+    **Allow DMs from linked Gateway roles**
+
+    To let maintainers connect without individual pairing approvals, configure Discord browser sign-in and set the roles on the **specific bot account**. Use Gateway role names, not Discord server roles.
+
+    | Account key | Type | Default | Effect |
+    | --- | --- | --- | --- |
+    | `dmAllowRoles` | `string[]` | `[]` | Admit ordinary DMs from linked users with a current matching Gateway role. |
+
+    For example, set `channels.discord.accounts.team.dmAllowRoles` to `["maintainer"]` on a bot using `dmPolicy: "pairing"`. An eligible person signs in to the Control UI, opens **Profile → Discord account**, selects the bot, and chooses **Connect**. The separate [DM link code](/concepts/user-model#connect-your-own-channel-account) still requires existing DM access.
+
+    This rule also works alongside an existing allowlist. It applies to verified links, including existing links, and checks the effective role (including a configured default) on each message. Removing the role or disconnecting the link ends this grant. Independent allowlist entries and pairing approvals still apply. The rule does not enable disabled DMs, authorize commands, or change guild access.
+
     DM target format for delivery:
 
     - `user:<id>`

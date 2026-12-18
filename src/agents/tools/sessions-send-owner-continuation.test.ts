@@ -209,7 +209,7 @@ afterEach(() => {
 });
 
 describe("child followup requester continuation", () => {
-  it.each(["child", "worker"])("keeps the %s notice private", async (kind) => {
+  it("returns a one-way result to the channel requester who sent it", async () => {
     const origin = {
       sessionKey: SESSION,
       messageProvider: "telegram",
@@ -233,14 +233,6 @@ describe("child followup requester continuation", () => {
       completion,
       callGateway: callAgentToolGatewayRequest,
       runId,
-      requester:
-        kind === "worker"
-          ? {
-              ...requester,
-              requesterOrigin: origin,
-              orchestratorWorker: { agentId: "main", sessionKey: CHILD, sessionId: "worker" },
-            }
-          : undefined,
       reply: visibleReply("Child result"),
     });
     await released.promise;
@@ -249,10 +241,6 @@ describe("child followup requester continuation", () => {
       agentId: "main",
       sessionKey: SESSION,
       requesterOrigin: origin,
-    });
-    expect(fixture.callGateway.mock.calls[0]?.[0].params).toMatchObject({
-      deliver: false,
-      sourceReplyDeliveryMode: kind === "worker" ? "automatic" : "message_tool_only",
     });
   });
 

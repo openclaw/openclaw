@@ -17,7 +17,6 @@ import {
   proofSend,
   registerProofModelScript,
   startProofTurn as start,
-  verifyWorkerReviewAccess,
   visibleAnswers,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
@@ -147,221 +146,58 @@ it.each([
   60_000,
 );
 
-it.each(["", "Approved chart."])(
-  "publishes the reviewed image once with caption %j and recognizes a media-only worker reply",
-  async (caption) => {
-    const id = caption ? "caption" : "image";
-    const marker = `PROVENANCE_SOURCE_worker_media_${id}`;
-    const coordinator = `agent:research:dashboard:worker-media-${id}`;
-    const image = async (agent: string) => {
-      const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), agent);
-      await mkdir(dir, { recursive: true });
-      const file = path.join(dir, `${agent}-${id}.png`);
-      await writeFile(
-        file,
-        createSolidPngBuffer(1, 1, { r: agent === "main" ? 0 : 255, g: 64, b: 128 }),
-      );
-      return file;
-    };
-    const draft = await image("main");
-    const reviewed = await image("research");
-    const release = Promise.withResolvers<void>();
-    let worker: string | undefined;
-    const notices: string[] = [];
-    registerProofModelScript(marker, async ({ prompt, modelInput, tools, result }) => {
-      if (!tools.length) {
-        return { text: "Chart" };
-      }
-      if (prompt.includes(`${marker}_DRAW`)) {
-        await release.promise;
-        return { text: `MEDIA:${draft}` };
-      }
-      if (modelInput.includes("Read the conversation with sessions_history")) {
-        notices.push(modelInput);
-        return { text: `${caption ? caption + "\n" : ""}MEDIA:${reviewed}` };
-      }
-      if (!worker) {
-        if (typeof result?.sessionKey !== "string") {
-          return { tool: { name: "sessions_create", args: { agentId: "main" } } };
-        }
-        worker = result.sessionKey;
-        return proofSend(worker, `${marker}_DRAW`, "followup");
-      }
-      return {
-        tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the chart." } },
-      };
-    });
-    const media = await import("./server-methods/chat-reply-media.js");
-    const prepare = media.prepareWebchatReplyMediaForDisplay;
-    using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
-    preparation.mockImplementation(async (params) => {
-      const result = await prepare(params);
-      const { agentId, sessionKey } = params.scope;
-      if (sessionKey && (sessionKey === worker || sessionKey === coordinator)) {
-        await updateSessionEntry({ agentId, sessionKey }, () => ({
-          permissionMode: sessionKey === worker ? "guarded" : "read-only",
-        }));
-      }
-      return result;
-    });
-    await start(coordinator, `${marker}_START`, release.resolve);
-    expect(loadSessionEntry({ agentId: "research", sessionKey: coordinator })?.permissionMode).toBe(
-      "read-only",
-    );
-    assert(worker);
-    expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe(
-      "guarded",
-    );
-    const charts = (messages: string[]) =>
-      messages.filter((text) => text.includes("/api/chat/media/outgoing/"));
-    expect.soft(charts(await visibleAnswers(worker))).toHaveLength(1);
-    expect.soft(notices).toEqual([expect.stringContaining("Worker turn finished. Session:")]);
-    expect(notices.join("")).not.toContain(draft);
-    const owner = await visibleAnswers(coordinator);
-    const answers = charts(owner);
-    expect.soft(answers).toHaveLength(1);
-    if (caption) {
-      expect.soft(owner.filter((text) => text.includes(caption))).toEqual(answers);
-    }
-    expect(owner.join("")).not.toContain("MEDIA:");
-  },
-);
-
-it("continues after the owner turn and replies after the worker chat is archived", async () => {
-  const marker = "PROVENANCE_SOURCE_worker_continuation";
-  const coordinator = "agent:research:dashboard:worker-continuation";
-  const release = Promise.withResolvers<void>();
+it("keeps a worker image when permissions change after preparation", async () => {
+  const marker = "PROVENANCE_SOURCE_worker_media";
+  const coordinator = "agent:research:dashboard:worker-media";
+  const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, "worker.png");
+  await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
+  await gateway.client.request("sessions.create", {
+    key: coordinator,
+    agentId: "research",
+    permissionMode: "guarded",
+  });
+  let preparedMode: string | undefined;
   let worker: string | undefined;
-  let workerSessionId: string | undefined;
-  let delivery: unknown;
-  let yieldRefusal: unknown;
-  let redirect: unknown;
-  let newRoot: unknown;
-  const received: string[] = [];
-  const inspected = new Set<string>();
-  registerProofModelScript(
-    marker,
-    async ({ prompt, modelInput, tools, result, output, privateFinal }) => {
-      if (!tools.length) {
-        return { text: "Worker conversation" };
+  registerProofModelScript(marker, async ({ prompt, tools, result }) => {
+    if (!tools.length) {
+      return { text: "Chart" };
+    }
+    if (prompt.includes(`${marker}_DRAW`)) {
+      return { text: `MEDIA:${file}` };
+    }
+    if (!worker) {
+      if (typeof result?.sessionKey !== "string") {
+        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
       }
-      if (prompt.includes(`${marker}_FIRST`) || prompt.includes(`${marker}_SECOND`)) {
-        expect(tools).toContain("message");
-        expect(privateFinal).toBe(false);
-        received.push(modelInput);
-        await release.promise;
-        return { text: received.length === 1 ? `${marker}_DRAFT` : `${marker}_FINAL` };
-      }
-      const notice = modelInput.includes(
-        "Read the conversation with sessions_history and check the assignment.",
-      );
-      if (notice && !inspected.has(modelInput)) {
-        inspected.add(modelInput);
-        expect(modelInput).not.toContain(`${marker}_DRAFT`);
-        expect(modelInput).not.toContain(`${marker}_FINAL`);
-        return { tool: { name: "sessions_history", args: { sessionKey: worker, limit: 4 } } };
-      }
-      if (notice) {
-        if (result?.messages) {
-          const draft = inspected.size === 1;
-          expect(JSON.stringify(result.messages)).toContain(
-            `${marker}_${draft ? "DRAFT" : "FINAL"}`,
-          );
-          return draft
-            ? proofSend(worker, `${marker}_SECOND`, "followup")
-            : proofSend(unrelated.key, `${marker}_REDIRECT`, "followup");
-        }
-        if (inspected.size === 1) {
-          return { text: "Continuing" };
-        }
-        if (!redirect) {
-          redirect = result ?? { error: output };
-          return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
-        }
-        newRoot = result ?? { error: output };
-        await gateway.client.request("sessions.patch", {
-          key: worker,
-          expectedSessionId: workerSessionId,
-          archived: true,
-        });
-        return { text: "The revised draft passed review." };
-      }
-      if (!worker) {
-        if (typeof result?.sessionKey !== "string") {
-          return { tool: { name: "sessions_create", args: { agentId: "main" } } };
-        }
-        assert(typeof result.sessionId === "string");
-        worker = result.sessionKey;
-        workerSessionId = result.sessionId;
-        return proofSend(worker, `${marker}_FIRST`, "followup");
-      }
-      if (!delivery) {
-        delivery = result;
-        return {
-          tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the draft." } },
-        };
-      }
-      yieldRefusal = result;
-      return { text: "Waiting" };
-    },
-  );
-  const unrelated = await gateway.client.request<{ key: string }>("sessions.create", {
-    agentId: "main",
+      worker = result.sessionKey;
+      await updateSessionEntry({ agentId: "main", sessionKey: worker }, () => ({
+        permissionMode: "full",
+      }));
+      return proofSend(worker, `${marker}_DRAW`, "followup");
+    }
+    return { text: "Sent" };
   });
-  await start(coordinator, `${marker}_START`, release.resolve);
-  expect(delivery).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
-  expect(yieldRefusal).toBeUndefined();
-  expect(inspected.size).toBe(2);
-  const visible = await visibleAnswers(coordinator);
-  expect(visible.filter((text) => text.includes("The revised draft passed review."))).toHaveLength(
-    1,
-  );
-  for (const hidden of [
-    "Continuing",
-    "Read the conversation with sessions_history",
-    `${marker}_DRAFT`,
-    `${marker}_FINAL`,
-  ]) {
-    expect(visible.join("\n")).not.toContain(hidden);
-  }
-  expect(redirect).toMatchObject({
-    error: expect.stringContaining("only continue its original conversation"),
+  const media = await import("./server-methods/chat-reply-media.js");
+  const prepare = media.prepareWebchatReplyMediaForDisplay;
+  using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
+  preparation.mockImplementation(async (params) => {
+    const result = await prepare(params);
+    const { agentId, sessionKey } = params.scope;
+    if (sessionKey && sessionKey === worker) {
+      preparedMode = params.scope.sessionEntry?.permissionMode;
+      await updateSessionEntry({ agentId, sessionKey }, () => ({ permissionMode: "guarded" }));
+    }
+    return result;
   });
-  expect(newRoot).toMatchObject({
-    error: expect.stringContaining("Ask for a child session using normal delegation rules"),
-  });
-  expect(newRoot).not.toHaveProperty("sessionKey");
-  expect(received).toEqual([
-    expect.stringContaining(`${marker}_FIRST`),
-    expect.stringContaining(`${marker}_SECOND`),
-  ]);
-  for (const input of received) {
-    expect(input).not.toContain("[Inter-session message]");
-    expect(input).not.toContain("This turn's final text is private");
-  }
+  await start(coordinator, `${marker}_START`);
+  expect(preparedMode).toBe("guarded");
   assert(worker);
-  const entry = loadSessionEntry({ agentId: "main", sessionKey: worker });
-  expect(entry?.archivedAt).toBeTypeOf("number");
-  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-    sessionKey: worker,
-  });
-  const requests = messages.filter(isRecord).filter((row) => row.role === "user");
-  expect(requests).toHaveLength(2);
-  for (const row of requests) {
-    expect(row["__openclaw"]).toMatchObject({
-      senderIdentity: { type: "profile", id: entry?.createdActor?.id },
-    });
-    expect(row.senderLabel).toBeUndefined();
-  }
-  expect(entry?.parentSessionKey).toBeUndefined();
-  expect(entry?.permissionMode).toBe("read-only");
-}, 60000);
-
-it.each(["send only", "locked", "revoked", "archived"] as const)(
-  "completes worker delivery without a private review when the coordinator is %s",
-  verifyWorkerReviewAccess,
-  60_000,
-);
+  expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe("guarded");
+  const answers = await visibleAnswers(worker);
+  expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+});
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,
@@ -383,11 +219,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       }
       const step = prompt.split(`${marker}_`)[1]?.split(/\W/)[0] ?? "";
       tools.set(step, available);
-      if (
-        modelInput.includes("Read the conversation with sessions_history and check the assignment.")
-      ) {
-        return { text: "Received" };
-      }
       prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
         expect(sessionCreateParameters).toHaveProperty("properties.asUser");
@@ -508,6 +339,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   expect(results.get("ASSIGN")).toMatchObject({
     status: "accepted",
     sessionKey: results.get("EMPTY")?.sessionKey,
+    delivery: { status: "skipped" },
   });
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");

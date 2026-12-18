@@ -119,10 +119,7 @@ export async function prepareGatewaySubagentRun(params: {
   const sessionKey = params.resolvedSessionKey?.trim();
   const request = sessionKey ? readFollowupRequest(params.runId, sessionKey) : undefined;
   if (request) {
-    const requesterSessionKey = request.workerRequester
-      ? params.client?.internal?.agentToolCaller?.sessionKey
-      : params.inputProvenance?.sourceSessionKey;
-    if (request.requesterSessionKey !== requesterSessionKey) {
+    if (request.requesterSessionKey !== params.inputProvenance?.sourceSessionKey) {
       throw new Error("Follow-up requester does not match its completion custody.");
     }
     const completion = SessionFollowupCompletion.bind(request, params.assertResumeAdmissionCurrent);

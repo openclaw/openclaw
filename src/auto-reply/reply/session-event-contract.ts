@@ -37,7 +37,6 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
-  execWake?: { yieldedRunId?: string; silent?: boolean };
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
   previouslyCommitted?: true;
@@ -123,7 +122,6 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
-  onExecStarted?: (runId: string) => void;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
@@ -240,8 +238,6 @@ export type SessionEventExecution = {
     runId: string,
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
-      sourceReplyDelivered?: true;
-      sourceReplyDeliveryState?: import("../../agents/reply-completion.js").ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

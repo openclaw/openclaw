@@ -4,11 +4,6 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
   acknowledgeNotifyOnExitFrom,
-  beginNotifyOnExit,
-  markExitNoticeAdopted,
-  markProcessAwaitedByYield,
-  settleNotifyOnExit,
-  waitForExecYieldWake,
   addSession,
   appendOutput,
   clearFinishedSessionsForScopes,
@@ -145,43 +140,6 @@ it("observes a durable process while unrelated background commands keep finishin
   }
   expect(observe).toHaveBeenCalledOnce();
 });
-
-it.each([
-  ["polled", false, true],
-  ["polled", true, "silent"],
-  ["silent", false, true],
-  ["both polled", false, "silent"],
-  ["cancelled", false, false],
-] as const)(
-  "keeps the worker terminal wake when the other exit is %s (silent: %s)",
-  async (other, silent, expected) => {
-    const first = makeSession({ id: "first" });
-    const second = makeSession({ id: "second" });
-    for (const session of [first, second]) {
-      session.notifySessionTarget = {
-        sessionKey: "worker",
-        sessionId: "worker",
-        generation: "worker",
-      };
-      await markProcessAwaitedByYield(session, "initial");
-      beginNotifyOnExit(session);
-    }
-    const wait = waitForExecYieldWake("initial", "worker", new AbortController().signal, "all");
-    if (other === "both polled") {
-      acknowledgeNotifyOnExitFrom(first, undefined);
-    } else {
-      markExitNoticeAdopted(first, { silent });
-    }
-    settleNotifyOnExit(first);
-    if (other === "polled" || other === "both polled") {
-      acknowledgeNotifyOnExitFrom(second, undefined);
-    } else if (other === "silent") {
-      markExitNoticeAdopted(second, { silent: true });
-    }
-    settleNotifyOnExit(second);
-    expect(await wait?.settled).toBe(expected);
-  },
-);
 
 it("suppresses a notify-on-exit event when terminal poll acknowledgement wins the race", () => {
   const session = makeSession({ id: "poll-first" });

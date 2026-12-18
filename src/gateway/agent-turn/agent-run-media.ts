@@ -58,13 +58,18 @@ export function dispatchAgentRunWithMedia(
     const { createAssistantCommentaryMediaCustody } =
       await import("../server-methods/chat-send-commentary-media.js");
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     const mediaParams = {
       options: ingressOpts,
-      workerPermissions:
-        admittedRunEntry?.adapter.workerContinuation ||
-        params.client?.internal?.agentToolCaller?.workerMessageOwner
-          ? { permissionMode: params.sessionEntry?.permissionMode }
-          : undefined,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,
@@ -108,25 +113,25 @@ export function dispatchAgentRunWithMedia(
     return {
       run: commentary.run,
       prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
-      finalize: async (reply, appendReview) => {
+      finalize: async (reply) => {
         if (
           !reply ||
           mediaParams.incognito ||
-          (ingressOpts.privateCompletion && !appendReview) ||
+          ingressOpts.privateCompletion ||
           ingressOpts.sessionEffects === "internal" ||
           ingressOpts.deliver === true ||
           !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
         ) {
-          return false;
+          return;
         }
         const plan = createOutboundPayloadPlan(reply.payloads).filter(
           ({ payload }) => payload.sensitiveMedia !== true,
         );
         if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-          return false;
+          return;
         }
         const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-        return finalizeAgentRunMedia(mediaParams, reply, plan, appendReview);
+        await finalizeAgentRunMedia(mediaParams, reply, plan);
       },
     };
   };

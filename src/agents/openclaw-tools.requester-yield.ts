@@ -12,11 +12,6 @@ import { listRunningSessions, listUnclaimedExecExits } from "./bash-process-regi
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
-import {
-  hasPendingWorkerReply,
-  selectYieldCommands,
-} from "./subagents/completion/session-followup-completion.js";
-import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -119,8 +114,7 @@ export function createRequesterYieldCallback(params: {
   const claimCompletion: YieldCompletionClaim = async (intent) => {
     const runtimeClaim = participationCeiling
       ? false
-      : hasPendingWorkerReply(getGatewayToolCallerIdentity()?.operationalRunInstance) ||
-        ((await params.claimYieldCompletion?.()) ?? false);
+      : ((await params.claimYieldCompletion?.()) ?? false);
     let completionClaimed = runtimeClaim === true;
     let pendingWork = false;
     if (requesterChat && runId) {
@@ -166,7 +160,7 @@ export function createRequesterYieldCallback(params: {
         };
       }
     }
-    const execs = selectYieldCommands(listYieldAwaitableExecs(requesterChat), runId);
+    const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
       await awaitExecsForYield(execs, runId, wakeOwners);
       return { execWakeArmed: true };

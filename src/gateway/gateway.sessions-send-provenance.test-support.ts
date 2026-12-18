@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, assert, beforeAll, beforeEach, expect, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, vi } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
   awaitGateBeforeSettlement,
@@ -15,13 +15,8 @@ import { agentCommandFromIngress } from "../agents/agent-command.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "../auto-reply/dispatch.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-  setRuntimeConfigSnapshot,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
-import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -82,7 +77,6 @@ type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
   sessionCreateParameters?: unknown;
   modelInput: string;
-  privateFinal: boolean;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -297,7 +291,6 @@ async function startProviderAndSink() {
           ...modelRequest,
           sessionCreateParameters,
           modelInput: lastUserText(body, true),
-          privateFinal: JSON.stringify(body).includes("This turn's final text is private"),
           prompt,
           result: toolResult(body),
         });
@@ -389,22 +382,14 @@ export function enableProofSessionOrchestrator(agentId: string) {
   sessionOrchestrator = agentId;
 }
 
-export async function startProofTurn(
-  sessionKey: string,
-  message: string,
-  releaseWorker?: () => void,
-) {
-  try {
-    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey,
-      message,
-      idempotencyKey: randomUUID(),
-    });
-    const outcome = await waitForProofRun(runId);
-    expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
-  } finally {
-    releaseWorker?.();
-  }
+export async function startProofTurn(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
   await expectProofIdle();
 }
 
@@ -417,105 +402,6 @@ export async function visibleAnswers(sessionKey: string) {
     .filter(isRecord)
     .filter((message) => message.role === "assistant" && message.display !== false)
     .map((message) => JSON.stringify(message.content));
-}
-
-export async function verifyWorkerReviewAccess(
-  mode: "history denied" | "send only" | "locked" | "revoked" | "archived",
-) {
-  const agentId = sessionOrchestrator;
-  if (!agentId) {
-    throw new Error("Missing proof coordinator");
-  }
-  const original = getRuntimeConfig();
-  const marker = `PROVENANCE_SOURCE_access_${mode.replace(" ", "_")}`;
-  const sessionKey = `agent:${agentId}:dashboard:${marker.toLowerCase()}`;
-  const restrict = () => {
-    const config = structuredClone(original);
-    const tools = config.agents!.entries![agentId]!.tools!;
-    if (mode === "send only") {
-      tools.agentToAgent = { send: ["main"] };
-      config.tools!.sessions = { visibility: "tree" };
-    } else {
-      tools.deny = ["message", "sessions_history"];
-    }
-    setRuntimeConfigSnapshot(config);
-  };
-  const release = Promise.withResolvers<void>();
-  const inputs: string[] = [];
-  let receipt: ProofModelRequest["result"];
-  let delivered = false;
-  registerProofModelScript(marker, async ({ prompt, modelInput, result, tools }) => {
-    if (!tools.length) {
-      return { text: "Worker" };
-    }
-    if (prompt.includes(`${marker}_TASK`)) {
-      delivered = true;
-      await release.promise;
-      if (mode === "archived") {
-        await gateway.client.request("sessions.patch", {
-          key: sessionKey,
-          expectedSessionId: loadSessionEntry({ agentId, sessionKey })?.sessionId,
-          archived: true,
-        });
-      }
-      return { text: `${marker}_PRIVATE_RESULT` };
-    }
-    inputs.push(modelInput);
-    if (mode === "history denied") {
-      expect(tools).not.toContain("sessions_history");
-    }
-    if (!result) {
-      return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
-    }
-    if (result.status === undefined && typeof result.sessionKey === "string") {
-      return proofSend(result.sessionKey, `${marker}_TASK`, "followup");
-    }
-    receipt = result;
-    return { text: "Sent" };
-  });
-  try {
-    if (mode === "locked") {
-      await gateway.client.request("sessions.create", { key: sessionKey, agentId });
-      await updateSessionEntry({ agentId, sessionKey }, () => ({
-        modelSelectionLocked: true,
-      }));
-    } else if (mode === "send only") {
-      restrict();
-    }
-    await startProofTurn(sessionKey, `${marker}_START`, () => {
-      if (mode === "revoked") {
-        restrict();
-      }
-      release.resolve();
-    });
-    expect(delivered).toBe(true);
-    expect(receipt).toMatchObject(
-      mode === "revoked" || mode === "archived"
-        ? { status: "accepted", delivery: { status: "pending" } }
-        : {
-            status: "accepted",
-            delivery: { status: "skipped" },
-            replyWait: {
-              status: "unavailable",
-              reason: expect.stringContaining(mode === "locked" ? "locked" : "history"),
-            },
-          },
-    );
-    expect(inputs.every((text) => text.includes(`${marker}_START`))).toBe(true);
-    if (mode === "archived") {
-      expect(loadSessionEntry({ agentId, sessionKey })?.archivedAt).toBeTypeOf("number");
-      assert(typeof receipt?.sessionKey === "string");
-      const answers = await visibleAnswers(receipt.sessionKey);
-      expect(answers.filter((text) => text.includes(`${marker}_PRIVATE_RESULT`))).toHaveLength(1);
-      const outcome = await waitForProofRun(receipt.runId);
-      expect(outcome, JSON.stringify(outcome)).toMatchObject({ status: "ok" });
-    }
-  } finally {
-    release.resolve();
-    if (mode === "revoked" || mode === "send only") {
-      setRuntimeConfigSnapshot(original);
-    }
-  }
 }
 
 beforeAll(async () => {

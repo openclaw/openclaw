@@ -9,6 +9,7 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 const { values } = parseArgs({
   options: {
     codex: { type: "string" },
+    git: { type: "boolean" },
     "state-dir": { type: "string" },
     strace: { type: "string", default: "strace" },
     launches: { type: "string", default: "6" },
@@ -17,8 +18,11 @@ const { values } = parseArgs({
   },
 });
 assert.equal(process.platform, "linux");
-assert(values.codex && values["state-dir"], "--codex and --state-dir are required");
-const command = path.resolve(values.codex);
+assert(
+  values["state-dir"] && (values.codex || values.git),
+  "--state-dir and either --codex or --git are required",
+);
+const command = values.codex ? path.resolve(values.codex) : undefined;
 const stateDir = path.resolve(values["state-dir"]);
 const launches = parseStrictIntegerOption({
   raw: values.launches,
@@ -26,8 +30,8 @@ const launches = parseStrictIntegerOption({
   min: 1,
   fallback: 6,
 });
-const startMarker = "codex-proof-on";
-const stopMarker = "codex-proof-off";
+const startMarker = "fork-proof-on";
+const stopMarker = "fork-proof-off";
 
 if (values.measured) {
   const codexHome = path.join(stateDir, "codex-home");
@@ -35,7 +39,6 @@ if (values.measured) {
   process.env.OPENCLAW_STATE_DIR = path.join(stateDir, "openclaw");
   process.env.CODEX_HOME = codexHome;
   delete process.env.OPENCLAW_GATEWAY_HOST_LIFELINE;
-  const { CodexAppServerClient } = await import("../../extensions/codex/src/app-server/client.ts");
   const { createSpawnBrokerHost } = await import("../../src/process/spawn-broker/host.ts");
   const { runWithSpawnBroker } = await import("../../src/process/spawn-broker/context.ts");
   const { drainGlobalSingletonLifecycleState } =
@@ -43,9 +46,21 @@ if (values.measured) {
   const broker = createSpawnBrokerHost();
   try {
     await broker.ready();
+    const git = values.git
+      ? await (
+          await import("./git-workspace-fork-workload.ts")
+        ).createGitWorkspaceForkWorkload(stateDir)
+      : undefined;
+    const codex = command
+      ? (await import("../../extensions/codex/src/app-server/client.ts")).CodexAppServerClient
+      : undefined;
     const launch = () =>
       runWithSpawnBroker(values.direct ? undefined : broker, async () => {
-        const child = await CodexAppServerClient.start(
+        await git?.reconcile();
+        if (!codex || !command) {
+          return;
+        }
+        const child = await codex.start(
           {
             transport: "stdio",
             commandSource: "config",
@@ -99,7 +114,7 @@ if (values.measured) {
   if (result.error) {
     throw result.error;
   }
-  assert.equal(result.status, 0, "Codex launch workload failed");
+  assert.equal(result.status, 0, "Gateway launch workload failed");
 
   const threadParents = new Map<number, number>();
   const pending = new Map<number, { call: string; duringLaunches: boolean }>();
@@ -148,5 +163,5 @@ if (values.measured) {
     return group === gateway;
   });
   console.log(JSON.stringify({ gateway, launches, gatewayLaunches: directLaunches.length }));
-  assert.deepEqual(directLaunches, [], "Gateway threads launched processes during Codex launches");
+  assert.deepEqual(directLaunches, [], "Gateway threads launched processes during the workload");
 }

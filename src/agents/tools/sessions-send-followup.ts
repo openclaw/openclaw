@@ -126,17 +126,15 @@ export async function dispatchSessionsSendFollowup(
     options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
     options.requesterAgentId === params.sendParams.agentId &&
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
-  const worker = params.workerMessageOwner && replyContext.requester?.orchestratorWorker;
   const request =
     !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" && (options.ownChild || worker))) &&
+      (replyContext.replyMode === "one-way" && options.ownChild)) &&
     sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
-          requesterTurnRunId: params.workerMessageOwner ? undefined : options.requesterTurnRunId,
-          workerRequester: worker ? instance : undefined,
+          requesterTurnRunId: options.requesterTurnRunId,
           withRequesterAuthority: options.withRequesterAuthority,
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,

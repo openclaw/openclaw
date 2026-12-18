@@ -15,7 +15,6 @@ class FollowupAccessChangedError extends Error {}
 export async function prepareSessionsSendFollowup(params: {
   runId: string;
   requesterTurnRunId?: string;
-  workerRequester?: FollowupRequest["workerRequester"];
   withRequesterAuthority?: <T>(run: () => T) => T;
   requesterAgentId: string;
   requesterSessionKey: string;
@@ -92,13 +91,13 @@ export async function prepareSessionsSendFollowup(params: {
       facts.push(await prepareSessionMutationFacts({ cfg, ...target, sessionAccessOnly: true }));
       captured.assertCurrent();
     }
-    const assertCurrent = (conversations = facts) => {
+    const assertCurrent = () => {
       signal.throwIfAborted();
       if (released) {
         throw new Error("Followup completion custody was released.");
       }
       captured.assertCurrent();
-      for (const read of conversations) {
+      for (const read of facts) {
         const current = read.readCurrent(getRuntimeConfig()).target;
         if (!current?.entry || current.entry.archivedAt !== undefined) {
           throw new FollowupAccessChangedError("Followup conversation changed.");
@@ -132,8 +131,6 @@ export async function prepareSessionsSendFollowup(params: {
     };
     admitTargets();
     assertCurrent();
-    const execution = params.workerRequester ? [facts[1]!] : facts;
-    const assertExecutionCurrent = () => assertCurrent(execution);
     const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
     if (params.requesterTurnRunId && params.withRequesterAuthority) {
       const requesterTurnRunId = params.requesterTurnRunId;
@@ -155,7 +152,6 @@ export async function prepareSessionsSendFollowup(params: {
     }
     return {
       runId: params.runId,
-      workerRequester: params.workerRequester,
       requesterSessionKey: params.requesterSessionKey,
       requesterSessionId,
       requesterAuthority,
@@ -164,15 +160,14 @@ export async function prepareSessionsSendFollowup(params: {
       targetAgentId: params.targetAgentId,
       custody: {
         signal,
-        assertCurrent: assertExecutionCurrent,
-        assertReviewCurrent: params.workerRequester ? () => assertCurrent() : undefined,
+        assertCurrent,
         release,
         run<T>(work: () => T): T {
-          assertExecutionCurrent();
+          assertCurrent();
           return captured.run(work);
         },
         runWithRequester<T>(work: () => Promise<T>): Promise<T> {
-          assertExecutionCurrent();
+          assertCurrent();
           return captured.requesterOrigin
             ? captured.runWithRequester(work, params.requesterAgentId)
             : captured.run(work);

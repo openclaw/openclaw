@@ -813,106 +813,43 @@ describe("ci workflow guards", () => {
     const workflowRevision = "a".repeat(40);
     const defaultRevision = "b".repeat(40);
     const arbitraryRevision = "c".repeat(40);
+    const untrusted = { cache_mode: "off", cache_write_allowed: "false", trust: "untrusted" };
+    const workflow = { cache_mode: "restore", cache_write_allowed: "false", trust: "workflow" };
+    const main = { cache_mode: "restore", cache_write_allowed: "true", trust: "main" };
+    const release = { ...main, trust: "release" };
+    const pullRequest = { ...workflow, trust: "pull-request" };
+    const dispatch = { eventName: "workflow_dispatch", workflowRevision } as const;
+    const selected = {
+      ...dispatch,
+      checkoutRevision: arbitraryRevision,
+      targetRef: arbitraryRevision,
+    };
+    const current = { ...dispatch, checkoutRevision: workflowRevision };
+    const primary = { workflowRevision, checkoutRevision: defaultRevision };
     const cases = [
+      { expected: untrusted, options: selected },
+      { expected: workflow, options: current },
+      { expected: workflow, options: { ...current, defaultRevision, targetRef: workflowRevision } },
       {
-        expected: { cache_mode: "off", cache_write_allowed: "false", trust: "untrusted" },
-        options: {
-          checkoutRevision: arbitraryRevision,
-          eventName: "workflow_dispatch" as const,
-          targetRef: arbitraryRevision,
-          workflowRevision,
-        },
+        expected: untrusted,
+        options: { ...current, defaultRevision, targetRef: "release-candidate" },
       },
       {
-        expected: { cache_mode: "restore", cache_write_allowed: "false", trust: "workflow" },
-        options: {
-          checkoutRevision: workflowRevision,
-          eventName: "workflow_dispatch" as const,
-          workflowRevision,
-        },
+        expected: main,
+        options: { ...dispatch, ...primary, defaultRevision, targetRef: defaultRevision },
       },
+      { expected: release, options: { ...selected, targetContextTarget: true } },
+      { expected: pullRequest, options: { ...selected, releaseGate: true } },
       {
-        expected: { cache_mode: "restore", cache_write_allowed: "false", trust: "workflow" },
+        expected: pullRequest,
         options: {
-          checkoutRevision: workflowRevision,
-          defaultRevision,
-          eventName: "workflow_dispatch" as const,
-          targetRef: workflowRevision,
           workflowRevision,
-        },
-      },
-      {
-        expected: { cache_mode: "off", cache_write_allowed: "false", trust: "untrusted" },
-        options: {
-          checkoutRevision: workflowRevision,
-          defaultRevision,
-          eventName: "workflow_dispatch" as const,
-          targetRef: "release-candidate",
-          workflowRevision,
-        },
-      },
-      {
-        expected: { cache_mode: "restore", cache_write_allowed: "true", trust: "main" },
-        options: {
-          checkoutRevision: defaultRevision,
-          defaultRevision,
-          eventName: "workflow_dispatch" as const,
-          targetRef: defaultRevision,
-          workflowRevision,
-        },
-      },
-      {
-        expected: { cache_mode: "restore", cache_write_allowed: "true", trust: "release" },
-        options: {
-          checkoutRevision: arbitraryRevision,
-          eventName: "workflow_dispatch" as const,
-          targetContextTarget: true,
-          targetRef: arbitraryRevision,
-          workflowRevision,
-        },
-      },
-      {
-        expected: {
-          cache_mode: "restore",
-          cache_write_allowed: "false",
-          trust: "pull-request",
-        },
-        options: {
-          checkoutRevision: arbitraryRevision,
-          eventName: "workflow_dispatch" as const,
-          releaseGate: true,
-          targetRef: arbitraryRevision,
-          workflowRevision,
-        },
-      },
-      {
-        expected: {
-          cache_mode: "restore",
-          cache_write_allowed: "false",
-          trust: "pull-request",
-        },
-        options: {
           checkoutRevision: arbitraryRevision,
           eventName: "pull_request" as const,
-          workflowRevision,
         },
       },
-      {
-        expected: { cache_mode: "restore", cache_write_allowed: "true", trust: "main" },
-        options: {
-          checkoutRevision: defaultRevision,
-          eventName: "schedule" as const,
-          workflowRevision,
-        },
-      },
-      {
-        expected: { cache_mode: "restore", cache_write_allowed: "true", trust: "main" },
-        options: {
-          checkoutRevision: defaultRevision,
-          eventName: "push" as const,
-          workflowRevision,
-        },
-      },
+      { expected: main, options: { ...primary, eventName: "schedule" as const } },
+      { expected: main, options: { ...primary, eventName: "push" as const } },
     ];
 
     for (const testCase of cases) {
@@ -1750,32 +1687,24 @@ describe("ci workflow guards", () => {
     expect(gate.needs).toContain("checks-ui");
   });
 
+  const prRuntime = {
+    eventName: "pull_request",
+    capability: true,
+    uiCapability: true,
+    policy: "bun-all",
+    uiPolicy: "bun-all",
+    bun: true,
+  } as const;
+  const dispatchRuntime = {
+    ...prRuntime,
+    eventName: "workflow_dispatch",
+    policy: "dual-all",
+    uiPolicy: "dual-all",
+  } as const;
   it.each([
-    {
-      eventName: "pull_request",
-      capability: true,
-      uiCapability: true,
-      policy: "bun-all",
-      uiPolicy: "bun-all",
-      bun: true,
-    },
-    {
-      eventName: "workflow_dispatch",
-      capability: true,
-      uiCapability: true,
-      policy: "dual-all",
-      uiPolicy: "dual-all",
-      bun: true,
-    },
-    {
-      eventName: "workflow_dispatch",
-      releaseGate: true,
-      capability: true,
-      uiCapability: true,
-      policy: "dual-all",
-      uiPolicy: "dual-all",
-      bun: true,
-    },
+    prRuntime,
+    dispatchRuntime,
+    { ...dispatchRuntime, releaseGate: true },
     {
       eventName: "workflow_dispatch",
       capability: false,
@@ -1784,31 +1713,9 @@ describe("ci workflow guards", () => {
       uiPolicy: "node",
       bun: false,
     },
-    {
-      eventName: "pull_request",
-      capability: true,
-      uiCapability: false,
-      policy: "bun-all",
-      uiPolicy: "node",
-      bun: true,
-    },
-    {
-      eventName: "workflow_dispatch",
-      capability: true,
-      uiCapability: "requires-ftl-flag",
-      policy: "dual-all",
-      uiPolicy: "node",
-      bun: true,
-    },
-    {
-      eventName: "workflow_dispatch",
-      historicalCompatibility: true,
-      capability: true,
-      uiCapability: true,
-      policy: "dual-all",
-      uiPolicy: "node",
-      bun: true,
-    },
+    { ...prRuntime, uiCapability: false, uiPolicy: "node" },
+    { ...dispatchRuntime, uiCapability: "requires-ftl-flag", uiPolicy: "node" },
+    { ...dispatchRuntime, historicalCompatibility: true, uiPolicy: "node" },
   ] as const)(
     "routes legacy test runtimes without adding jobs ($eventName, capability=$capability)",
     (scenario) => {
@@ -2370,7 +2277,7 @@ describe("ci workflow guards", () => {
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
     expect(ratchetRun.run).toContain(
-      "for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+      "for required_script in check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
     );
     expect(ratchetRun.run).toContain('has_package_script "$required_script"');
     expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
@@ -2423,7 +2330,6 @@ describe("ci workflow guards", () => {
     expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
     expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
     expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
-    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',

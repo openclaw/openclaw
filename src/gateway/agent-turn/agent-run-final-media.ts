@@ -6,7 +6,6 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -17,13 +16,9 @@ import {
   attachManagedOutgoingMediaToMessage,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
-import {
-  hasAssistantDisplayMediaContent,
-  hasManagedOutgoingAssistantContent,
-} from "../server-methods/chat-assistant-content.js";
+import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
-  captureWebchatReplyMediaTarget,
   prepareWebchatReplyMediaForDisplay,
 } from "../server-methods/chat-reply-media.js";
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
@@ -38,22 +33,15 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
-export type AppendReviewedMedia = (
-  displayContent: Array<Record<string, unknown>>,
-  assertTargetCurrent: () => void,
-) => Promise<string>;
-
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
-    workerPermissions?: Pick<SessionEntry, "permissionMode">;
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
-  appendReview?: AppendReviewedMedia,
-): Promise<boolean> {
+): Promise<void> {
   const { options, session } = params;
   const visible = new Set(
     selectSourceDeliverablePayloads(
@@ -63,7 +51,7 @@ export async function finalizeAgentRunMedia(
   );
   const plan = candidates.filter((entry) => visible.has(entry.payload));
   if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-    return false;
+    return;
   }
   const runId = params.getRunId();
   const assertCurrent = () => {
@@ -77,7 +65,7 @@ export async function finalizeAgentRunMedia(
   let predicate: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let releaseSource: (() => void) | undefined;
   let releasePlacement: (() => void) | undefined;
-  let work: Promise<boolean> | undefined;
+  let work: Promise<void> | undefined;
   const release = () => {
     active = false;
     predicate?.release();
@@ -118,22 +106,22 @@ export async function finalizeAgentRunMedia(
           throw new SessionTranscriptWriterClaimReboundError();
         }
         const databaseIdentity = `file:${source.databaseIdentity}`;
+        const { workerPermissions } = params;
         const scope = {
           ...session,
-          sessionEntry: params.workerPermissions
-            ? { ...selected.entry, ...params.workerPermissions }
+          workerPermissions,
+          sessionEntry: workerPermissions
+            ? { ...selected.entry, ...workerPermissions }
             : selected.entry,
           requesterContext: params.requesterContext,
           accountId: params.accountId,
         };
-        const media = params.workerPermissions
-          ? captureWebchatReplyMediaTarget(scope, initialPlacement)
-          : captureWebchatReplyMediaAuthority(scope, initialPlacement);
+        const authority = captureWebchatReplyMediaAuthority(scope, initialPlacement);
         predicate = retainPreparedSessionEntryPredicate({
           databaseIdentity,
           sessionKey: selected.legacyKey ?? selected.canonicalKey,
           entry: selected.entry,
-          matches: (_before, after) => media.matches(after, initialPlacement),
+          matches: (_before, after) => authority.matches(after, initialPlacement),
         });
         releaseSource = registerOpenClawAgentDatabaseAsyncResource({
           agentId: source.agentId,
@@ -149,7 +137,7 @@ export async function finalizeAgentRunMedia(
         return {
           ...scope,
           readSource: source,
-          workspace: media.workspace,
+          workspace: authority.workspace,
           prepareRead: predicate.prepareRead,
           release,
           assertCurrent: () => {
@@ -158,7 +146,7 @@ export async function finalizeAgentRunMedia(
             if (
               !active ||
               !predicate?.isCurrent() ||
-              !media.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
+              !authority.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
             ) {
               throw new SessionTranscriptWriterClaimReboundError();
             }
@@ -185,10 +173,9 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
-      const alreadyVisible = committedSourceContent.some(hasManagedOutgoingAssistantContent);
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
-        return alreadyVisible;
+        return;
       }
       const { persistedAssistantContent: content, mediaBySource } =
         await prepareWebchatReplyMediaForDisplay({
@@ -204,23 +191,21 @@ export async function finalizeAgentRunMedia(
       }
       let retained = false;
       try {
-        const rewritten = appendReview
-          ? undefined
-          : await withSessionTranscriptWriteAssertion(scope, prepared.assertCurrent, () =>
-              enrichAssistantTranscriptMediaForRun({
-                scope,
-                readSource: prepared.readSource,
-                runId,
-                expectedLifecycleRevision: reply.lifecycleRevision ?? null,
-                content,
-                mediaBySource,
-                mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
-              }),
-            );
-        const messageId = appendReview
-          ? await appendReview(content, prepared.assertCurrent)
-          : rewritten?.messageId;
-        if (!messageId) {
+        const rewritten = await withSessionTranscriptWriteAssertion(
+          scope,
+          prepared.assertCurrent,
+          () =>
+            enrichAssistantTranscriptMediaForRun({
+              scope,
+              readSource: prepared.readSource,
+              runId,
+              expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+              content,
+              mediaBySource,
+              mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
+            }),
+        );
+        if (!rewritten) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         retained = true;
@@ -233,20 +218,17 @@ export async function finalizeAgentRunMedia(
               block.type === "attachment",
           ) &&
           !(await attachManagedOutgoingMediaToMessage({
-            messageId,
+            messageId: rewritten.messageId,
             blocks: content,
           }))
         ) {
           throw new Error("WebChat final media ownership could not be persisted");
         }
-        if (rewritten) {
-          await publishAssistantTranscriptRewrite({
-            scope,
-            readSource: prepared.readSource,
-            rewritten: [rewritten],
-          });
-        }
-        return alreadyVisible || hasManagedOutgoingAssistantContent(content);
+        await publishAssistantTranscriptRewrite({
+          scope,
+          readSource: prepared.readSource,
+          rewritten: [rewritten],
+        });
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;
@@ -256,7 +238,7 @@ export async function finalizeAgentRunMedia(
         }
       }
     })();
-    return await work;
+    await work;
   } finally {
     release();
   }

@@ -308,21 +308,14 @@ pre-commit run zizmor --all-files
 
 ## Surface ratchets
 
-Size, length, count, and measured performance limits are errors locally and
-warnings in GitHub Actions. `scripts/lib/check-limits.mts` owns this decision
-using GitHub's `GITHUB_ACTIONS=true` signal. `CI=1` alone does not soften checks:
-local test runners and delegated local checks also set it. Each CI violation
-emits a file-associated GitHub warning at column zero and a job-summary entry.
-Docker proof wrappers carry the signal and relay their summaries to the runner.
-
-SwiftLint reports native character-length, nesting, complexity, and count limits
-as CI warnings; semantic lint errors remain blocking.
+Performance checks using `scripts/lib/check-limits.mts` report warnings in
+GitHub Actions. Local runs remain strict unless an update is in progress.
 
 `pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
 ratchets in two managed child slots, retaining all results after ordinary
 failures.
 One slot runs the database-worker inventory, the database-dialect ratchet and
-the Plugin SDK surface budget in sequence, so their large TypeScript snapshots
+the Plugin SDK surface check in sequence, so their large TypeScript snapshots
 never overlap. The other slot runs smaller checks, including the Plugin SDK
 export check; both slots drain that queue once the large checks finish. Every PR
 runs both SDK checks: the SDK import closure reaches far outside
@@ -345,31 +338,9 @@ branches keyed on a provider id, model id, API name or URL in `src/agents`,
 behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
-The environment-variable budget counts distinct `OPENCLAW_*` names in authored
-production source under `src/`, `packages/`, and `extensions/`, excluding tests
-and QA Lab. If the count differs from `config/env-var-count-budget.txt`, the
-check fails both locally and in GitHub Actions. Update the budget in the same
-change that adds or removes a name. A repository maintainer can approve an
-increase; growth relative to the comparison base follows the severity policy above.
-
-`pnpm check:updater-size` counts physical production lines under
-`src/update`, including the generated launcher config and excluding tests, test
-support, fixtures and docs. It fails locally and in GitHub Actions when the
-count exceeds `config/updater-size-budget.txt`, when that budget exceeds 6000,
-or when it rises above the comparison base. Reductions pass without editing the
-budget. The output lists per-file changes, headroom and the overall production
-source delta, and flags correlated growth elsewhere when `src/update` shrinks.
-When it prints a recommended budget, lower the file in a follow-up once the
-reduction holds on `main`: 100-line steps with about 100 lines of headroom.
-
-The policy also covers numeric bundle, declaration, package, startup memory,
-CPU, timing, and test-root budgets. Measurements and thresholds are unchanged.
 The core test shard root budget is a shared cost signal that no single change
 owns, so it warns locally as well as in CI; rebalance the shard configurations
 in `test/tsconfig/` when it reports.
-When a file or artifact exceeds a cap, extract a coherent module or investigate
-the added cost. Do not trim coverage, disable rules, or raise thresholds just
-to silence a warning.
 
 Correctness checks stay blocking, including types, semantic lint, blanket lint
 disables, assertion safety, the test timeout race ratchet, missing or malformed
@@ -379,12 +350,7 @@ contract guards. Runner matrix
 caps protect shared runner-registration capacity and remain blocking. Explicit
 benchmark qualification verdicts retain their requested acceptance criteria.
 
-The workflow file-size guard in `test/scripts/ci-workflow-guards.test.ts` also
-stays blocking. GitHub refuses any workflow file above 512,000 bytes (500 KiB)
-with a run that has no jobs, so every PR and main CI run stops without a failing
-check. The guard fails at 480,000 bytes, while CI can still report it. Shrink the
-file before raising the limit; for example, share byte-identical runner
-expressions, steps, and scripts through YAML anchors and aliases.
+GitHub rejects workflow files larger than 512,000 bytes before it starts any jobs.
 
 ## Local check gates and changed routing
 

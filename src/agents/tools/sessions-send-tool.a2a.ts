@@ -13,8 +13,11 @@ import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope.js";
-import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
-import type { FollowupReply } from "../subagents/completion/session-followup-completion.types.js";
+import {
+  type AgentWaitResult,
+  isTerminalAgentWaitTimeout,
+  waitForAgentRunReply,
+} from "../run-wait.js";
 import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../subagents/completion/subagent-completion-instructions.js";
 import {
   callAgentToolGatewayRequest,
@@ -44,7 +47,7 @@ export async function runSessionsSendA2AFlow(params: {
   requesterOrigin?: DeliveryContext;
   requester?: TrustedAgentToolCaller;
   requesterChannel?: string;
-  reply?: FollowupReply;
+  reply?: AgentWaitResult & { replyText?: string };
   notifyRequesterOnWaitFailure?: boolean;
   deliverRequesterReply?: (reply: { message: string; extraSystemPrompt?: string }) => Promise<void>;
 }) {
@@ -59,22 +62,6 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
-    if (params.requester?.orchestratorWorker && deliverRequesterReply) {
-      const visible =
-        wait.terminalReply?.disposition === "visible" ||
-        wait.sourceReplyDelivered ||
-        params.reply?.workerReplyVisible;
-      const status =
-        wait.status !== "ok"
-          ? "stopped before completion"
-          : visible
-            ? "finished"
-            : "finished without a visible answer";
-      await deliverRequesterReply({
-        message: `Worker turn ${status}. Session: ${params.targetSessionKey}. Run: ${params.runId}. Read the conversation with sessions_history and check the assignment. Do not assume the latest message answers it or repeat completed work.`,
-      });
-      return;
-    }
     let reply: string | undefined;
     let replyTruncated = false;
     let failure = false;

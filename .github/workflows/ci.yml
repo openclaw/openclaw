@@ -2519,14 +2519,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
-          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
-            pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
+          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
+            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
+            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+            pnpm ui:build
+            if [[ "$COMPATIBILITY_TARGET" == "true" ]] && node -e 'process.exit(require("./package.json").scripts["ui:check-performance:base"] ? 0 : 1)'; then
+              pnpm --silent ui:check-performance --report-only --json | node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                const { metrics, report } = JSON.parse(readFileSync(0, "utf8"));
+                const optional = new Set([...metrics.mermaidRenderer, ...metrics.localeCatalogs].map(asset => asset.file));
+                for (const boot of [metrics.startup, ...Object.values(metrics.routeBoot ?? {})]) {
+                  for (const { file } of boot.assets) {
+                    if (optional.has(file)) throw new Error(`Optional asset loaded at startup: ${file}`);
+                  }
+                }
+                console.log(report);
+              '
+            else
+              pnpm ui:check-performance
+            fi
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
-            echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
+            pnpm ui:build
           else
-            echo "ui:check-performance:base is required for non-compatibility targets." >&2
+            echo "ui:check-performance is required for non-compatibility targets." >&2
             exit 1
           fi
 
@@ -3232,7 +3247,7 @@ jobs:
               process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
             ' "$1"
           }
-          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+          for required_script in check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
             if ! has_package_script "$required_script"; then
               echo "Current CI targets must provide ${required_script}." >&2
               exit 1
@@ -3261,7 +3276,6 @@ jobs:
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
-            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
             run_check lint-disables pnpm check:lint-disables
             run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
             run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"

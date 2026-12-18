@@ -19,12 +19,10 @@ export type AgentRunTerminalReceipt = {
 
 export function normalizeAgentRunTerminalReceipt(
   value: unknown,
-  expectedRunId?: string,
 ): AgentRunTerminalReceipt | undefined {
   const receipt = value as AgentRunTerminalReceipt | undefined;
   return receipt &&
     typeof receipt.runId === "string" &&
-    (expectedRunId === undefined || receipt.runId === expectedRunId) &&
     typeof receipt.sessionId === "string" &&
     typeof receipt.turnId === "string" &&
     receipt.requested &&
@@ -51,8 +49,13 @@ export function normalizeAgentRunRouteChange(value: unknown): string | undefined
 
 export function formatAgentRunRouteChange(
   receipt: AgentRunTerminalReceipt | undefined,
+  expectedRunId: string,
 ): string | undefined {
-  if (!receipt?.rerouted || receipt.terminalDisposition !== "visible") {
+  if (
+    receipt?.runId !== expectedRunId ||
+    !receipt.rerouted ||
+    receipt.terminalDisposition !== "visible"
+  ) {
     return undefined;
   }
   const requested = formatAgentRunModelRef(receipt.requested);

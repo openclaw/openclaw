@@ -63,6 +63,7 @@ export type WebchatReplyMediaRequesterContext = Pick<
 >;
 
 type WebchatReplyMediaScope = {
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
   cfg: OpenClawConfig;
   agentId: string;
   sessionEntry: SessionEntry | undefined;
@@ -85,7 +86,7 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
   };
 }
 
-function webchatReplyMediaTarget(
+function webchatReplyMediaAuthority(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
@@ -100,24 +101,10 @@ function webchatReplyMediaTarget(
       entry?.repositoryWorkspaceId,
       workspace.remote,
       workspace.workspaceDir,
+      ...(scope.workerPermissions
+        ? []
+        : [entry?.permissionMode, resolveWebchatReplyWorkspaceOnly(scope)]),
     ]),
-  };
-}
-
-export function captureWebchatReplyMediaTarget(
-  scope: WebchatReplyMediaScope,
-  placement: WorkerSessionPlacementRecord | undefined,
-) {
-  const expected = webchatReplyMediaTarget(scope, placement);
-  return {
-    workspace: expected.workspace,
-    matches: (
-      sessionEntry: SessionEntry | undefined,
-      currentPlacement: WorkerSessionPlacementRecord | undefined,
-      cfg = scope.cfg,
-    ) =>
-      webchatReplyMediaTarget({ ...scope, sessionEntry, cfg }, currentPlacement).key ===
-      expected.key,
   };
 }
 
@@ -125,19 +112,16 @@ export function captureWebchatReplyMediaAuthority(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
-  const target = captureWebchatReplyMediaTarget(scope, placement);
-  const mode = scope.sessionEntry?.permissionMode;
-  const workspaceOnly = resolveWebchatReplyWorkspaceOnly(scope);
+  const expected = webchatReplyMediaAuthority(scope, placement);
   return {
-    workspace: target.workspace,
+    workspace: expected.workspace,
     matches: (
       sessionEntry: SessionEntry | undefined,
       currentPlacement: WorkerSessionPlacementRecord | undefined,
       cfg = scope.cfg,
     ) =>
-      target.matches(sessionEntry, currentPlacement, cfg) &&
-      sessionEntry?.permissionMode === mode &&
-      resolveWebchatReplyWorkspaceOnly({ ...scope, sessionEntry, cfg }) === workspaceOnly,
+      webchatReplyMediaAuthority({ ...scope, sessionEntry, cfg }, currentPlacement).key ===
+      expected.key,
   };
 }
 
@@ -183,7 +167,10 @@ export async function captureWebchatReplyMediaScope(
         }
       },
     });
-    const sessionEntry = loaded.entry;
+    const sessionEntry =
+      loaded.entry && params.workerPermissions
+        ? { ...loaded.entry, ...params.workerPermissions }
+        : loaded.entry;
     const scope = { ...params, sessionEntry, readSource: loaded.capturedReadSource };
     const placement =
       sessionEntry?.sessionId && !sessionEntry.execNode && !sessionEntry.repositoryWorkspaceId

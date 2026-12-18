@@ -41,10 +41,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
-import {
-  captureOrchestratorGrant,
-  resolveWorkerContinuation,
-} from "./session-orchestrator-grant.js";
+import { captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -94,15 +91,6 @@ export async function prepareSessionsSendCommunication(params: {
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
   const run = caller?.operationalRunInstance;
-  const continuation =
-    context && run && params.inputProvenance?.sourceTool === "sessions_send"
-      ? resolveWorkerContinuation(context, run.runId, params.target)
-      : undefined;
-  if (continuation === false) {
-    throw new SessionCommunicationDeniedError(
-      "This worker result can only continue its original conversation.",
-    );
-  }
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
   const currentPolicyConfig = () => context?.getRuntimeConfig() ?? readConfig();
@@ -513,7 +501,6 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
-            continuation,
           )
         : undefined;
     const ownerRequest =
@@ -526,11 +513,6 @@ export async function prepareSessionsSendCommunication(params: {
         (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
         ? grant.commitGuard(run.runId, params.signal)
         : undefined;
-    if (continuation && !ownerRequest) {
-      throw new SessionCommunicationDeniedError(
-        "This worker conversation no longer has an active delegation. Report the interruption to the owner and wait for a new direct request.",
-      );
-    }
     const inputProvenance: InputProvenance | undefined = ownerRequest
       ? { kind: "external_user", sourceTool: "sessions_send" }
       : params.inputProvenance;

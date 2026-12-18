@@ -17,6 +17,8 @@ type LlamaServerModelWire = Record<string, unknown> & {
   id?: unknown;
   object?: unknown;
   context_length?: unknown;
+  context_window?: unknown;
+  context_size?: unknown;
   meta?: {
     n_ctx?: unknown;
     n_ctx_train?: unknown;
@@ -217,7 +219,10 @@ export function mapLlamaServerModel(
     ? undefined
     : count;
   const nativeContextWindow =
-    asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
+    asPositiveSafeInteger(row.context_length) ??
+    asPositiveSafeInteger(row.meta?.n_ctx_train) ??
+    asPositiveSafeInteger(row.context_window) ??
+    asPositiveSafeInteger(row.context_size);
   const runtimeContextWindow = readLlamaServerServingLimit(row, props, peers);
   const contextWindow =
     nativeContextWindow ??

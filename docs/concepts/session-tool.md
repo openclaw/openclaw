@@ -162,18 +162,10 @@ sends. Otherwise, use `sessions_send` with the returned `sessionKey`. A
 [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session)
 limits those sends, including revisions.
 
-For review after your turn, create the worker without a message. Send the
-assignment separately with `sessions_send` and `timeoutSeconds: 0`. An opening
-brief alone does not schedule review.
-
-- With `delivery.status: "pending"`, call `sessions_yield`. A private notice
-  lets the coordinator read `sessions_history` and ask the same worker for
-  revisions before answering you.
-- With `replyWait.status: "unavailable"`, the worker already has the request.
-  History access or locked model selection prevents review. Don't resend or
-  yield. For future requests, use a positive timeout to wait inline.
-
-Pending reviews end on restart. Resend any opening brief that never started.
+A top-level worker has no parent link. With a zero timeout, its answer stays
+in the worker chat. Read it later with `sessions_history` if permitted, or
+use a positive timeout to wait inline. Resend an opening brief that never
+started after a restart.
 
 For both top-level chats and child chats, stopping the coordinator cancels
 an opening message the worker hasn't accepted yet. A saved chat stays
@@ -640,8 +632,7 @@ to keep the receiver's configured budget; bound the CLI wait separately with
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-A send to your own child, a self-send or a nonblocking [trusted worker request](#let-one-agent-start-sessions-as-you)
-can be `pending`. An inline reply has
+Only a send to your own child, or a self-send, can be `pending`. An inline reply has
 `delivery.status: "skipped"` and starts no additional requester turn.
 Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run

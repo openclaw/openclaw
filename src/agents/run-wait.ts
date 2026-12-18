@@ -180,7 +180,7 @@ export async function waitForAgentRun(params: {
         ? rawStatus
         : "ok";
     const runId = params.runId;
-    const receipt = normalizeAgentRunTerminalReceipt(wait?.terminalReceipt, runId);
+    const receipt = normalizeAgentRunTerminalReceipt(wait?.terminalReceipt);
     const stopReason = typeof wait?.stopReason === "string" ? wait.stopReason : undefined;
     const terminalOutcome = buildAgentRunTerminalOutcomeFromWaitResult({ ...wait, status });
     const normalized =
@@ -203,7 +203,8 @@ export async function waitForAgentRun(params: {
       timeoutPhase: normalizeAgentRunTimeoutPhase(wait?.timeoutPhase),
       providerStarted: normalizeProviderStarted(wait?.providerStarted),
       terminalReply: normalizeAgentRunTerminalReplySnapshot(wait?.terminalReply),
-      sourceReplyDelivered: receipt?.sourceReplyDelivered === true ? true : undefined,
+      sourceReplyDelivered:
+        receipt?.runId === runId && receipt.sourceReplyDelivered === true ? true : undefined,
     };
   } catch (err) {
     return normalizeAgentWaitError(err);

@@ -24,7 +24,6 @@ import {
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
-import { assertionSucceeds } from "../../shared/assertion.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
@@ -34,7 +33,6 @@ import { CollectorContinuationError } from "../subagents/collector-input-contrac
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import {
   resolveSessionToolTargetAgentId,
@@ -255,7 +253,8 @@ export async function executeSessionsSend(
       sessionKey,
     );
   }
-  const visibilityContext = {
+  const resolutionAccess = createSessionVisibilityRowChecker({
+    action: "send",
     defaultAgentId: resolveSessionToolTargetAgentId({
       cfg,
       targetSessionKey: resolvedSession.key,
@@ -267,10 +266,6 @@ export async function executeSessionsSend(
     mainSessionKey,
     visibility: sessionVisibility,
     a2aPolicy,
-  };
-  const resolutionAccess = createSessionVisibilityRowChecker({
-    ...visibilityContext,
-    action: "send",
   }).check({ key: resolvedSession.key });
   const visibleSession = await resolveVisibleSessionReference({
     action: "send",
@@ -689,30 +684,7 @@ export async function executeSessionsSend(
           },
         };
         const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
-        const assertToolAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
-        const detachedWorker = workerMessageOwner && timeoutSeconds === 0;
-        const unavailable = !detachedWorker
-          ? undefined
-          : requesterSessionEntry?.modelSelectionLocked
-            ? "locked"
-            : !assertToolAllowed ||
-                !assertionSucceeds(() => assertToolAllowed("sessions_history")) ||
-                !createSessionVisibilityRowChecker({
-                  ...visibilityContext,
-                  action: "history",
-                }).check({ key: resolvedKey, agentId: targetAgentId }).allowed
-              ? "history"
-              : undefined;
         const replyContext = prepareSessionsSendReplyContext({
-          orchestratorWorker:
-            detachedWorker && !unavailable && targetSessionEntry && !targetAcpMeta
-              ? {
-                  agentId: targetAgentId,
-                  sessionKey: resolvedKey,
-                  sessionId: targetSessionEntry.sessionId,
-                  lifecycleRevision: targetSessionEntry.lifecycleRevision,
-                }
-              : undefined,
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
           callerOwnsCompletion:
@@ -765,7 +737,6 @@ export async function executeSessionsSend(
         }
         onAdmissionComplete();
         return await finishSessionsSendReply({
-          workerWaitUnavailable: unavailable,
           start,
           completion,
           registryCompletion,
