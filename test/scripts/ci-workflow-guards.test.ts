@@ -613,6 +613,7 @@ describe("ci workflow guards", () => {
     expect(upload["continue-on-error"]).toBe(true);
     expect(evaluate["continue-on-error"]).toBe(true);
     expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(upload.if).toContain("always()");
     expect(evaluate.if).toContain("always()");
     expect(reports.if).toBe(evaluate.if);
     expect(reports["continue-on-error"]).toBe(true);
