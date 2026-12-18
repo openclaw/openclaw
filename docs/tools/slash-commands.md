@@ -119,8 +119,8 @@ changes intact.
 
 OpenClaw checks the Bot API endpoint before creating the topic and binding
 the session. Changing `apiRoot` cannot redirect a queued recap. Recovery
-skips older forum recaps without a verified endpoint and logs a warning,
-including when a hook rewrites the message but retains the recap header.
+warns and skips older recaps without a verified endpoint. This can include
+an older reply if a hook rewrote it and the queue saved no requester.
 
 The command reports which steps succeeded. A copied session or new topic
 survives a later failure. Check the result and thread list before retrying.

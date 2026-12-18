@@ -386,12 +386,15 @@ async function runOutboundDeliveryWithQueue(
   }
   let preparedBatch;
   try {
-    preparedBatch =
-      existingStableDelivery?.preparedBatch ??
-      params.preparedBatch ??
-      (await prepare(params, {
+    preparedBatch = existingStableDelivery?.preparedBatch ?? params.preparedBatch;
+    if (!preparedBatch) {
+      preparedBatch = await prepare(params, {
         onBeforeFirstModifier: stablePreparationOwner?.beforeFirstModifier,
-      }));
+      });
+      // Only a live producer has the original delivery bindings. Never certify
+      // a reused batch or a migration that prepared already persisted content.
+      preparedBatch.deliveryBindingsApplied = true;
+    }
     await stablePreparationOwner?.markPrepared();
   } catch (error) {
     emitPreparationFailure(error);

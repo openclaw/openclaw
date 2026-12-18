@@ -299,6 +299,9 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   /** Original routing and prepared content, available when recovering an existing delivery. */
   queued?: {
     readonly sessionKey?: string;
+    readonly deliveryBindingsApplied: boolean;
+    /** The original send recorded a requester on the outbound session. */
+    readonly hasRequester: boolean;
     readonly entries: readonly {
       readonly payload: ReplyPayload;
       readonly replyHookChanged: boolean;

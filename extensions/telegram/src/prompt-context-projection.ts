@@ -200,29 +200,32 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
   return complete;
 }
 
-// v2026.12.15 forum forks queued this fenced header without an endpoint.
-// A response prefix or a longer fence may precede it. Never infer ownership
-// from the destination, fork session, or disabled previews alone.
-function isUnattributedForkRecap(payload: ReplyPayload, rewritten: boolean) {
+// v2026.12.15 sent a fenced recap without a requester or an endpoint.
+// Reply hooks could replace everything. Message hooks could replace only
+// the text, leaving the disabled preview as evidence of a possible recap.
+function isUnattributedForkRecap(
+  payload: ReplyPayload,
+  replyHookChanged: boolean,
+  messageHookChanged: boolean,
+) {
   const data = payload.channelData?.telegram;
-  const text = payload.text;
-  if (!text || (isRecord(data) && data.expectedApiEndpointId !== undefined)) {
+  if (isRecord(data) && data.expectedApiEndpointId !== undefined) {
     return false;
   }
+  if (replyHookChanged) {
+    return true;
+  }
+  if (!isRecord(data) || data.linkPreview !== false) {
+    return false;
+  }
+  if (messageHookChanged) {
+    return true;
+  }
+  const text = payload.text ?? "";
   const header =
     "Forked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\n";
-  // A hook can append a footer or replace the wrapper entirely. With a recorded
-  // rewrite, a remaining copy of this header is ambiguous and needs a human check.
-  if (rewritten) {
-    return text.includes(header);
-  }
   const fence = text.slice(text.lastIndexOf("\n") + 1);
-  return (
-    isRecord(data) &&
-    data.linkPreview === false &&
-    /^`{3,}$/u.test(fence) &&
-    text.includes(fence + "\n" + header)
-  );
+  return /^`{3,}$/u.test(fence) && text.includes(fence + "\n" + header);
 }
 
 export const telegramDurableFinalPolicy = {
@@ -232,15 +235,17 @@ export const telegramDurableFinalPolicy = {
       phase === "recovery" &&
       threadId != null &&
       queued &&
+      !queued.deliveryBindingsApplied &&
+      !queued.hasRequester &&
       /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
       queued.entries.some(({ payload, replyHookChanged, messageHookChanged }) =>
-        isUnattributedForkRecap(payload, replyHookChanged || messageHookChanged),
+        isUnattributedForkRecap(payload, replyHookChanged, messageHookChanged),
       )
     ) {
       return {
         status: "permanent_rejection",
         reason:
-          "An older Telegram fork recap has no saved Bot API endpoint. Check the new topic and its copied session before sharing any history.",
+          "A queued Telegram reply may contain a fork recap with no saved Bot API endpoint. Check the topic and copied session before resending.",
       };
     }
     return { status: "allowed" };
