@@ -169,9 +169,7 @@ export async function captureWebchatReplyMediaScope(
       },
     });
     const sessionEntry =
-      loaded.entry && workerPermissions
-        ? { ...loaded.entry, ...workerPermissions }
-        : loaded.entry;
+      loaded.entry && workerPermissions ? { ...loaded.entry, ...workerPermissions } : loaded.entry;
     const scope = {
       ...params,
       workerPermissions,
