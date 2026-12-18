@@ -265,13 +265,13 @@ function* readSessionTranscriptSearch(
     ]);
     const recent = params.order === "recent";
     const timestamp = expression.ref("session_transcript_fts.timestamp");
-    const recentTimestamp = expression.fn.coalesce(
+    const orderedTimestamp = expression.fn.coalesce(
       postgres ? timestamp : expression.cast<number>(timestamp, "real"),
       expression.lit(0),
     );
     const order = recent
-      ? sql`${recentTimestamp} desc, fts_rowid desc`
-      : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, session_transcript_fts.timestamp desc, session_transcript_fts.message_id asc`;
+      ? sql`${orderedTimestamp} desc, fts_rowid desc`
+      : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, ${orderedTimestamp} desc, session_transcript_fts.message_id asc`;
     const candidates = (
       useFts
         ? db
@@ -582,7 +582,7 @@ function* readSessionTranscriptSearch(
               )
               .select(["scores.session_key", "scores.fts_rowid", "scores.rank"])
               .orderBy("scores.rank", ranking.order)
-              .orderBy("session_transcript_fts.timestamp", "desc")
+              .orderBy(orderedTimestamp, "desc")
               .orderBy("session_transcript_fts.message_id", "asc")
               .limit(limit + 1);
       const rows = executeSqliteQuerySync(

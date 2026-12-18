@@ -523,7 +523,7 @@ describe("searchSessionTranscripts", () => {
             AND f.session_id NOT IN (SELECT session_id FROM session_transcript_index_state WHERE needs_rebuild!=0)
             ${options.sessionId ? "AND f.session_id=?" : ""}
             ${options.role ? "AND f.role=?" : ""}
-          ORDER BY ${options.order === "recent" ? "coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.rowid DESC" : "rank ASC, f.timestamp DESC, f.message_id ASC"}
+          ORDER BY ${options.order === "recent" ? "coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.rowid DESC" : "rank ASC, coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.message_id ASC"}
           LIMIT ?`,
           )
           .all(
@@ -644,6 +644,52 @@ describe("searchSessionTranscripts", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("keeps the newest relevance tie after a run of denied matches", async () => {
+    const options = { agentId: "main", env: env() };
+    await appendUserMessage("off", "agent:main:off", "anchor");
+    await appendUserMessage("on", "agent:main:on", "anchor");
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      createSessionTranscriptFtsInserter(
+        db,
+        "off",
+      )(
+        Array.from({ length: 7 }, (_, index) => ({
+          messageId: `off-${index}`,
+          text: "needle",
+          role: "user",
+          timestamp: "1",
+        })),
+      );
+      createSessionTranscriptFtsInserter(
+        db,
+        "on",
+      )(
+        [9, 8, 7, 10].map((value) => ({
+          messageId: `on-${value}`,
+          text: `needle ${"filler ".repeat(20)}`,
+          role: "user",
+          timestamp: String(value),
+        })),
+      );
+    }, options);
+    const result = await searchSessionTranscriptsFiltered(
+      { ...options, query: "needle", limit: 1 },
+      options,
+      {
+        consumeInput() {},
+        notify() {},
+        async request(keys) {
+          if (!Array.isArray(keys)) {
+            throw new Error("Expected a batch of session keys");
+          }
+          return { input: keys.map((key) => key === "agent:main:on"), consumed() {} };
+        },
+      },
+      () => {},
+    );
+    expect(result).toMatchObject({ hits: [{ messageId: "on-10" }], truncated: true });
   });
 
   it("reads the last authorized snippet from the same snapshot as its match", async () => {
