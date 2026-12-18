@@ -34,9 +34,12 @@ describe("prepareCdpTargetSession", () => {
 
   it("ignores Chrome's transient colon URL while navigation is settling", async () => {
     let frameReadCount = 0;
-    const send: CdpSendFn = async (method) => {
+    const send: CdpSendFn = async (method, _params, sessionId) => {
       if (method === "Target.attachToTarget") {
         return { sessionId: "SESSION" };
+      }
+      if (method !== "Target.detachFromTarget") {
+        expect(sessionId).toBe("SESSION");
       }
       if (method === "Page.getFrameTree") {
         frameReadCount += 1;
