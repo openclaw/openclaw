@@ -284,34 +284,37 @@ five to six hosted runner-minutes per eligible PR, replacing one Blacksmith
 16-class assignment; this is an estimate, not billing evidence. No dispatch or
 rerun is needed for that observation.
 
-## Ratchet admission and Node tests
+<a id="ratchet-admission-and-node-tests" />
 
-Selected baseline ratchets and Node rows start independently after preflight.
-The final gate still requires every selected ratchet to pass. This preserves the
-landed parallel admission path and avoids moving ratchet setup into preflight.
+## Repository checks and Node tests
+
+The `checks-fast-repository-checks` job and Node rows start independently
+after preflight. The final gate requires all selected checks to pass.
 
 The five newest broad green PR runs at the September 26 sampling cutoff
 (`36208949888`, `36208857347`, `36208617238`, `36208552952`, and `36208291831`)
-spent 148–173 seconds in hosted `checks-fast-baseline-ratchets`. Checkout took
-31–33 seconds, dependency setup 27–52 seconds, and the ratchets 73–111 seconds.
+spent 148–173 seconds in the previous hosted checks job. Checkout took
+31–33 seconds, dependency setup 27–52 seconds, and the checks 73–111 seconds.
 Those historical Node rows waited for this job. Current Node rows start alongside it.
 Preflight took 89–120 seconds, including 48–83 seconds of manifest planning;
 these hybrid runs already skipped preflight's exact dependency restore.
 
 Same-repository hybrid PR first attempts, automatic main runs, and admitted qualification dispatches
-now request the existing Blacksmith 4-class for the ratchet job. Nearby default-Blacksmith runs `36208877388` and
-`36209067188` measured complete ratchet jobs of 85 and 91 seconds. Their setup
-took 12–15 seconds and ratchets 39–40 seconds. These different-head observations
-project 57–88 seconds less ratchet wall; they do not prove current whole-workflow savings.
+request `blacksmith-2vcpu-ubuntu-2404` for repository checks. Historical
+Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
+for the previous job. Their setup
+took 12–15 seconds and checks 39–40 seconds. Those different-head observations
+projected 57–88 seconds less wall time for the previous job. They do not measure
+the current checks or prove whole-workflow savings.
 
-Using the slower 91-second observation, the route adds at most a modeled
-`4 × 91 / 60 = 6.07` Blacksmith vCPU-minutes per eligible run. It adds no jobs
+The slower 91-second observation gave a historical estimate of
+`4 × 91 / 60 = 6.07` Blacksmith vCPU-minutes per eligible run. The route adds no jobs
 and one actual hybrid Blacksmith registration. The job already belonged to the
 potentially self-hosted non-Node union under the default backend, so the existing
 84-row allowance and 5,110-registration envelope stay unchanged. Hosted routing
 remains for the GitHub override, hybrid retries, ordinary manual or frozen targets, and
-repositories other than upstream. Ratchet checks, merge-tree
-validation, parallel Node admission, dependency reconciliation, and deadlines are unchanged.
+repositories other than upstream. Routing preserves merge-tree validation,
+parallel Node admission, dependency reconciliation, and deadlines.
 
 The same five runs spent 165–209 seconds in the separate `check-plan` prerequisite.
 Its compiler inventory queries took most of the 93–154-second materialization
@@ -324,7 +327,7 @@ admission, restoring exact dependencies only for eligible same-repository jobs
 on an actual self-hosted runner. The route adds one Blacksmith registration
 within the existing non-Node reserve. Keeping the full observed 209-second
 hosted wall as its conservative cost estimate adds 13.93 vCPU-minutes, or 20
-vCPU-minutes with the ratchet estimate. No planner speedup is assumed in this
+vCPU-minutes with the historical checks estimate. No planner speedup is assumed in this
 cost bound. Native proof must establish the materialization and whole-workflow
 wall; compiler coverage, selected graphs, and all hosted fallbacks remain intact.
 
@@ -334,7 +337,7 @@ type/lint critical-path improvement. That claim needs a separate native run
 whose changed-file plan selects this prerequisite.
 
 These two control-job changes apply only to the hybrid backend. RunsOn retains
-hosted ratchets and check planning, including qualification dispatches.
+hosted repository checks and check planning, including qualification dispatches.
 
 ## RunsOn remains unqualified
 

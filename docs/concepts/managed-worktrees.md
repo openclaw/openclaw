@@ -1020,13 +1020,17 @@ checkout or session mutation custody; the existing live checks still run after
 the wait. Capacity eviction and explicit single-worktree removal retain their
 existing policies.
 
-Orphan-branch cleanup failures only log a warning. Optional branch scans and Git maintenance skip scratch repositories under `.openclaw/tmp/`. After two passes without progress while actionable failures or deferrals remain, or an hour of backlog growth, the Gateway logs one error naming the top reason.
+Orphan branch cleanup failures only warn. Optional branch scans and Git maintenance skip `.openclaw/tmp/` repositories. The Gateway logs the leading cause after two stalled passes with actionable failures or deferrals, or an hour of backlog growth.
 
-Cleanup progress and JSON output report running totals for the current sweep. `eligibleCount` counts removal candidates that passed the initial policy and checkout checks. Final checks can still defer removal. `deferredCount` includes protected checkouts. Both `deferredCount` and `failedCount` cover all cleanup stages, even when the 64-entry detail list fills up.
+In each sweep's JSON progress, `eligibleCount` counts candidates passing initial policy and checkout checks. Final checks can still defer them. `deferredCount` includes protected checkouts. Both it and `failedCount` span all stages.
 
-The list keeps the first 64 current failures. Remaining slots go to interrupted creations retained for recovery, then to other issues. A new failure can displace a retained creation from the list. Its path stays in `retiredCheckoutPaths`, and it still counts toward `failedCount`. If cleanup retires an orphan record and preserves its files, `orphansRetired` and `retiredCheckoutPaths` report that separately. Cleanup counts a checkout as deleted only after removing it.
+`idleSkips` counts live Workboard or session checkouts inside their idle window (`notIdle`) and owners exempt from idle collection (`ownerKind`, including manual worktrees). Neither contributes to `issues` or `deferredCount`.
 
-When cleanup stalls, the Gateway groups interrupted creations by cause across checkout paths. If the issue list is truncated, the warning says how many details it used to identify the most common reason. The full path list stays in `retiredCheckoutPaths`.
+`removalPressure` counts five-minute I/O backoffs (`waits`), including inherited scratch delays. `waitedMs` totals time spent waiting and `waitingSince` marks the current start time or `null` after resuming. After an hour of uninterrupted pressure, each waiting removal logs one error with the sweep's removal count.
+
+The 64 issue slots prioritize current failures in order, then interrupted creations, then other issues. Displaced creations still count toward `failedCount`. `retiredCheckoutPaths` retains all retained paths. `orphansRetired` counts orphan records retired with files preserved. Only actual removals count as deletions.
+
+Stall warnings group interrupted creations by cause across paths and report the sample size when details were truncated.
 
 Idle collection checks registry eligibility, remembered dispositions, owner activity, and run leases before requesting Git inventories. It classifies candidates serially and shares one preliminary lock and branch inventory per repository. Known provisioning ledgers use filesystem checks without Git setup. Ordinary removal rereads the current lock and HEAD and verifies worktree activity under its allocation lease. Cap eviction ranks branch history in the Git worker and checks live removal authority again before deletion. Preliminary inventories never authorize removal. If cleanup cannot acquire the lease, it preserves orphan candidates and expired snapshots for a later pass.
 
@@ -1499,7 +1503,7 @@ under `refs/heads/` or `refs/remotes/`.
 `null`), and `error` (a failure message or `null`). The same object carries the
 cleanup summary: `removed`, `orphansDeleted`, `orphansRetired`,
 `retiredCheckoutPaths`, `snapshotsPruned`, `outcome`, `issues`, `issueCount`,
-`protectedCount`, `protectionReasons`, `evictions`, and `limitsSatisfied`. While queued or
+`protectedCount`, `protectionReasons`, `evictions`, `idleSkips`, `removalPressure`, and `limitsSatisfied`. While queued or
 running, those fields describe progress so far; inspect `state` to determine
 whether the job finished. `outcome` describes cleanup results (`completed`,
 `deferred`, or `partial`), not whether background work is still running.

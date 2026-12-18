@@ -247,7 +247,7 @@ Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` witho
 
 ## Authoring recurring jobs
 
-Choose the payload first. If a machine can tell whether anything changed (an HTTP status, a file, a command's output, a count), gate the job with a condition trigger and spend a model turn only when it fires. If every step is mechanical, use a [script payload](#script-payloads). Use a plain `agentTurn` only for work that needs judgment on every run, such as a summary or triage.
+If the agent should run on schedule, omit `trigger` even when some runs should stay quiet. Use a condition trigger only when a separate read-only check can skip the run. For entirely mechanical work, use a [script payload](#script-payloads).
 
 A recurring job repeats the same instructions every fire, so keep the model for judgment and move repeatable parts into code:
 

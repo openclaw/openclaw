@@ -380,151 +380,121 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     },
   );
 
+  function workerGroup(
+    preset: "runtime" | "tooling" | "full",
+    config: string,
+    files: string[] | undefined,
+    sibling?: { configs: string[]; includePatterns: string[] },
+  ) {
+    return { configs: [config], files, preset, ...(sibling && { sibling }) };
+  }
+
   it.each([
-    {
-      configs: ["test/vitest/vitest.unit-fast.config.ts"],
-      files: [
-        "test/codex-web-search-policy.integration.test.ts",
-        "test/decision-tool.codex.integration.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
-      files: ["test/scripts/type-suppression-inventory.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: [gatewayDatabaseConfig],
-      files: [
-        "test/plugins/chat-abort-codex.gateway.test.ts",
-        "test/plugins/codex-native-search.gateway.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/scripts/ci-test-timings-tooling.test.ts",
-        "test/scripts/vitest-worker-shutdown.test.ts",
-      ],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: ["test/codex-account-usage.integration.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/scripts/ci-changed-build-selection.test.ts",
-        "test/scripts/ci-changed-node-test-plan.integration.test.ts",
-        "test/scripts/test-projects.test.ts",
-        "test/scripts/check-database-worker-ratchet.test.ts",
-        "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
-        "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
-        "test/scripts/database-worker-compat.test.ts",
-        "test/scripts/personal-credential-writer-guard.test.ts",
-      ],
-      preset: "tooling",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/scripts/vitest-runtime-worker-selection.test.ts",
-        "test/scripts/ci-workflow-cost.test.ts",
-        "test/scripts/vitest-isolated.test.ts",
-        "test/scripts/update-restart-module-outcome.test.ts",
-        "test/scripts/eager-import-closure.test.ts",
-        "test/scripts/pr-wrapper-source-closure.test.ts",
-      ],
-      preset: "tooling",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: ["test/scripts/test-extension.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/scripts/test-projects.test.ts",
-        "test/vitest-pr-exempt-retention.test.ts",
-        "test/scripts/ci-test-timings.test.ts",
-        "test/scripts/pr-wrapper-source-closure.test.ts",
-        "test/scripts/ci-workflow-cost.test.ts",
-        "test/scripts/update-restart-module-outcome.test.ts",
-        "test/scripts/plugin-sdk-surface-report.test.ts",
-      ],
-      preset: "tooling",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: ["test/scripts/plugin-sdk-surface-report.test.ts"],
-      sibling: {
+    workerGroup("runtime", "test/vitest/vitest.unit-fast.config.ts", [
+      "test/codex-web-search-policy.integration.test.ts",
+      "test/decision-tool.codex.integration.test.ts",
+    ]),
+    workerGroup("runtime", "test/vitest/vitest.unit-fast-isolated.config.ts", [
+      "test/scripts/type-suppression-inventory.test.ts",
+    ]),
+    workerGroup("runtime", gatewayDatabaseConfig, [
+      "test/plugins/chat-abort-codex.gateway.test.ts",
+      "test/plugins/codex-native-search.gateway.test.ts",
+    ]),
+    workerGroup("full", "test/vitest/vitest.tooling.config.ts", [
+      "test/scripts/ci-test-timings-tooling.test.ts",
+      "test/scripts/vitest-worker-shutdown.test.ts",
+    ]),
+    workerGroup("runtime", "test/vitest/vitest.tooling-isolated.config.ts", [
+      "test/codex-account-usage.integration.test.ts",
+    ]),
+    workerGroup("tooling", "test/vitest/vitest.tooling.config.ts", [
+      "test/scripts/ci-changed-build-selection.test.ts",
+      "test/scripts/ci-changed-node-test-plan.integration.test.ts",
+      "test/scripts/test-projects.test.ts",
+      "test/scripts/check-database-workers.test.ts",
+      "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
+      "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
+      "test/scripts/database-worker-compat.test.ts",
+      "test/scripts/personal-credential-writer-guard.test.ts",
+    ]),
+    workerGroup("tooling", "test/vitest/vitest.tooling.config.ts", [
+      "test/scripts/vitest-runtime-worker-selection.test.ts",
+      "test/scripts/ci-workflow-cost.test.ts",
+      "test/scripts/vitest-isolated.test.ts",
+      "test/scripts/update-restart-module-outcome.test.ts",
+      "test/scripts/eager-import-closure.test.ts",
+      "test/scripts/pr-wrapper-source-closure.test.ts",
+    ]),
+    workerGroup("full", "test/vitest/vitest.tooling.config.ts", [
+      "test/scripts/test-extension.test.ts",
+      "unknown.test.ts",
+    ]),
+    workerGroup("tooling", "test/vitest/vitest.tooling.config.ts", [
+      "test/scripts/test-projects.test.ts",
+      "test/vitest-pr-exempt-retention.test.ts",
+      "test/scripts/ci-test-timings.test.ts",
+      "test/scripts/pr-wrapper-source-closure.test.ts",
+      "test/scripts/ci-workflow-cost.test.ts",
+      "test/scripts/update-restart-module-outcome.test.ts",
+      "test/scripts/plugin-sdk-surface-report.test.ts",
+    ]),
+    workerGroup(
+      "runtime",
+      "test/vitest/vitest.tooling.config.ts",
+      ["test/scripts/plugin-sdk-surface-report.test.ts"],
+      {
         configs: ["test/vitest/vitest.runtime-config.config.ts"],
         includePatterns: ["src/config/io.load-async.test.ts"],
       },
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.boundary.config.ts"],
-      files: undefined,
-      sibling: {
-        configs: ["test/vitest/vitest.tooling.config.ts"],
-        includePatterns: [
-          "test/scripts/test-projects.test.ts",
-          "test/scripts/ci-ui-e2e-selection.test.ts",
-        ],
-      },
-      preset: "tooling",
-    },
-    {
-      configs: ["test/vitest/vitest.boundary.config.ts"],
-      files: ["src/infra/boundary-path.test.ts"],
-      preset: "tooling",
-    },
-    { configs: ["test/vitest/vitest.boundary.config.ts"], files: [], preset: "full" },
-    {
-      configs: ["test/vitest/vitest.boundary.config.ts"],
-      files: ["test/unknown-boundary.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.commands.config.ts"],
-      files: ["src/commands/doctor-maintenance.stopped-systemd.test.ts"],
-      sibling: {
+    ),
+    workerGroup("tooling", "test/vitest/vitest.boundary.config.ts", undefined, {
+      configs: ["test/vitest/vitest.tooling.config.ts"],
+      includePatterns: [
+        "test/scripts/test-projects.test.ts",
+        "test/scripts/ci-ui-e2e-selection.test.ts",
+      ],
+    }),
+    workerGroup("tooling", "test/vitest/vitest.boundary.config.ts", [
+      "src/infra/boundary-path.test.ts",
+    ]),
+    workerGroup("full", "test/vitest/vitest.boundary.config.ts", []),
+    workerGroup("full", "test/vitest/vitest.boundary.config.ts", ["test/unknown-boundary.test.ts"]),
+    workerGroup(
+      "runtime",
+      "test/vitest/vitest.commands.config.ts",
+      ["src/commands/doctor-maintenance.stopped-systemd.test.ts"],
+      {
         configs: ["test/vitest/vitest.infra.config.ts"],
         includePatterns: [
           "src/flows/doctor-health.update-schema.test.ts",
           "src/flows/doctor-health.managed-settlement.test.ts",
         ],
       },
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-server.config.ts"],
-      files: [
+    ),
+    workerGroup(
+      "runtime",
+      "test/vitest/vitest.gateway-server.config.ts",
+      [
         "src/gateway/server.sessions.fixture-lifecycle.test.ts",
         "src/gateway/server.startup-fixture-lifetime.test.ts",
       ],
-      sibling: {
+      {
         configs: [gatewayDatabaseConfig],
         includePatterns: ["src/gateway/test-helpers.acquisition.test.ts"],
       },
-      preset: "runtime",
-    },
-    { configs: [gatewayDatabaseConfig], files: [], preset: "full" },
-    {
-      configs: ["test/vitest/vitest.unit.config.ts"],
-      files: [
+    ),
+    workerGroup("full", gatewayDatabaseConfig, []),
+    workerGroup(
+      "runtime",
+      "test/vitest/vitest.unit.config.ts",
+      [
         "src/flows/doctor-health.migration-refusal.test.ts",
         "src/flows/doctor-health.nocow.test.ts",
         "src/flows/doctor-health.plugin-load.test.ts",
         "src/flows/doctor-health.readonly-filesystem.test.ts",
       ],
-      sibling: {
+      {
         configs: ["test/vitest/vitest.infra.config.ts"],
         includePatterns: [
           "src/flows/doctor-health.managed-admission.test.ts",
@@ -532,19 +502,13 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
           "src/flows/doctor-health.readonly-config.test.ts",
         ],
       },
-      preset: "runtime",
-    },
-    { configs: [gatewayDatabaseConfig], files: undefined, preset: "full" },
-    {
-      configs: ["custom.config.ts"],
-      files: ["test/plugins/chat-abort-codex.gateway.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: [gatewayDatabaseConfig],
-      files: ["test/plugins/chat-abort-codex.gateway.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
+    ),
+    workerGroup("full", gatewayDatabaseConfig, undefined),
+    workerGroup("full", "custom.config.ts", ["test/plugins/chat-abort-codex.gateway.test.ts"]),
+    workerGroup("full", gatewayDatabaseConfig, [
+      "test/plugins/chat-abort-codex.gateway.test.ts",
+      "unknown.test.ts",
+    ]),
   ])(
     "shares compatible $preset workers for $configs / $files",
     async ({ configs, files, preset, sibling }) => {
@@ -647,7 +611,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     {
       targets: [
         "test/scripts/run-vitest.test.ts",
-        "test/scripts/check-database-worker-ratchet.test.ts",
+        "test/scripts/check-database-workers.test.ts",
         "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
         "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
         "test/scripts/database-worker-compat.test.ts",
