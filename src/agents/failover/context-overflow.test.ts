@@ -132,6 +132,16 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
       "413 Request too large on TPM: Limit 8000, Requested 8098",
       "context_overflow",
     ],
+    [
+      "context-window code",
+      '413 {"error":{"code":"context_window_exceeded","message":"Request too large"}}',
+      "context_overflow",
+    ],
+    [
+      "Anthropic request_too_large",
+      '413 {"error":{"type":"request_too_large","message":"Request entity too large"}}',
+      "context_overflow",
+    ],
   ])("keeps the %s class", (_label, message, reason) => {
     expect(classifyFailoverReason(message)).toBe(reason);
     expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(false);

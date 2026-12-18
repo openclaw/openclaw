@@ -500,7 +500,7 @@ describe("request body too large (#194854)", () => {
       const recovery = {
         ...input,
         promptError: new Error(
-          '413 {"error":{"type":"request_too_large","message":"Request entity too large"}}',
+          '413 {"error":{"type":"invalid_request_error","message":"Request entity too large"}}',
         ),
         attempt: makeAttemptResult({ replayMetadata: replaySafe }),
         requestModel: visionModel,
