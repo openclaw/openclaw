@@ -629,7 +629,7 @@ describe("ci workflow guards", () => {
     );
     const root = tempDirs.make("openclaw-adaptive-evaluation-");
     const run = () =>
-      runWorkflowShellScript(step.run, {
+      runWorkflowShellScript(`set -e\n${step.run}`, {
         env: { ...process.env, BOAT_TEST_RUNNER: "false", OBSERVATION_ROOT: root },
       });
     expect(run().status).toBe(0);
