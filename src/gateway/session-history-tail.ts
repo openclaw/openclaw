@@ -237,7 +237,12 @@ async function readAdjacentChatHistoryMessages(params: {
 
 function isNewHistoryTurn(message: unknown): boolean {
   const row = asOptionalRecord(message);
-  return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
+  return Boolean(
+    row &&
+    isChatHistoryRecoveryUserBoundary(row) &&
+    !isSteeredTurnInput(row) &&
+    !isChatTurnActivity(row),
+  );
 }
 
 type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };

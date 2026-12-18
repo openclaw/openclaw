@@ -169,16 +169,33 @@ it("keeps an imported command visible when its delivery is on an earlier page", 
       id: "read-notes",
       input: { file_path: "notes.md" },
     };
-    const call = native("command", "assistant", [tool], timestamp + 2, "question");
+    const call = native("command", "assistant", [tool], timestamp + 4, "result");
     const end = native(
       "final",
       "assistant",
       [{ type: "text", text: "NO_REPLY" }],
-      timestamp + 3,
+      timestamp + 5,
       "command",
     );
     await write([
       native("question", "user", "Check status", timestamp),
+      native(
+        "intro",
+        "assistant",
+        [
+          { type: "text", text: "Reading." },
+          { ...tool, id: "first" },
+        ],
+        timestamp + 2,
+        "question",
+      ),
+      native(
+        "result",
+        "user",
+        [{ type: "tool_result", tool_use_id: "first", content: "Ready" }],
+        timestamp + 3,
+        "intro",
+      ),
       { ...call, message: { ...call.message, stop_reason: "tool_use" } },
       { ...end, message: { ...end.message, stop_reason: "end_turn" } },
     ]);
