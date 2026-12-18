@@ -82,6 +82,7 @@ type StoredChatOutboxDrainLane = {
   reconcileActiveRun: boolean;
   rerun: boolean;
   waitingForVisibleOwner?: boolean;
+  commandLoad?: { isVisible: (host: ChatHost) => boolean; isCurrent: () => boolean };
 };
 
 const observedOutboxEvents = new WeakMap<GatewayBrowserClient, WeakSet<GatewayEventFrame>>();
@@ -267,7 +268,13 @@ async function drainStoredChatOutbox(
         continue;
       }
       if (!executeQueuedCommand) {
-        const connectionIsCurrent = captureChatConnectionOwner(host);
+        const load = {
+          isVisible: (candidate: ChatHost) =>
+            visibleSessionMatches(candidate, route, outbox.agentId),
+          isCurrent: captureChatConnectionOwner(host),
+        };
+        // Shared storage buckets cannot identify the pane owning an in-flight command load.
+        lane.commandLoad = load;
         const client = host.client;
         const ownerKey = outboxOwnerKey(host);
         const presentationKey = host.sessionKey;
@@ -275,10 +282,11 @@ async function drainStoredChatOutbox(
           const current = lane.host;
           if (
             outboxOwnerKey(current) !== ownerKey ||
-            (current === host
-              ? !connectionIsCurrent() ||
-                !visibleDeliverySessionMatches(host, outbox, routingSessionKey, presentationKey)
-              : !current.connected || current.client !== client)
+            !load.isCurrent() ||
+            !load.isVisible(current) ||
+            current.client !== client ||
+            (current === host &&
+              !visibleDeliverySessionMatches(host, outbox, routingSessionKey, presentationKey))
           ) {
             return undefined;
           }
@@ -315,6 +323,8 @@ async function drainStoredChatOutbox(
             );
           }
           return;
+        } finally {
+          lane.commandLoad = undefined;
         }
         // Loading cannot consume admission or claim a command. Re-read the queue and all gates.
         continue;
@@ -428,11 +438,14 @@ export async function scheduleStoredChatOutboxDrain(
   const key = storedChatOutboxScopeKey(scope);
   const lanes = storedChatOutboxLanes.get(client) ?? new Map<string, StoredChatOutboxDrainLane>();
   storedChatOutboxLanes.set(client, lanes);
-  const candidateOwnsScope = visibleStoredSessionMatches(host, scope.sessionKey, scope.agentId);
+  const existing = lanes.get(key);
+  const ownsScope = (candidate: ChatHost) =>
+    existing?.commandLoad?.isVisible(candidate) ??
+    visibleStoredSessionMatches(candidate, scope.sessionKey, scope.agentId);
+  const candidateOwnsScope = ownsScope(host);
   if (consumeChatOutboxRetry(host, key, candidateOwnsScope, itemId)) {
     return undefined;
   }
-  const existing = lanes.get(key);
   if (existing) {
     existing.reconcileActiveRun ||= reconcileActiveRun;
     const ownerRequestedRecovery = existing.host === host;
@@ -443,10 +456,12 @@ export async function scheduleStoredChatOutboxDrain(
     if (
       !existing.host.connected ||
       existing.host.client !== client ||
-      (!visibleStoredSessionMatches(existing.host, scope.sessionKey, scope.agentId) &&
-        candidateOwnsScope)
+      (!ownsScope(existing.host) && candidateOwnsScope)
     ) {
       existing.host = host;
+      if (existing.commandLoad) {
+        existing.commandLoad.isCurrent = captureChatConnectionOwner(host);
+      }
       existing.rerun ||= existing.waitingForVisibleOwner === true && candidateOwnsScope;
     }
     existing.rerun ||=

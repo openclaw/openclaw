@@ -199,9 +199,19 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "settles a same-owner pane handoff while command loading fails: %s",
-  async (fail) => {
+it.each(
+  [false, true].flatMap((fail) =>
+    [
+      { movedTo: "agent:main:other", peerKey: first, peerChange: "none" },
+      { movedTo: second, peerKey: first, peerChange: "none" },
+      { movedTo: first, peerKey: second, peerChange: "none" },
+      { movedTo: second, peerKey: first, peerChange: "route" },
+      { movedTo: second, peerKey: first, peerChange: "epoch" },
+    ].map((scenario) => ({ ...scenario, fail })),
+  ),
+)(
+  "settles command loading for $movedTo with peer $peerKey/$peerChange (failure: $fail)",
+  async ({ fail, movedTo, peerKey, peerChange }) => {
     const held = holdCommandRuntime(fail);
     const confirm = vi.fn(async () => true);
     const host = makeChatHost({
@@ -233,33 +243,50 @@ it.each([false, true])(
         draining,
         "handoff runtime did not load",
       );
-      host.sessionKey = "agent:main:other";
+      host.sessionKey = movedTo;
       host.chatError = "Other pane error";
       const peer = makeChatHost({
         client: host.client,
-        sessionKey: first,
+        sessionKey: peerKey,
         connectionEpoch: 17,
         confirmConversationReset: confirm,
       });
+      peer.chatError = "Peer pane error";
       onTestFinished(owner.subscribe(peer));
       // A plain presentation resume transfers the existing lane without a fresh item or event.
       const resumed = scheduleStoredChatOutboxDrain(peer, outbox, dependencies);
+      if (peerChange === "route") {
+        peer.sessionKey = second;
+      } else if (peerChange === "epoch") {
+        peer.connectionEpoch += 1;
+      }
       held.ready.resolve();
       await Promise.all([draining, resumed]);
-      expect(host.chatError).toBe("Other pane error");
-      if (fail) {
+      expect(held.load).toHaveBeenCalledOnce();
+      const expectedHost = movedTo === first ? host : peer;
+      if (expectedHost !== host) {
+        expect(host.chatError).toBe("Other pane error");
+      } else {
+        expect(peer.chatError).toBe("Peer pane error");
+      }
+      if (peerChange !== "none") {
         expect(confirm).not.toHaveBeenCalled();
         expect(send).not.toHaveBeenCalled();
-        const failed = expectDefined(owner.locate(peer, item.id)?.item, "failed peer command");
+        expect(owner.locate(peer, item.id)?.item.sendState).toBe("waiting-idle");
+        expect(peer.chatError).toBe("Peer pane error");
+      } else if (fail) {
+        expect(confirm).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        const failed = expectDefined(owner.locate(expectedHost, item.id)?.item, "failed command");
         expect(failed.sendState).toBe("failed");
         const error = expectDefined(failed.sendError, "peer command failure reason");
         expect(error).toEqual(expect.stringContaining("Synthetic command runtime unavailable"));
-        expect(peer.chatError).toBe(error);
+        expect(expectedHost.chatError).toBe(error);
       } else {
         expect(confirm).toHaveBeenCalledOnce();
         expect(send).toHaveBeenCalledOnce();
-        expect(send.mock.calls[0]?.[0]).toBe(peer);
-        expect(owner.locate(peer, item.id)).toBeUndefined();
+        expect(send.mock.calls[0]?.[0]).toBe(expectedHost);
+        expect(owner.locate(expectedHost, item.id)).toBeUndefined();
       }
     } finally {
       held.ready.resolve();
