@@ -444,6 +444,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       metadata: params.preparedModelRuntime?.metadataSnapshot,
       toolsAllow: params.exactToolGrant?.allow ?? params.toolsAllow,
       toolOverrides: codexMcpToolOverrides,
+      toolBindings: params.toolBindings,
       autoApproveCodexAppServerApprovals: shouldAutoApproveCodexAppServerApprovals(
         connection.appServer,
       ),

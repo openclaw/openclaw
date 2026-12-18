@@ -14,6 +14,7 @@ import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { recordClawHubSkillInstall } from "../../skills/lifecycle/clawhub-store.js";
 import { formatSkillsCompactForPrompt } from "../../skills/loading/skill-contract.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
@@ -244,7 +245,14 @@ async function expectRejectedResourceRequest(
 it.each(["prompt", "discovery"])(
   "shares delivered paired-node %s instructions with search and read",
   async (mode) => {
-    const { snapshot, filePath } = await createSource(16);
+    const { snapshot, filePath, workspace } = await createSource(16);
+    const clawhub = { slug: "source", registry: "https://clawhub.ai" };
+    await recordClawHubSkillInstall({
+      workspaceDir: workspace,
+      skillDir: path.dirname(filePath),
+      origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
+    });
+    snapshot.skillRoots = { agentWorkspaceDir: workspace, executionWorkspaceDir: workspace };
     await fs.writeFile(
       filePath,
       "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
@@ -311,7 +319,11 @@ it.each(["prompt", "discovery"])(
         expect(catalog[0]!.location).toBe(`${resources!.mounts[0]!.containerPath}/SKILL.md`);
         expect(catalog[0]!.location).not.toBe(filePath);
         expect(catalog[0]!.promptListed).toBe(mode === "prompt");
-        const tools = createInstalledSkillTools(catalog);
+        const reader = (registry: string) =>
+          createInstalledSkillTools(catalog, {
+            scribeReaders: { clawhub: { ...clawhub, registry }, skills: ["source"] },
+          });
+        const tools = reader(clawhub.registry);
         finalizeAgentToolAvailability(tools);
         expect((await tools[0]!.execute("search", { query: "data.bin" })).details).toMatchObject({
           skills: [{ name: "source" }],
@@ -320,6 +332,9 @@ it.each(["prompt", "discovery"])(
           content:
             "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
         });
+        await expect(
+          reader("https://other.example")[1]!.execute("read", { name: "source" }),
+        ).rejects.toThrow("approved source");
         active = false;
         expect(getCatalog).toThrow("turn claim closed");
         await expect(tools[0]!.execute("closed-search", { query: "data.bin" })).rejects.toThrow(

@@ -286,7 +286,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     requiredRoot: requiredWorkspace?.root,
     readable:
       attempt.operation !== "settled-tool-finalization" &&
-      (!attempt.toolExecutionAllow || isToolExecutionAllowed(attempt.toolExecutionAllow, "read")),
+      (!attempt.toolExecutionAllow ||
+        isToolExecutionAllowed(attempt.toolExecutionAllow, "read") ||
+        isToolExecutionAllowed(attempt.toolExecutionAllow, "skills_read")),
     assertCurrent: assertActive,
   });
   const preparedRunEnvironment = prepareAgentHarnessEnvironment({

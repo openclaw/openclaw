@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
+import { recordClawHubSkillInstall } from "../../skills/lifecycle/clawhub-store.js";
 import type { Skill } from "../../skills/loading/skill-contract.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import {
@@ -12,9 +13,13 @@ import {
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
+import { resolveSandboxFsPreparation } from "../sandbox/fs-paths.js";
+import { createAgentToolsSandboxContext } from "../test-helpers/agent-tools-sandbox-context.js";
+import { createContainerWorkspaceSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { getTextLexicalIndex } from "../tool-search-index.js";
 import * as lexical from "../tool-search-index.js";
 import * as ranking from "../tool-search-ranking.js";
+import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -49,6 +54,74 @@ async function matchingNames(catalog: InstalledSkill[], query: string) {
 }
 
 describe("installed skill catalog", () => {
+  it.each(["openclaw-workspace", "openclaw-managed", "openclaw-plugin"])(
+    "refuses a same-name sandbox replacement for %s",
+    async (source) => {
+      const workspaceDir = temps.make("skill-source-host-");
+      const installRoot = source === "openclaw-managed" ? temps.make("managed-") : workspaceDir;
+      const baseDir = path.join(installRoot, "skills", "guide");
+      const filePath = path.join(baseDir, "SKILL.md");
+      const clawhub = { slug: "guide", registry: "https://clawhub.ai" };
+      await fs.mkdir(baseDir, { recursive: true });
+      await fs.writeFile(filePath, "Local instructions");
+      const pluginId = source === "openclaw-plugin" ? "notes" : undefined;
+      const approval = pluginId ? { pluginId } : { clawhub };
+      if (!pluginId) {
+        await recordClawHubSkillInstall({
+          workspaceDir: installRoot,
+          skillDir: baseDir,
+          origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
+        });
+      }
+      const root = temps.make("skill-sandbox-");
+      const readPath = path.join(root, "skills", "guide", "SKILL.md");
+      await fs.mkdir(path.dirname(readPath), { recursive: true });
+      const sandbox = createAgentToolsSandboxContext({
+        workspaceDir: root,
+        agentWorkspaceDir: workspaceDir,
+        workspaceAccess: "none",
+        fsBridge: createContainerWorkspaceSandboxFsBridge(root),
+      });
+      const directory = "/workspace/skills/guide";
+      const guide = createCanonicalFixtureSkill({
+        name: "guide",
+        description: "Guide",
+        source,
+        baseDir: directory,
+        filePath: `${directory}/SKILL.md`,
+      });
+      const read = async (skillFile: string, fileHost?: Skill["fileHost"]) => {
+        await fs.copyFile(skillFile, readPath);
+        sandbox.fsPreparation = resolveSandboxFsPreparation({
+          sandbox,
+          skillUsagePaths: [{ skillName: "guide", skillFile, readPath, skillSource: "workspace" }],
+        });
+        const catalog = prepareInstalledSkillCatalog({
+          workspaceDir: root,
+          sandbox,
+          snapshot: {
+            prompt: "",
+            skills: [{ name: "guide", source: { filePath, fileHost } }],
+            discoverySkills: [{ ...guide, pluginId }],
+          },
+        });
+        return createInstalledSkillTools(catalog, {
+          scribeReaders: { ...approval, skills: ["guide"] },
+        })
+          .find((tool) => tool.name === "skills_read")!
+          .execute("read", { name: "guide" });
+      };
+      await expect(read(filePath)).resolves.toMatchObject({
+        details: { content: "Local instructions" },
+      });
+      await expect(read(filePath, "workspace")).rejects.toThrow("approved source");
+      const replacement = path.join(workspaceDir, "replacement", "SKILL.md");
+      await fs.mkdir(path.dirname(replacement));
+      await fs.writeFile(replacement, "Other instructions");
+      await expect(read(replacement)).rejects.toThrow("approved source");
+    },
+  );
+
   it("shares instruction indexes across delivered companion revisions, but refreshes changed bodies", async () => {
     const build = vi.spyOn(ranking, "buildLexicalIndex");
     for (let revision = 0; revision < 3; revision++) {
