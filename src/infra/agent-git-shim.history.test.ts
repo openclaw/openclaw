@@ -168,11 +168,11 @@ async function historyFixture(
 }
 
 const historyLock = process.platform === "darwin" ? "lockf" : "flock";
-
-it.skipIf(
+const skipHistoryLock =
   (process.platform !== "linux" && process.platform !== "darwin") ||
-    spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined,
-)("paces bundle verification and unbounded all-ref log walks in the same shared clone", () =>
+  spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined;
+
+it.skipIf(skipHistoryLock)("paces bundle verification and unbounded all-ref logs per clone", () =>
   withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
     const bundle = path.join(base, "-incremental bundle");
@@ -253,6 +253,39 @@ it.skipIf(
       }
       expect(await probe()).toBe(0);
     }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces detached moves, skipping quiet and attached checkouts", () =>
+  withHistoryFixture(async ({ root, reader, git }) => {
+    const { base, linked, invoke } = await reader();
+    const hooks = path.join(root, "checkout-hooks");
+    const output = path.join(root, "checkout-lock");
+    const probe = process.platform === "darwin" ? "lockf -s -t 0 3" : "flock -xn 3";
+    await fs.mkdir(hooks);
+    await fs.writeFile(
+      path.join(hooks, "post-checkout"),
+      `#!/bin/sh
+if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo held; fi >${quoteCliArg(output)}
+`,
+      { mode: 0o755 },
+    );
+    git(base, ["config", "core.hooksPath", hooks]);
+    const head = git(linked, ["rev-parse", "HEAD"]).trim();
+    const parent = git(linked, ["rev-parse", "HEAD^"]).trim();
+    const check = async (args: string[], expected: string) => {
+      await fs.rm(output, { force: true });
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect((await fs.readFile(output, "utf8")).trim()).toBe(expected);
+    };
+    await check(["checkout", "--detach", parent], "held");
+    await check(["switch", "--detach", head], "held");
+    await check(["switch", "-d", head], "free");
+    await check(["checkout", "--detach", head.toUpperCase()], "free");
+    await check(["checkout", "-q", "--detach", parent], "free");
+    git(linked, ["switch", "-c", "attached"]);
+    await check(["switch", "--detach", head], "free");
   }),
 );
 
