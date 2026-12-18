@@ -122,8 +122,9 @@ export function updateQueuedMessage(
   host: ChatQueueScopedSessionHost,
   id: string,
   update: (item: ChatQueueItem) => ChatQueueItem,
+  onPersistence?: Parameters<ReturnType<typeof chatOutboxOwner>["update"]>[2],
 ): ChatQueueItem | null {
-  return chatOutboxOwner(host).update(host, [{ id, update }])?.[0] ?? null;
+  return chatOutboxOwner(host).update(host, [{ id, update }], onPersistence)?.[0] ?? null;
 }
 
 export function excludeComposerAttachments(
@@ -154,17 +155,22 @@ export function removeDeliveredQueuedChatSendForRun(
   host: ChatQueueScopedSessionHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-): ChatQueueItem | null {
+): "retired" | "stale" | "storage-failed" {
   const match = readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (!match) {
-    return null;
+    return "retired";
   }
-  const removed = chatOutboxOwner(host).remove(host, match.id);
+  let failed = false;
+  const removed = chatOutboxOwner(host).remove(host, match.id, {
+    onPersistence: (outcome) => {
+      failed = outcome === "failed" || outcome === "unverified";
+    },
+  });
   if (!removed) {
-    return null;
+    return failed ? "storage-failed" : "stale";
   }
   releaseChatAttachmentPayloads(excludeComposerAttachments(host, removed.attachments));
-  return removed;
+  return "retired";
 }
 
 export function readDeliveredQueuedChatSendForRun(

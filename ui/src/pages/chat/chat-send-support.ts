@@ -226,11 +226,7 @@ export function retireDeliveredQueuedUserTurn(
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
     }
-    if (!stored || removeDeliveredQueuedChatSendForRun(host, runId, scope)) {
-      return "retired";
-    }
-    const retained = readDeliveredQueuedChatSendForRun(host, runId, scope);
-    return retained && sameQueuedDeliveryVersion(retained, stored) ? "storage-failed" : "stale";
+    return !stored ? "retired" : removeDeliveredQueuedChatSendForRun(host, runId, scope);
   }
   if (!stored) {
     preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
@@ -283,11 +279,7 @@ export function retireDeliveredQueuedUserTurn(
     if (options?.retainUntilConsumed) {
       return "retained";
     }
-    if (removeDeliveredQueuedChatSendForRun(host, runId, scope)) {
-      return "retired";
-    }
-    const retained = currentItem();
-    return retained && sameQueuedDeliveryVersion(retained, stored) ? "storage-failed" : "stale";
+    return removeDeliveredQueuedChatSendForRun(host, runId, scope);
   };
   const live = readQueuedMessageById(host, stored.id);
   const source =
@@ -331,15 +323,20 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const reason = result.status === "failed" ? result.reason : "missing";
-    const retained = updateQueuedMessage(host, stored.id, (item) =>
-      failOutboxPayload(
-        { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
-        reason,
-      ),
+    let persistenceFailed = false;
+    const retained = updateQueuedMessage(
+      host,
+      stored.id,
+      (item) =>
+        failOutboxPayload(
+          { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
+          reason,
+        ),
+      (outcome) => {
+        persistenceFailed = outcome === "failed" || outcome === "unverified";
+      },
     );
-    if (retained) return "retained";
-    const latest = currentItem();
-    return latest && sameQueuedDeliveryVersion(latest, current) ? "storage-failed" : "stale";
+    return retained ? "retained" : persistenceFailed ? "storage-failed" : "stale";
   });
 }
 

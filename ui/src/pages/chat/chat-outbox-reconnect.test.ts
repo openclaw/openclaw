@@ -9,6 +9,7 @@ import {
   captureChatOutboxAdmission,
   storageTargetForComposer,
   storedChatOutboxScopeKey,
+  subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -46,7 +47,10 @@ import {
   resolveQueuedChatLeaf,
 } from "./chat-send-queue-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import {
+  chatOfflineQueueStorageError,
+  retireDeliveredQueuedUserTurn,
+} from "./chat-send-support.ts";
 import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
@@ -1649,4 +1653,136 @@ it("rejects stale removal of a conflicting-agent row", () => {
     ),
   ).toBe("stale");
   expect(sessionStorage.getItem(target.key)).toBe(before);
+});
+
+it.each(["ok", "started"])(
+  "stops after an unverified %s acknowledgment removal even when the row is gone",
+  async (status) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: first,
+      currentSessionId: "first-physical",
+      chatQueue: [
+        {
+          ...queued("first-ack", "First input", 1, "waiting-idle", {
+            sendRunId: "first-ack-run",
+            sessionId: "first-physical",
+          }),
+          routingSessionKey: first,
+        },
+        { ...queued("peer-ack", "Peer input", 2, "waiting-idle"), routingSessionKey: second },
+      ],
+      requestHandlers: {
+        "chat.history": (params: unknown) =>
+          idleChatHistory(String(requireRecord(params, "history").sessionKey)),
+        "chat.send": (params: unknown) => ({
+          ...ack(status)(params),
+          ...(status === "ok" ? { messageSeq: 1 } : {}),
+        }),
+      },
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const key = storageTargetForComposer(host).key;
+    const originalSet = sessionStorage.setItem.bind(sessionStorage);
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    let removalWritten = false;
+    let failRead = false;
+    let failed = false;
+    const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+      originalSet(target, value);
+      if (
+        target === key &&
+        !value.includes('"id":"first-ack"') &&
+        value.includes('"id":"peer-ack"')
+      )
+        removalWritten = true;
+    });
+    const stop = subscribeStoredChatOutboxChanges(() => {
+      if (removalWritten && !failed) failRead = true;
+    });
+    const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (target === key && failRead && !failed) {
+        failed = true;
+        failRead = false;
+        throw new Error("Synthetic post-notification read failure");
+      }
+      return originalGet(target);
+    });
+    try {
+      await scheduleStoredChatOutboxDrain(
+        host,
+        listStoredChatOutboxes(host)[0]!,
+        chatOutboxDrainDependencies,
+        "first-ack",
+        {},
+      );
+      expect(failed).toBe(true);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(owner.locate(host, "first-ack")).toBeUndefined();
+      expect(owner.locate(host, "peer-ack")).toBeDefined();
+      expect(host.chatError).toBe(chatOfflineQueueStorageError());
+    } finally {
+      stop();
+      set.mockRestore();
+      get.mockRestore();
+    }
+  },
+);
+
+it("reports an unverified payload-failure update during retirement", async () => {
+  const host = makeChatHost({
+    sessionKey: "agent:main:main",
+    currentSessionId: "payload-physical",
+    chatQueue: [
+      queued("missing-payload", "Accepted attachment", 1, "sending", {
+        sendRunId: "missing-payload-run",
+        sendAttempts: 1,
+        attachments: [
+          { id: "missing-file", mimeType: "text/plain", fileName: "missing.txt", sizeBytes: 1 },
+        ],
+        attachmentPayload: {
+          key: "missing-payload-key",
+          tabId: "source-tab",
+          recoveryScope: "test-recovery-scope",
+        },
+      }),
+    ],
+    requestHandlers: {},
+  });
+  admitHostQueueItems(host);
+  const outbox = listStoredChatOutboxes(host)[0]!;
+  const key = storageTargetForComposer(host).key;
+  const originalSet = sessionStorage.setItem.bind(sessionStorage);
+  const originalGet = sessionStorage.getItem.bind(sessionStorage);
+  let markWritten = false;
+  let failRead = false;
+  let failed = false;
+  const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+    originalSet(target, value);
+    if (target === key && value.includes('"attachmentStorageError":"missing"')) markWritten = true;
+  });
+  const stop = subscribeStoredChatOutboxChanges(() => {
+    if (markWritten && !failed) failRead = true;
+  });
+  const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+    if (target === key && failRead && !failed) {
+      failed = true;
+      throw new Error("Synthetic failure-state verification error");
+    }
+    return originalGet(target);
+  });
+  try {
+    expect(await retireDeliveredQueuedUserTurn(host, "missing-payload-run", outbox)).toBe(
+      "storage-failed",
+    );
+    expect(failed).toBe(true);
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]?.attachmentStorageError).toBe("missing");
+  } finally {
+    stop();
+    set.mockRestore();
+    get.mockRestore();
+  }
 });

@@ -557,6 +557,7 @@ class ChatOutboxGatewayOwner {
   update(
     host: Host,
     updates: readonly { id: string; update: (item: ChatQueueItem) => ChatQueueItem }[],
+    onPersistence?: (outcome: ReturnType<typeof updateStoredChatComposerQueueItems>) => void,
   ): Array<ChatQueueItem | null> | null {
     const rows: Array<{
       item: ChatQueueItem;
@@ -573,14 +574,16 @@ class ChatOutboxGatewayOwner {
     }
     const durableRows = rows.filter((row) => row.durable);
     const outboxScope = durableRows[0]?.scope;
-    const applied =
-      !outboxScope ||
-      updateStoredChatComposerQueueItems(
-        host,
-        outboxScope.sessionKey,
-        durableRows.map(({ item, next }) => ({ expected: item, next })),
-        outboxScope.agentId,
-      ) === "committed";
+    const outcome = outboxScope
+      ? updateStoredChatComposerQueueItems(
+          host,
+          outboxScope.sessionKey,
+          durableRows.map(({ item, next }) => ({ expected: item, next })),
+          outboxScope.agentId,
+        )
+      : "committed";
+    onPersistence?.(outcome);
+    const applied = outcome === "committed";
     for (const { item, scope, next } of durableRows) {
       const live = next.sendState === "sending" || next.sendState === "executing-command";
       if (applied) {
@@ -625,7 +628,11 @@ class ChatOutboxGatewayOwner {
   remove(
     host: Host,
     id: string,
-    options?: { discard?: boolean; captured?: CapturedChatOutboxInput<VolatileInput> },
+    options?: {
+      discard?: boolean;
+      captured?: CapturedChatOutboxInput<VolatileInput>;
+      onPersistence?: (outcome: ReturnType<typeof updateStoredChatComposerQueueItems>) => void;
+    },
   ): ChatQueueItem | null {
     const captured = options?.captured;
     if (
@@ -645,20 +652,27 @@ class ChatOutboxGatewayOwner {
     const local = host.chatQueue.find((item) => item.id === id);
     const live = located && this.readLive(storedChatOutboxScopeKey(located.scope), id, durable);
     if (
-      (live &&
-        live.owner !== host &&
-        !(local && durable && LIVE_VERSION_KEYS.every((key) => local[key] === durable[key]))) ||
-      (located?.durable &&
-        updateStoredChatComposerQueueItems(
-          host,
-          located.scope.sessionKey,
-          [{ expected: located.item, next: null }],
-          located.scope.agentId,
-          options?.discard ? true : undefined,
-        ) !== "committed")
+      live &&
+      live.owner !== host &&
+      !(local && durable && LIVE_VERSION_KEYS.every((key) => local[key] === durable[key]))
     ) {
       this.syncHost(host);
       return null;
+    }
+    if (located?.durable) {
+      const outcome = updateStoredChatComposerQueueItems(
+        host,
+        located.scope.sessionKey,
+        [{ expected: located.item, next: null }],
+        located.scope.agentId,
+        options?.discard ? true : undefined,
+      );
+      // The row can disappear before failed verification; retirement needs the recorded outcome.
+      options?.onPersistence?.(outcome);
+      if (outcome !== "committed") {
+        this.syncHost(host);
+        return null;
+      }
     }
     if (located) {
       if (!durable && options?.discard && located.item.sendState === "failed") {
