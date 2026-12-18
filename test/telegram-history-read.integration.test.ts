@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createPluginRecord,
@@ -33,6 +34,11 @@ import {
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import { dispatchChannelMessageAction } from "../src/channels/plugins/message-action-dispatch.js";
 import { getPluginInstance } from "../src/plugins/plugin-instance-scope.js";
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 const CHAT = -1001;
 const TOPIC = 77;
@@ -366,5 +372,103 @@ describe("Telegram retained history through shared message dispatch", () => {
     expect((await read({ messageId: "9" }))?.details).toMatchObject({
       messages: [{ messageId: "9", body: "The launch codeword is cobalt" }],
     });
+  });
+});
+
+describe("Telegram history file download", () => {
+  const photo = (fileId: string) => ({
+    photo: [{ file_id: fileId, file_unique_id: `${fileId}-unique`, width: 1, height: 1 }],
+  });
+
+  async function download(
+    params: Record<string, unknown>,
+    overrides: Partial<ChannelMessageActionContext> = {},
+  ) {
+    return await dispatchChannelMessageAction({
+      ...context({ action: "download-file", ...overrides }),
+      params,
+    });
+  }
+
+  it("is offered on the message tool and serves retained history media as an image", async () => {
+    const tool = createMessageTool({
+      config: cfg,
+      agentAccountId: "default",
+      currentChannelProvider: "telegram",
+    });
+    expect(
+      Value.Check(tool.parameters, {
+        action: "download-file",
+        channel: "telegram",
+        fileId: "telegram:file/photo-id",
+      }),
+    ).toBe(true);
+    await record(17, { body: "", extra: photo("photo-id") });
+    const saved = await saveMediaBuffer(PNG, "image/png", "inbound");
+    await cache().recordResolvedMedia({
+      accountId: "default",
+      chatId: CHAT,
+      messageId: "17",
+      media: {
+        id: saved.id,
+        fileUniqueId: "photo-id-unique",
+        size: saved.size,
+        savedAt: Date.now(),
+        kind: "image",
+        contentType: "image/png",
+      },
+    });
+
+    const result = await download({ fileId: "telegram:file/photo-id" });
+
+    expect(telegramPlugin.actions?.resolveExecutionMode?.({ action: "download-file" })).toBe(
+      "local",
+    );
+    expect(result?.content).toContainEqual(expect.objectContaining({ type: "image" }));
+    expect(result?.content).toContainEqual({ type: "text", text: `Saved to ${saved.path}` });
+    expect(result?.details).toMatchObject({
+      ok: true,
+      messageId: "17",
+      mediaRef: "telegram:file/photo-id",
+      path: saved.path,
+      media: { outbound: false },
+    });
+  });
+
+  it("refuses file ids outside the readable current group topic", async () => {
+    await record(20, { body: "", threadId: 78, extra: photo("sibling-topic") });
+    await record(21, { body: "", accountId: "other", extra: photo("sibling-account") });
+    await record(22, { body: "", senderId: 2, extra: photo("blocked-sender") });
+    await record(23, { body: "", eligible: false, extra: photo("unauthenticated") });
+    await record(24, { body: "", extra: photo("readable") });
+
+    for (const fileId of [
+      "sibling-topic",
+      "sibling-account",
+      "blocked-sender",
+      "unauthenticated",
+      "never-seen",
+    ]) {
+      expect((await download({ fileId }))?.details).toMatchObject({ ok: false });
+    }
+    expect((await download({ fileId: "readable", messageId: "23" }))?.details).toMatchObject({
+      ok: false,
+    });
+    for (const overrides of [
+      { requesterSenderId: undefined },
+      { sessionKey: undefined },
+      { accountId: "other" },
+      { toolContext: { ...context().toolContext, currentChannelProvider: "discord" } },
+    ]) {
+      await expect(
+        download({ fileId: "readable", requesterSenderId: "1", sessionKey: SESSION }, overrides),
+      ).rejects.toThrow();
+    }
+    const siblingTopicSession = { ...context().toolContext, currentThreadTs: "78" };
+    expect(
+      (await download({ fileId: "readable" }, { toolContext: siblingTopicSession }))?.details,
+    ).toMatchObject({ ok: false });
+    await expect(download({ fileId: "readable", to: "-1002" })).rejects.toThrow(/exact topic/);
+    await expect(download({ fileId: "../readable" })).rejects.toThrow(/not a Telegram file/);
   });
 });

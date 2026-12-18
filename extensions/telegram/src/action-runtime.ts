@@ -41,6 +41,7 @@ import {
   type TelegramDroppedControl,
 } from "./button-types.js";
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
+import { downloadTelegramHistoryFileAction } from "./history-file-download.js";
 import { readTelegramHistoryAction } from "./history-read.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 import {
@@ -86,6 +87,7 @@ const TELEGRAM_ACTION_ALIASES = {
   ...TELEGRAM_MESSAGE_ACTION_MAP,
   createForumTopic: "createForumTopic",
   deleteMessage: "deleteMessage",
+  downloadFile: "downloadFile",
   editForumTopic: "editForumTopic",
   editMessage: "editMessage",
   searchSticker: "searchSticker",
@@ -178,6 +180,10 @@ export async function handleTelegramAction(
 
   if (action === "read") {
     return await readTelegramHistoryAction(params, cfg, options);
+  }
+
+  if (action === "downloadFile") {
+    return await downloadTelegramHistoryFileAction(params, cfg, options);
   }
 
   if (action === "emoji-list") {

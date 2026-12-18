@@ -620,6 +620,12 @@ export function resolveMediaAnalysisParams(
   return { prompt, modelOverride, maxBytesMb };
 }
 
+export function channelFileReferenceHint(input: string): string {
+  return /^[a-z][a-z0-9-]*:file\//i.test(input.trim())
+    ? " Channel attachment references must first be saved with the message tool's download-file action (fileId); pass the returned path here."
+    : "";
+}
+
 export function buildTextToolResult(
   result: TextToolResult,
   extraDetails: Record<string, unknown>,

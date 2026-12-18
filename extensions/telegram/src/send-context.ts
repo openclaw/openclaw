@@ -260,6 +260,7 @@ export type TelegramApiContext = {
   account: ResolvedTelegramAccount;
   ownerAgentId: string;
   api: TelegramApi;
+  transport?: TelegramTransport;
 };
 
 export async function withTelegramApiContext<T>(
@@ -289,10 +290,12 @@ export async function withTelegramApiContext<T>(
     });
   }
   let api: TelegramApi;
+  let transport: TelegramTransport | undefined;
   if (opts.api) {
     api = opts.api as TelegramApi;
   } else {
     const client = resolveTelegramClientOptions(account);
+    transport = client.transport;
     const fetch = client.clientOptions.fetch;
     const clientOptions = opts.assertPlatformSendAuthorized
       ? {
@@ -324,6 +327,7 @@ export async function withTelegramApiContext<T>(
     account,
     ownerAgentId,
     api,
+    ...(transport ? { transport } : {}),
   };
   const assertCurrent = opts.assertPlatformSendAuthorized
     ? () => {

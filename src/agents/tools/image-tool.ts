@@ -44,6 +44,7 @@ import {
 import {
   buildMediaReferenceDetails,
   buildTextToolResult,
+  channelFileReferenceHint,
   normalizeMediaReferenceList,
   REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
   resolveMediaToolSandboxConfig,
@@ -411,7 +412,7 @@ export function createImageTool(options?: {
           const { isDataUrl, isHttpUrl } = refInfo;
           if (refInfo.hasUnsupportedScheme) {
             return textResult(
-              `Unsupported image reference: ${pathRawInput}. Use a file path, a file:// URL, a data: URL, or an http(s) URL.`,
+              `Unsupported image reference: ${pathRawInput}. Use a file path, a file:// URL, a data: URL, or an http(s) URL.${channelFileReferenceHint(normalizedRef)}`,
               {
                 error: "unsupported_image_reference",
                 path: pathRawInput,

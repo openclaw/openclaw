@@ -46,21 +46,17 @@ import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
 import type { TelegramCachedMessageNode, TelegramReplyChainEntry } from "./message-cache-codec.js";
-import type { TelegramResolvedMedia } from "./message-cache-persistence.js";
 import {
   claimTelegramMessageDispatchReplay,
   commitTelegramMessageDispatchReplay,
   createTelegramMessageDispatchReplayGuard,
   releaseTelegramMessageDispatchReplay,
 } from "./message-dispatch-dedupe.js";
-import {
-  resolveTelegramInboundMediaUri,
-  resolveTelegramPromptMediaPath,
-} from "./prompt-media-path.js";
+import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
+import { resolveRetainedTelegramMedia } from "./retained-media.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
-const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
@@ -72,37 +68,6 @@ function createMediaBatchBudget(): AbortSignal {
     TELEGRAM_MEDIA_BATCH_BUDGET_MS,
   ).unref?.();
   return budget.signal;
-}
-
-function resolveRetainedTelegramMedia(params: {
-  media?: TelegramResolvedMedia;
-  sourceMessage: Parameters<typeof resolveMedia>[0]["ctx"]["message"];
-  maxBytes: number;
-  ttlHours?: number;
-}): TelegramMediaRef | undefined {
-  const media = params.media;
-  if (!media || media.size > params.maxBytes) {
-    return undefined;
-  }
-  if (params.ttlHours !== undefined && media.savedAt + params.ttlHours * HOUR_MS <= Date.now()) {
-    return undefined;
-  }
-  const path = resolveTelegramInboundMediaUri(media.id);
-  const fileName =
-    params.sourceMessage.document?.file_name ??
-    params.sourceMessage.audio?.file_name ??
-    params.sourceMessage.video?.file_name ??
-    params.sourceMessage.animation?.file_name;
-  return path
-    ? {
-        path,
-        kind: media.kind,
-        fileUniqueId: media.fileUniqueId,
-        ...(media.contentType ? { contentType: media.contentType } : {}),
-        ...(fileName ? { fileName } : {}),
-        ...(media.stickerMetadata ? { stickerMetadata: media.stickerMetadata } : {}),
-      }
-    : undefined;
 }
 
 export function createTelegramMessagePipeline({
