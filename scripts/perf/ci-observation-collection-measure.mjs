@@ -75,13 +75,16 @@ const log = [
 function measure(phase) {
   const sorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const original = Array.prototype.toSorted;
+  // oxlint-disable-next-line typescript/unbound-method -- Explicit apply preserves the receiver; finally restores the method.
   const originalCompare = String.prototype.localeCompare;
   if (values.counts) {
+    // oxlint-disable-next-line no-extend-native -- Count sorts only in this standalone probe; restore in finally.
     Array.prototype.toSorted = function (compare) {
       sorts.calls++;
       sorts.elements += this.length;
       return original.call(this, compare);
     };
+    // oxlint-disable-next-line no-extend-native -- Count merge comparisons too; restore in finally.
     String.prototype.localeCompare = function (...args) {
       sorts.localeComparisons++;
       return originalCompare.apply(this, args);
@@ -92,7 +95,9 @@ function measure(phase) {
   try {
     observations = collectTestObservations(log, context, graph, projection);
   } finally {
+    // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
     Array.prototype.toSorted = original;
+    // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
     String.prototype.localeCompare = originalCompare;
   }
   const collected = performance.now();
