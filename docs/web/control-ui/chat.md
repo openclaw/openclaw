@@ -351,6 +351,8 @@ Select a passage and choose **Ask in side chat**. Add a comment and press Enter 
 
 Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply.
 
+The pane header shows **Side chat** followed by the conversation title when available. Select **Show context** to read the earlier messages or **Hide context** to collapse them again. Hiding messages doesn't change what the agent can see.
+
 Side chat has the usual permissions and model controls. Closing the pane leaves the conversation in the sidebar. Archive it when you're done. On narrow screens, only the active pane appears.
 
 ### Session headline
