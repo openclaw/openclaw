@@ -50,6 +50,30 @@ async function retryContendedFinalization<T>(
   }
 }
 
+function waitForExecutionSettlement(
+  state: CronServiceState,
+  jobId: string,
+  executionSettlement: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
+) {
+  let expired = false;
+  return raceWithTimeout(
+    executionSettlement
+      .catch(() => undefined)
+      .then((settledResult) => {
+        if (expired) {
+          state.deps.log.info({ jobId }, "cron: execution settled after settlement grace");
+        }
+        return settledResult;
+      }),
+    CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS,
+    () => {
+      expired = true;
+      return { hadPotentialSideEffects: true };
+    },
+    { ref: false },
+  );
+}
+
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   results: readonly TimedCronRunOutcome[],
@@ -83,26 +107,7 @@ export async function finalizeCompletedCronRunOutcomes(
       });
     }
     const settlement = trackAsyncWork(async () => {
-      let expired = false;
-      const settled = await raceWithTimeout(
-        executionSettlement
-          .catch(() => undefined)
-          .then((settledResult) => {
-            if (expired) {
-              state.deps.log.info(
-                { jobId: outcome.jobId },
-                "cron: execution settled after settlement grace",
-              );
-            }
-            return settledResult;
-          }),
-        CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS,
-        () => {
-          expired = true;
-          return undefined;
-        },
-        { ref: false },
-      );
+      const settled = await waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
       await finalizeCompletedCronRunOutcomes(
         state,
         [
@@ -111,9 +116,7 @@ export async function finalizeCompletedCronRunOutcomes(
             runReceiptContext: result.runReceiptContext ?? context,
             sessionId: settledRestartSessionId(result, settled),
             hadPotentialSideEffects:
-              result.hadPotentialSideEffects ||
-              expired ||
-              settled?.hadPotentialSideEffects === true,
+              result.hadPotentialSideEffects || settled?.hadPotentialSideEffects === true,
           },
         ],
         opts,
@@ -130,6 +133,11 @@ export async function finalizeCompletedCronRunOutcomes(
   if (!outcomes.length) {
     return [];
   }
+  const receiptSettlements = outcomes.map(({ executionSettlement, jobId, runReceipt }) =>
+    executionSettlement && runReceipt
+      ? waitForExecutionSettlement(state, jobId, executionSettlement)
+      : undefined,
+  );
   const storeKey = state.deps.storeKey;
   const finalized: TimedCronRunOutcome[] = [];
   let committedSuccessfully = false;
@@ -197,11 +205,12 @@ export async function finalizeCompletedCronRunOutcomes(
         ) {
           continue;
         }
-        if (!outcome.executionSettlement || !outcome.runReceipt) {
+        const receiptSettlement = receiptSettlements[index];
+        if (!receiptSettlement) {
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await Promise.allSettled([outcome.executionSettlement]);
+          await receiptSettlement;
           const receiptInput = {
             ...input,
             snapshot: {
