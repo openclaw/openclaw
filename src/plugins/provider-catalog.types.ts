@@ -35,6 +35,7 @@ export type ProviderCatalogContext = {
     providerId?: string,
     options?: {
       oauthMarker?: string;
+      excludeProfileIds?: readonly string[];
     },
   ) => ReturnType<ProviderAuthResolver>;
 };
