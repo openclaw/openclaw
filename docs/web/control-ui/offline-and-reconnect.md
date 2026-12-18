@@ -322,3 +322,7 @@ Authenticated app documents include the presentation config from
 `control-ui-config.json`, so the first render shows the configured assistant
 identity before the WebSocket connects. These documents are private and
 `no-store`. Reconnects refresh the Gateway's config.
+
+<a id="temporary-disconnections" />
+
+During a disconnect, loaded data and page-local drafts stay in memory but may be stale. Reconnecting never replays Gateway actions.
