@@ -81,7 +81,11 @@ export function canonicalizeConfiguredMcpServer(
     next.transport = transportAlias;
   }
   if (isKnownCliMcpTypeAlias(next.type)) {
-    reportMigration?.("type", transportAlias ? "transport" : "command (stdio transport)", typeof server.transport === "string");
+    reportMigration?.(
+      "type",
+      transportAlias ? "transport" : "command (stdio transport)",
+      typeof server.transport === "string",
+    );
     delete next.type;
   }
   for (const [legacy, canonical, type] of [
@@ -109,7 +113,11 @@ export function canonicalizeConfiguredMcpServer(
       codex.defaultToolsApprovalMode = codex.default_tools_approval_mode;
     }
     if (Object.hasOwn(codex, "default_tools_approval_mode")) {
-      reportMigration?.("codex.default_tools_approval_mode", "codex.defaultToolsApprovalMode", typeof originalCodex?.defaultToolsApprovalMode === "string");
+      reportMigration?.(
+        "codex.default_tools_approval_mode",
+        "codex.defaultToolsApprovalMode",
+        typeof originalCodex?.defaultToolsApprovalMode === "string",
+      );
     }
     delete codex.default_tools_approval_mode;
     next.codex = codex;
@@ -126,7 +134,11 @@ export function migrateLegacyConfiguredMcpServer(
     if (typeof next.enabled !== "boolean") {
       next.enabled = !next.disabled;
     }
-    reportMigration?.("disabled", typeof server.enabled === "boolean" ? "enabled" : "enabled (the inverse boolean)", typeof server.enabled === "boolean");
+    reportMigration?.(
+      "disabled",
+      typeof server.enabled === "boolean" ? "enabled" : "enabled (the inverse boolean)",
+      typeof server.enabled === "boolean",
+    );
     delete next.disabled;
   }
   for (const [alias, canonical] of MCP_SERVER_TIMEOUT_ALIASES) {

@@ -1073,11 +1073,20 @@ it.each([undefined, true, false])(
       outcome: { status: "succeeded", at: Date.now() },
     };
     const failed = acceptCapabilities === true;
-    const migration = "Moved the plugin listener from oldPort to listener.port. Existing listener settings were kept.";
-    const removal = "Removed the plugin’s legacy enable flag. The current enabled setting is unchanged.";
+    const migration =
+      "Moved the plugin listener from oldPort to listener.port. Existing listener settings were kept.";
+    const removal =
+      "Removed the plugin’s legacy enable flag. The current enabled setting is unchanged.";
     const historyWrites = vi.spyOn(writes, "recordUpdateRunStepAsync");
     const result = {
-      ...(acceptCapabilities === undefined ? {} : { configChanges: [{ kind: "migration", message: migration }, { kind: "migration", message: removal }] }),
+      ...(acceptCapabilities === undefined
+        ? {}
+        : {
+            configChanges: [
+              { kind: "migration", message: migration },
+              { kind: "migration", message: removal },
+            ],
+          }),
       status: failed ? "warning" : "ok",
       changed: true,
       sync: {
@@ -1172,7 +1181,11 @@ it.each([undefined, true, false])(
       expect(summary).toContain(migration);
       expect(summary).toContain(removal);
       expect(maintained?.configMigrations).toHaveLength(2);
-      expect(historyWrites.mock.calls.filter(([, input]) => input.configChanges?.some((change) => change.kind === "migration"))).toHaveLength(1);
+      expect(
+        historyWrites.mock.calls.filter(([, input]) =>
+          input.configChanges?.some((change) => change.kind === "migration"),
+        ),
+      ).toHaveLength(1);
     }
     if (failed) {
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
@@ -1202,7 +1215,7 @@ it.each([undefined, true, false])(
     vi.mocked(runCommandWithTimeout).mockRejectedValueOnce(new Error("offline on a later boot"));
     await bootReady();
     await Promise.all(backgroundWork);
-    expect(await getUpdateRunAsync(run.runId, options)).toEqual(maintained);
+    expect(await getUpdateRunAsync(run.runId, options, true)).toEqual(maintained);
   },
 );
 

@@ -65,8 +65,12 @@ export async function readUpdateRunStatus(onHealed?: () => void, includeConfigMi
     const staleGuidance = activeRun ? staleUpdateRunGuidance(activeRun) : undefined;
     return {
       ...(runReconciliationError ? { runReconciliationError } : {}),
-      ...(activeRun ? { activeRun: includeConfigMigrations ? activeRun : toPublicUpdateRun(activeRun) } : {}),
-      ...(lastRun ? { lastRun: includeConfigMigrations ? lastRun : toPublicUpdateRun(lastRun) } : {}),
+      ...(activeRun
+        ? { activeRun: includeConfigMigrations ? activeRun : toPublicUpdateRun(activeRun) }
+        : {}),
+      ...(lastRun
+        ? { lastRun: includeConfigMigrations ? lastRun : toPublicUpdateRun(lastRun) }
+        : {}),
       ...(staleGuidance && activeRun
         ? { staleRun: { runId: activeRun.runId, guidance: staleGuidance } }
         : {}),

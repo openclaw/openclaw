@@ -72,7 +72,9 @@ export function retireLegacyAgentDefaultMarkers<T extends object>(raw: T) {
         return [id, entry];
       }
       const { default: _marker, ...canonical } = entry;
-      changes.push("Removed agents.entries.*.default. Agent selection now follows the configured ownership rules.");
+      changes.push(
+        "Removed agents.entries.*.default. Agent selection now follows the configured ownership rules.",
+      );
       return [id, canonical];
     }),
   );

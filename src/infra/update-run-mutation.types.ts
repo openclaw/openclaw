@@ -1,5 +1,5 @@
-import type { UpdateDoctorConfigChange } from "./update-doctor-config.js";
 import type { SqliteWorkerCommand } from "./sqlite-worker-contract.js";
+import type { UpdateDoctorConfigChange } from "./update-doctor-config.js";
 import type { PluginCohortRecoveryWriteBinding } from "./update-plugin-cohort-schema.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import type {

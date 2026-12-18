@@ -119,7 +119,9 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec
         return;
       }
       delete tailscale.resetOnExit;
-      changes.push("Removed gateway.tailscale.resetOnExit. Managed Tailscale routes now end automatically with the Gateway lifecycle.");
+      changes.push(
+        "Removed gateway.tailscale.resetOnExit. Managed Tailscale routes now end automatically with the Gateway lifecycle.",
+      );
     },
   },
   {
@@ -136,7 +138,9 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec
       if (!deleteRetiredPath(getRecord(raw.gateway)?.controlUi, ["dangerouslyDisableDeviceAuth"])) {
         return;
       }
-      changes.push("Removed gateway.controlUi.dangerouslyDisableDeviceAuth. Control UI browsers use the normal device-pairing flow.");
+      changes.push(
+        "Removed gateway.controlUi.dangerouslyDisableDeviceAuth. Control UI browsers use the normal device-pairing flow.",
+      );
     },
   },
   {

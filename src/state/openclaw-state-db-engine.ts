@@ -6,7 +6,10 @@ import {
   getPostgresPhysicalFacts,
   requireNativeDatabaseFile,
 } from "../infra/database-engine/physical-facts.js";
-import { assertPostgresCatalog, hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
+import {
+  assertPostgresCatalog,
+  hasPostgresCatalogColumn,
+} from "../infra/database-engine/postgres-catalog.js";
 import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
@@ -106,15 +109,21 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
     ),
   );
   if (facts.version === OPENCLAW_STATE_SCHEMA_VERSION) {
-    const hasConfigMigrations = hasPostgresCatalogColumn(facts.catalog, "update_runs", "config_migrations_json");
+    const hasConfigMigrations = hasPostgresCatalogColumn(
+      facts.catalog,
+      "update_runs",
+      "config_migrations_json",
+    );
     assertPostgresCatalog(
       facts.catalog.filter(
         (fact) => !fact.kind.endsWith("Definition") && fact.table !== "openclaw_schema_meta",
       ),
-      runtime.expectedCatalog.filter((fact) =>
-        !absent.has(fact.table) &&
-        (hasConfigMigrations || fact.table !== "update_runs" ||
-          !hasPostgresCatalogColumn([fact], "update_runs", "config_migrations_json")),
+      runtime.expectedCatalog.filter(
+        (fact) =>
+          !absent.has(fact.table) &&
+          (hasConfigMigrations ||
+            fact.table !== "update_runs" ||
+            !hasPostgresCatalogColumn([fact], "update_runs", "config_migrations_json")),
       ),
       { allowAdditive: true },
     );
@@ -492,8 +501,10 @@ export const stateEngineSchema: StoreSchema & {
     if (!fragment) {
       throw new Error("Update history PostgreSQL fragment is missing");
     }
-    const value = { table: "update_runs", column: "config_migrations_json",
-      sql: fragment.sql.replace(/^  "config_migrations_json" text COLLATE "C",\r?\n/mu, ""),
+    const value = {
+      table: "update_runs",
+      column: "config_migrations_json",
+      sql: fragment.sql.replace(/^ {2}"config_migrations_json" text COLLATE "C",\r?\n/mu, ""),
     };
     Object.defineProperty(this, "postgresWithoutOptionalColumn", {
       value,
@@ -542,20 +553,32 @@ export function ensureStatePostgresFragment(db: PostgresSqlConnection, table: st
       facts.catalog.some((fact) => fact.kind === "table" && fact.table === name),
     )
   ) {
-    if (table !== "update_runs" || hasPostgresCatalogColumn(facts.catalog, table, "config_migrations_json")) {
+    if (
+      table !== "update_runs" ||
+      hasPostgresCatalogColumn(facts.catalog, table, "config_migrations_json")
+    ) {
       return;
     }
-    if (!stageSqliteTransactionState(db, {
-      commit: () => publishSqliteDatabaseSchemaChange(db),
-      invalidate: () => publishSqliteDatabaseSchemaChange(db),
-    })) {
+    if (
+      !stageSqliteTransactionState(db, {
+        commit: () => publishSqliteDatabaseSchemaChange(db),
+        invalidate: () => publishSqliteDatabaseSchemaChange(db),
+      })
+    ) {
       throw new Error("PostgreSQL update receipt columns require the owner's transaction");
     }
     invalidateLocalSqliteSchemaAdmissions(db);
     // sqlite-allow-raw -- Feature-owned bare nullable receipt column.
     db.exec('ALTER TABLE update_runs ADD COLUMN config_migrations_json text COLLATE "C"');
-    admitPostgresPhysicalFacts({ db, namespace: facts.namespace, storeId: facts.storeId,
-      store: facts.store, version: facts.version, schema: stateEngineSchema, recordSchema: true });
+    admitPostgresPhysicalFacts({
+      db,
+      namespace: facts.namespace,
+      storeId: facts.storeId,
+      store: facts.store,
+      version: facts.version,
+      schema: stateEngineSchema,
+      recordSchema: true,
+    });
     admitStatePostgres(db, false);
     return;
   }

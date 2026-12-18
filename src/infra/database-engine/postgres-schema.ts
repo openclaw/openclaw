@@ -143,7 +143,9 @@ export function postgresSchemaSql(
         : fragment.activation === "version-additive",
     ) ?? [];
   const optional = schema.postgresWithoutOptionalColumn;
-  const optionalFragment = schema.postgresFragments?.find((fragment) => optional && fragment.tables.includes(optional.table));
+  const optionalFragment = schema.postgresFragments?.find(
+    (fragment) => optional && fragment.tables.includes(optional.table),
+  );
   const ordered = new Map<string, string>();
   const add = (fragment: (typeof active)[number]) => {
     if (ordered.has(fragment.id)) {
@@ -179,7 +181,10 @@ export function postgresSchemaSql(
     return `;\n${ddl}`;
   });
   const eager =
-    optional && !optionalFragment && catalog && !hasPostgresCatalogColumn(catalog, optional.table, optional.column)
+    optional &&
+    !optionalFragment &&
+    catalog &&
+    !hasPostgresCatalogColumn(catalog, optional.table, optional.column)
       ? optional.sql
       : schema.postgres;
   return [eager ?? "", ...ordered.values(), ...searchSql].join("\n");

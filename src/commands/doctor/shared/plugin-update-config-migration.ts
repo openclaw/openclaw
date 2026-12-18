@@ -109,14 +109,28 @@ export async function preparePluginUpdateConfigMigration(params: {
         ),
       ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, changes: [], selectedIds, selectedPending, inspected, warnings };
+        return {
+          config: params.config,
+          changes: [],
+          selectedIds,
+          selectedPending,
+          inspected,
+          warnings,
+        };
       }
       const config = restoreDoctorConfigReferences(
         contracts,
         migrated.config,
         prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return { config, changes: migrated.changes, selectedIds, selectedPending, inspected, warnings };
+      return {
+        config,
+        changes: migrated.changes,
+        selectedIds,
+        selectedPending,
+        inspected,
+        warnings,
+      };
     });
     params.assertCurrent();
     const { config, changes, selectedIds, selectedPending, inspected, warnings } = prepared;

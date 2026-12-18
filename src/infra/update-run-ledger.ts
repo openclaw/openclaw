@@ -1,8 +1,8 @@
-import { ensureUpdateRunConfigMigrationsSchema } from "../state/openclaw-state-db-schema-additive.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { UPDATE_RUN_DRIVER_LIMIT } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
+import { ensureUpdateRunConfigMigrationsSchema } from "../state/openclaw-state-db-schema-additive.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import {
@@ -69,7 +69,8 @@ import {
   mutateRunInTransaction,
   persistRun,
   UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
-  updateRunSchemaCompatibility, updateRunLedgerSchema as schema,
+  updateRunSchemaCompatibility,
+  updateRunLedgerSchema as schema,
 } from "./update-run-write.js";
 import { readWindowsUserSid } from "./windows-user-sid.js";
 
@@ -466,7 +467,11 @@ export function reconcilePackageOwnerRefusal(
       const query = getNodeSqliteKysely<LedgerDatabase>(db).selectFrom("update_runs");
       const latest = executeSqliteQueryTakeFirstSync(
         db,
-        query.select(UPDATE_RUN_METADATA_COLUMNS).orderBy("created_at_ms", "desc").orderBy("run_id", "desc").limit(1),
+        query
+          .select(UPDATE_RUN_METADATA_COLUMNS)
+          .orderBy("created_at_ms", "desc")
+          .orderBy("run_id", "desc")
+          .limit(1),
       );
       if (
         !latest ||
@@ -501,7 +506,12 @@ export function reconcilePackageOwnerRefusal(
       return true;
     },
     options,
-    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.run", busyTimeoutMs: options.busyTimeoutMs },
+    {
+      schemaSql: schema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.run",
+      busyTimeoutMs: options.busyTimeoutMs,
+    },
   );
 }
 
@@ -536,7 +546,11 @@ export function finishInterruptedUpdatePreview(
   runExistingOpenClawStateWriteTransaction(
     ({ db }) => finishInterruptedRunInTransaction(db, expected, "skipped", options),
     options,
-    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.preview.interrupted" },
+    {
+      schemaSql: schema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.preview.interrupted",
+    },
   );
 }
 
@@ -581,7 +595,11 @@ export function finishInterruptedUpdateBeforeActivation(
       assertCurrent();
     },
     options,
-    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.interrupted" },
+    {
+      schemaSql: schema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.interrupted",
+    },
   );
   if (updateResult) {
     reportUpdateResult?.(updateResult);

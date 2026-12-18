@@ -91,7 +91,11 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
       );
     },
     {},
-    { schemaSql: updateRunLedgerSchema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.history.warning" },
+    {
+      schemaSql: updateRunLedgerSchema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.history.warning",
+    },
   );
 }
 

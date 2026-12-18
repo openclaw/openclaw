@@ -19,9 +19,13 @@ import {
 } from "../../infra/install-package-dir.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { UpdateRequesterRevokedError } from "../../infra/update-requester-authority.js";
-import { createUpdateRun, finishUpdateRun, getUpdateRunAsync } from "../../infra/update-run-ledger.js";
-import { getUpdateRunHistoryStatusAsync } from "../../infra/update-run-reader.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  getUpdateRunAsync,
+} from "../../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
+import { getUpdateRunHistoryStatusAsync } from "../../infra/update-run-reader.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { resolvePluginInstallTransactionRequest } from "../../plugins/install-transaction.js";
 import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
@@ -752,80 +756,128 @@ it.each([1, 5])("bounds publication retries after %s late writes", async (writes
   );
 });
 
-it.each(["records only", "records and config", "unchanged", "completed history", "later failure"] as const)(
+it.each([
+  "records only",
+  "records and config",
+  "unchanged",
+  "completed history",
+  "later failure",
+] as const)(
   "runs the original-state copy before plugin records publish, never without a change (%s)",
   async (shape) => {
     const history = shape === "completed history" || shape === "later failure";
     const changesConfig = shape === "records and config" || history;
     const runId = "00000000-0000-4000-8000-000000000091";
-    await withOpenClawTestState({ label: "updater-plugin-copy-first", env: { OPENCLAW_UPDATE_RUN_ID: history ? runId : undefined } }, async (state) => {
-      const config: OpenClawConfig = { plugins: { enabled: false } };
-      const prepared = await prepareUpdate(state, config);
-      const preparedWrite = await readConfigFileSnapshotForWrite();
-      const records = { next: { source: "archive" as const } };
-      mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
-        ...convergenceResult(cfg),
-        ...(shape === "unchanged"
-          ? {}
-          : { changes: ["Installed fixture next."], installRecords: records }),
-        ...(changesConfig
-          ? {
-              config: { ...cfg, plugins: { ...cfg.plugins, entries: { next: { enabled: true } } } },
-              configChanges: ["Enabled fixture next."],
-            }
-          : {}),
-      }));
-      const terminal = history ? finishUpdateRun(createUpdateRun({ runId, trigger: "cli" }, { env: state.env }).runId,
-        shape === "completed history" ? { status: "skipped", reason: "already-current" } : { status: "succeeded" }, { env: state.env }) : undefined;
-      if (shape === "completed history") {
-        expect((await getUpdateRunHistoryStatusAsync({ env: state.env }, { includeConfigMigrations: true })).lastRun).toBeUndefined();
-      }
-      if (shape === "later failure") {
-        vi.spyOn(registryRefresh, "refreshPluginRegistryAfterConfigMutation").mockRejectedValueOnce(new Error("registry refresh failed"));
-      }
-      const indexAtCopy: unknown[] = [];
-      const pending = updatePluginsAfterCoreUpdate({
-        ...prepared,
-        configChanged: false,
-        configWriteOptions: preparedWrite.writeOptions,
-        beforeRecordPublication: async () => {
-          indexAtCopy.push(
-            await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
+    await withOpenClawTestState(
+      {
+        label: "updater-plugin-copy-first",
+        env: { OPENCLAW_UPDATE_RUN_ID: history ? runId : undefined },
+      },
+      async (state) => {
+        const config: OpenClawConfig = { plugins: { enabled: false } };
+        const prepared = await prepareUpdate(state, config);
+        const preparedWrite = await readConfigFileSnapshotForWrite();
+        const records = { next: { source: "archive" as const } };
+        mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
+          ...convergenceResult(cfg),
+          ...(shape === "unchanged"
+            ? {}
+            : { changes: ["Installed fixture next."], installRecords: records }),
+          ...(changesConfig
+            ? {
+                config: {
+                  ...cfg,
+                  plugins: { ...cfg.plugins, entries: { next: { enabled: true } } },
+                },
+                configChanges: ["Enabled fixture next."],
+              }
+            : {}),
+        }));
+        const terminal = history
+          ? finishUpdateRun(
+              createUpdateRun({ runId, trigger: "cli" }, { env: state.env }).runId,
+              shape === "completed history"
+                ? { status: "skipped", reason: "already-current" }
+                : { status: "succeeded" },
+              { env: state.env },
+            )
+          : undefined;
+        if (shape === "completed history") {
+          expect(
+            (
+              await getUpdateRunHistoryStatusAsync(
+                { env: state.env },
+                { includeConfigMigrations: true },
+              )
+            ).lastRun,
+          ).toBeUndefined();
+        }
+        if (shape === "later failure") {
+          vi.spyOn(
+            registryRefresh,
+            "refreshPluginRegistryAfterConfigMutation",
+          ).mockRejectedValueOnce(new Error("registry refresh failed"));
+        }
+        const indexAtCopy: unknown[] = [];
+        const pending = updatePluginsAfterCoreUpdate({
+          ...prepared,
+          configChanged: false,
+          configWriteOptions: preparedWrite.writeOptions,
+          beforeRecordPublication: async () => {
+            indexAtCopy.push(
+              await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
+            );
+          },
+        });
+        let result: Awaited<ReturnType<typeof updatePluginsAfterCoreUpdate>> | undefined;
+        if (shape === "later failure") {
+          await expect(pending).rejects.toThrow("registry refresh failed");
+        } else {
+          result = await pending;
+        }
+        expect(indexAtCopy.slice(0, 1)).toEqual(shape === "unchanged" ? [] : [{}]);
+        const persisted = await readPersistedInstalledPluginIndexInstallRecordsAsync({
+          env: state.env,
+        });
+        expect(persisted).toEqual(shape === "unchanged" ? {} : records);
+        if (result) {
+          expect(result.reloadTargets).toEqual(
+            shape === "unchanged"
+              ? undefined
+              : [{ pluginId: "next", installHash: hashStableJson(persisted?.next) }],
           );
-        },
-      });
-      let result: Awaited<ReturnType<typeof updatePluginsAfterCoreUpdate>> | undefined;
-      if (shape === "later failure") {
-        await expect(pending).rejects.toThrow("registry refresh failed");
-      } else {
-        result = await pending;
-      }
-      expect(indexAtCopy.slice(0, 1)).toEqual(shape === "unchanged" ? [] : [{}]);
-      const persisted = await readPersistedInstalledPluginIndexInstallRecordsAsync({
-        env: state.env,
-      });
-      expect(persisted).toEqual(shape === "unchanged" ? {} : records);
-      if (result) {
-      expect(result.reloadTargets).toEqual(
-        shape === "unchanged"
-          ? undefined
-          : [{ pluginId: "next", installHash: hashStableJson(persisted?.next) }],
-      );
-      expect(result.configChanges?.filter((change) => change.kind === "migration") ?? []).toEqual(
-        changesConfig && !history ? [{ kind: "migration", message: "Enabled fixture next." }] : [],
-      );
-      }
-      if (history) {
-        const retained = await getUpdateRunAsync(runId, { env: state.env }, true);
-        expect(retained).toMatchObject({ status: terminal!.status, phase: "finished", finishedAtMs: terminal!.finishedAtMs, configMigrations: [{ kind: "migration", message: "Enabled fixture next." }] });
-        expect(renderUpdateRunSummary(retained!)).toContain("Enabled fixture next.");
-        expect((await getUpdateRunHistoryStatusAsync({ env: state.env }, { includeConfigMigrations: true })).lastRun?.configMigrations).toEqual(retained?.configMigrations);
-      }
-      if (changesConfig) {
-        const saved = (await readConfigFileSnapshot()).sourceConfig;
-        expect(saved.plugins?.entries?.next?.enabled).toBe(true);
-      }
-    });
+          expect(
+            result.configChanges?.filter((change) => change.kind === "migration") ?? [],
+          ).toEqual(
+            changesConfig && !history
+              ? [{ kind: "migration", message: "Enabled fixture next." }]
+              : [],
+          );
+        }
+        if (history) {
+          const retained = await getUpdateRunAsync(runId, { env: state.env }, true);
+          expect(retained).toMatchObject({
+            status: terminal!.status,
+            phase: "finished",
+            finishedAtMs: terminal!.finishedAtMs,
+            configMigrations: [{ kind: "migration", message: "Enabled fixture next." }],
+          });
+          expect(renderUpdateRunSummary(retained!)).toContain("Enabled fixture next.");
+          expect(
+            (
+              await getUpdateRunHistoryStatusAsync(
+                { env: state.env },
+                { includeConfigMigrations: true },
+              )
+            ).lastRun?.configMigrations,
+          ).toEqual(retained?.configMigrations);
+        }
+        if (changesConfig) {
+          const saved = (await readConfigFileSnapshot()).sourceConfig;
+          expect(saved.plugins?.entries?.next?.enabled).toBe(true);
+        }
+      },
+    );
   },
 );
 

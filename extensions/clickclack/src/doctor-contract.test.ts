@@ -19,6 +19,8 @@ describe("ClickClack doctor contract", () => {
       reconnectMs: 2,
       accounts: { work: { reconnectMs: 4 } },
     });
-    expect(result.changes).toEqual(["Removed ClickClack timeoutSeconds overrides. ClickClack now uses its request and model-run defaults."]);
+    expect(result.changes).toEqual([
+      "Removed ClickClack timeoutSeconds overrides. ClickClack now uses its request and model-run defaults.",
+    ]);
   });
 });

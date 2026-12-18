@@ -13,7 +13,10 @@ import {
 
 export type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
   Partial<
-    Pick<UpdateRunRecord, "phase" | "before" | "after" | "verification" | "steps" | "origin" | "configMigrations">
+    Pick<
+      UpdateRunRecord,
+      "phase" | "before" | "after" | "verification" | "steps" | "origin" | "configMigrations"
+    >
   >;
 
 export function resolveUpdateRunVerifiedServingVersion(
@@ -162,8 +165,11 @@ export function renderUpdateRunSummary(
       ? [
           ...new Set(
             run.configMigrations?.map((change) => change.message) ??
-              run.steps?.flatMap((step) => step.status === "completed" && step.configChange?.kind === "migration"
-                ? [step.configChange.message] : []),
+              run.steps?.flatMap((step) =>
+                step.status === "completed" && step.configChange?.kind === "migration"
+                  ? [step.configChange.message]
+                  : [],
+              ),
           ),
         ]
       : [];

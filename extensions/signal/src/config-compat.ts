@@ -555,11 +555,15 @@ function finishLegacySignalTransportMigration(
       delete entry.transport;
     }
     for (const key of LEGACY_SIGNAL_TRANSPORT_FIELDS) {
-      if (Object.hasOwn(entry, key)) { removedSettings.add(key); }
+      if (Object.hasOwn(entry, key)) {
+        removedSettings.add(key);
+      }
     }
     clearLegacyTransportFields(entry);
   }
-  if (Object.hasOwn(nextSignal, "apiMode")) { removedSettings.add("apiMode"); }
+  if (Object.hasOwn(nextSignal, "apiMode")) {
+    removedSettings.add("apiMode");
+  }
   delete nextSignal.apiMode;
   if (hasContainerTransportWithoutEffectiveAccount(next)) {
     return pendingSignalTransportMigration(cfg, PENDING_LEGACY_CONTAINER_ACCOUNT_WARNING);
@@ -568,7 +572,9 @@ function finishLegacySignalTransportMigration(
     config: next,
     changes: [
       "Signal connection settings now live in channels.signal.transport or channels.signal.accounts.*.transport, on the account that owns the connection.",
-      ...(removedSettings.size ? [`Removed legacy Signal connection settings: ${[...removedSettings].join(", ")}.`] : []),
+      ...(removedSettings.size
+        ? [`Removed legacy Signal connection settings: ${[...removedSettings].join(", ")}.`]
+        : []),
     ],
   };
 }

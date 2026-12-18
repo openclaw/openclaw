@@ -10,7 +10,8 @@ import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { inspectUpdateRunAbandonment } from "./update-run-activity.js";
 import {
-  decodeRun, UPDATE_RUN_METADATA_COLUMNS,
+  decodeRun,
+  UPDATE_RUN_METADATA_COLUMNS,
   hasStoredUpdateRecovery,
   readUpdateRunRecord,
 } from "./update-run-read.kernel.js";
@@ -91,8 +92,9 @@ export function readUpdateRunReconciliationCandidates(
     if (!tableExists(db, "update_runs")) {
       return [];
     }
-    return executeSqliteQuerySync(db, selection.select(UPDATE_RUN_METADATA_COLUMNS).orderBy("run_id")).rows.map((row) =>
-      inspectUpdateRunReconciliation(db, decodeRun(row), input),
-    );
+    return executeSqliteQuerySync(
+      db,
+      selection.select(UPDATE_RUN_METADATA_COLUMNS).orderBy("run_id"),
+    ).rows.map((row) => inspectUpdateRunReconciliation(db, decodeRun(row), input));
   });
 }

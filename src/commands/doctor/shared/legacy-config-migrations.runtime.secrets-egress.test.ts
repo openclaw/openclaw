@@ -19,7 +19,7 @@ it("repairs unusable hostname entries even for a disabled proxy", () => {
   migration.apply(raw, changes);
   expect(raw).toEqual({ secrets: { egressProxy: { enabled: false } } });
   expect(changes).toEqual([
-    'Removed unusable secrets.egressProxy.bypassHosts entries: 123, "api.example.com:443".',
+    "Removed unusable entries from secrets.egressProxy.bypassHosts. No replacement hostnames were added.",
   ]);
   expect(validateConfigObjectRaw(raw).ok).toBe(true);
 });

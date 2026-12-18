@@ -9,21 +9,37 @@ import {
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "./update-run-legacy-expiry.js";
 import type {
   UpdateRunReconciliationCandidate,
   UpdateRunReconciliationInput,
 } from "./update-run-reconciliation.types.js";
+import type { UpdateRunRecord } from "./update-run-record.js";
 import { UPDATE_RECOVERY_KEY_PREFIX } from "./update-run-recovery-keys.js";
 import { UpdateRunRecordSchema } from "./update-run-schema.js";
-import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
 
-export type UpdateRunRow = Omit<UpdateRuns, "config_migrations_json"> & { config_migrations_json?: string | null };
+export type UpdateRunRow = Omit<UpdateRuns, "config_migrations_json"> & {
+  config_migrations_json?: string | null;
+};
 export const UPDATE_RUN_METADATA_COLUMNS = [
-  "run_id", "created_at_ms", "updated_at_ms", "trigger", "phase", "status", "reason",
-  "origin_json", "target_json", "before_json", "after_json", "steps_json",
-  "verification_json", "repair_json", "confirmed_at_ms", "finished_at_ms", "downtime_ms",
+  "run_id",
+  "created_at_ms",
+  "updated_at_ms",
+  "trigger",
+  "phase",
+  "status",
+  "reason",
+  "origin_json",
+  "target_json",
+  "before_json",
+  "after_json",
+  "steps_json",
+  "verification_json",
+  "repair_json",
+  "confirmed_at_ms",
+  "finished_at_ms",
+  "downtime_ms",
 ] as const;
 
 const JSON_FIELDS = [
@@ -65,12 +81,20 @@ export function decodeRun(row: UpdateRunRow): UpdateRunRecord {
   return {
     ...record,
     ...(typeof row.config_migrations_json === "string"
-      ? { configMigrations: UpdateRunConfigMigrationsSchema.parse(JSON.parse(row.config_migrations_json)) }
+      ? {
+          configMigrations: UpdateRunConfigMigrationsSchema.parse(
+            JSON.parse(row.config_migrations_json),
+          ),
+        }
       : {}),
   };
 }
 
-export function readUpdateRunRecord(db: EngineConnection, runId: string, includeConfigMigrations = false) {
+export function readUpdateRunRecord(
+  db: EngineConnection,
+  runId: string,
+  includeConfigMigrations = false,
+) {
   const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
     .selectFrom("update_runs")
     .where("run_id", "=", runId);
@@ -174,17 +198,32 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
         eb.or([
           eb.not(hasStep(eb, "requested", "skipped")),
           ...(completeReceipts ? [eb("config_migrations_json", "is not", null)] : []),
-          eb.exists(eb.selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
-            .select("step.key")
-            .where((step) => step.and([
-              step(jsonExtractText(db, step.ref("step.value"), "status"), "=", "completed"),
-              step(jsonExtractText(db, jsonExtractText(db, step.ref("step.value"), "configChange"), "kind"), "=", "migration"),
-            ]))),
+          eb.exists(
+            eb
+              .selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
+              .select("step.key")
+              .where((step) =>
+                step.and([
+                  step(jsonExtractText(db, step.ref("step.value"), "status"), "=", "completed"),
+                  step(
+                    jsonExtractText(
+                      db,
+                      jsonExtractText(db, step.ref("step.value"), "configChange"),
+                      "kind",
+                    ),
+                    "=",
+                    "migration",
+                  ),
+                ]),
+              ),
+          ),
         ]),
       ]),
     );
   }
-  const ordered = query.orderBy("created_at_ms", "desc").orderBy("run_id", "desc")
+  const ordered = query
+    .orderBy("created_at_ms", "desc")
+    .orderBy("run_id", "desc")
     .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20))));
   const rows = input.includeConfigMigrations
     ? executeSqliteQuerySync(db, ordered.clearSelect().selectAll()).rows
@@ -216,10 +255,18 @@ export function canReconcileUpdateRunCandidates(
   );
 }
 
-export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection, includeConfigMigrations = false) {
+export function readUpdateRunHistoryStatusInDatabase(
+  db: EngineConnection,
+  includeConfigMigrations = false,
+) {
   return {
     activeRun: readActiveUpdateRun(db, includeConfigMigrations),
-    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run", started: true, includeConfigMigrations })[0],
+    lastRun: readUpdateRuns(db, {
+      limit: 1,
+      excludeReason: "dry-run",
+      started: true,
+      includeConfigMigrations,
+    })[0],
     expiredRun: readUpdateRuns(db, { limit: 1, reason: LEGACY_UPDATE_RUN_EXPIRED_REASON })[0],
   };
 }

@@ -40,10 +40,15 @@ export async function recordTrialConfigMigrations(
   }
   try {
     const context = captureOpenClawStateWorkerContext({ env });
-    await recordUpdateRunStepAsync(runId, {
-      step: "startup-config", status: "completed",
-      configChanges: changes.map((message) => ({ kind: "migration", message })),
-    }, { env, context });
+    await recordUpdateRunStepAsync(
+      runId,
+      {
+        step: "startup-config",
+        status: "completed",
+        configChanges: changes.map((message) => ({ kind: "migration", message })),
+      },
+      { env, context },
+    );
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;

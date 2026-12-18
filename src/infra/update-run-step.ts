@@ -1,7 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatUpdateDoctorConfigChange } from "./update-doctor-config.js";
-import type { UpdateRunStepInput } from "./update-run-mutation.types.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
+import type { UpdateRunStepInput } from "./update-run-mutation.types.js";
 import {
   summarizeUpdateStepFailure,
   type UpdateRunRecord,
@@ -141,18 +141,18 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStepInp
         detail: text(detail),
       })),
     ),
-    ...(step.configChanges ?? [])
-      .filter((change) => change.kind === "key")
-      .slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT)
-      .map((change, index) => {
-        const configChange = { kind: change.kind, key: text(change.key) };
-        return {
-          step: text(`doctor-config:${step.name}:${index}`),
-          status: "completed" as const,
-          detail: text(formatUpdateDoctorConfigChange(configChange)),
-          configChange,
-        };
-      }),
+    ...(step.configChanges ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT).map((change, index) => {
+      const configChange =
+        change.kind === "key"
+          ? { kind: change.kind, key: text(change.key) }
+          : { kind: change.kind, message: text(change.message) };
+      return {
+        step: text(`doctor-config:${step.name}:${index}`),
+        status: "completed" as const,
+        detail: text(formatUpdateDoctorConfigChange(configChange)),
+        configChange,
+      };
+    }),
   ];
 }
 
@@ -162,16 +162,20 @@ export function appendUpdateRunConfigMigrations(
 ): void {
   const migrations = changes?.filter((change) => change.kind === "migration");
   if (migrations?.length) {
-    record.configMigrations = [...new Map(
-      [...(record.configMigrations ?? []), ...migrations].map((change) => [change.message, change]),
-    ).values()];
+    record.configMigrations = [
+      ...new Map(
+        [...(record.configMigrations ?? []), ...migrations].map((change) => [
+          change.message,
+          change,
+        ]),
+      ).values(),
+    ];
   }
 }
 
-export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps" | "configMigrations">>(
-  record: T,
-  additionalSteps: readonly UpdateStepResult[],
-): T {
+export function projectUpdateRunResultSteps<
+  T extends Pick<UpdateRunRecord, "steps" | "configMigrations">,
+>(record: T, additionalSteps: readonly UpdateStepResult[]): T {
   if (additionalSteps.length === 0) {
     return record;
   }
@@ -188,7 +192,10 @@ export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "ste
     }
   }
   const projected = { ...record, steps: [...steps.values()] };
-  appendUpdateRunConfigMigrations(projected, additionalSteps.flatMap((step) => step.configChanges ?? []));
+  appendUpdateRunConfigMigrations(
+    projected,
+    additionalSteps.flatMap((step) => step.configChanges ?? []),
+  );
   return projected;
 }
 

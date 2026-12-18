@@ -95,7 +95,12 @@ export async function repairLegacyConfigForUpdateChannel(params: {
   plan?: LegacyConfigUpdatePlan;
   configWriteOptions?: ConfigWriteOptions;
   jsonMode: boolean;
-}): Promise<{ snapshot: ConfigSnapshot; repaired: boolean; warnings?: string[] }> {
+}): Promise<{
+  snapshot: ConfigSnapshot;
+  repaired: boolean;
+  changes?: string[];
+  warnings?: string[];
+}> {
   const contracts = await readPluginDoctorContracts({
     config: params.configSnapshot.sourceConfig,
     surface: "configRepair",
@@ -138,5 +143,10 @@ export async function repairLegacyConfigForUpdateChannel(params: {
   });
 
   const snapshot = await readConfigFileSnapshot();
-  return { snapshot, repaired: snapshot.valid, ...diagnostics };
+  return {
+    snapshot,
+    repaired: snapshot.valid,
+    ...(snapshot.valid ? { changes: plan.changes } : {}),
+    ...diagnostics,
+  };
 }

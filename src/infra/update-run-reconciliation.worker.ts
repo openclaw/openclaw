@@ -17,7 +17,11 @@ import type {
 } from "./update-run-reconciliation.types.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "./update-run-record.js";
 import { upsertStep } from "./update-run-step-upsert.js";
-import { persistRun, updateRunSchemaCompatibility, updateRunLedgerSchema as schema } from "./update-run-write.js";
+import {
+  persistRun,
+  updateRunSchemaCompatibility,
+  updateRunLedgerSchema as schema,
+} from "./update-run-write.js";
 
 type LedgerDatabase = Pick<DB, "update_runs">;
 
@@ -160,6 +164,11 @@ export function reconcileUpdateRunCandidatesInWorker(
       return { current, reconciled };
     },
     options,
-    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.run", busyTimeoutMs: options.busyTimeoutMs },
+    {
+      schemaSql: schema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.run",
+      busyTimeoutMs: options.busyTimeoutMs,
+    },
   );
 }

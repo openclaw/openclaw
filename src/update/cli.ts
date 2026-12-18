@@ -33,7 +33,11 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import { finishUpdateRunRecord, toPublicUpdateRun, type UpdateRunRecord } from "../infra/update-run-record.js";
+import {
+  finishUpdateRunRecord,
+  toPublicUpdateRun,
+  type UpdateRunRecord,
+} from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -452,7 +456,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    defaultRuntime.writeJson(record ? toPublicUpdateRun(record) : { status: "unknown", runId: request?.runId });
+    defaultRuntime.writeJson(
+      record ? toPublicUpdateRun(record) : { status: "unknown", runId: request?.runId },
+    );
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
@@ -719,7 +725,9 @@ async function followRun(
             if (hasCommandProcessCleanupError(error)) {
               throw error;
             }
-            defaultRuntime.error("The update finished, but its settings history could not be read.");
+            defaultRuntime.error(
+              "The update finished, but its settings history could not be read.",
+            );
             return record;
           }
         }

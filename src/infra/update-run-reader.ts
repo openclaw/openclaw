@@ -39,7 +39,10 @@ export function getUpdateRun(
   includeConfigMigrations = false,
 ): UpdateRunRecord | undefined {
   return withUpdateRunRead(
-    ({ db }) => (tableExists(db, "update_runs") ? readUpdateRunRecord(db, runId, includeConfigMigrations) : undefined),
+    ({ db }) =>
+      tableExists(db, "update_runs")
+        ? readUpdateRunRecord(db, runId, includeConfigMigrations)
+        : undefined,
     options,
   );
 }
@@ -85,7 +88,12 @@ export async function getUpdateRunAsync(
   includeConfigMigrations = false,
 ): Promise<UpdateRunRecord | undefined> {
   return await withArtifactPreservingStateReads(() =>
-    readUpdateRunAsync(runId, options, { preferIndependentWarmRead: true }, includeConfigMigrations),
+    readUpdateRunAsync(
+      runId,
+      options,
+      { preferIndependentWarmRead: true },
+      includeConfigMigrations,
+    ),
   );
 }
 
@@ -188,7 +196,9 @@ export async function getUpdateRunStatusAsync(
 
 export async function getUpdateRunHistoryStatusAsync(
   options: OpenClawStateDatabaseOptions = {},
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & { includeConfigMigrations?: boolean } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
+    includeConfigMigrations?: boolean;
+  } = {},
 ): Promise<{
   activeRun?: UpdateRunRecord;
   lastRun?: UpdateRunRecord;
@@ -200,7 +210,9 @@ export async function getUpdateRunHistoryStatusAsync(
 async function readUpdateRunStatusAsync(
   type: "updateRuns.status" | "updateRuns.historyStatus",
   options: OpenClawStateDatabaseOptions,
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & { includeConfigMigrations?: boolean } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
+    includeConfigMigrations?: boolean;
+  } = {},
 ) {
   const reply = await executeExistingOpenClawStateRead(
     options,
@@ -213,7 +225,9 @@ async function readUpdateRunStatusAsync(
 export async function listUpdateRunsAsync(
   input: UpdateRunListInput = {},
   options: OpenClawStateDatabaseOptions = {},
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & { includeConfigMigrations?: boolean } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
+    includeConfigMigrations?: boolean;
+  } = {},
 ): Promise<UpdateRunRecord[]> {
   const reply = await withArtifactPreservingStateReads(() =>
     executeExistingOpenClawStateRead(

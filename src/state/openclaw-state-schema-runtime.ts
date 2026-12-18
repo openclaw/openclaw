@@ -89,7 +89,7 @@ export function withLegacySessionInbox(schema: string): string {
 }
 
 export function withLegacyUpdateRunConfigMigrations(schema: string): string {
-  return schema.replace(/^  config_migrations_json TEXT,\r?\n/mu, "");
+  return schema.replace(/^ {2}config_migrations_json TEXT,\r?\n/mu, "");
 }
 
 export function getOpenClawStatePredecessorSchema(version: number): string {

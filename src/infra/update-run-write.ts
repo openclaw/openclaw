@@ -1,16 +1,20 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
-import type { DB } from "../state/openclaw-state-db.generated.js";
 import { ensureUpdateRunConfigMigrationsSchema } from "../state/openclaw-state-db-schema-additive.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
-import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { completeUpdateFailureSummary } from "./update-failure-result.js";
 import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
-import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunPhasePatch, UpdateRunStepInput } from "./update-run-mutation.types.js";
 import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
@@ -28,7 +32,9 @@ import { upsertStep } from "./update-run-step-upsert.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 import { recordUpdateRunVerificationRecord } from "./update-run-verification.js";
 
-export const updateRunSchemaCompatibility = { allowedMissingColumns: ["update_runs.config_migrations_json"] };
+export const updateRunSchemaCompatibility = {
+  allowedMissingColumns: ["update_runs.config_migrations_json"],
+};
 
 export const updateRunLedgerSchema = getOpenClawStateFeatureSchemaSql("update_runs", {
   endMarker: "ON update_runs(status, created_at_ms DESC, run_id);",
@@ -146,20 +152,38 @@ export function persistRun(
   let retainedMigrations: string | null | undefined;
   if (record.configMigrations?.length) {
     ensureUpdateRunConfigMigrationsSchema(db);
-    const retained = executeSqliteQueryTakeFirstSync(db, getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
-      .selectFrom("update_runs").select("config_migrations_json").where("run_id", "=", record.runId));
+    const retained = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
+        .selectFrom("update_runs")
+        .select("config_migrations_json")
+        .where("run_id", "=", record.runId),
+    );
     retainedMigrations = retained?.config_migrations_json;
-    const previous = typeof retained?.config_migrations_json === "string"
-      ? UpdateRunConfigMigrationsSchema.parse(JSON.parse(retained.config_migrations_json))
-      : (previousMetadata ? UpdateRunRecordSchema.parse(JSON.parse(previousMetadata)).steps : record.steps)
-          .flatMap((step) => step.status === "completed" && step.configChange?.kind === "migration" ? [step.configChange] : []);
-    record.configMigrations = [...new Map([...previous, ...record.configMigrations]
-      .map((change) => [change.message, change])).values()];
+    const previous =
+      typeof retained?.config_migrations_json === "string"
+        ? UpdateRunConfigMigrationsSchema.parse(JSON.parse(retained.config_migrations_json))
+        : (previousMetadata
+            ? UpdateRunRecordSchema.parse(JSON.parse(previousMetadata)).steps
+            : record.steps
+          ).flatMap((step) =>
+            step.status === "completed" && step.configChange?.kind === "migration"
+              ? [step.configChange]
+              : [],
+          );
+    record.configMigrations = [
+      ...new Map(
+        [...previous, ...record.configMigrations].map((change) => [change.message, change]),
+      ).values(),
+    ];
   }
   const row = encodeRun(record, options);
   const { config_migrations_json: _configMigrations, ...metadataRow } = row;
-  if (record.configMigrations?.length && retainedMigrations === row.config_migrations_json &&
-      previousMetadata === JSON.stringify({ ...record, configMigrations: undefined })) {
+  if (
+    record.configMigrations?.length &&
+    retainedMigrations === row.config_migrations_json &&
+    previousMetadata === JSON.stringify({ ...record, configMigrations: undefined })
+  ) {
     return decodeRun(metadataRow);
   }
   record.updatedAtMs = Math.max(Date.now(), record.updatedAtMs + 1);

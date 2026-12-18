@@ -65,9 +65,9 @@ describe("feishu normalizeCompatibilityConfig streaming aliases", () => {
     expect(accounts.work?.heartbeat).toBeUndefined();
     expect(accounts.empty?.heartbeat).toBeUndefined();
     expect(changes).toEqual([
-      "Removed channels.feishu.heartbeat (legacy Feishu fields were never read by runtime).",
-      "Removed channels.feishu.accounts.work.heartbeat (legacy Feishu fields were never read by runtime).",
-      "Removed channels.feishu.accounts.empty.heartbeat (legacy Feishu fields were never read by runtime).",
+      "Removed channels.feishu.heartbeat because these legacy Feishu settings never affected message delivery. No replacement is needed.",
+      "Removed channels.feishu.accounts.*.heartbeat because these legacy Feishu settings never affected message delivery. No replacement is needed.",
+      "Removed channels.feishu.accounts.*.heartbeat because these legacy Feishu settings never affected message delivery. No replacement is needed.",
     ]);
   });
 });
@@ -99,7 +99,7 @@ describe("feishu webhook route doctor migration", () => {
           : `Normalized ${scope} to its HTTP request path.`;
       expect(result.changes).toEqual([
         change("channels.feishu.webhookPath"),
-        change("channels.feishu.accounts.main.webhookPath"),
+        change("channels.feishu.accounts.*.webhookPath"),
       ]);
     }
 

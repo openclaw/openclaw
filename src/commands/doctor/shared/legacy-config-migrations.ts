@@ -58,7 +58,9 @@ export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
             ? ' Session import dates now use agents.defaults.userTimezone or the local timezone instead of dreaming.timezone. Preview with "openclaw memory session-backfill" and include adjacent days in --from and --to if messages near midnight are missing.'
             : "";
         delete entry.config.dreaming;
-        changes.push(`Dreaming no longer runs and has no automatic replacement. Your memory notes and manual session imports remain available. Removed plugins.entries.${id}.config.dreaming.${dateHint}`);
+        changes.push(
+          `Dreaming no longer runs and has no automatic replacement. Your memory notes and manual session imports remain available. Removed plugins.entries.${id}.config.dreaming.${dateHint}`,
+        );
       }
     },
   })),

@@ -25,7 +25,7 @@ import {
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
+import { projectUpdateRunResultSteps } from "../infra/update-run-step.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
@@ -461,15 +461,25 @@ export function registerLegacyHeartbeatDriverTests() {
           expect(result.signal, output).toBeNull();
           expect(result.code, output).toBe(0);
           const receipt = await consumeUpdatePostInstallDoctorResult(resultPath);
-          const summary = renderUpdateRunSummary({
-            status: "succeeded",
-            reason: null,
-            steps: updateRunStepsFromResultStep({
-              name: "openclaw doctor",
-              exitCode: result.code,
-              configChanges: receipt?.configChanges,
-            }),
-          });
+          const summary = renderUpdateRunSummary(
+            projectUpdateRunResultSteps(
+              {
+                status: "succeeded" as const,
+                reason: null,
+                steps: [],
+              },
+              [
+                {
+                  name: "openclaw doctor",
+                  command: "openclaw doctor",
+                  cwd: runtimeRoot,
+                  durationMs: 0,
+                  exitCode: result.code,
+                  configChanges: receipt?.configChanges,
+                },
+              ],
+            ),
+          );
           if (unrelatedRepair) {
             expect(summary).toContain("Removed agents.defaults.compaction.memoryFlush.model");
             expect(summary).toContain("memory flushes now use the active session model");

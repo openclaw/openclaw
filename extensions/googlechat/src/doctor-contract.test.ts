@@ -31,7 +31,7 @@ describe("googlechat doctor contract", () => {
     expect(result.config.channels?.googlechat).toEqual({ accounts: { work: {} } });
     expect(result.changes).toEqual([
       "Removed channels.googlechat.actions.reactions (Google Chat does not support reactions).",
-      "Removed channels.googlechat.accounts.work.actions.reactions (Google Chat does not support reactions).",
+      "Removed channels.googlechat.accounts.*.actions.reactions (Google Chat does not support reactions).",
     ]);
   });
   it("detects and promotes legacy nested DM access at root and account scope", () => {

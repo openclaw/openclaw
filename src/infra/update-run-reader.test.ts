@@ -184,7 +184,8 @@ describe("update run history reads", () => {
       const running = 'from "update_runs" where "status" = ?';
       const targeted = `${running} and "run_id" in (?, ?) and "run_id" != ?`;
       const ids = ["running", other.runId, runId, other.runId];
-      const projection = 'select "run_id", "created_at_ms", "updated_at_ms", "trigger", "phase", "status", "reason", "origin_json", "target_json", "before_json", "after_json", "steps_json", "verification_json", "repair_json", "confirmed_at_ms", "finished_at_ms", "downtime_ms"';
+      const projection =
+        'select "run_id", "created_at_ms", "updated_at_ms", "trigger", "phase", "status", "reason", "origin_json", "target_json", "before_json", "after_json", "steps_json", "verification_json", "repair_json", "confirmed_at_ms", "finished_at_ms", "downtime_ms"';
       const fullRead = `${projection} ${running} order by "run_id"`;
       expect(reads.splice(0)).toEqual([
         [false, `select "status" ${targeted} order by "run_id" limit ?`, [...ids, 1]],

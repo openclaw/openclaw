@@ -273,8 +273,8 @@ describe("slack doctor", () => {
       "Moved channels.slack.chunkMode → channels.slack.streaming.chunkMode.",
       "Moved channels.slack.blockStreaming → channels.slack.streaming.block.enabled.",
       "Moved channels.slack.blockStreamingCoalesce → channels.slack.streaming.block.coalesce.",
-      "Moved channels.slack.accounts.work.streaming (boolean) → channels.slack.accounts.work.streaming.mode (off).",
-      "Moved channels.slack.accounts.work.nativeStreaming → channels.slack.accounts.work.streaming.nativeTransport.",
+      "Moved channels.slack.accounts.*.streaming (boolean) → channels.slack.accounts.*.streaming.mode (off).",
+      "Moved channels.slack.accounts.*.nativeStreaming → channels.slack.accounts.*.streaming.nativeTransport.",
     ]) {
       expect(result.changes).toContain(expectedChange);
     }
@@ -307,7 +307,7 @@ describe("slack doctor", () => {
     ]).toEqual([{ threadParticipation: false }, { threadParticipation: true }, undefined]);
     expect(result.changes).toEqual([
       "Moved channels.slack.thread.requireExplicitMention → channels.slack.implicitMentions.threadParticipation (false).",
-      "Moved channels.slack.accounts.work.thread.requireExplicitMention → channels.slack.accounts.work.implicitMentions.threadParticipation (true).",
+      "Moved channels.slack.accounts.*.thread.requireExplicitMention → channels.slack.accounts.*.implicitMentions.threadParticipation (true).",
     ]);
   });
 });

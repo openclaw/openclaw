@@ -145,9 +145,7 @@ export function protectActiveAuthProfileConfig(params: {
     }
     const profiles = ensureConfigAuthProfiles(config);
     profiles[profileId] = repaired;
-    repairs.push(
-      "Repaired provider and mode metadata in auth.profiles for active authentication.",
-    );
+    repairs.push("Repaired provider and mode metadata in auth.profiles for active authentication.");
   }
 
   return { config, repairs, warnings };

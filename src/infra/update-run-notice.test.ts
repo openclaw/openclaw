@@ -46,7 +46,7 @@ describe("update conversation notices", () => {
     expect(text.split("\n")).toEqual([
       headline,
       ...(status === "rolled-back" ? ["Update failed before completion (restart-unhealthy)."] : []),
-      ...(status === "succeeded"
+      ...(status === "succeeded" || reason === "already-current"
         ? ["Settings changed:", `- ${migration.configChange.message}`]
         : []),
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
@@ -74,7 +74,7 @@ describe("update conversation notices", () => {
         [
           expectedHeadline,
           "Failed step: plugins.",
-          ...(status === "succeeded"
+          ...(status === "succeeded" || reason === "already-current"
             ? ["Settings changed:", `- ${migration.configChange.message}`]
             : []),
           `Next: ${action}`,

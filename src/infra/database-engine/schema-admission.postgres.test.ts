@@ -2,22 +2,22 @@ import { channel } from "node:diagnostics_channel";
 import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { stateEngineSchema, admitStatePostgres } from "../../state/openclaw-state-db-engine.js";
+import type { DB } from "../../state/openclaw-state-db.generated.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../kysely-sync.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import {
   captureSqliteDatabaseAdmissions,
   revokeSqliteDatabaseAdmissions,
 } from "../sqlite-database-admission.js";
-import { StartupMaintenanceRequiredError } from "../startup-maintenance-required.js";
-import { stateEngineSchema, admitStatePostgres } from "../../state/openclaw-state-db-engine.js";
-import type { DB } from "../../state/openclaw-state-db.generated.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../kysely-sync.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
+import { StartupMaintenanceRequiredError } from "../startup-maintenance-required.js";
 import { encodeRun } from "../update-run-codec.js";
+import { renderUpdateRunSummary } from "../update-run-notice.js";
 import { readUpdateRunRecord } from "../update-run-read.kernel.js";
 import { createUpdateRunRecordFixture } from "../update-run-record.test-support.js";
 import { applyUpdateRunStep, mutateRunInTransaction } from "../update-run-write.js";
-import { renderUpdateRunSummary } from "../update-run-notice.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import type { StoreSchema } from "./contract.js";
 import {
@@ -62,14 +62,31 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       const previous: StoreSchema = {
         ...stateEngineSchema,
         postgresWithoutOptionalColumn: undefined,
-        postgresFragments: stateEngineSchema.postgresFragments.map((fragment) => fragment.tables.includes("update_runs")
-          ? { ...fragment, sql: previousSql, activation: "version-additive" as const }
-          : fragment),
+        postgresFragments: stateEngineSchema.postgresFragments.map((fragment) =>
+          fragment.tables.includes("update_runs")
+            ? { ...fragment, sql: previousSql, activation: "version-additive" as const }
+            : fragment,
+        ),
       };
-      using store = createPostgresEngineTestFixture({ directory: dirs.make("pg-update-receipt-"), connection: connection!, schemaPrefix: "update_receipt", schema: previous });
+      using store = createPostgresEngineTestFixture({
+        directory: dirs.make("pg-update-receipt-"),
+        connection: connection!,
+        schemaPrefix: "update_receipt",
+        schema: previous,
+      });
       const old = store.open();
-      const run = createUpdateRunRecordFixture("00000000-0000-4000-8000-000000000099", { status: "succeeded", phase: "finished", finishedAtMs: 1_000 });
-      executeSqliteQuerySync(old, getNodeSqliteKysely<Pick<DB, "update_runs">>(old).insertInto("update_runs").values(encodeRun(run, {})));
+      admitStatePostgres(old, true);
+      const run = createUpdateRunRecordFixture("00000000-0000-4000-8000-000000000099", {
+        status: "succeeded",
+        phase: "finished",
+        finishedAtMs: 1_000,
+      });
+      executeSqliteQuerySync(
+        old,
+        getNodeSqliteKysely<Pick<DB, "update_runs">>(old)
+          .insertInto("update_runs")
+          .values(encodeRun(run, {})),
+      );
       const seal = old.prepare("SELECT * FROM openclaw_schema_meta").get();
       store.invalidate();
       const current = store.open(stateEngineSchema);
@@ -78,24 +95,55 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       expect(current.prepare("SELECT * FROM openclaw_schema_meta").get()).toEqual(seal);
       const changes = [
         { kind: "migration" as const, message: "Moved legacy heartbeat settings to Automations." },
-        { kind: "migration" as const, message: "Removed agents.defaults.compaction.memoryFlush.model; memory flushes now use the active session model and its fallback chain." },
+        {
+          kind: "migration" as const,
+          message:
+            "Removed agents.defaults.compaction.memoryFlush.model; memory flushes now use the active session model and its fallback chain.",
+        },
       ];
-      runSqliteImmediateTransactionSync(current, () => mutateRunInTransaction(current, run.runId,
-        (record) => applyUpdateRunStep(record, { step: "plugins:config", status: "completed", configChanges: changes }), {}));
+      runSqliteImmediateTransactionSync(current, () =>
+        mutateRunInTransaction(
+          current,
+          run.runId,
+          (record) =>
+            applyUpdateRunStep(record, {
+              step: "plugins:config",
+              status: "completed",
+              configChanges: changes,
+            }),
+          {},
+        ),
+      );
       const updatedSeal = current.prepare("SELECT * FROM openclaw_schema_meta").get();
       expect(updatedSeal?.ddl_hash).toBe(seal?.ddl_hash);
       expect(updatedSeal?.version).toBe(seal?.version);
-      const column = getPostgresPhysicalFacts(current)?.catalog.find((fact) => fact.kind === "column" && fact.table === "update_runs" && typeof fact.value === "object" && fact.value !== null && "name" in fact.value && fact.value.name === "config_migrations_json");
+      const column = getPostgresPhysicalFacts(current)?.catalog.find(
+        (fact) =>
+          fact.kind === "column" &&
+          fact.table === "update_runs" &&
+          typeof fact.value === "object" &&
+          fact.value !== null &&
+          "name" in fact.value &&
+          fact.value.name === "config_migrations_json",
+      );
       expect(column?.value).toMatchObject({ type: "text", nullable: true, default: null });
       const metadata = readUpdateRunRecord(current, run.runId)!;
       expect(metadata.configMigrations).toBeUndefined();
-      executeSqliteQuerySync(current, getNodeSqliteKysely<Pick<DB, "update_runs">>(current).updateTable("update_runs").set(encodeRun(metadata, {})).where("run_id", "=", run.runId));
+      executeSqliteQuerySync(
+        current,
+        getNodeSqliteKysely<Pick<DB, "update_runs">>(current)
+          .updateTable("update_runs")
+          .set(encodeRun(metadata, {}))
+          .where("run_id", "=", run.runId),
+      );
       store.invalidate();
       const reopened = store.open(previous);
       const retained = readUpdateRunRecord(reopened, run.runId, true)!;
       expect(retained.configMigrations).toEqual(changes);
       expect(retained.status).toBe("succeeded");
-      for (const change of changes) { expect(renderUpdateRunSummary(retained)).toContain(change.message); }
+      for (const change of changes) {
+        expect(renderUpdateRunSummary(retained)).toContain(change.message);
+      }
     });
   });
 

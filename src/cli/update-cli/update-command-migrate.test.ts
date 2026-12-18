@@ -345,9 +345,7 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
     await updateFinishCommand(backupRoot);
     const retried = listUpdateRuns({ includeConfigMigrations: true }, { env: state.env });
     expect(retried).toEqual([expect.objectContaining({ runId: receipt.runId })]);
-    expect(retried[0]!.configMigrations).toEqual(
-      accepted!.configMigrations,
-    );
+    expect(retried[0]!.configMigrations).toEqual(accepted!.configMigrations);
     expect(await readText(state.configPath)).toBe(migrated);
     await expect(fs.stat(receipt.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
     const next = state.path("templates-current", "native");
@@ -357,9 +355,11 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
       expect.objectContaining({ kind: "migration" }),
     );
     await updateFinishCommand(next);
-    expect(renderUpdateRunSummary(listUpdateRuns({ includeConfigMigrations: true }, { env: state.env })[0]!)).not.toContain(
-      "Settings changed:",
-    );
+    expect(
+      renderUpdateRunSummary(
+        listUpdateRuns({ includeConfigMigrations: true }, { env: state.env })[0]!,
+      ),
+    ).not.toContain("Settings changed:");
   });
 });
 

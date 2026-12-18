@@ -196,7 +196,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
   });
 
   it("removes command levels and locks only accounts with restrictive group commands", () => {
-    const { config, qqbot } = migrateChannel({
+    const { config, changes, qqbot } = migrateChannel({
       groups: { public: { commandLevel: "all" }, sensitive: { commandLevel: "safety" } },
       accounts: {
         default: { groupPolicy: "open" },
@@ -214,5 +214,9 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     });
     expect(qqbot).not.toHaveProperty("accounts.unrestricted.groupPolicy");
     expect(JSON.stringify(config)).not.toContain("commandLevel");
+    expect(changes).toContain(
+      "Removed channels.qqbot.groups.*.commandLevel; Tencent QQBot 2.0 does not support per-group command levels.",
+    );
+    expect(changes.join("\n")).not.toContain("groups.sensitive");
   });
 });

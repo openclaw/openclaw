@@ -338,7 +338,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
     }
     delete group.commandLevel;
     params.changes.push(
-      `Removed unsupported ${params.path}.groups.${groupId}.commandLevel=${String(commandLevel)} for Tencent QQBot 2.0.`,
+      `Removed ${params.path}.groups.*.commandLevel; Tencent QQBot 2.0 does not support per-group command levels.`,
     );
   }
   if (!requiresLock) {

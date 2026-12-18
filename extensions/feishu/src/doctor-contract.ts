@@ -51,8 +51,12 @@ function normalizeFeishuLegacyConfigEntries(
     cfg,
     channelId: "feishu",
     changes,
-    normalizeEntry: (params) => {
-      params = { ...params, pathPrefix: params.accountId === undefined ? "channels.feishu" : "channels.feishu.accounts.*" };
+    normalizeEntry: (input) => {
+      const params = {
+        ...input,
+        pathPrefix:
+          input.accountId === undefined ? "channels.feishu" : "channels.feishu.accounts.*",
+      };
       const tools = toolsBaseMigration.normalize(params);
       let { entry, changed } = tools;
       const streaming = asObjectRecord(entry.streaming);

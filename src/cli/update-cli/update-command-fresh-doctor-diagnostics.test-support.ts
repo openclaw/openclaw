@@ -99,7 +99,9 @@ export function registerFreshDoctorDiagnosticTests({
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ name: `${phase} doctor`, exitCode: 0, configChanges }),
         );
-        const receipt = projectUpdateRunResultSteps({ steps: [] }, [onDoctorStep.mock.calls[0]![0]]);
+        const receipt = projectUpdateRunResultSteps({ steps: [] }, [
+          onDoctorStep.mock.calls[0]![0],
+        ]);
         expect(renderUpdateRunSummary({ status: "succeeded", reason: null, ...receipt })).toContain(
           "Moved legacy heartbeat settings to Automations.",
         );

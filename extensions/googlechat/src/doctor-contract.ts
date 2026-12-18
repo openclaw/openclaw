@@ -116,7 +116,12 @@ export function normalizeCompatibilityConfig({
   const retired = normalizeChannelConfigEntries({
     cfg,
     channelId: "googlechat",
-    normalizeEntry: (params) => normalizeGoogleChatEntry({ ...params, pathPrefix: params.accountId === undefined ? "channels.googlechat" : "channels.googlechat.accounts.*" }),
+    normalizeEntry: (params) =>
+      normalizeGoogleChatEntry({
+        ...params,
+        pathPrefix:
+          params.accountId === undefined ? "channels.googlechat" : "channels.googlechat.accounts.*",
+      }),
   });
   return streamingAliasMigration.normalizeChannelConfig({
     cfg: retired.config,

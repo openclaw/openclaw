@@ -9,6 +9,7 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_SESSION } from "../commands/doctor/shared/legacy-config-migrations.runtime.session.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -26,7 +27,7 @@ import {
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
+import { toPublicUpdateRun, type UpdateRunRecord } from "./update-run-record.js";
 import { parseUpdateAdmissionVerdict } from "./update-run-schema.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 import type { UpdateStepResult } from "./update-step-result.js";
@@ -381,10 +382,13 @@ describe("update run ledger", () => {
   it("bounds Doctor evidence before ledger validation without changing full messages", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
-    const changes: NonNullable<UpdateStepResult["configChanges"]> = Array.from({ length: 40 }, (_, index) => ({
-      kind: "key" as const,
-      key: `${index}:${"k".repeat(2048)}`,
-    }));
+    const changes: NonNullable<UpdateStepResult["configChanges"]> = Array.from(
+      { length: 40 },
+      (_, index) => ({
+        kind: "key" as const,
+        key: `${index}:${"k".repeat(2048)}`,
+      }),
+    );
     const original = structuredClone(changes);
     const steps = updateRunStepsFromResultStep({
       name: "openclaw doctor",
@@ -426,7 +430,14 @@ describe("update run ledger", () => {
         { attempt: 1, status: "succeeded", startedAtMs: 1, reason: "Candidate validation passed." },
         options,
       );
-      const migration = "Enabled the configured provider plugin.";
+      const config = { session: { maintenance: { pruneDays: 5 } } };
+      const messages: string[] = [];
+      for (const migration of LEGACY_CONFIG_MIGRATIONS_RUNTIME_SESSION) {
+        migration.apply(config, messages);
+      }
+      expect(config).toEqual({ session: { maintenance: { pruneAfter: 5 } } });
+      expect(messages).toHaveLength(1);
+      const migration = messages[0]!;
       const step: UpdateStepResult = {
         name: "openclaw doctor",
         command: "doctor --fix",
@@ -467,8 +478,20 @@ describe("update run ledger", () => {
       if (outcome === "committed") {
         expect(
           retained.steps.flatMap((entry) => (entry.configChange ? [entry.configChange] : [])),
-        ).toEqual(step.configChanges?.filter((change) => change.kind === "key"));
-        expect(retained.configMigrations).toEqual(step.configChanges?.filter((change) => change.kind === "migration"));
+        ).toEqual(step.configChanges);
+        const publicRun = toPublicUpdateRun(getUpdateRun(run.runId, options)!);
+        expect(publicRun).not.toHaveProperty("configMigrations");
+        expect(publicRun.steps).toContainEqual(
+          expect.objectContaining({
+            step: "doctor-config:openclaw doctor:3",
+            status: "completed",
+            detail: `Doctor migration: ${migration}`,
+            configChange: { kind: "migration", message: migration },
+          }),
+        );
+        expect(retained.configMigrations).toEqual(
+          step.configChanges?.filter((change) => change.kind === "migration"),
+        );
       } else {
         expect(
           retained.steps.find((entry) => entry.step === step.name)?.configWriteRefusal,
@@ -794,7 +817,9 @@ describe("update run ledger", () => {
     const { db } = openOpenClawStateDatabase(options);
     const row = db.prepare("SELECT * FROM update_runs WHERE run_id = ?").get(run.runId);
     expect(row?.config_migrations_json).toBeNull();
-    const columns = Object.entries(row ?? {}).filter(([key]) => key.endsWith("_json") && key !== "config_migrations_json");
+    const columns = Object.entries(row ?? {}).filter(
+      ([key]) => key.endsWith("_json") && key !== "config_migrations_json",
+    );
     expect(columns).toHaveLength(7);
     for (const [column, value] of columns) {
       expect(typeof value, column).toBe("string");
@@ -857,7 +882,9 @@ describe("update run ledger", () => {
       status: "failed" as const,
       detail,
       stdout: "RAW_LOG_MUST_NOT_PERSIST",
-      configChanges: [{ kind: "migration" as const, message: `Removed the legacy plugin path ${detail}.` }],
+      configChanges: [
+        { kind: "migration" as const, message: `Removed the legacy plugin path ${detail}.` },
+      ],
     };
     recordUpdateRunStep(run.runId, step, options);
     const persisted = getUpdateRun(run.runId, options, true);

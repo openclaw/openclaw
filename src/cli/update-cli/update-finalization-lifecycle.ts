@@ -314,7 +314,11 @@ export class UpdateFinalizationLifecycle {
   recordPluginConfigChanges(changes: NonNullable<UpdateStepResult["configChanges"]>): void {
     if (this.runId && changes.length) {
       try {
-        recordUpdateRunStep(this.runId, { step: "plugins:config", status: "completed", configChanges: changes }, this.ledgerOptions);
+        recordUpdateRunStep(
+          this.runId,
+          { step: "plugins:config", status: "completed", configChanges: changes },
+          this.ledgerOptions,
+        );
       } catch (error) {
         if (hasCommandProcessCleanupError(error)) {
           throw error;

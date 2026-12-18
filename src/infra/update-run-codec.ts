@@ -5,15 +5,15 @@ import { resolveStateDir } from "../config/paths.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
-import type { UpdateRunRow } from "./update-run-read.kernel.js";
-import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { parseDoctorRetirementWideningLine } from "./doctor-progress.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
+import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 import type { UpdateRunRedactionFacts } from "./update-run-mutation.types.js";
 import { getUpdateRunOmittedStepCount, UPDATE_RUN_TRUNCATED_STEP } from "./update-run-omission.js";
 import { isUpdateOwedStepRow } from "./update-run-owed-step.js";
+import type { UpdateRunRow } from "./update-run-read.kernel.js";
 import { toUpdateRunDriver, type UpdateRunRecord } from "./update-run-record.js";
 import { UpdateRunRecordSchema } from "./update-run-schema.js";
 
@@ -453,7 +453,10 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
         })),
       },
       (value, key) => {
-        return truncateUtf16Safe(redact(value), key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT);
+        return truncateUtf16Safe(
+          redact(value),
+          key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT,
+        );
       },
     ),
   );
@@ -484,12 +487,17 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
     before_json: boundedJson(record.before),
     after_json: boundedJson(record.after),
     steps_json: boundedStepsJson(record.steps),
-    ...(!configMigrations?.length ? {} : {
-      config_migrations_json: JSON.stringify([...new Map(
-        UpdateRunConfigMigrationsSchema.parse(mapJsonText(configMigrations, redact))
-          .map((change) => [change.message, change]),
-      ).values()]),
-    }),
+    ...(!configMigrations?.length
+      ? {}
+      : {
+          config_migrations_json: JSON.stringify([
+            ...new Map(
+              UpdateRunConfigMigrationsSchema.parse(mapJsonText(configMigrations, redact)).map(
+                (change) => [change.message, change],
+              ),
+            ).values(),
+          ]),
+        }),
     verification_json: boundedJson(record.verification),
     repair_json: boundedJson(record.repair),
     confirmed_at_ms: record.confirmedAtMs,

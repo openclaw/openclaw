@@ -211,12 +211,7 @@ export function migrateModelCompatCatalogOwnership(
   changes: string[],
 ): void {
   const providers = getRecord(getRecord(raw.models)?.providers);
-  for (const {
-    compat,
-    model,
-    dead,
-    matching,
-  } of inspectModelCompatOverrides(providers)) {
+  for (const { compat, model, dead, matching } of inspectModelCompatOverrides(providers)) {
     const removed = [...dead, ...matching];
     if (removed.length === 0) {
       continue;
@@ -228,10 +223,14 @@ export function migrateModelCompatCatalogOwnership(
       delete model.compat;
     }
     if (dead.length) {
-      changes.push(`Removed unused model compatibility settings: ${dead.toSorted().join(", ")}. These settings have no effect in this version.`);
+      changes.push(
+        `Removed unused model compatibility settings: ${dead.toSorted().join(", ")}. These settings have no effect in this version.`,
+      );
     }
     if (matching.length) {
-      changes.push(`Model catalog values now apply without duplicate compatibility overrides: ${matching.toSorted().join(", ")}. Other overrides were kept.`);
+      changes.push(
+        `Model catalog values now apply without duplicate compatibility overrides: ${matching.toSorted().join(", ")}. Other overrides were kept.`,
+      );
     }
   }
 }

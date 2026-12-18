@@ -24,7 +24,11 @@ import { hasStoredUpdateRecovery, readUpdateRunRecord } from "./update-run-read.
 import type { UpdateRunRecord } from "./update-run-record.js";
 import { upsertStep } from "./update-run-step-upsert.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
-import { persistRun, updateRunSchemaCompatibility, updateRunLedgerSchema } from "./update-run-write.js";
+import {
+  persistRun,
+  updateRunSchemaCompatibility,
+  updateRunLedgerSchema,
+} from "./update-run-write.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 export { readInstalledUpdateCandidate } from "./update-run-interruption-store.js";
 
@@ -72,7 +76,11 @@ export function recordPostCoreUpdateEvidence(
       persistRun(db, run, options);
     },
     options,
-    { schemaSql: updateRunLedgerSchema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.run" },
+    {
+      schemaSql: updateRunLedgerSchema,
+      schemaCompatibility: updateRunSchemaCompatibility,
+      operationLabel: "update.run",
+    },
   );
 }
 

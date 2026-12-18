@@ -45,7 +45,9 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
         defaults.model = legacyDefaultModel;
         changes.push("Moved defaultModel → agents.defaults.model.");
       } else {
-        changes.push("Removed defaultModel. Use agents.defaults.model instead. Any existing model setting was kept.");
+        changes.push(
+          "Removed defaultModel. Use agents.defaults.model instead. Any existing model setting was kept.",
+        );
       }
       delete raw.defaultModel;
     },
@@ -151,7 +153,9 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
     id: "models.providers.*.models.*.compat.thinkingFormat-invalid",
     legacyRules: [vllm.INVALID_THINKING_FORMAT_RULE],
     apply: (raw, changes) => {
-      for (const { compat } of catalog.invalidModelThinkingFormats(getRecord(raw.models)?.providers)) {
+      for (const { compat } of catalog.invalidModelThinkingFormats(
+        getRecord(raw.models)?.providers,
+      )) {
         delete compat.thinkingFormat;
         changes.push(
           "Removed an unrecognized models.providers.*.models[].compat.thinkingFormat value. The runtime default now applies.",

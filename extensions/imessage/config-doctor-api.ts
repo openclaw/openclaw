@@ -60,7 +60,9 @@ export function normalizeCompatibilityConfig({
       }
       const next = { ...entry };
       delete next.catchup;
-      changes.push(`Removed disabled ${accountId === undefined ? "channels.imessage" : "channels.imessage.accounts.*"}.catchup. Catch-up delivery is no longer supported, so old messages are not replayed.`);
+      changes.push(
+        `Removed disabled ${accountId === undefined ? "channels.imessage" : "channels.imessage.accounts.*"}.catchup. Catch-up delivery is no longer supported, so old messages are not replayed.`,
+      );
       return { entry: next, changed: true };
     },
   });

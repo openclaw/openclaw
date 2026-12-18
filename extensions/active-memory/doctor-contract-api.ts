@@ -30,6 +30,8 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
   delete nextPluginConfig.qmd;
   return {
     config: nextConfig,
-    changes: ["Removed Active Memory’s QMD search-mode settings. QMD is no longer supported. Active Memory uses its configured memory tools."],
+    changes: [
+      "Removed Active Memory’s QMD search-mode settings. QMD is no longer supported. Active Memory uses its configured memory tools.",
+    ],
   };
 }

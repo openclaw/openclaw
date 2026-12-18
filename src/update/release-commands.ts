@@ -5,8 +5,8 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { UpdateDoctorConfigChangeSchema } from "../infra/update-doctor-config-schema.js";
-import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { checkRelease } from "./check-release.js";
 
@@ -111,7 +111,9 @@ export async function runPluginMaintenance(params: {
     plugins,
     step: {
       step: "plugins",
-      ...(plugins?.configChanges?.length ? { configChanges: UpdateDoctorConfigChangeSchema.array().parse(plugins.configChanges) } : {}),
+      ...(plugins?.configChanges?.length
+        ? { configChanges: UpdateDoctorConfigChangeSchema.array().parse(plugins.configChanges) }
+        : {}),
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),

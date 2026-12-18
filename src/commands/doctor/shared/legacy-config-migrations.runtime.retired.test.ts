@@ -103,7 +103,9 @@ it("explains removed model and ignored switches while preserving their surviving
     agents: { defaults: { model: selection, compaction: { memoryFlush: flush } } },
     commands: { native: false },
   });
-  expect(result.changes.join("\n")).toMatch(/memoryFlush.model.*active session model.*fallback chain/);
+  expect(result.changes.join("\n")).toMatch(
+    /memoryFlush.model.*active session model.*fallback chain/,
+  );
   expect(result.changes.join("\n")).toMatch(/commands.modelsWrite.*ignored.*no replacement/);
   expect(findLegacyConfigIssues(result.raw)).toEqual([]);
   expect(applyAll(result.raw).changes).toEqual([]);

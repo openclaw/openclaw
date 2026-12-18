@@ -204,7 +204,10 @@ describe("doctor config flow steps", () => {
       emitChanges: vi.fn(),
     });
 
-    expect(noteMock).toHaveBeenCalledWith('Unrecognized setting "bogus". No replacement is defined.', "Unknown config keys");
+    expect(noteMock).toHaveBeenCalledWith(
+      'Unrecognized setting "bogus". No replacement is defined.',
+      "Unknown config keys",
+    );
     expect(state.candidate).toStrictEqual({});
     expect(state.fixHints).toStrictEqual(['Run "openclaw doctor --fix" to remove these keys.']);
   });

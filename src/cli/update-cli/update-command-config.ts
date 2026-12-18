@@ -485,24 +485,25 @@ async function planUpdateChannelLegacyConfig(snapshot: ConfigFileSnapshot): Prom
 
 export async function maybeRepairLegacyConfigForUpdateChannel(
   params: Parameters<typeof repairLegacyConfigForUpdateChannel>[0],
-): Promise<ConfigFileSnapshot> {
+): ReturnType<typeof repairLegacyConfigForUpdateChannel> {
   if (
     !params.plan &&
     (params.configSnapshot.valid || params.configSnapshot.legacyIssues.length === 0)
   ) {
-    return params.configSnapshot;
+    return { snapshot: params.configSnapshot, repaired: false };
   }
 
   const { repairLegacyConfigForUpdateChannel: repairLegacyConfig } =
     await import("../../commands/doctor/legacy-config-repair.js");
-  const { snapshot, repaired, warnings } = await repairLegacyConfig(params);
+  const result = await repairLegacyConfig(params);
+  const { repaired, warnings } = result;
   for (const warning of warnings ?? []) {
     defaultRuntime.error(`Warning: ${warning}`);
   }
   if (!params.jsonMode && repaired) {
     defaultRuntime.log(theme.muted("Migrated legacy config for the update."));
   }
-  return snapshot;
+  return result;
 }
 
 export async function writePostCoreSourceConfigFile(
