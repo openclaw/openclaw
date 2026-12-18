@@ -337,7 +337,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return () => {
         applyFrameWidth();
         publishDockingWidth(dockingWidth, presented, isDesktop);
-        // Composer and footer rectangles can depend on the frame-width write.
         if (open) {
           scheduleLayout(destinationLayout, measureDestination);
         }
