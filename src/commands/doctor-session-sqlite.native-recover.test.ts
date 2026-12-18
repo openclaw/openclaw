@@ -104,3 +104,52 @@ it.each([{ agent: "beta" }, { allAgents: true }])(
     });
   },
 );
+
+it("recovers a configured agent whose agentDir sits under another agent's directory name", async () => {
+  await withOpenClawTestState({ label: "doctor-native-recover-nested" }, async (state) => {
+    const env = state.env;
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "agents", "archive", "agent");
+    fs.mkdirSync(agentDir, { recursive: true });
+    const cfg = { agents: { entries: { main: { agentDir } } } };
+    const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
+    await closeOpenClawAgentDatabasesAsync();
+    malform(dbPath);
+
+    const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", agent: "main" });
+    const target = report.targets.find((candidate) => candidate.sqlitePath === dbPath);
+    expect(target?.agentId).toBe("main");
+    expect(target?.corruptRecovery?.movedFiles).toHaveLength(1);
+    openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
+    await closeOpenClawAgentDatabasesAsync();
+    using db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
+  });
+});
+
+it.each([
+  { selection: { allAgents: true }, owners: ["main"] },
+  { selection: { agent: "archive" }, owners: [] },
+])(
+  "keeps a nested agentDir store under its configured owner only (%o)",
+  async ({ selection, owners }) => {
+    await withOpenClawTestState({ label: "doctor-native-recover-nested-owner" }, async (state) => {
+      const env = state.env;
+      const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "agents", "archive", "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      const cfg = { agents: { entries: { main: { agentDir } } } };
+      const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
+      await closeOpenClawAgentDatabasesAsync();
+      malform(dbPath);
+
+      const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", ...selection });
+
+      expect(
+        report.targets
+          .filter((target) => target.sqlitePath === dbPath)
+          .map((target) => target.agentId),
+      ).toEqual(owners);
+    });
+  },
+);

@@ -40,7 +40,10 @@ import {
   type DoctorSqliteMaintenanceAuthority,
 } from "./doctor-sqlite-maintenance-lock.js";
 
-type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
+type SessionStoreTarget = ResolvedSessionStoreTarget & {
+  sqlitePath?: string;
+  nativeAgentDatabase?: true;
+};
 
 export async function prepareDoctorSessionSqliteTargets(
   params: DoctorSessionSqliteOptions & {
@@ -274,23 +277,45 @@ function withNativeAgentDatabasePaths(
       return undefined;
     }
   };
-  const covered = new Set<string>();
+  // Each covered path or file id maps to the targets whose derived database it is.
+  const covered = new Map<string, SessionStoreTarget[]>();
+  const cover = (key: string, target: SessionStoreTarget) =>
+    covered.set(key, [...(covered.get(key) ?? []), target]);
   for (const target of targets) {
     const derived = resolveTargetSqlitePath(target, env);
-    covered.add(derived);
+    cover(derived, target);
     const derivedId = fileId(derived);
     if (derivedId !== undefined) {
-      covered.add(derivedId);
+      cover(derivedId, target);
     }
   }
+  const replaced = new Set<SessionStoreTarget>();
   const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
     const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
     const nativeId = fileId(sqlitePath);
-    return covered.has(sqlitePath) || (nativeId !== undefined && covered.has(nativeId))
-      ? []
-      : [{ agentId, storePath: sqlitePath, sqlitePath }];
+    const covering = [
+      ...new Set([
+        ...(covered.get(sqlitePath) ?? []),
+        ...(nativeId === undefined ? [] : (covered.get(nativeId) ?? [])),
+      ]),
+    ];
+    if (covering.some((target) => isSameAgentId(target.agentId, agentId))) {
+      return [];
+    }
+    // A covering target derived its owner from the path (e.g. agents/<other>/agent);
+    // recovering through it would repair this agent's database under the wrong owner.
+    for (const target of covering) {
+      replaced.add(target);
+    }
+    return [{ agentId, storePath: sqlitePath, sqlitePath, nativeAgentDatabase: true as const }];
   });
-  return [...targets, ...native];
+  return [...targets.filter((target) => !replaced.has(target)), ...native];
+}
+
+function isSameAgentId(left: string, right: string): boolean {
+  const leftId = normalizeAgentIdStrict(left);
+  const rightId = normalizeAgentIdStrict(right);
+  return leftId.ok && rightId.ok && leftId.value === rightId.value;
 }
 
 export function filterLegacySessionStoreTargets(
