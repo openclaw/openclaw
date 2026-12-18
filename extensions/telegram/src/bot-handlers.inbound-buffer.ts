@@ -179,6 +179,8 @@ export function createTelegramInboundBuffers({
     },
     canAppend: (entry, pending) =>
       entry.debounceLane === pending[0]?.debounceLane &&
+      // Channel-proxy posts share a synthetic from.id across distinct sender_chat.id senders.
+      entry.msg.sender_chat?.id === pending[0]?.msg.sender_chat?.id &&
       (entry.debounceLane === "forward" ||
         (pending.length < 12 &&
           pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +

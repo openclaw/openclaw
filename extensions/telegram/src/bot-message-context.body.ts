@@ -340,16 +340,17 @@ export async function resolveTelegramInboundBody(params: {
   }
 
   const botId = primaryCtx.me?.id;
-  const replyFromId = msg.reply_to_message?.from?.id;
-  const replyToBotMessage = botId != null && replyFromId === botId;
+  // Debounced batches inherit only the first reply_to_message; check buffered originals too.
+  const replyToBotMessage =
+    botId != null &&
+    [msg, ...(options?.bufferedMessages ?? [])].some(
+      ({ reply_to_message: r }) => r?.from?.id === botId && !isTelegramForumServiceMessage(r),
+    );
   const { implicitMentionKinds } = resolveBotThreadMentionPolicy({
     isBotOwnedThread: params.isBotOwnedThread === true,
     requireMentionInBotThreads: params.requireMentionInBotThreads,
     requireMention: Boolean(requireMention),
-    implicitMentionKinds: implicitMentionKindWhen(
-      "reply_to_bot",
-      replyToBotMessage && !isTelegramForumServiceMessage(msg.reply_to_message),
-    ),
+    implicitMentionKinds: implicitMentionKindWhen("reply_to_bot", replyToBotMessage),
   });
   const canDetectMention =
     Boolean(groupThread) || Boolean(botUsername) || mentionRegexes.length > 0;

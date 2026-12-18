@@ -161,7 +161,11 @@ export const buildTelegramMessageContext = async ({
     if (direct) {
       scope = resolveTelegramDirectTopicNameCacheScope(scope, account.accountId);
     }
-    return resolveTelegramForumTopicMetadata({ msg, threadId, scope });
+    const topicMsg =
+      [msg, ...(options?.bufferedMessages ?? [])].find(
+        ({ reply_to_message: r }) => r?.message_id === threadId && r.forum_topic_created?.name,
+      ) ?? msg;
+    return resolveTelegramForumTopicMetadata({ msg: topicMsg, threadId, scope });
   };
   let topicName: string | undefined;
   let isBotOwnedThread = false;

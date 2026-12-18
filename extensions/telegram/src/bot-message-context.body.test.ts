@@ -13,8 +13,10 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { holdTelegramMediaTimeouts } from "./bot-media-timers.test-support.js";
 import { makeDirectTelegramConfig } from "./bot.config.test-support.js";
 import {
+  admitSpooledUpdates,
   apiCalls,
   apiResponses,
   chat,
@@ -338,6 +340,32 @@ it.each(["forum_topic_created", "captionless bot media"])(
     expect(harness.replySpy).toHaveBeenCalledTimes(admitted ? 1 : 0);
   },
 );
+
+it("preserves debounced reply-to-bot admission without bypassing topic or sender_chat gates", async () => {
+  const me = telegramBotInfoForTest;
+  const svc = { ...mediaMessage({ forum_topic_created: { name: "T" } }), message_id: 99, from: me };
+  const msg = (t: string, reply_to_message?: object) => ({ ...textMessage(t), reply_to_message });
+  const [bot, human] = [me, { ...from, id: 999 }].map((u) => Object.assign(msg("Q"), { from: u }));
+  const ch = (id: number, m: object) => ({ ...m, sender_chat: { id, type: "channel" } });
+  const run = async (msgs: object[], requireMentionInBotThreads?: boolean) => {
+    vi.clearAllMocks();
+    const cfg = config({ requireMention: true, requireMentionInBotThreads });
+    cfg.messages = { inbound: { debounceMs: 4321 } };
+    const updates = msgs.map((message) => ({ update_id: ++updateId, message }));
+    using spy = holdTelegramMediaTimeouts(4321);
+    using _ = vi.spyOn(performance, "now").mockReturnValue(0);
+    const done = admitSpooledUpdates(await inputBot(cfg), updates);
+    const hits = () => spy.mock.calls.filter((c) => c[1] === 4321);
+    await vi.waitFor(() => expect(hits()).toHaveLength(msgs.length), { timeout: 10_000 });
+    (hits().at(-1)?.[0] as (() => void) | undefined)?.();
+    await done;
+    return harness.replySpy.mock.calls.map(([c]) => [c.BodyForAgent, c.ReplyToBody]);
+  };
+  expect(await run([msg("a", human), msg("m", svc), msg("b", bot)], true)).toEqual([]);
+  expect(await run([msg("a"), msg("b", bot)])).toEqual([["a\nb", "Q"]]);
+  expect(await run([msg("a", svc), msg("b", human)])).toEqual([]);
+  expect(await run([ch(-1, msg("a")), ch(-2, msg("b", bot))])).toEqual([["b", "Q"]]);
+});
 
 it("does not admit a broadcast participant mention to an ACP target", async () => {
   const cfg = broadcastConfig();
