@@ -5,7 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeTestObservations } from "../lib/ci-test-observations.mjs";
+import { decodeTestObservations, maxDependencyEdges } from "../lib/ci-test-observations.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -22,7 +22,7 @@ assert.ok(
     ["shared", "prefix", "mixed", "mixed-long", "small"].includes(values.scenario),
   "Unknown encoding scenario",
 );
-const { collectTestObservations, compactTestObservations, maxDependencyEdges } = await import(
+const { collectTestObservations, compactTestObservations } = await import(
   values.collector
     ? pathToFileURL(path.resolve(values.collector)).href
     : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
@@ -142,7 +142,7 @@ const encodingInput = (() => {
           outcome: "passed",
           cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
           durationMs: 12,
-          dependencies,
+          dependencies: dependencies?.slice() ?? null,
         })),
       },
     ],

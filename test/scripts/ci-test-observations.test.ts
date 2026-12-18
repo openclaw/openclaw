@@ -756,7 +756,6 @@ describe("CI observation export", () => {
       writeFileSync(
         collector,
         `import assert from "node:assert/strict";
-export const maxDependencyEdges = 8388608;
 export function decodeTestObservations() { throw new Error("Selected decoder must not run"); }
 export function compactTestObservations(observations) {
   assert.deepEqual(observations.invocations[0].files[0].dependencies, ["src/a.ts"]);
