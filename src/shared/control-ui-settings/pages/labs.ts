@@ -14,5 +14,6 @@ export const LABS_SETTINGS = defineSettingsPage({
     "desktop.host.enabled": { label: "Desktop on the computer running OpenClaw" },
     "gateway.openclawId.enabled": { label: "OpenClaw ID remote access" },
     "cloudWorkers.desktop": { label: "Cloud device desktop" },
+    "local.dictationAudio": { label: "Transcript + audio" },
   },
 });
