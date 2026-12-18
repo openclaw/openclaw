@@ -113,7 +113,10 @@ export function getBlockedNetworkModeReason(params: {
   if (normalized.startsWith("container:") && params.allowContainerNamespaceJoin !== true) {
     return "container_namespace_join";
   }
-  if (params.backend?.trim() !== "podman" || params.allowDangerousNetworkMode === true) {
+  if (
+    normalizeOptionalLowercaseString(params.backend) !== "podman" ||
+    params.allowDangerousNetworkMode === true
+  ) {
     return null;
   }
   const colon = network.indexOf(":");

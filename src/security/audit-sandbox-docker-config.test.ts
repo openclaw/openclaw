@@ -105,7 +105,7 @@ describe("security audit sandbox docker config", () => {
     const findings = collect({
       agents: {
         defaults: { sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds: [bind] } } },
-        entries: { pod: { workspace, sandbox: { backend: "podman" } }, docker: { workspace } },
+        entries: { pod: { workspace, sandbox: { backend: "Podman" } }, docker: { workspace } },
       },
     }).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
 
