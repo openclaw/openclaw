@@ -26,7 +26,7 @@ import { assertParticipationRuntime } from "../../agents/participation-ceiling.j
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
-import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { promptInputMedia } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -69,10 +69,11 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
-  const recorded = params.userTurnTranscriptRecorder?.message;
   if (
-    turn.followupRun.media?.some((fact) => fact.nativeAudio) ||
-    (recorded && readPersistedMediaFacts(recorded)?.some((fact) => fact.nativeAudio))
+    promptInputMedia({
+      media: turn.followupRun.media,
+      userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    }).audio
   ) {
     const message =
       "This CLI cannot send recordings. Choose a model that accepts audio input and try again.";

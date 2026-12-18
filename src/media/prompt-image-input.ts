@@ -15,34 +15,34 @@ type PromptInput = {
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
 };
 
-export function hasPromptImageInput(input?: PromptInput): boolean {
-  return promptAnswerMediaKind(input) === "image";
-}
-
-export function promptAnswerMediaKind(input?: PromptInput): "image" | "audio" | undefined {
+export function promptInputMedia(input?: PromptInput) {
   const message = input?.userTurnTranscriptRecorder?.message;
+  const recorded = message ? readPersistedMediaFacts(message) : undefined;
+  const audio = Boolean(
+    input?.media?.some((fact) => fact.nativeAudio) || recorded?.some((fact) => fact.nativeAudio),
+  );
+  const needsImageBytes = (fact: MediaFact) =>
+    isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
   const suppressed = message
     ? readPersistedMediaImageLayout(message)?.suppressedFactIndexes
     : undefined;
-  const recorded = message ? readPersistedMediaFacts(message) : undefined;
-  const needsImageBytes = (fact: MediaFact) =>
-    isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
-  if (
+  const image = Boolean(
     input?.images?.length ||
     input?.imageOrder?.length ||
     input?.media?.some(needsImageBytes) ||
     (recorded &&
       applyRunHydrationSuppression(recorded, input?.media).some(
         (fact, index) => needsImageBytes(fact) && !suppressed?.includes(index),
-      ))
-  ) {
-    return "image";
-  }
-  if (
-    input?.media?.some((fact) => fact.nativeAudio) ||
-    recorded?.some((fact) => fact.nativeAudio)
-  ) {
-    return "audio";
-  }
-  return undefined;
+      )),
+  );
+  return { image, audio };
+}
+
+export function hasPromptImageInput(input?: PromptInput): boolean {
+  return promptInputMedia(input).image;
+}
+
+export function promptAnswerMediaKind(input?: PromptInput): "image" | "audio" | undefined {
+  const media = promptInputMedia(input);
+  return media.image ? "image" : media.audio ? "audio" : undefined;
 }
