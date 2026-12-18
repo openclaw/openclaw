@@ -212,7 +212,11 @@ class ChatMediaPlayerTest {
   }
 
   @Test
-  @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h800dp-mdpi")
+  @Config(
+    sdk = [34],
+    qualifiers = "en-rUS-w360dp-h800dp-mdpi",
+    shadows = [ChatMediaHeldAudioTrack::class],
+  )
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun bufferedAudioDownloadsOnceAndPlaysFromLocalBytes() {
     val context = RuntimeEnvironment.getApplication()
