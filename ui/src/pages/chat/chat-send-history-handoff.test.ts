@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";

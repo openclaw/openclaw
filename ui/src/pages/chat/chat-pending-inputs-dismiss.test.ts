@@ -407,7 +407,7 @@ it.each(["read", "write"])(
       expect(error).toContain("Reload, then review your saved messages");
       expect(view.historyState.chatError).toBe(error);
       view.rerender();
-      expect(view.text()).toContain(error);
+      await waitForSolid(() => expect(view.text()).toContain(error));
       expect(view.hasRow("first-input")).toBe(false);
       get.mockRestore();
       expect(view.outboxIds()).toEqual(["retained-dismissed-copy"]);

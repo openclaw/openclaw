@@ -155,7 +155,7 @@ async function copiedQueue(
   return { host, owner, item: located.item, scope: located.scope };
 }
 
-it("adopts one preview copy while transport advances without overwriting it", async () => {
+it("adopts a surviving preview while independent copies race with transport", async () => {
   const { host, owner, item, scope } = await copiedQueue("preview-progress");
   const started = createDeferred();
   const release = createDeferred();
@@ -200,8 +200,12 @@ it("adopts one preview copy while transport advances without overwriting it", as
       sendState: "waiting-reconnect",
     });
     expect(adopted.attachmentPayload?.tabId).not.toBe("source-tab");
-    expect(await prepareQueuedChatPayload(host, adopted, scope.sessionKey)).not.toBe("pending");
-    expect(write).toHaveBeenCalledOnce();
+    expect(await prepareQueuedChatPayload(host, adopted, scope.sessionKey)).toMatchObject({
+      attachmentPayload: adopted.attachmentPayload,
+      sessionId: "learned-session",
+      sendAttempts: 1,
+    });
+    expect(write).toHaveBeenCalledTimes(2);
   } finally {
     release.resolve();
     await Promise.allSettled(pending);

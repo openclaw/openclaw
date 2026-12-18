@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
-  readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import {
   normalizeStoredQueueItem,
   sameQueuedDeliveryVersion,
@@ -176,7 +176,7 @@ it.each(["recipient", "position"] as const)("shares %s replacements with peers",
       : { orderKey: 2 }),
   };
   const changes = [{ expected: stored, next: replacement }];
-  expect(updateQueueItems(host, host.sessionKey, changes, stored.agentId)).toBe(true);
+  expect(updateQueueItems(host, host.sessionKey, changes, stored.agentId)).toBe("committed");
   expect(readQueued(peer, stored.id)).toEqual(replacement);
   expect(removeQueued(peer, stored.id)).toBe("removed");
   submission.release();
@@ -444,16 +444,18 @@ it("mutates captured scopes after mainKey changes", () => {
     sessionId: "captured-session",
   };
   const changes = [{ expected: item, next }];
-  expect(updateQueueItems(changed, sessionKey, changes, "other")).toBe(false);
-  updateQueueItems(changed, sessionKey, [{ expected: item, next: null }], "other");
+  expect(updateQueueItems(changed, sessionKey, changes, "other")).toBe("stale");
+  expect(updateQueueItems(changed, sessionKey, [{ expected: item, next: null }], "other")).toBe(
+    "committed",
+  );
   expect(listOutboxes(changed)).toEqual([original]);
-  expect(updateQueueItems(changed, sessionKey, changes, agentId)).toBe(true);
+  expect(updateQueueItems(changed, sessionKey, changes, agentId)).toBe("committed");
   expect(listOutboxes(changed)[0]).toMatchObject({
     sessionKey: initial.sessionKey,
     queue: [next],
   });
   expect(updateQueueItems(changed, sessionKey, [{ expected: next, next: null }], agentId)).toBe(
-    true,
+    "committed",
   );
   expect(listOutboxes(changed)).toEqual([]);
 });
@@ -498,7 +500,7 @@ it("retains a recorded opaque destination through stored updates and reload", ()
       [{ expected: stored.queue[0]!, next }],
       stored.agentId,
     ),
-  ).toBe(true);
+  ).toBe("committed");
   const raw = sessionStorage.getItem(storageTargetForComposer(host).key)!;
   expect(
     JSON.parse(raw).sessions[`${first.toLowerCase()}\u0000agent:main`].queue[0].routingSessionKey,

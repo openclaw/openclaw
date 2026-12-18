@@ -5,9 +5,9 @@ import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as durableStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as destinationFor,
-  readChatOutboxRecovery as recovery,
   restoreChatOutboxRecovery as restore,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as recovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission as capture,

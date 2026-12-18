@@ -689,9 +689,13 @@ it.each([false, true])(
       expect(owner.locate(host, "failed-command")?.item.sendState).toBe(
         refuseWrite ? "waiting-idle" : "failed",
       );
-      expect(host.chatError).toBe(
-        refuseWrite ? chatOfflineQueueStorageError() : "Synthetic command runtime unavailable",
-      );
+      if (refuseWrite) {
+        expect(host.chatError).toBe(chatOfflineQueueStorageError());
+      } else {
+        const failure = owner.locate(host, "failed-command")?.item.sendError;
+        expect(failure).toContain("Synthetic command runtime unavailable");
+        expect(host.chatError).toBe(failure);
+      }
     } finally {
       loading.ready.resolve();
       await Promise.allSettled([draining, joining]);
