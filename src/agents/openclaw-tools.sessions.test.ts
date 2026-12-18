@@ -207,7 +207,12 @@ describe("sessions tools", () => {
     expect(gatewayCalls("agent")).toHaveLength(1);
   });
 
-  it.each(["followup", "steering unavailable", "exact destination"] as const)(
+  it.each([
+    "followup",
+    "steering unavailable",
+    "exact destination",
+    "job stopped receiving",
+  ] as const)(
     "keeps the request identity when sending to a busy automation: %s",
     async (scenario) => {
       const exact = scenario === "exact destination";
@@ -222,6 +227,9 @@ describe("sessions tools", () => {
         sessionId,
         streaming: followup,
       });
+      if (scenario === "job stopped receiving") {
+        await seedSession(jobKey, sessionId, { communication: { receive: "never" } });
+      }
       mockGatewayResponses({ agent: { runId: "followup-run", status: "accepted" } });
       const result = await withGatewayToolCallerIdentity(
         createSessionsSendTestCaller(mainKey),
@@ -239,9 +247,17 @@ describe("sessions tools", () => {
             timeoutSeconds: 0,
           }),
       );
-      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
       expect(steer).not.toHaveBeenCalled();
       const calls = gatewayCalls("agent");
+      if (scenario === "job stopped receiving") {
+        expect(result.details).toMatchObject({
+          status: "forbidden",
+          error: expect.stringContaining("receive is disabled"),
+        });
+        expect(calls).toHaveLength(0);
+        return;
+      }
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
       expect(calls).toHaveLength(1);
       expect(agentParams(calls[0] ?? {})).toMatchObject({
         sessionKey: exact ? jobKey : runKey,

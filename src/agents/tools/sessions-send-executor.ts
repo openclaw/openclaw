@@ -458,6 +458,14 @@ export async function executeSessionsSend(
           ? resolveActiveCronRun(targetSession, requesterSessionKey)
           : undefined;
       const deliveryKey = activeRun?.key ?? resolvedKey;
+      const addressedJob = activeRun
+        ? {
+            agentId: targetSession.agentId,
+            sessionKey: targetSession.canonicalKey,
+            storePath: targetSession.readSource?.path ?? targetSession.storePath,
+            entry: targetSession.store[targetSession.canonicalKey],
+          }
+        : undefined;
       if (activeRun) {
         targetSession = await readSession(deliveryKey, targetAgentId);
         const entry = targetSession.store[targetSession.canonicalKey];
@@ -551,6 +559,7 @@ export async function executeSessionsSend(
           expectTask: opts?.expectTargetTask,
           source,
           target: targetEndpoint(),
+          addressedJob,
           message,
           dispatchMessage,
           inputProvenance,
