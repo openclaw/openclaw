@@ -294,4 +294,32 @@ describe("OpenShell standalone worker CLI", () => {
       expect(await fs.readFile(configPath, "utf8")).toBe(legacyText);
     });
   });
+
+  it("refuses a required profile with any inference but Gateway, leaving config untouched", async () => {
+    await withConfigHome(async (_home, configPath) => {
+      const withInference = (inference: string) => ({
+        ...config(),
+        cloudWorkers: {
+          profiles: { native: { provider: "device", settings: { device: deviceId, inference } } },
+        },
+      });
+      run.mockResolvedValue({ code: 0, stdout: JSON.stringify({ deviceId }) });
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const local = withInference("local");
+      const localText = JSON.stringify(local);
+      await fs.writeFile(configPath, localText);
+      await expect(configure(local, "--device", deviceId, "--required", "--apply")).rejects.toThrow(
+        'Remove its settings.inference or set it to "gateway"',
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(localText);
+
+      const gateway = withInference("gateway");
+      await fs.writeFile(configPath, JSON.stringify(gateway));
+      await configure(gateway, "--device", deviceId, "--required", "--apply");
+      expect((await readConfig(configPath)).cloudWorkers).toMatchObject({
+        requiredProfile: "native",
+        profiles: { native: { settings: { device: deviceId, inference: "gateway" } } },
+      });
+    });
+  });
 });

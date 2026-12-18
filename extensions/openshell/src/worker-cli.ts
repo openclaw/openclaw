@@ -211,9 +211,12 @@ async function configureWorkerProfile(sandbox: string, options: WorkerOptions) {
       "That profile already has a different worker binding. Reclaim its sessions and choose a new profile name; existing placements are not rewritten.",
     );
   }
-  if (previous?.settings?.inference === "worker") {
+  // Sessions run on Gateway inference; any other value would make the saved
+  // (and possibly required) profile unplaceable.
+  const inference: unknown = previous?.settings?.inference;
+  if (inference !== undefined && inference !== "gateway") {
     throw new Error(
-      "That profile uses worker-local inference, which OpenClaw sessions no longer support. Remove its settings.inference or choose a new profile name; existing placements are not rewritten.",
+      `That profile uses worker-local inference (settings.inference ${JSON.stringify(inference)}), which OpenClaw sessions no longer support. Remove its settings.inference or set it to "gateway", or choose a new profile name; existing placements are not rewritten.`,
     );
   }
   if (
