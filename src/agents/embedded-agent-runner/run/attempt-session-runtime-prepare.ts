@@ -549,6 +549,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getSystemPrompt: () => state.systemPromptText,
     isOpenAIResponsesApi,
     repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
+    resolveActiveContextEnginePluginId: input.resolveActiveContextEnginePluginId,
     sessionManager,
     settingsManager,
     sandbox,
