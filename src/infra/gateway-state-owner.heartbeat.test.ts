@@ -742,6 +742,7 @@ it("checks the retained lock path once per verification and refuses a successor"
   const { locks, rootPath } = lockFixture("openclaw-owner-verify-work-");
   await using runtime = await startRuntime(locks);
   expect(runtime.readEvents()).toEqual([null]);
+  const contents = vi.spyOn(fs, "readSync");
   const inspect = vi.spyOn(fs, "lstatSync");
 
   await expect(runtime.verify(rootPath)).resolves.toEqual({
@@ -750,6 +751,8 @@ it("checks the retained lock path once per verification and refuses a successor"
     current: true,
   });
   expect(inspect.mock.calls.filter(([pathname]) => pathname === rootPath)).toHaveLength(1);
+  expect(contents).toHaveBeenCalledTimes(1);
+  contents.mockRestore();
 
   const read = fs.readSync;
   vi.spyOn(fs, "readSync").mockImplementationOnce((...args) => {
@@ -763,6 +766,31 @@ it("checks the retained lock path once per verification and refuses a successor"
     current: false,
   });
 });
+
+it.each([
+  ["root-owner", true],
+  ["next-owner", false],
+] as const)(
+  "rechecks the owner after a timestamp change during lookup (%s)",
+  async (value, valid) => {
+    const { locks, rootPath } = lockFixture("openclaw-owner-verify-edit-");
+    await using runtime = await startRuntime(locks);
+    expect(runtime.readEvents()).toEqual([null]);
+    const inspect = fs.lstatSync;
+    vi.spyOn(fs, "lstatSync").mockImplementationOnce((...args) => {
+      if (value !== locks[rootPath]) {
+        fs.writeFileSync(rootPath, value);
+      }
+      fs.utimesSync(rootPath, 10, 10);
+      return Reflect.apply(inspect, fs, args);
+    });
+    await expect(runtime.verify(rootPath)).resolves.toEqual({
+      type: "verified",
+      id: 1,
+      current: valid,
+    });
+  },
+);
 
 it("reports queued root loss before worker exit rejects pending verification", async () => {
   const { rootPath } = lockFixture("openclaw-owner-exit-loss-");

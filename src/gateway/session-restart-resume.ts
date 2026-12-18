@@ -52,7 +52,7 @@ import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isCronSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
@@ -67,6 +67,10 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import {
+  createRestartAdmissionQueue,
+  type RestartAdmissionQueue,
+} from "./session-restart-resume-admission-queue.js";
 import {
   hasInterruptedCommittedRequesterSettleInput,
   prepareRestartCompletionCustody,
@@ -96,6 +100,43 @@ import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 type RestartCompletionCustody = Awaited<ReturnType<typeof prepareRestartCompletionCustody>>;
+type RestartCustodyPreparation = {
+  prepare: () => Promise<RestartCompletionCustody>;
+  resume: () => Promise<void>;
+  sharedBy: Set<() => boolean>;
+  predecessor?: PreparedRestartSession;
+  metadataSettlement: Promise<ReadonlySet<string>>;
+};
+
+function prioritizeRestartSession(session: PreparedRestartSession | undefined) {
+  if (session && !session.requested) {
+    session.requested = true;
+    for (const predecessor of session.predecessors ?? []) {
+      prioritizeRestartSession(predecessor);
+    }
+  }
+}
+
+function hasHumanRestartRequester(sessionKey: string, entry: InternalSessionEntry | undefined) {
+  if (
+    !entry ||
+    isCronSessionKey(sessionKey) ||
+    restartResumeSkipReason(sessionKey, entry) === "subagent" ||
+    entry.resumeAfterRestart?.memoryImport
+  ) {
+    return false;
+  }
+  const marker = entry.resumeAfterRestart;
+  const source = marker?.operatorSource ?? marker?.admittedSource;
+  const ingress = source?.kind === "gateway" ? source.snapshot?.sourceIngress : undefined;
+  return (
+    marker?.directChat === true ||
+    source?.kind === "channel" ||
+    source?.kind === "channel-owner" ||
+    ingress === "control-ui" ||
+    ingress === "principal"
+  );
+}
 
 export async function persistRunningSessionsForRestart(params: {
   cfg: OpenClawConfig;
@@ -254,13 +295,18 @@ const restartRecovery = new WeakMap<
   {
     ready: Deferred;
     agents: Map<string, Promise<void>>;
+    admissions: RestartAdmissionQueue;
   }
 >();
 function getRestartRecovery(context: GatewayRequestContext) {
   const owner = context.agentDatabaseStartup ?? context;
   let recovery = restartRecovery.get(owner);
   if (!recovery) {
-    recovery = { ready: createDeferredCore(), agents: new Map() };
+    recovery = {
+      ready: createDeferredCore(),
+      agents: new Map(),
+      admissions: createRestartAdmissionQueue(4),
+    };
     restartRecovery.set(owner, recovery);
   }
   return recovery;
@@ -278,8 +324,7 @@ function resumePreparedRestartStores(
     work = Promise.resolve().then(() =>
       withAgentInputRecovery(params.context.agentDatabaseStartup, agentId, async () => {
         const previousAdmission = new Map<string, PreparedRestartSession>();
-        const previousCustody = new Map<string, () => Promise<RestartCompletionCustody>>();
-        let background = Promise.resolve();
+        const previousCustody = new Map<string, RestartCustodyPreparation>();
         const stores = prepared.map((store) => {
           const predecessors = new Map<string, PreparedRestartSession>();
           for (const [key, session] of store.sessions) {
@@ -289,17 +334,14 @@ function resumePreparedRestartStores(
             }
             previousAdmission.set(key, session);
           }
-          const drained = createDeferredCore();
-          const run = resumeRestartStore(
+          return resumeRestartStore(
             params,
             store,
             deferred,
-            { turn: background, drained },
+            recovery.admissions,
             predecessors,
             previousCustody,
           );
-          background = drained.promise;
-          return run;
         });
         const results = await Promise.allSettled(stores);
         throwIfSettledRejected(results, "Restart store recovery failed");
@@ -361,7 +403,7 @@ function createPreparedRestartRecovery(
     deferred,
     prioritize: (sessionKey: string) => {
       for (const store of prepared) {
-        store.sessions.get(sessionKey)?.requested.resolve();
+        prioritizeRestartSession(store.sessions.get(sessionKey));
       }
     },
     run: async () => {
@@ -448,9 +490,9 @@ async function resumeRestartStore(
   { context, signal, log }: RestartResumeParams,
   store: PreparedRestartStore,
   deferred: Map<string, () => Promise<void>>,
-  background: { turn: Promise<void>; drained: Deferred },
+  admissions: RestartAdmissionQueue,
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
-  previousCustody: Map<string, () => Promise<RestartCompletionCustody>>,
+  previousCustody: Map<string, RestartCustodyPreparation>,
 ): Promise<boolean> {
   const { target, entries, orphaned, outOfScope, windows, sessions } = store;
   let completed = true;
@@ -472,26 +514,102 @@ async function resumeRestartStore(
       predecessors,
       (agentId, sessionKey, reason) => summary.record(agentId, sessionKey, reason),
     );
-    const custodies = new Map<string, Promise<RestartCompletionCustody>>();
-    const prepareCustody = (sessionKey: string) => {
-      let custody = custodies.get(sessionKey);
-      if (!custody) {
-        const previous = predecessors.get(sessionKey);
-        previous?.requested.resolve();
-        custody = Promise.all([metadataSettlement, previous?.ready.promise]).then(() => {
-          const entry = entriesByKey.get(sessionKey);
-          return prepareRestartCompletionCustody(
-            { context, signal, log },
-            { target, entries: entry ? [{ sessionKey, entry }] : [] },
-          );
-        });
-        custodies.set(sessionKey, custody);
-      }
-      return custody;
+    const createCustodyPreparation = (sessionKey: string): RestartCustodyPreparation => {
+      const previous = predecessors.get(sessionKey);
+      const sharedBy = new Set<() => boolean>();
+      const entry = entriesByKey.get(sessionKey);
+      let custody: Promise<RestartCompletionCustody> | undefined;
+      const prepare = () =>
+        prepareRestartCompletionCustody(
+          { context, signal, log },
+          { target, entries: entry ? [{ sessionKey, entry }] : [] },
+        );
+      return {
+        predecessor: previous,
+        metadataSettlement,
+        sharedBy,
+        prepare: () => {
+          custody ??= Promise.all([metadataSettlement, previous?.ready.promise]).then(async () => {
+            if (sharedBy.size === 0) {
+              return prepare();
+            }
+            const release = await admissions.acquire(
+              signal,
+              () => [...sharedBy].some((human) => human()),
+              "custody",
+            );
+            try {
+              signal.throwIfAborted();
+              return await prepare();
+            } finally {
+              release();
+            }
+          });
+          return custody;
+        },
+        resume: async () => (await custody)?.resume(),
+      };
     };
-    const earlierCustody = new Map(previousCustody);
-    for (const sessionKey of entriesByKey.keys()) {
-      previousCustody.set(sessionKey, () => prepareCustody(sessionKey));
+    const preparations = new Map(
+      [...sessions].map(([key, session]) => [key, { session, own: createCustodyPreparation(key) }]),
+    );
+    const plannedAdmissions = [...preparations].map(([sessionKey, { session, own }]) => {
+      const entry = entriesByKey.get(sessionKey);
+      const human = hasHumanRestartRequester(sessionKey, entry);
+      const isHuman = () => session.requested || human;
+      const related = new Set([sessionKey]);
+      if (entry) {
+        for (const requester of related) {
+          for (const child of getSubagentRunsForRequesterSession(requester)) {
+            if (
+              child.requesterSettleWake?.requesterYieldBatch &&
+              !child.collect &&
+              isYieldedSubagentRun(child)
+            ) {
+              related.add(child.childSessionKey);
+            }
+          }
+        }
+      }
+      const dependencies: Promise<unknown>[] = [];
+      const blockingSessions = new Set<PreparedRestartSession>();
+      const shared: RestartCustodyPreparation[] = [];
+      for (const key of related) {
+        const earlier =
+          key === sessionKey || entriesByKey.has(key) ? undefined : previousCustody.get(key);
+        const predecessor = earlier ? earlier.predecessor : predecessors.get(key);
+        if (earlier) {
+          dependencies.push(earlier.metadataSettlement);
+        }
+        if (predecessor) {
+          blockingSessions.add(predecessor);
+        }
+        if (key !== sessionKey) {
+          const preparation = entriesByKey.has(key) ? preparations.get(key)?.own : earlier;
+          if (preparation) {
+            preparation.sharedBy.add(isHuman);
+            shared.push(preparation);
+          }
+        }
+      }
+      if (shared.length > 0) {
+        own.sharedBy.add(isHuman);
+      }
+      if (blockingSessions.size > 0) {
+        session.predecessors = blockingSessions;
+        for (const predecessor of blockingSessions) {
+          if (session.requested) {
+            prioritizeRestartSession(predecessor);
+          }
+          dependencies.push(predecessor.ready.promise);
+        }
+      }
+      return { sessionKey, session, entry, own, shared, isHuman, dependencies };
+    });
+    for (const [sessionKey, { own }] of preparations) {
+      if (entriesByKey.has(sessionKey)) {
+        previousCustody.set(sessionKey, own);
+      }
     }
     const settledMetadata = await metadataSettlement;
     for (const key of settledMetadata) {
@@ -858,85 +976,53 @@ async function resumeRestartStore(
         log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
       }
     };
-    const executing = new Map<string, Promise<void>>();
-    let acceptingRequests = true;
-    const startSession = (sessionKey: string) => {
-      let work = executing.get(sessionKey);
-      if (!work) {
-        work = Promise.resolve()
-          .then(async () => {
+    const pending: Promise<void>[] = [];
+    for (const {
+      sessionKey,
+      session,
+      entry,
+      own,
+      shared,
+      isHuman,
+      dependencies,
+    } of plannedAdmissions) {
+      if (settledMetadata.has(sessionKey)) {
+        continue;
+      }
+      pending.push(
+        (async () => {
+          await Promise.all(dependencies);
+          session.predecessors = undefined;
+          if (own.sharedBy.size > 0) {
+            own.sharedBy.add(isHuman);
+            await own.prepare();
+          }
+          for (const preparation of shared) {
+            await preparation.prepare();
+          }
+          const release = await admissions.acquire(signal, isHuman);
+          try {
             signal.throwIfAborted();
-            const custody = await prepareCustody(sessionKey);
-            const entry = entriesByKey.get(sessionKey);
+            const custody = await own.prepare();
             if (entry) {
-              const related = new Set([sessionKey]);
-              for (const requester of related) {
-                for (const child of getSubagentRunsForRequesterSession(requester)) {
-                  if (
-                    child.requesterSettleWake?.requesterYieldBatch &&
-                    !child.collect &&
-                    isYieldedSubagentRun(child)
-                  ) {
-                    related.add(child.childSessionKey);
-                  }
-                }
-              }
-              for (const key of related) {
-                if (key === sessionKey) {
-                  continue;
-                }
-                if (entriesByKey.has(key)) {
-                  await prepareCustody(key);
-                } else {
-                  await earlierCustody.get(key)?.();
-                }
-              }
               await resumeEntry(sessionKey, entry, custody);
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued) {
               await replayQueuedInputs(queued, custody);
             }
-          })
-          .finally(() => sessions.get(sessionKey)?.ready.resolve());
-        executing.set(sessionKey, work);
-      }
-      return work;
-    };
-    for (const [sessionKey, { requested }] of sessions) {
-      if (settledMetadata.has(sessionKey)) {
-        continue;
-      }
-      void requested.promise
-        .then(async () => {
-          if (!acceptingRequests || signal.aborted || executing.has(sessionKey)) {
-            return;
+          } finally {
+            release();
           }
-          await startSession(sessionKey);
-        })
-        .catch(() => {});
-    }
-    try {
-      await background.turn;
-      for (const sessionKey of sessions.keys()) {
-        if (!settledMetadata.has(sessionKey) && !executing.has(sessionKey)) {
-          await startSession(sessionKey);
-        }
-      }
-    } finally {
-      acceptingRequests = false;
-      background.drained.resolve();
-      throwIfSettledRejected(
-        await Promise.allSettled(executing.values()),
-        "Restart session recovery failed",
+        })().finally(session.ready.resolve),
       );
     }
+    throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");
     summary.publish();
-    for (const custody of custodies.values()) {
-      (await custody).resume();
+    for (const { own } of preparations.values()) {
+      await own.resume();
     }
   } finally {
-    background.drained.resolve();
     for (const { ready } of sessions.values()) {
       ready.resolve();
     }

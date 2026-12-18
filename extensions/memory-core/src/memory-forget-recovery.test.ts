@@ -32,10 +32,7 @@ import {
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
 import { readSessionIngestionState, writeSessionIngestionState } from "./session-backfill-state.js";
-import type {
-  ShortTermPhaseSignalEntry,
-  ShortTermRecallEntry,
-} from "./short-term-promotion-types.js";
+import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
 const h = memoryForgetHarness();
 const readPhases = async () =>
@@ -44,6 +41,15 @@ const readPhases = async () =>
       ({ key, value }) => [key, value],
     ),
   );
+type ShortTermPhaseSignalEntry = {
+  key: string;
+  lightHits: number;
+  remHits: number;
+  lastLightAt?: string;
+  lastRemAt?: string;
+  lastRemConsideredAt?: string;
+};
+
 const seedPhases = async (entries: Record<string, ShortTermPhaseSignalEntry>) =>
   h.writeEntries(
     SHORT_TERM_PHASE_SIGNAL_NAMESPACE,

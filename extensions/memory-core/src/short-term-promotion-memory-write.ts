@@ -23,24 +23,20 @@ type MemoryFileCommit = Parameters<
   NonNullable<MemoryWorkspaceFiles["maintenance"]>["commitContent"]
 >[0];
 
-export function buildPromotionMarker(candidateKey: string): string {
-  return `<!-- openclaw-memory-promotion:${candidateKey} -->`;
-}
-
 export function extractPromotionKeys(content: string): string[] {
   return [...content.matchAll(/<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->/giu)]
     .map((match) => match[1]?.trim())
     .filter((key): key is string => Boolean(key));
 }
 
-export class MemoryWriteConflictError extends Error {
+class MemoryWriteConflictError extends Error {
   constructor(message = "MEMORY.md changed before the dreaming write could commit") {
     super(message);
     this.name = "MemoryWriteConflictError";
   }
 }
 
-export class MemoryAtomicPublicationError extends Error {
+class MemoryAtomicPublicationError extends Error {
   readonly code: ReturnType<typeof extractErrorCode>;
 
   constructor(
@@ -143,7 +139,7 @@ function decodeMemoryContent(bytes: Buffer, filePath: string): string {
   return bytes.toString("utf8");
 }
 
-export function isAtomicReplacePermissionError(error: unknown): boolean {
+function isAtomicReplacePermissionError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
   return code === "EACCES" || code === "EPERM" || code === "EEXIST" || code === "EROFS";
 }

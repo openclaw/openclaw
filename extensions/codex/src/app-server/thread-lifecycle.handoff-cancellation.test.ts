@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import {
@@ -193,6 +194,66 @@ it("keeps a live writer fenced across a timeout and retry until the exact thread
   }
 });
 
+it.each([
+  ["loaded", "thread_loaded"],
+  ["failed", "read_unavailable"],
+  ["pending", "read_pending"],
+  ["missing status", "unknown"],
+  ["unrecognized status", "unknown"],
+  ["closed during read", "transport_closed_without_exit"],
+] as const)(
+  "reports only the last old-writer observation at timeout: %s",
+  async (mode, observation) => {
+    const fixture = await createHandoffFixture(mode);
+    using debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const handoff = fixture.handoff().catch((error: unknown) => error);
+      const read = async (index: number) => {
+        const request = JSON.parse(await fixture.old.waitForWrite(index));
+        expect(request).toMatchObject({
+          method: "thread/read",
+          params: { threadId: fixture.threadId, includeTurns: false },
+        });
+        return request.id;
+      };
+      const first = await read(0);
+      fixture.old.send({
+        id: first,
+        result: { thread: { id: fixture.threadId, status: { type: "idle" } } },
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      const id = await read(1);
+      if (mode === "closed during read") {
+        fixture.old.client.close();
+      } else if (mode === "failed") {
+        fixture.old.send({ id, error: { code: -32000, message: "private fixture error" } });
+      } else if (mode !== "pending") {
+        const status =
+          mode === "missing status"
+            ? undefined
+            : { type: mode === "loaded" ? "active" : "private fixture status" };
+        fixture.old.send({
+          id,
+          result: { thread: { id: fixture.threadId, status, preview: "private fixture text" } },
+        });
+      }
+      await setImmediate();
+      expect(debug).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+      expect(fixture.old.writes).toHaveLength(2);
+      expect(fixture.successor.writes).toEqual([]);
+      expect(debug.mock.calls).toEqual([
+        ["codex app-server retired writer shutdown timed out", { lastObservation: observation }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      fixture.cleanup();
+    }
+  },
+);
+
 it.each(["background cleanup", "unsubscribe"])(
   "marks Stop during the old client's %s before startup tears down",
   async (stage) => {
@@ -229,16 +290,28 @@ it.each(["background cleanup", "unsubscribe"])(
   },
 );
 
-it("bounds a handoff when the previous client closed but its process never exited", async () => {
+it.each([
+  ["closed", "transport_closed_without_exit"],
+  ["detached", "unknown"],
+] as const)("bounds the exit-only wait for a %s previous client", async (mode, observation) => {
   const fixture = await createHandoffFixture("missing-exit");
+  using debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    fixture.old.client.close();
+    if (mode === "closed") {
+      fixture.old.client.close();
+    } else {
+      fixture.shared.entriesByClient.delete(fixture.old.client);
+    }
     const handoff = fixture.handoff().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixture.old.process.exitCode).toBeNull();
     fixture.old.emitExit();
     await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+    expect(debug.mock.calls).toEqual([
+      ["codex app-server retired writer shutdown timed out", { lastObservation: observation }],
+    ]);
+    expect(fixture.old.writes).toEqual([]);
     expect(fixture.successor.writes).toEqual([]);
   } finally {
     vi.useRealTimers();
