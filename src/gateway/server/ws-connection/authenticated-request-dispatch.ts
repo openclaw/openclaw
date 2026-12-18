@@ -81,7 +81,9 @@ const DEVICE_CREDENTIAL_INVALIDATING_METHODS = new Set([
 export function createGatewayAuthenticatedRequestDispatcher(params: {
   handler: GatewayWsMessageHandlerParams;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
+  waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
 }) {
+  const waitForConnectWork = params.waitForConnectWork;
   const {
     connId,
     clients,
@@ -476,6 +478,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
         const cancelOnDisconnect =
+          req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||
@@ -493,13 +496,18 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             : remoteIngress.signal
           : operatorAccessSignal;
         const signal = requestController
-          ? accessSignal
-            ? AbortSignal.any([requestController.signal, accessSignal])
-            : requestController.signal
+          ? AbortSignal.any([
+              requestController.signal,
+              ...(accessSignal ? [accessSignal] : []),
+              ...(client.connectionSignal ? [client.connectionSignal] : []),
+            ])
           : accessSignal;
         const cancelRequest = () => requestController?.abort();
         if (requestController) {
           client.socket.once("close", cancelRequest);
+          if (isClosed()) {
+            cancelRequest();
+          }
         }
         let dispatchOutcome: "returned" | "threw" = "returned";
         try {
@@ -569,6 +577,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
+                prepareDispatchCurrent:
+                  req.method === "gateway.suspend.prepare" && waitForConnectWork
+                    ? () => {
+                        const lifetimeSignal = context.requestEntryLifetime?.signal;
+                        return waitForConnectWork(
+                          signal && lifetimeSignal
+                            ? AbortSignal.any([signal, lifetimeSignal])
+                            : (signal ?? lifetimeSignal),
+                        );
+                      }
+                    : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
                 },

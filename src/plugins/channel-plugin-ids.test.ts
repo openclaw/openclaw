@@ -764,21 +764,21 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       [],
     ],
     [
-      "includes memory-core as a dreaming sidecar for restrictive selected-memory allowlists",
+      "only loads the selected engine under a restrictive memory allowlist",
       {
         channels: {},
         plugins: {
           allow: ["browser", "memory-lancedb"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true },
           },
         },
       } as OpenClawConfig,
-      ["browser", "memory-core", "memory-lancedb"],
+      ["browser", "memory-lancedb"],
     ],
     [
-      "does not include denied memory-core as a restrictive dreaming startup sidecar",
+      "keeps a denied non-selected memory engine out of startup",
       {
         channels: {},
         plugins: {
@@ -786,7 +786,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           deny: ["memory-core"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true },
           },
         },
       } as OpenClawConfig,
@@ -1055,7 +1055,6 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
         ...activationSourceConfig.plugins,
         entries: {
           ...activationSourceConfig.plugins?.entries,
-          "memory-core": { config: { dreaming: { enabled: false } } },
         },
       },
     } as OpenClawConfig;
@@ -1313,18 +1312,18 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       expected: undefined,
     },
     {
-      name: "includes memory-core in restrictive dreaming startup metadata scopes",
+      name: "limits startup metadata to the selected memory engine",
       config: {
         channels: {},
         plugins: {
           allow: ["browser", "memory-lancedb"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true },
           },
         },
       } as OpenClawConfig,
-      expected: ["browser", "memory-core", "memory-lancedb"],
+      expected: ["browser", "memory-lancedb"],
     },
   ] satisfies Array<{ name: string; config: OpenClawConfig; expected: string[] | undefined }>)(
     "$name",

@@ -144,8 +144,10 @@ they do not require replacing the earlier system prompt.
 CLI continuations retain the conversation's recorded presentation capabilities,
 including Control UI formatting, without borrowing its delivery route or authority.
 This holds for every turn source: `sessions_send` turns and subagent completions
-run on the internal channel, yet their system prompt still describes the
-session's own conversation, and the turn's routing arrives in its runtime context.
+run on the internal channel, and exec completions keep their producer's route, yet
+their system prompt still describes the session's own recorded conversation, including
+its group activation and reply visibility. The turn's routing arrives in its runtime
+context and still decides delivery.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
 The automations definition depends only on config and session facts:
@@ -483,8 +485,9 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. The last response must report
+execution. The fork reuses the session's runtime context without refreshing
+live facts such as the current date. A reply that fails the checkpoint check is
+asked for once more; no separate cold summary request is ever sent. The last response must report
 a cache hit for the summary slot to count in the prewarm record. An error or a second failed
 check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache

@@ -13,7 +13,7 @@ import { publishRuntimeToolInputSchema } from "../../packages/ai/src/providers/t
 import type * as Ranking from "../../src/agents/tool-search-ranking.js";
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
 import { collectGarbage } from "../lib/gc-settling.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -149,11 +149,7 @@ if (values.catalogs) {
   const profiler = values.allocations ? new inspector.Session() : undefined;
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   const gcEvents: Array<{ kind: number; duration: number }> = [];
   const observer = new PerformanceObserver((list) => {
@@ -247,11 +243,7 @@ if (values.views) {
   const hostLoad = loadavg();
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   observer.observe({ entryTypes: ["gc"] });
   const started = performance.now();
@@ -408,11 +400,7 @@ const digest = createHash("sha256")
   .digest("hex");
 profiler?.connect();
 if (profiler) {
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(profiler, 16384);
 }
 observer.observe({ entryTypes: ["gc"] });
 const start = performance.now();

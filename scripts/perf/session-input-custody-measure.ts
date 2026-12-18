@@ -6,7 +6,7 @@ import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -181,11 +181,7 @@ async function measure() {
         }
         await setImmediate();
         if (values.mode === "allocation") {
-          await inspector.post("HeapProfiler.startSampling", {
-            samplingInterval: 1024,
-            includeObjectsCollectedByMajorGC: true,
-            includeObjectsCollectedByMinorGC: true,
-          });
+          await startConnectedHeapSampling(inspector, 1024);
         }
         const main = process.threadCpuUsage();
         const total = process.cpuUsage();

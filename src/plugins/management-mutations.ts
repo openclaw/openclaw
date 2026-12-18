@@ -557,7 +557,6 @@ export async function reloadManagedPlugin(
       });
     }
     const resolved = await resolveTargets();
-    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
     const expected = new Map<string, string>();
     for (const target of resolved) {
       for (const [id, digest] of Object.entries(target.sourceDigests)) {
@@ -568,16 +567,39 @@ export async function reloadManagedPlugin(
       }
     }
     await prepareEffect();
+    const reloadGroups =
+      resolved.length > 1 && !params.waitForDrain && !hasInstallPreconditions && !expected.size
+        ? resolved.map((target) => target.pluginIds)
+        : undefined;
+    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
+    const application = await params.applyRuntime({
+      config,
+      pluginIds,
+      reason: "reload",
+      ...(reloadGroups ? { reloadGroups } : {}),
+      ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
+      ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      assertInvokerOwned: beforePersistentApply,
+    });
+    const applied = reloadGroups
+      ? resolved.filter((target) =>
+          target.pluginIds.every((id) => application.pluginIds.includes(id)),
+        )
+      : resolved;
+    const skipped = resolved
+      .filter((target) => !applied.includes(target))
+      .map((target) => target.pluginId);
     return {
-      pluginIds: resolved.map((target) => target.pluginId),
-      application: await params.applyRuntime({
-        config,
-        pluginIds,
-        reason: "reload",
-        ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
-        ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
-        assertInvokerOwned: beforePersistentApply,
-      }),
+      pluginIds: applied.map((target) => target.pluginId),
+      application: skipped.length
+        ? {
+            ...application,
+            warnings: [
+              ...(application.warnings ?? []),
+              `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
+            ],
+          }
+        : application,
     };
   });
 }

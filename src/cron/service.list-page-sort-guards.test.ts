@@ -70,7 +70,7 @@ it("keeps canonical search membership and order across page boundaries", async (
       const field = fields[(fieldStart + i) % fields.length]!;
       const label = term.normalize(i % 2 === 0 ? "NFC" : "NFD");
       return {
-        id: `match-${i}`,
+        id: `match-${(i + 1) % count}`,
         name: `Report ${i}`,
         [field]: `Report ${label} ${i}`,
         updatedAtMs: Date.parse("2026-02-27T15:05:00.000Z") + i * 2,
@@ -86,32 +86,33 @@ it("keeps canonical search membership and order across page boundaries", async (
     }
     const state = listState(...rows);
     state.schedulerStarted = true;
-    const sortDir = pick(2) === 0 ? "asc" : "desc";
-    const expected = sortDir === "asc" ? ranked : ranked.toReversed();
     const limits = [1, 2 + pick(count - 2)];
 
-    for (const form of ["NFC", "NFD"] as const) {
-      const query = term.normalize(form);
-      for (const limit of limits) {
-        for (let offset = 0; offset < count; offset += limit) {
-          const page = await listPage(state, {
-            query,
-            sortBy: "updatedAtMs",
-            sortDir,
-            offset,
-            limit,
-          });
-          const hasMore = offset + limit < count;
-          expect(
-            page,
-            `seed=${seed.toString(16)} term=${term} form=${form} sort=${sortDir} offset=${offset} limit=${limit}`,
-          ).toMatchObject({
-            jobs: expected.slice(offset, offset + limit),
-            total: count,
-            offset,
-            hasMore,
-            nextOffset: hasMore ? offset + limit : null,
-          });
+    for (const sortDir of ["asc", "desc"] as const) {
+      const expected = sortDir === "asc" ? ranked : ranked.toReversed();
+      for (const form of ["NFC", "NFD"] as const) {
+        const query = term.normalize(form);
+        for (const limit of limits) {
+          for (let offset = 0; offset < count; offset += limit) {
+            const page = await listPage(state, {
+              query,
+              sortBy: "updatedAtMs",
+              sortDir,
+              offset,
+              limit,
+            });
+            const hasMore = offset + limit < count;
+            expect(
+              page,
+              `seed=${seed.toString(16)} term=${term} form=${form} sort=${sortDir} offset=${offset} limit=${limit}`,
+            ).toMatchObject({
+              jobs: expected.slice(offset, offset + limit),
+              total: count,
+              offset,
+              hasMore,
+              nextOffset: hasMore ? offset + limit : null,
+            });
+          }
         }
       }
     }

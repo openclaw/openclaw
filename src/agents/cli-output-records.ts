@@ -243,12 +243,18 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   const cliUsage: CliUsage = {
     input: cacheAdjustedInput ? 0 : usage.input || undefined,
     output: usage.output || undefined,
-    cacheRead: usage.cacheRead || undefined,
-    cacheWrite: usage.cacheWrite || undefined,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    ...(usage.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: usage.cacheUnmeasuredInput }
+      : {}),
     cacheWrite1h: usage.cacheWrite1h || undefined,
     total: usage.total || undefined,
   };
-  return Object.values(cliUsage).some((value) => (value ?? 0) > 0) ? cliUsage : undefined;
+  if (!Object.values(cliUsage).some((value) => typeof value === "number" && value > 0)) {
+    return undefined;
+  }
+  return usage.cacheTelemetry ? { ...cliUsage, cacheTelemetry: usage.cacheTelemetry } : cliUsage;
 }
 
 export function createClaudeTaskResultFilter() {
