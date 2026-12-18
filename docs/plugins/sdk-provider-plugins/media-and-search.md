@@ -144,8 +144,14 @@ merging a nested value such as voice settings.
     reuse it in `create`, which may receive an already-normalized model or be
     called outside memory. Return an empty string only when the
     model remains unknown until discovery; do not turn an invalid explicit
-    model into an omitted selection. For an exact pre-initialization identity,
-    `resolveIndexIdentity(options)` additionally supplies the required
+    model into an omitted selection.
+
+    Use `resolveIndexModel(model, provider)` when the wire ID needs a one-time
+    transformation, such as stripping the first `box/` from `box/box/embed`.
+    Memory calls it synchronously for a cold index check only. Reuse the same
+    transformation in `create`. Keep network access and authentication in
+    `create`. If you can compute the complete identity from configuration,
+    `resolveIndexIdentity(options)` takes precedence and supplies the model,
     `cacheKeyData` and any equivalent persisted aliases.
 
   </Tab>
