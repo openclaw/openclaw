@@ -335,6 +335,7 @@ export async function sessionsCommand(
         catalogs.set(catalogKey, pendingCatalog);
       }
       const catalog = await pendingCatalog;
+      catalogs.delete(catalogKey);
       const logicalEntry = findModelInCatalog(
         catalog?.entries ?? [],
         modelRef.provider,
