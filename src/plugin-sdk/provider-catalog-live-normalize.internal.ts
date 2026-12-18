@@ -133,6 +133,9 @@ const CHAT_MODEL_KIND =
 const NON_CHAT_MODEL_KIND =
   /(?:^|[_-])(?:embed(?:dings?)?|rerank(?:er|ing)?|image|video|audio|speech|tts|stt|asr|transcri(?:be|ption)|music|inpaint|upscale|realtime|moderation|decisions?|evaluation|ocr|search|completion)(?:$|[_-])/;
 
+const CHAT_MODEL_ENDPOINT =
+  /(?:^|[./:])(?:chat|responses?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/i;
+
 function readLiveModelKinds(record: Record<string, unknown> | undefined): Map<string, string[]> {
   const kinds = new Map<string, string[]>();
   for (const field of ["type", "task", "model_type", "modelType", "pipeline_tag", "mode"]) {
@@ -175,14 +178,21 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   }
   const kinds = [...readLiveModelKinds(record).values()].flat();
   const chatKind = kinds.some((kind) => CHAT_MODEL_KIND.test(kind));
-  const capabilityStrings = readLiveModelStringArray(
-    [record, ...nestedRecords],
-    ["capabilities", "features", "endpoints", "supported_endpoints"],
-  );
-  const chatEndpoint = capabilityStrings.some((value) =>
-    /(?:^|[./:])(?:chat|responses?|generate|completions?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/.test(
-      value,
-    ),
+  // A generic generate or legacy completions endpoint says nothing about
+  // chat. Ollama's completion capability is affirmative, even on mixed models.
+  const chatEndpoint = [record, ...nestedRecords].some((source) =>
+    ["capabilities", "features", "endpoints", "supported_endpoints"].some((key) => {
+      const values = source?.[key];
+      return (
+        Array.isArray(values) &&
+        values.some(
+          (value) =>
+            typeof value === "string" &&
+            ((key === "capabilities" && value.trim().toLowerCase() === "completion") ||
+              CHAT_MODEL_ENDPOINT.test(value.trim())),
+        )
+      );
+    }),
   );
   if (!chatKind && !chatEndpoint && kinds.some((kind) => NON_CHAT_MODEL_KIND.test(kind))) {
     return false;

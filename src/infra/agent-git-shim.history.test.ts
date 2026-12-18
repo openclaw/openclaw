@@ -172,9 +172,11 @@ const historyLock = process.platform === "darwin" ? "lockf" : "flock";
 it.skipIf(
   (process.platform !== "linux" && process.platform !== "darwin") ||
     spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined,
-)("holds a shared history lock only for unbounded all-ref log walks", () =>
-  withHistoryFixture(async ({ root, env, reader, shim }) => {
+)("paces bundle verification and unbounded all-ref log walks in the same shared clone", () =>
+  withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
+    const bundle = path.join(base, "-incremental bundle");
+    git(origin, ["bundle", "create", bundle, "HEAD~1..HEAD"]);
     const script = await fs.readFile(shim, "utf8");
     await fs.writeFile(shim, script.replace("log_wait=30", "log_wait=1"));
     const probe = async () => {
@@ -190,10 +192,14 @@ it.skipIf(
       }
     };
     const cases = [
-      { args: ["--all"], locked: true, checkSibling: true },
-      { args: ["--all", "--stat"], locked: true },
+      { args: ["--all"], locked: true, checkSibling: ["log", "--all", "--stat"] },
+      { args: ["--all", "--stat"], locked: true, checkSibling: ["bundle", "verify", bundle] },
       { args: ["--all"], locked: true, offline: true },
-      { args: ["--source", "--all"], locked: true },
+      {
+        args: ["--source", "--all"],
+        locked: true,
+        checkSibling: ["bundle", "verify", "--", path.basename(bundle)],
+      },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
       { args: ["--no-walk", "--all"], locked: false },
@@ -228,7 +234,7 @@ it.skipIf(
         if (checkSibling) {
           const started = performance.now();
           let outcome: number | null | undefined;
-          const sibling = invoke(["log", "--all", "--stat"], base).then(({ code }) => {
+          const sibling = invoke(checkSibling, base).then(({ code }) => {
             outcome = code;
           });
           await vi.waitFor(() => expect(outcome).toBe(0), { timeout: 5_000 });
@@ -330,6 +336,36 @@ printf %s ${quoteCliArg(after)} > other.txt && git add -- other.txt\n`,
       expect(rejected.code).toBe(1);
       expect(rejected.stderr).toContain("rejected");
       expect(git(linked, ["rev-parse", "HEAD"])).toBe(tip);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "fetches only the missing blob when a hook also restages a local one",
+  () =>
+    withHistoryFixture(async ({ origin, git, reader }) => {
+      const { base, linked, invoke, requests } = await reader();
+      const missing = git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim();
+      // The two revisions share a loose object directory cached before the hook runs.
+      await fs.writeFile(path.join(linked, "other.txt"), "revision 160\n");
+      git(linked, ["add", "--", "other.txt"]);
+      const hook = path.join(base, ".git/hooks/pre-commit");
+      await fs.mkdir(path.dirname(hook), { recursive: true });
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh
+set -e
+echo 'revision 351' > other.txt
+git add -- other.txt
+git update-index --add --cacheinfo 100644,${missing},cold.txt
+`,
+        { mode: 0o700 },
+      );
+
+      const result = await invoke([...fixtureAuthor, "commit", "-m", "mixed"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["show", "HEAD:other.txt"])).toBe("revision 351\n");
+      expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
+      expect(await requests()).toEqual([missing]);
     }),
 );
 
