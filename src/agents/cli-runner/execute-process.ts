@@ -96,6 +96,7 @@ export async function executeCliProcess(params: {
   logOutputText: boolean;
   cliTurnStartedAt: number;
   observeForkSuccessor: (sessionId: string) => void;
+  onNativeReplySession?: (sessionId: string) => void;
   options?: ExecuteCliProcessOptions;
 }): Promise<CliOutput> {
   const context = params.context;
@@ -283,6 +284,8 @@ export async function executeCliProcess(params: {
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
+            // The native model already replied even if delivery is buffered or suppressed.
+            params.onNativeReplySession?.(reply.cliSessionId);
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
