@@ -26,6 +26,7 @@ import {
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
+import { replayCompletionsToolCall } from "./transports/openai-completions-replay.js";
 import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
@@ -51,6 +52,7 @@ export function convertMessages(
   options: {
     cacheOptOutIndexes?: Set<number>;
     replayMistralThinking?: boolean;
+    googleEndpoint?: boolean;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
     strictMessageKeys?: boolean;
@@ -245,17 +247,15 @@ export function convertMessages(
       }
 
       if (toolCalls.length > 0) {
-        assistantMsg.tool_calls = toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          type: "function" as const,
-          function: {
-            name: toolCall.name,
-            arguments: JSON.stringify(toolCall.arguments),
-          },
-        }));
+        const sameRoute =
+          msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
+        const google = model.provider === "google" || options.googleEndpoint === true;
+        assistantMsg.tool_calls = toolCalls.map((toolCall) =>
+          replayCompletionsToolCall(toolCall, model.id, google, sameRoute),
+        );
         const reasoningDetails = toolCalls.flatMap((toolCall) => {
           const signature = toolCall.thoughtSignature;
-          if (!signature) {
+          if (!signature || toolCall.thoughtSignatureFormat) {
             return [];
           }
           try {
