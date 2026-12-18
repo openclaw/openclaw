@@ -300,7 +300,12 @@ it.each([false, true])(
       confirmConversationReset: async () => true,
     });
     onTestFinished(owner.subscribe(peer));
-    const send = vi.fn(async () => "sent" as const);
+    const send = vi.fn(async (currentHost: ChatHost, id: string) => {
+      // A successful sender consumes its row; otherwise an unexpected send
+      // spins the drain instead of reaching the assertion below.
+      expect(owner.remove(currentHost, id)).toMatchObject({ id });
+      return "sent" as const;
+    });
     const dependencies = { sendQueuedChatMessage: send };
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "clear outbox");
     const draining = scheduleStoredChatOutboxDrain(
