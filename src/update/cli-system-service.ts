@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import path from "node:path";
+import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { satisfies } from "semver";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
@@ -49,16 +50,18 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
       const req = request(
         { host, port, path: "/startupz", agent: false, rejectUnauthorized: false, timeout: 2_000 },
         (res) => {
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (chunk: string) => (body += chunk));
-          res.on("end", () => {
-            try {
-              resolve(res.statusCode === 200 && JSON.parse(body).status === "started");
-            } catch {
-              resolve(false);
-            }
-          });
+          void json(res).then(
+            (body) =>
+              resolve(
+                res.complete &&
+                  res.statusCode === 200 &&
+                  typeof body === "object" &&
+                  body !== null &&
+                  "status" in body &&
+                  body.status === "started",
+              ),
+            () => resolve(false),
+          );
         },
       );
       req.on("timeout", () => req.destroy());
