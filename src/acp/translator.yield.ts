@@ -2,10 +2,25 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeAcceptedSessionSpawnResult } from "../agents/accepted-session-spawn.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { messageSubagentCompletions } from "../shared/subagent-completion.js";
 import { requestChatHistory } from "./translator.replay.js";
 
 type YieldedChildren = Map<string, string>;
+
+function spawnResult(message: Record<string, unknown>) {
+  if (message.role === "toolResult") {
+    return message;
+  }
+  if (
+    message.role === "custom" &&
+    message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE &&
+    Array.isArray(message.content)
+  ) {
+    return message.content.map(asRecord).find((block) => block.type === "toolResult");
+  }
+  return undefined;
+}
 
 export function recordYieldedChildren(
   children: YieldedChildren,
@@ -14,18 +29,18 @@ export function recordYieldedChildren(
 ) {
   for (const entry of messages) {
     const message = asRecord(entry);
-    if (
-      message.role !== "toolResult" ||
-      message.toolName !== "sessions_spawn" ||
-      asRecord(message["__openclaw"]).runId !== runId
-    ) {
+    if (asRecord(message["__openclaw"]).runId !== runId) {
       continue;
     }
-    const text = Array.isArray(message.content)
-      ? message.content.map(asRecord).find((part) => part.type === "text")?.text
+    const result = spawnResult(message);
+    if (result?.toolName !== "sessions_spawn") {
+      continue;
+    }
+    const text = Array.isArray(result.content)
+      ? result.content.map(asRecord).find((part) => part.type === "text")?.text
       : undefined;
     const spawn =
-      normalizeAcceptedSessionSpawnResult(message) ??
+      normalizeAcceptedSessionSpawnResult(result) ??
       normalizeAcceptedSessionSpawnResult({
         details: typeof text === "string" ? safeParseJsonRecord(text) : undefined,
       });
@@ -42,7 +57,7 @@ export function takeYieldSuccessor(children: YieldedChildren, entry: unknown): s
     typeof metadata.runId !== "string" ||
     !metadata.runId
   ) {
-    return;
+    return undefined;
   }
   let matched = false;
   for (const child of messageSubagentCompletions(entry)) {

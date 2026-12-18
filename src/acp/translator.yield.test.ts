@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 function spawn(parent: string, runId: string) {
@@ -30,6 +32,46 @@ function completion(runId: string, child: string) {
 function answer(runId: string, text: string) {
   return { role: "assistant", __openclaw: { runId }, content: [{ type: "text", text }] };
 }
+
+it("follows a Code Mode spawn only under the yielded run's history envelope", async () => {
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method) => (method === "chat.history" ? { messages } : { status: "ok" }),
+  });
+  const { runId, result, settlement } = await h.active();
+  const nested = (parent: string, child: string) =>
+    createNestedToolActivity({
+      runId: parent,
+      scopeId: "cell",
+      afterEntryId: null,
+      startOrder: 0,
+      parentToolCallId: "exec",
+      toolCallId: child,
+      toolName: "sessions_spawn",
+      input: {},
+      result: { content: spawn(parent, child).content },
+      isError: false,
+      startedAt: 1,
+      timestamp: 2,
+    });
+  messages.push(
+    ...prepareChatHistoryRecoveryMessages([nested("other", "a"), nested(runId, "b")]),
+    completion("unrelated", "a"),
+  );
+  await h.chat(runId, { yielded: true });
+  await nextEventLoopTurn();
+  expect(settlement).not.toHaveBeenCalled();
+  const receipt = completion("resume", "b");
+  messages.push(receipt, answer("resume", "done"));
+  await h.event("session.message", { message: receipt });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.sessionUpdate.mock.calls.map(([{ update }]) => update)).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "done" },
+    }),
+  );
+});
 
 it("follows only the yielded prompt's children across a second yield and one missed receipt", async () => {
   const messages: unknown[] = [];
