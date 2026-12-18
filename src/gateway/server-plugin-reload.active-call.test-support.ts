@@ -99,7 +99,7 @@ export async function verifyLateActiveCallDrainObservation(
     expect(await reloading).toMatchObject({
       retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
-      cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
+      cause: { message: expect.stringContaining("admitted work did not settle within 20s") },
     });
     expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
     expect(fixture.owner.getReloadStatus()).toBeUndefined();
@@ -154,11 +154,11 @@ export async function verifyAdmittedWorkBudgetIgnoresWallClockStep(
     );
     vi.setSystemTime(Date.now() - 300_000);
     releaseWork();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(reloading.settled).toBe(true);
     expect(await reloading.promise).toMatchObject({
       details: { phase: "drain", committed: false },
-      cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
+      cause: { message: expect.stringContaining("admitted work did not settle within 20s") },
     });
   } finally {
     releaseWork();
@@ -283,7 +283,7 @@ export async function verifyActiveCallDrainLease(
       withPluginLifecycleLease({ env, waitMs: 0 }, async () => "competing owner"),
     ).rejects.toMatchObject({ outcome: { kind: "held" } });
     await vi.advanceTimersByTimeAsync(
-      deadlineAtMs - Date.now() - 60_000 + Math.min(holdMs, 59_999),
+      deadlineAtMs - Date.now() - 20_000 + Math.min(holdMs, 19_999),
     );
     expect(reloading.settled).toBe(false);
     expect(originalCall.settled).toBe(false);
@@ -293,7 +293,7 @@ export async function verifyActiveCallDrainLease(
     expect(disposed).toEqual([]);
     expect(response).not.toHaveBeenCalled();
     expect(await fs.readFile(effectsPath, "utf8")).toBe("");
-    if (holdMs > 60_000) {
+    if (holdMs > 20_000) {
       await vi.advanceTimersByTimeAsync(1);
       const failure = await reloadOutcome.promise;
       expect(failure).toBeInstanceOf(PluginRuntimeApplicationError);
@@ -328,7 +328,7 @@ export async function verifyActiveCallDrainLease(
       );
       expect(fixture.siblingStart).toHaveBeenCalledOnce();
       expect(fixture.siblingStop).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(holdMs - 60_000);
+      await vi.advanceTimersByTimeAsync(holdMs - 20_000);
       expect(originalCall.settled).toBe(false);
       expect(response).not.toHaveBeenCalled();
       expect(await fs.readFile(effectsPath, "utf8")).toBe("");
@@ -340,7 +340,7 @@ export async function verifyActiveCallDrainLease(
     await vi.advanceTimersByTimeAsync(10_000);
     vi.useRealTimers();
     allowNativeCleanup.resolve();
-    if (holdMs > 60_000) {
+    if (holdMs > 20_000) {
       expect(await reloading.promise).toBe(await reloadOutcome.promise);
       await expect(reload()).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
     } else {

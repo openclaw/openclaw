@@ -19,7 +19,6 @@ import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
-  readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
 } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agents/agent-run-terminal-outcome.js";
@@ -28,7 +27,6 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentId,
 } from "../../agents/agent-scope.js";
-import { appendFailoverErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import {
   PreparedQuestionAnswerRefusedError,
   QuestionAnswerUnconfirmedError,
@@ -57,10 +55,6 @@ import { prepareChannelParticipantObservation } from "../../sessions/session-par
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
-import {
-  isProviderErrorDetailsEnabled,
-  stripProviderErrorDetails,
-} from "../../shared/provider-run-failure-presentation.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
@@ -74,11 +68,6 @@ import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.
 import { createAcpReplyProjector } from "./acp-projector.js";
 import { isChatBoundToTargetSession } from "./acp-same-chat-authority.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
-import { appendAudienceFailureDetail } from "./agent-runner-failure-audience.js";
-import {
-  buildExternalRunFailureReply,
-  buildKnownAgentRunFailureReplyPayload,
-} from "./agent-runner-failure-reply.js";
 import {
   collectDescribedImageAttachmentIndexes,
   loadAgentTurnMediaRuntime,
@@ -382,7 +371,7 @@ export async function tryDispatchAcpReplyCore(
       completionSource,
     });
   };
-  const emitAuditTerminal = (error?: AcpRuntimeError, errorNotice?: string) => {
+  const emitAuditTerminal = (error?: AcpRuntimeError) => {
     if (auditFinished) {
       return;
     }
@@ -399,7 +388,6 @@ export async function tryDispatchAcpReplyCore(
           ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
           ...(auditTerminalOutcome ? { terminalOutcome: auditTerminalOutcome } : {}),
           error,
-          errorNotice,
         })
       : auditRuntime.emitAcpLifecycleEnd({ ...lifecycle, endFields: resolveAuditEndFields() });
   };
@@ -456,7 +444,6 @@ export async function tryDispatchAcpReplyCore(
     }
   };
   let admittedRunContext: AdmittedRunContext | undefined;
-  let failureAudience: "owner" | "member" | undefined;
   let nativeActionEvidenceRecorded = false;
   const recordUnsupportedNativeActionEvidence = () => {
     if (nativeActionEvidenceRecorded) {
@@ -630,8 +617,6 @@ export async function tryDispatchAcpReplyCore(
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
-    const authority = readAdmittedRunOperatorAuthority(turnAdmission);
-    failureAudience = authority ? (authority.grant.owner ? "owner" : "member") : undefined;
     const isTurnActive = () =>
       params.abortSignal?.aborted !== true &&
       admittedRunContext === turnAdmission &&
@@ -785,33 +770,7 @@ export async function tryDispatchAcpReplyCore(
       fallbackCode: "ACP_TURN_FAILED",
       fallbackMessage: "ACP turn failed before completion.",
     });
-    const neutralNotice = turnDispatched
-      ? appendFailoverErrorDetail(
-          buildExternalRunFailureReply(
-            { message: acpError.message, error: acpError },
-            { shouldSurfaceToControlUi: true },
-          ).text,
-          acpError,
-        )
-      : formatAcpRuntimeErrorText(acpError);
-    const failureReply = turnDispatched
-      ? (buildKnownAgentRunFailureReplyPayload({
-          err: acpError,
-          sessionCtx: params.ctx,
-          resolvedVerboseLevel: undefined,
-          config: params.cfg,
-          audience: failureAudience,
-        }) ?? {
-          text: appendAudienceFailureDetail(
-            stripProviderErrorDetails(neutralNotice),
-            acpError,
-            params.ctx,
-            params.cfg,
-          ),
-          isError: true,
-        })
-      : { text: neutralNotice, isError: true };
-    emitAuditTerminal(acpError, neutralNotice);
+    emitAuditTerminal(acpError);
     await projector.flush();
     await delivery.flushBlockText();
     queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
@@ -819,13 +778,14 @@ export async function tryDispatchAcpReplyCore(
       targetSessionKey: canonicalSessionKey,
       error: acpError,
     });
-    const historyNotice = isProviderErrorDetailsEnabled(params.cfg, "history")
-      ? neutralNotice
-      : stripProviderErrorDetails(neutralNotice);
+    const errorText = formatAcpRuntimeErrorText(acpError);
     const partialText = delivery.getAccumulatedTranscriptText();
-    const delivered = await delivery.deliver("final", failureReply);
+    const delivered = await delivery.deliver("final", {
+      text: errorText,
+      isError: true,
+    });
     if (turnDispatched) {
-      await persistTranscript(partialText ? `${partialText}\n\n${historyNotice}` : historyNotice);
+      await persistTranscript(partialText ? `${partialText}\n\n${errorText}` : errorText);
     }
     queuedFinal = queuedFinal || delivered;
     return finishAttempt(queuedFinal, acpError);

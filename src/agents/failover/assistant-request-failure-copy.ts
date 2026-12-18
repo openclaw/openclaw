@@ -29,7 +29,7 @@ import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
-import { isFailoverError, resolveFailoverErrorPresentation } from "./error.js";
+import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
@@ -354,7 +354,6 @@ export function appendProviderErrorDetail(
   reason?: FailoverReason | null,
   code?: string,
   shared = false,
-  source: "provider" | "agent-response" = "provider",
 ): string {
   if (
     typeof raw !== "string" ||
@@ -380,7 +379,7 @@ export function appendProviderErrorDetail(
       ? "Timeout stage and duration were not reported."
       : reason === "timeout"
         ? undefined
-        : shared && source !== "agent-response"
+        : shared
           ? parseApiErrorInfo(raw)?.message
           : readProviderErrorMessage(raw, false);
   return appendSanitizedErrorDetail(copy, message, shared);
@@ -406,38 +405,13 @@ function appendSanitizedErrorDetail(
 }
 
 export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
-  const { attempt, agentResponse } = resolveFailoverErrorPresentation(error);
-  if (agentResponse === null) {
-    return text;
-  }
-  if (agentResponse) {
-    const raw = agentResponse.message.replace(
-      /^(?:Internal error|Authentication required)(?::\s*|$)/iu,
-      "",
-    );
-    const info = parseApiErrorInfo(raw);
-    const classification = classifyFailoverSignalCore({
-      message: raw,
-      code: info?.code,
-      errorType: info?.type,
-      status: extractErrorHttpStatus(raw)?.code,
-    });
-    const reason = classification?.kind === "reason" ? classification.reason : undefined;
-    if (reason === "model_not_found" || reason === "route_unavailable") {
-      return text;
-    }
-    return appendProviderErrorDetail(
-      text,
-      raw,
-      reason === "format" || reason === "timeout" ? reason : undefined,
-      info?.code,
-      shared,
-      "agent-response",
-    );
-  }
   if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
     return text;
   }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
   const useRequested = Boolean(
     attempt &&
     (attempt.errorIsProviderDiagnostic ||

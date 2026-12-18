@@ -1902,49 +1902,6 @@ export const single = {
     );
   });
 
-  describe("Kova schema selection", () => {
-    const wrapper = "src/config/zod-schema.agent-defaults.ts";
-    const base = "src/config/zod-schema.agent-defaults-base.ts";
-    const sibling = "src/config/zod-schema.agent-defaults.test.ts";
-    const baseConsumer = "src/config/base-consumer.test.ts";
-    const wrapperConsumer = "src/config/wrapper-consumer.test.ts";
-    const unrelated = "src/config/unrelated.ts";
-    const unrelatedTest = "src/config/unrelated.test.ts";
-    const kova = "test/scripts/openclaw-performance-workflow.test.ts";
-    const files = {
-      [base]: "export const defaults = {};\n",
-      [wrapper]: 'export { defaults } from "./zod-schema.agent-defaults-base.js";\n',
-      [sibling]: 'import "./zod-schema.agent-defaults.js";\n',
-      [baseConsumer]: 'import "./zod-schema.agent-defaults-base.js";\n',
-      [wrapperConsumer]: 'import "./zod-schema.agent-defaults.js";\n',
-      [unrelated]: "export const unrelated = true;\n",
-      [unrelatedTest]: 'import "./unrelated.js";\n',
-      [kova]: "export {};\n",
-    };
-    it("does not admit unmatched watch sources through Kova", () => {
-      withTinyGitRepo({ [base]: "export {};\n", [kova]: "export {};\n" }, (cwd) => {
-        expect(unmatchedTargets([base], cwd)).toEqual([]);
-        expect(unmatchedTargets(["--watch", base], cwd)).toEqual([
-          expect.objectContaining({ target: base, reason: "target-matched-no-test-files" }),
-        ]);
-      });
-    });
-    it("keeps skipped import-graph paths visible with mixed broad changes", () => {
-      withTinyGitRepo(files, (cwd) => {
-        const paths = [base, "unknown/file.txt"];
-        expect(changedPlan(paths, { cwd })).toEqual({
-          mode: "targets",
-          targets: [kova],
-          skippedBroadFallbackPaths: paths,
-        });
-        expect(changedPlan(paths, { cwd, broad: true })).toEqual({
-          mode: "broad",
-          targets: [],
-        });
-      });
-    });
-  });
-
   it.each(["changed", "explicit"])(
     "routes %s ui support files to the ui lane without dead include globs",
     (mode) => {

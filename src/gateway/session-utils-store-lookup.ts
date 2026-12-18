@@ -286,6 +286,7 @@ export async function withGatewaySessionStoreTarget<T>(
     "cfg" | "key" | "agentId" | "env" | "projection" | "preserveQualifiedAddress"
   > & {
     includeMembership?: boolean;
+    includeLifecycle?: boolean;
     ordered?: boolean;
     relatedKeys?: ReadonlyArray<
       Pick<GatewaySessionStoreLookupParams, "key" | "agentId" | "preserveQualifiedAddress">
@@ -433,6 +434,7 @@ export async function withGatewaySessionStoreTarget<T>(
                   : params.projection === "list"
                     ? []
                     : undefined,
+              lifecycleSessionKey: params.includeLifecycle ? identity.canonicalKey : undefined,
               includeMembers: params.includeMembership,
               includeAuthorization: true,
               env: inventory.env,
@@ -464,6 +466,9 @@ export async function withGatewaySessionStoreTarget<T>(
               const memberships = new Map<string, readonly SessionMember[]>();
               for (const owner of prepared) {
                 if (owner.database.path === target.readSource?.path) {
+                  if (params.includeLifecycle) {
+                    target.lifecycleTimestamps = owner.result.lifecycleTimestamps;
+                  }
                   for (const [key, members] of Object.entries(owner.result.members ?? {})) {
                     memberships.set(key, members);
                   }

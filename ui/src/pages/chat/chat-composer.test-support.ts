@@ -5,7 +5,6 @@ import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import { i18n } from "../../i18n/index.ts";
-import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
@@ -63,9 +62,10 @@ export function renderComposerInto(container: HTMLElement, props: ComposerProps)
           draftSource.publish();
         }
       },
-      onDraftChange: (value: string, mentions?: readonly HumanMention[]) => {
+      onDraftChange: (...args: Parameters<ComposerProps["onDraftChange"]>) => {
+        const [value, mentions] = args;
         const previous = owner.getDraft?.() ?? owner.draft;
-        owner.onDraftChange(value, mentions);
+        owner.onDraftChange(...args);
         if (!owner.draftSource) {
           owner.mentions =
             owner.getMentions?.() ??

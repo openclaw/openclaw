@@ -617,6 +617,31 @@ describe("session row transcript backfill", () => {
     },
   );
 
+  it("reuses a current terminal preview and repairs a stale position", async () => {
+    await withSession(
+      async (params) => {
+        const options = sessionDatabaseOptions(params);
+        const read = () =>
+          runOpenClawAgentWriteTransaction((database) => {
+            const changes = database.db.prepare("SELECT total_changes() AS count");
+            const before = changes.get()?.count;
+            const fields = backfillSessionRowTranscriptFieldsInDatabase(database, params);
+            expect(fields?.lastAssistantMessage).toEqual({ text: "Finished", timestamp: 100 });
+            return changes.get()?.count !== before;
+          }, options);
+        expect(read()).toBe(false);
+        runOpenClawAgentWriteTransaction(({ db }) => {
+          db.prepare(
+            "UPDATE session_windows SET row_transcript_json = json_set(row_transcript_json, '$.indexedSeq', -1, '$.lastAssistantMessage.timestamp', 42) WHERE session_id = ?",
+          ).run(params.sessionId);
+        }, options);
+        expect(read()).toBe(true);
+        expect(read()).toBe(false);
+      },
+      [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+    );
+  });
+
   it("reads preview and terminal facts once and sees the next committed transcript", async () => {
     await withSession(
       async (params) => {

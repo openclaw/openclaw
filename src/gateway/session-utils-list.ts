@@ -528,6 +528,10 @@ export function prepareSessionRowSelection(
     prepared?.candidateKeys !== undefined ||
     label !== undefined;
   const parentSessionKey = !keyed && !opts.involvingProfileId ? opts.spawnedBy : undefined;
+  const sidebarChildKeys =
+    opts.sidebarChildren && opts.spawnedBy
+      ? new Set(projection.readSidebarChildren(opts.spawnedBy)?.map((child) => child.key))
+      : undefined;
   const broad = !keyed && !parentSessionKey;
   const activeOnly = opts.activeOnly === true;
   const { scopes, roster } = sessionRowSelectionScopes(projection);
@@ -542,6 +546,7 @@ export function prepareSessionRowSelection(
                 key: prepared?.key,
                 sessionIdOrKey: prepared?.sessionIdOrKey,
                 parentSessionKey,
+                sidebarChildKeys,
                 label: prepared?.key || prepared?.sessionIdOrKey ? undefined : label,
               },
             ]

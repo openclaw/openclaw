@@ -1,1 +1,2 @@
 export const MAX_PREAUTH_PAYLOAD_BYTES = 64 * 1024;
+export const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;

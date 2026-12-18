@@ -1,4 +1,3 @@
-import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
@@ -538,7 +537,6 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
-  agentResponse?: FailoverError["agentResponse"];
   timeout?: FailoverError["timeout"];
   cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
@@ -565,7 +563,6 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
-      agentResponse: err instanceof FailoverError ? err.agentResponse : undefined,
       timeout: err.timeout,
       cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
@@ -586,7 +583,6 @@ export function describeFailoverError(err: unknown): {
   const message = signal.message ?? String(err);
   return {
     message,
-    agentResponse: err instanceof AcpRuntimeError ? (err.agentResponse ?? null) : undefined,
     reason: resolveFailoverReasonFromError(err) ?? undefined,
     status: signal.status,
     code: signal.code,
@@ -629,7 +625,6 @@ export function coerceToFailoverError(
       context?.rateLimitRetriesExhausted !== undefined
     ) {
       const message = typeof err.message === "string" ? err.message : String(err);
-      const attempts = err.attempts;
       const enriched = new FailoverError(
         renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
         {
@@ -640,7 +635,6 @@ export function coerceToFailoverError(
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
-          agentResponse: err instanceof FailoverError ? err.agentResponse : undefined,
           userMessage: err.userMessage,
           providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
@@ -655,10 +649,7 @@ export function coerceToFailoverError(
           suspend: err.suspend,
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
-          attempts:
-            err instanceof FailoverError
-              ? attempts
-              : attempts?.map(({ agentResponse: _agentResponse, ...attempt }) => attempt),
+          attempts: err.attempts,
           requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
@@ -701,7 +692,6 @@ export function coerceToFailoverError(
         status,
         code,
         rawError: message,
-        agentResponse: err instanceof AcpRuntimeError ? (err.agentResponse ?? null) : undefined,
         cause: err instanceof Error ? err : undefined,
         timeout: context?.timeout,
         suspend: shouldSuspend,

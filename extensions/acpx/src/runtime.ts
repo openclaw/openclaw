@@ -46,6 +46,7 @@ import {
   withAcpxSessionOptions,
   withOpenClawModelRef,
 } from "./model-ref.js";
+import { createAcpxAgentRegistry } from "./native-agents.js";
 import {
   hasAgentWarning,
   resolveAcpPermissionRequest,
@@ -96,7 +97,6 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   openclawWrapperRoot?: string;
   openclawGatewayInstanceId?: string;
   openclawProcessLeaseStore?: AcpxProcessLeaseStore;
-  openclawManagedPiCommand?: string[];
   pluginToolsMcpBridgeEnabled?: boolean;
   openclawToolsMcpBridgeEnabled?: boolean;
 };
@@ -401,7 +401,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly legacyBareSessionKeys: Set<string>;
   private readonly sessionStore: ResetAwareSessionStore;
   private readonly agentRegistry: AcpAgentRegistry;
-  private readonly managedPiCommand: string[] | undefined;
   private readonly scopedAgentRegistry: AcpAgentRegistry;
   private readonly launchCommandScope = new AsyncLocalStorage<{
     agent: string;
@@ -454,7 +453,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           list: () => options.agentRegistry.list(),
         }
       : options.agentRegistry;
-    this.managedPiCommand = options.openclawManagedPiCommand?.slice();
     this.scopedAgentRegistry = {
       resolve: (agentName) => {
         const launch = this.launchCommandScope.getStore();
@@ -858,14 +856,34 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         })
       : command;
     if (!isDeepStrictEqual(splitCommandParts(recordCommand), splitCommandParts(expectedCommand))) {
+      const previous = splitCommandParts(recordCommand);
       if (
-        !resumeSessionId &&
+        !oneShot &&
+        resolveBridgeSession(input)?.native === true &&
         normalizeAgentName(input.agent) === "pi" &&
-        this.managedPiCommand !== undefined &&
-        isDeepStrictEqual(splitCommandParts(command), this.managedPiCommand) &&
-        record.acpSessionId?.trim()
+        record.name === sessionKey &&
+        record.acpxRecordId === sessionKey &&
+        record.acpSessionId &&
+        ((previous.length === 1 &&
+          /^pi-acp(?:\.cmd|\.exe)?$/i.test(path.basename(previous[0] ?? ""))) ||
+          (previous.length === 2 &&
+            previous[1]?.replaceAll("\\", "/").endsWith("/pi-acp/dist/index.js")))
       ) {
-        return { resumeSessionId: record.acpSessionId };
+        const defaults = createAcpxAgentRegistry(undefined);
+        const registeredDefault = this.wrapperRoot
+          ? withNpmPackagePrefix(defaults.resolve("pi"), this.wrapperRoot)
+          : defaults.resolve("pi");
+        const bundled = defaults.inspect("pi")?.launch;
+        if (
+          bundled?.kind === "installed" &&
+          isDeepStrictEqual(splitCommandParts(command), bundled.argv) &&
+          isDeepStrictEqual(
+            splitCommandParts(this.agentRegistry.resolve("pi")),
+            splitCommandParts(registeredDefault),
+          )
+        ) {
+          return { resumeSessionId: record.acpSessionId };
+        }
       }
       return undefined;
     }

@@ -43,6 +43,8 @@ export function formatWorktreeGcResult(
   );
 }
 
+export const retainedCreationIssues = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
+
 const STALL_PASSES = 2;
 const LIVE_PROTECTIONS = ["owner is active", "run lease is active", "live-refused"];
 const LIVE_ISSUE = /owner is active|run lease is active|has an active run/;
@@ -57,7 +59,7 @@ export function createWorktreeGcStallMonitor() {
       (issue) =>
         issue.outcome !== "retired" &&
         issue.stage !== "git-maintenance" &&
-        !LIVE_ISSUE.test(issue.reason),
+        (retainedCreationIssues.has(issue) || !LIVE_ISSUE.test(issue.reason)),
     );
     const live = LIVE_PROTECTIONS.reduce(
       (total, reason) => total + (result.protectionReasons[reason] ?? 0),
@@ -89,7 +91,9 @@ export function createWorktreeGcStallMonitor() {
     warned = true;
     const counts = new Map<string, { count: number; sample?: string }>();
     for (const issue of actionable) {
-      const reason = issue.reason.split("\n")[0]!.slice(0, 160) || issue.stage;
+      const reason = retainedCreationIssues.has(issue)
+        ? "Interrupted worktree creation awaiting manual recovery"
+        : issue.reason.split("\n")[0]!.slice(0, 160) || issue.stage;
       const entry = counts.get(reason) ?? { count: 0, sample: issue.id };
       entry.count += 1;
       counts.set(reason, entry);
@@ -100,6 +104,9 @@ export function createWorktreeGcStallMonitor() {
         ? `Managed worktree reclamation stalled for ${stalledPasses} passes: removed 0, eligible ${result.eligibleCount}, failed ${result.failedCount}, deferred ${result.deferredCount}`
         : `Managed worktree retired backlog grew for ${Math.round(growingMs / 60_000)} min to ${directories} directories`,
       reason && `top reason (${top?.count}): ${reason}`,
+      top &&
+        result.issueCount > result.issues.length &&
+        `based on ${result.issues.length} of ${result.issueCount} issues`,
       top?.sample && `sample: ${top.sample}`,
       "run openclaw worktrees gc and inspect the listed issues",
     ]

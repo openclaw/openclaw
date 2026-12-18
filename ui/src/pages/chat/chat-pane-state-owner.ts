@@ -65,7 +65,10 @@ import type {
   ChatTypingActorView,
   ChatTypingOverflow,
 } from "./chat-typing-presence.ts";
-import { getChatComposerState } from "./components/chat-composer-state.ts";
+import {
+  discardComposerRecording,
+  getChatComposerState,
+} from "./components/chat-composer-state.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 import type { ChatSessionSharingState } from "./components/chat-session-sharing-shared.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -392,6 +395,7 @@ export abstract class ChatPaneStateOwner {
         getTranscriptState(this.presentationId).transcriptRenderContext.onAsyncQuestionDiscard?.(
           item,
         ),
+      () => discardComposerRecording(this.presentationId),
     );
   }
 

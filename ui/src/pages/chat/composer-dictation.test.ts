@@ -10,9 +10,51 @@ import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
-import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
+import {
+  DictationClip,
+  ComposerDictationSession,
+  placeComposerDictation,
+} from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
+
+it("encodes the full microphone clip once and drops oversized or revoked recordings", () => {
+  const consent = new AbortController();
+  const clip = new DictationClip(consent.signal);
+  clip.append(Float32Array.of(-1, 0));
+  clip.append(Float32Array.of(1));
+  expect(Buffer.from(clip.take()?.wavBase64 ?? "", "base64").toString("hex")).toBe(
+    "524946462a00000057415645666d74201000000001000100401f0000803e000002001000646174610600000000800000ff7f",
+  );
+  expect(clip.take()).toBeUndefined();
+  const long = new DictationClip(consent.signal);
+  const minute = new Float32Array(60 * 8000);
+  for (let i = 0; i < 5; i++) {
+    long.append(minute);
+  }
+  long.append(Float32Array.of(1));
+  const pcmBytes = 5 * minute.length * 2 + 2;
+  const encoded = long.wavBase64Length;
+  const result = Buffer.from(long.take()?.wavBase64 ?? "", "base64");
+  expect(result.byteLength).toBe(44 + pcmBytes);
+  expect(result.readUInt32LE(40)).toBe(pcmBytes);
+  expect(result.readInt16LE(result.length - 2)).toBe(32767);
+  expect(encoded).toBe(result.toString("base64").length);
+  expect(long.take()).toBeUndefined();
+  const bounded = new DictationClip(consent.signal, 64);
+  bounded.append(Float32Array.of(1, 0));
+  expect(bounded.wavBase64Length).toBe(64);
+  expect(bounded.available).toBe(true);
+  bounded.append(Float32Array.of(-1));
+  expect(bounded.available).toBe(false);
+  expect(bounded.wavBase64Length).toBeGreaterThan(64);
+  expect(bounded.take()).toBeUndefined();
+  expect(bounded.wavBase64Length).toBe(0);
+  const revoked = new DictationClip(consent.signal);
+  revoked.append(Float32Array.of(1));
+  consent.abort();
+  expect(revoked.take()).toBeUndefined();
+});
 
 type GatewayListener = (event: GatewayEventFrame) => void;
 const listeners = new Set<GatewayListener>();

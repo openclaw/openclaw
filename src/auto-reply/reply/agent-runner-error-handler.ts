@@ -374,7 +374,6 @@ export async function handleAgentExecutionError(params: {
     );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
-  const failureMessage = failoverFacts.agentResponse?.message ?? message;
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,
@@ -386,13 +385,10 @@ export async function handleAgentExecutionError(params: {
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =
-    !isBilling &&
-    (failoverReason === "context_overflow" || isLikelyContextOverflowError(failureMessage));
-  const isCompactionFailure =
-    !isBilling && !failoverFacts.agentResponse && isCompactionFailureError(message);
+    !isBilling && (failoverReason === "context_overflow" || isLikelyContextOverflowError(message));
+  const isCompactionFailure = !isBilling && isCompactionFailureError(message);
   const oauthRefreshFailure =
-    classifyOAuthRefreshFailureError(failoverFacts.agentResponse?.message ?? err) ??
-    classifyOAuthRefreshFailure(failureMessage);
+    classifyOAuthRefreshFailureError(err) ?? classifyOAuthRefreshFailure(message);
   const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err) !== null;
   const providerRequestError =
     !isBilling &&

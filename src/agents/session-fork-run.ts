@@ -192,6 +192,35 @@ export function resolveSessionForkModel(params: {
   };
 }
 
+export function resolveSessionForkExecutionWorkspace(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  entry?: SessionEntry;
+  workspaceDir: string;
+}): string {
+  const { config, agentId, sessionKey, entry, workspaceDir } = params;
+  if (
+    !sessionKey ||
+    !entry?.worktree ||
+    !resolveSandboxRuntimeStatus({
+      cfg: config,
+      agentId,
+      sessionKey,
+      preparedSessionEntry: entry,
+    }).sandboxed
+  ) {
+    return workspaceDir;
+  }
+  return (
+    resolveIngressWorkspaceOverrideForSessionRun({
+      spawnedBy: entry.spawnedBy,
+      workspaceDir: entry.spawnedWorkspaceDir,
+      cwd: entry.spawnedCwd,
+    }) ?? workspaceDir
+  );
+}
+
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
   source: Pick<TranscriptEntryAnchor, "agentId" | "sessionKey" | "storePath">;
@@ -669,20 +698,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     projection: "list",
   });
   const agentDir = resolveAgentDir(config, agentId);
-  const executionWorkspaceDir =
-    entry?.worktree &&
-    resolveSandboxRuntimeStatus({
-      cfg: config,
-      agentId,
-      sessionKey,
-      preparedSessionEntry: entry,
-    }).sandboxed
-      ? (resolveIngressWorkspaceOverrideForSessionRun({
-          spawnedBy: entry.spawnedBy,
-          workspaceDir: entry.spawnedWorkspaceDir,
-          cwd: entry.spawnedCwd,
-        }) ?? workspaceDir)
-      : workspaceDir;
+  const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+    config,
+    agentId,
+    sessionKey,
+    entry,
+    workspaceDir,
+  });
 
   const fastModeState = resolveFastModeState({
     cfg: config,

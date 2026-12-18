@@ -136,6 +136,10 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
+    initialHistoryGuard:
+      compactionEnabled &&
+      !input.activeContextEngineInfo?.ownsCompaction &&
+      attempt.trigger !== "memory",
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,

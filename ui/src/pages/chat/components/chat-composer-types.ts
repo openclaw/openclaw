@@ -28,6 +28,7 @@ import type { HumanMentionInput } from "../../../lib/chat/human-mentions.ts";
 import type { PresentationBinding } from "../../../lib/presentation.ts";
 import type { ProviderUsageDisplayProps } from "../../../lib/provider-quota-summary.ts";
 import type { SessionToolOverrides } from "../../../lib/sessions/patch.ts";
+import type { DictationAudio } from "../chat-dictation.ts";
 import type { PaneOutboxRecovery } from "../chat-outbox-recovery.tsx";
 import type { ChatPaneModelControl } from "../chat-pane-model-control.tsx";
 import type { ChatRealtimeView } from "../chat-realtime.ts";
@@ -35,7 +36,7 @@ import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
-import type { ChatInputHistoryKeyInput } from "../input-history.ts";
+import type { ChatDraftChange, ChatInputHistoryKeyInput } from "../input-history.ts";
 import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -210,7 +211,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
     | null;
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
-  onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
+  onDraftChange: ChatDraftChange;
   onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
   getSkillCommands?: SkillMenuHost["getSkillCommands"];
@@ -218,6 +219,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
     submissionAction?: Event,
+    dictationAudio?: DictationAudio,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;

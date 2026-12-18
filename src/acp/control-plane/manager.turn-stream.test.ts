@@ -1,18 +1,23 @@
 import type {
   AcpRuntime,
-  AcpRuntimeEvent,
   AcpRuntimeHandle,
   AcpRuntimeTurnResult,
 } from "@openclaw/acp-core/runtime/types";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import { makeTerminalInput } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { projectSessionRunFailurePresentation } from "../../sessions/session-run-error-presentation.js";
+import { readProviderRunFailurePresentation } from "../../shared/provider-run-failure-presentation.js";
+import { AcpRuntimeError } from "../runtime/errors.js";
 import { consumeAcpTurnStream } from "./manager.turn-stream.js";
 
 describe("ACP prompt notification settlement", () => {
-  it("joins an accepted prompt notification before publishing a completed result", async () => {
+  it("settles accepted prompts and preserves native model-failure recovery", async () => {
     const binding = createDeferred();
     const entered = createDeferred();
-    const result = createDeferred<AcpRuntimeTurnResult>();
+    let result = createDeferred<AcpRuntimeTurnResult>();
     const handle: AcpRuntimeHandle = {
       sessionKey: "agent:main:acp:binding",
       backend: "fixture",
@@ -63,68 +68,64 @@ describe("ACP prompt notification settlement", () => {
     }
     await expect(operation).resolves.toEqual({ sawOutput: false, terminalStatus: "completed" });
     expect(onEvent).toHaveBeenCalledWith({ type: "done", status: "completed" });
-  });
-});
 
-describe("ACP agent error responses", () => {
-  it.each(["result", "legacy"] as const)(
-    "validates the %s response without replacing diagnostics",
-    async (boundary) => {
-      const handle: AcpRuntimeHandle = {
-        sessionKey: "agent:main:acp:binding",
-        backend: "fixture",
-        runtimeSessionName: "binding",
-      };
-      const valid = { message: "This account cannot use the selected model.", code: -32603 };
-      for (const [response, agentResponse] of [
-        [valid, valid],
-        [undefined, undefined],
-        ["not an error response", undefined],
-        [{ message: 42, code: -32603 }, undefined],
-        [{ message: valid.message, code: "-32603" }, undefined],
-        [{ message: valid.message, code: Number.NaN }, undefined],
-      ] as const) {
-        const diagnostic = {
-          code: "ACP_TURN_FAILED",
-          detailCode: "PROVIDER_ERROR",
-          message: "host diagnostic",
-        };
-        const error = { ...diagnostic, retryable: false };
-        Object.assign(error, { agentResponse: response });
-        const runtime: AcpRuntime = {
-          ensureSession: async () => handle,
-          async *runTurn() {
-            yield { type: "error", ...error };
-          },
-          ...(boundary === "result"
-            ? {
-                startTurn: (input: { requestId: string }) => ({
-                  requestId: input.requestId,
-                  events: (async function* () {})(),
-                  result: Promise.resolve({ status: "failed" as const, error }),
-                  cancel: async () => {},
-                  closeStream: async () => {},
-                }),
-              }
-            : {}),
-          cancel: async () => {},
-          close: async () => {},
-        };
-        const onEvent = vi.fn<(event: AcpRuntimeEvent) => void>();
-        await expect(
-          consumeAcpTurnStream({
-            runtime,
-            turn: { handle, text: "fixture", mode: "prompt", requestId: "binding" },
-            eventGate: { open: true },
-            onEvent,
-          }),
-        ).rejects.toMatchObject({ ...diagnostic, agentResponse });
-        const forwarded = onEvent.mock.calls[0]?.[0];
-        expect(forwarded).toMatchObject({ type: "error", ...diagnostic, retryable: false });
-        expect(forwarded?.type === "error" ? forwarded.agentResponse : undefined).toEqual(
-          agentResponse,
-        );
-      }
-    },
-  );
+    const nativeError = {
+      code: "RUNTIME",
+      message: `Internal error: ${JSON.stringify({
+        error: {
+          code: 404,
+          message: "This model is no longer available to new users.",
+          status: "NOT_FOUND",
+        },
+      })}`,
+    };
+    result = createDeferred<AcpRuntimeTurnResult>();
+    result.resolve({ status: "failed", error: nativeError });
+    const failure: unknown = await consumeAcpTurnStream({
+      runtime,
+      turn: { handle, text: "fixture", mode: "prompt", requestId: "provider-failure" },
+      eventGate: { open: true },
+    }).catch((error: unknown) => error);
+    assert(failure instanceof AcpRuntimeError);
+    const resolved = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({
+        assistant: undefined,
+        attemptOverrides: {
+          terminal: { kind: "failed", source: "prompt", error: failure },
+          replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
+        },
+      }),
+    );
+    assert(resolved.action === "complete");
+    expect(resolved.result.meta.error?.reason).toBe("model_not_found");
+    const failedResult = {
+      ...resolved.result,
+      meta: {
+        ...resolved.result.meta,
+        agentMeta: { sessionId: "binding", provider: "fallback-provider", model: "fallback-model" },
+      },
+    };
+    const terminal = resolveDeferredLifecycleTerminal(
+      failedResult,
+      nativeError.message,
+      resolved.result.payloads?.find((payload) => payload.isError)?.text,
+    );
+    expect(terminal.metadata.errorObservation).toEqual({ failoverReason: "model_not_found" });
+    const presentation = readProviderRunFailurePresentation(terminal.metadata.errorObservation);
+    expect(presentation).toMatchObject({
+      recoveries: ["choose_model"],
+      description: expect.any(String),
+    });
+    const storedPresentation = projectSessionRunFailurePresentation({
+      summary: terminal.error,
+      observation: terminal.metadata.errorObservation,
+    });
+    expect(storedPresentation).toEqual(presentation);
+    expect(projectSessionRunFailurePresentation({ storedPresentation })).toEqual(presentation);
+    expect(
+      resolveDeferredLifecycleTerminal(failedResult, undefined, terminal.error, {
+        errorObservation: undefined,
+      }).metadata,
+    ).toEqual({ errorObservation: undefined });
+  });
 });

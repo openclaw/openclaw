@@ -94,27 +94,22 @@ it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator repla
 });
 
 it.skipIf(process.platform === "win32")(
-  "uses the fixed Pi adapter instead of PATH unless explicitly configured",
+  "uses packaged Pi without replacing configured commands",
   () => {
     const dir = hostPath({ pi: agyBody, "pi-acp": agyBody });
-    const command = [process.execPath, createRequire(import.meta.url).resolve("pi-acp")];
-    const registry = createAcpxAgentRegistry({});
-    expect(registry.inspect("pi")?.launch).toEqual({ kind: "installed", argv: command });
-    expect(registry.resolve("pi")).toEqual(command);
-
-    const configured = createAcpxAgentRegistry({
-      agents: { pi: { command: "pi-acp", args: ["--acp"] } },
-    });
-    expect(configured.inspect("pi")?.launch).toEqual({
+    const packageRoot = path.dirname(createRequire(import.meta.url).resolve("pi-acp/package.json"));
+    expect(createAcpxAgentRegistry({}).inspect("pi")?.launch).toEqual({
       kind: "installed",
-      argv: [path.join(dir, "pi-acp"), "--acp"],
+      argv: [process.execPath, path.join(packageRoot, "dist", "index.js")],
     });
-    expect(configured.resolve("pi")).toEqual(["pi-acp", "--acp"]);
-
-    hostPath({});
-    expect(registry.inspect("pi")?.launch).toEqual({
+    const previous = path.join(dir, "pi-acp");
+    expect(
+      createAcpxAgentRegistry({ agents: { PI: { command: previous } } }).inspect("pi")?.launch,
+    ).toEqual({ kind: "installed", argv: [previous] });
+    hostPath({ "pi-acp": agyBody });
+    expect(createAcpxAgentRegistry({}).inspect("pi")?.launch).toMatchObject({
       kind: "missing",
-      requirements: [{ kind: "command", name: "pi" }],
+      requirements: expect.arrayContaining([{ kind: "command", name: "pi" }]),
     });
   },
 );

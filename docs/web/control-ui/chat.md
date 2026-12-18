@@ -143,9 +143,13 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Voice dictation
 
-Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+Click the mic to dictate. **Stop and keep text** leaves a draft. **Escape** discards the recording. Select input under **+ → Microphone options** or the mic caret. Browsers may suspend background recording.
 
-If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
+Your transcription service receives speech. Chat sends text by default. Enable **Settings → Labs → Transcript + audio** per browser, Gateway and profile. In an idle chat, start with an empty draft. **Send** shares the full recording, including background sounds, with supported models. [Final request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) and debug proxies keep dictation text-only.
+
+Edits, Rewind and Fork discard audio. Transcription sessions expire after 30 minutes. If audio won’t fit, choose **Keep draft** or **Send text only**. Hover, focus or tap the waveform for the delivery receipt. History never stores the recording.
+
+After disconnecting, reopen the chat in the same browser and account. The Gateway holds recovered text in memory for up to 30 minutes or until restart. Nothing sends automatically.
 
 <a id="talk-mode-browser-realtime" />
 
@@ -322,7 +326,7 @@ Other policies, modules, `crossorigin` or integrity attributes, and authored bas
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Select a card to open its listing in **Plugins** or **Skills**. On an official plugin card, **Install** installs in place; community plugin and skill cards open their details, where you install from the overview. Install-policy warnings still require acknowledgment; see [Manage plugins](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present; it may still need enabling or configuration. **Status unavailable · Retry** retries the status check. **Dismiss** removes the card from view.
+Select a card to open its **Plugins** or **Skills** listing. Official plugins install in chat; install community plugins and skills from their overview. During plugin installation, the card shows the current step, such as **Downloading plugin…**. Acknowledge any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present, not necessarily enabled or configured. **Status unavailable · Retry** checks again. **Dismiss** hides the card.
 
 The agent requests cards through `message`:
 

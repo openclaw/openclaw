@@ -28,6 +28,7 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
+import { hasPendingDictationTurn, settleDictationTurn } from "./chat-dictation.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -102,6 +103,7 @@ type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 type RunLifecycleHost = ToolStreamState &
   Omit<Partial<ToolStreamHost>, "sessions"> & {
     sessionKey: string;
+    currentSessionId?: string | null;
     chatRunError?: ChatRunError | null;
     chatRunLifecycleGeneration?: number;
     compactionClearTimer?: TimerHandle | number | null;
@@ -114,6 +116,7 @@ type RunLifecycleHost = ToolStreamState &
   };
 
 type ReconcileOptions = {
+  fromSessionRow?: boolean;
   outcome?: ChatRunUiStatus["phase"];
   sessionStatus?: TerminalSessionRunStatus;
   errorMessage?: string;
@@ -536,6 +539,9 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
+    if (!options.fromSessionRow) {
+      settleDictationTurn(host, { runId, sessionKey, agentId, outcome: options.outcome });
+    }
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {
@@ -554,7 +560,9 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   } else if (options.clearToolStreamForRun && runId) {
     resetToolStreamRun(host, runId, { preserveInlineViews: Boolean(options.outcome) });
   }
-  if (options.outcome) {
+  const unconfirmedDictation =
+    options.fromSessionRow && runId && hasPendingDictationTurn(host, runId);
+  if (options.outcome && !unconfirmedDictation) {
     const status: ChatRunUiStatus = {
       phase: options.outcome,
       runId,
@@ -596,20 +604,16 @@ function currentSessionRow(host: RunLifecycleHost) {
   );
 }
 
-function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycleHost): boolean {
+function reconcileStaleSelectedSessionRunAfterLocalCompletion(
+  host: RunLifecycleHost,
+  row: GatewaySessionRow,
+): boolean {
   const recent = host.lastLocalTerminalReconcile;
   if (
     !recent ||
     recent.sessionKey !== host.sessionKey ||
     (recent.agentId !== undefined && recent.agentId !== resolveUiSelectedSessionAgentId(host))
   ) {
-    return false;
-  }
-  const row = currentSessionRow(host);
-  if (!row) {
-    return false;
-  }
-  if (!isSessionRunStateActive(row)) {
     return false;
   }
   if (
@@ -641,12 +645,16 @@ export function reconcileChatRunFromCurrentSessionRow(
   host: RunLifecycleHost,
   options: { publishRunStatus?: boolean } = {},
 ): boolean {
-  if (!host.chatRunId && host.chatStream == null) {
-    return reconcileStaleSelectedSessionRunAfterLocalCompletion(host);
+  const idle = !host.chatRunId && host.chatStream == null;
+  if (idle && !host.lastLocalTerminalReconcile && !hasPendingDictationTurn(host)) {
+    return false;
   }
   const row = currentSessionRow(host);
   if (!row) {
     return false;
+  }
+  if (idle && isSessionRunStateActive(row)) {
+    return reconcileStaleSelectedSessionRunAfterLocalCompletion(host, row);
   }
   return reconcileChatRunFromSessionRow(host, row, options);
 }
@@ -654,13 +662,48 @@ export function reconcileChatRunFromCurrentSessionRow(
 export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleHost): boolean {
   if (host.chatRunId) {
     const row = currentSessionRow(host);
-    if (row?.lastRunId === host.chatRunId) {
-      return reconcileChatRunFromSessionRow(host, row, { publishRunStatus: false });
-    }
+    return Boolean(
+      row?.lastRunId && reconcileChatRunFromSessionRow(host, row, { publishRunStatus: false }),
+    );
   }
-  const canReconcile =
-    host.lastLocalTerminalReconcile != null && !host.chatRunId && host.chatStream == null;
-  return canReconcile && reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: false });
+  return (
+    host.chatStream == null &&
+    reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: false })
+  );
+}
+
+export function hasSessionRunOutcome(row: GatewaySessionRow) {
+  return (
+    row.hasActiveRun !== true &&
+    (row.status === "done" ||
+      row.status === "failed" ||
+      row.status === "timeout" ||
+      row.status === "killed" ||
+      row.status === "interrupted")
+  );
+}
+
+export function settleDictationFromSessionRow(
+  host: RunLifecycleHost,
+  row: GatewaySessionRow,
+  historyTerminalRunId?: string,
+) {
+  const runId = row.lastRunId ?? historyTerminalRunId;
+  if (
+    !runId ||
+    !hasPendingDictationTurn(host, runId) ||
+    !hasSessionRunOutcome(row) ||
+    (row.sessionId && host.currentSessionId && row.sessionId !== host.currentSessionId)
+  ) {
+    return;
+  }
+  settleDictationTurn(host, {
+    runId,
+    sessionKey: row.key,
+    sessionId: row.sessionId,
+    agentId: row.agentId ?? resolveUiSelectedSessionAgentId(host, row.key),
+    outcome: row.status === "done" ? "done" : "interrupted",
+  });
 }
 
 export function reconcileChatRunFromSessionRow(
@@ -673,14 +716,17 @@ export function reconcileChatRunFromSessionRow(
 ): boolean {
   if (
     !uiSessionRowMatchesSelectedChat(host, row.key, host.sessionKey, row.agentId) ||
-    (!host.chatRunId && host.chatStream == null) ||
     row.hasActiveRun === true ||
     isSessionRunStateActive(row) ||
     (row.hasActiveRun !== false && row.status === undefined)
   ) {
     return false;
   }
+  settleDictationFromSessionRow(host, row);
   const runId = host.chatRunId;
+  if (!runId && host.chatStream == null) {
+    return false;
+  }
   if (runId && row.lastRunId !== runId && (row.lastRunId || options.historyRun !== undefined)) {
     const historyRun = options.historyRun;
     if (
@@ -722,6 +768,7 @@ export function reconcileChatRunFromSessionRow(
   }
   reconcileChatRunLifecycle(host, {
     outcome: row.status === "done" ? "done" : "interrupted",
+    fromSessionRow: true,
     sessionStatus: row.status === "running" || row.status === undefined ? "killed" : row.status,
     errorMessage,
     suppressErrorNotice: row.suppressErrorNotice,

@@ -1,9 +1,9 @@
 import { createRequire } from "node:module";
 import path from "node:path";
-import { createAgentRegistry, resolveCanonicalAgentName } from "acpx/agent-registry";
-import { renderAgentCommand, type AcpxAgentCommand } from "./command-line.js";
+import { createAgentRegistry } from "acpx/agent-registry";
+import { renderAgentCommand } from "./command-line.js";
 import { AcpxNativeAgentsSchema, type AcpxNativeAgentId } from "./config-schema.js";
-import { resolveAcpxPluginConfig } from "./config.js";
+import { resolveAcpxPluginConfig, resolveAcpxPluginRoot } from "./config.js";
 import { resolveNativeCliLaunch, withNativeCliLaunches } from "./native-cli-launch.js";
 
 type NativeAgentDescriptor = {
@@ -25,37 +25,24 @@ export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentI
 
 export function createAcpxAgentRegistry(rawConfig: unknown) {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  return createAcpxRuntimeAgentRegistry(config.agents);
-}
-
-export function createAcpxRuntimeAgentRegistry(
-  agents: Readonly<Record<string, AcpxAgentCommand>>,
-  runtimeSource = import.meta.url,
-) {
-  const registry = createAgentRegistry({ overrides: withNativeCliLaunches(agents) });
-  if (Object.hasOwn(agents, "pi")) {
-    return registry;
-  }
-  const require = createRequire(runtimeSource);
-  const piRegistry = createAgentRegistry({
-    resolvePackageRoot: (name) => path.dirname(require.resolve(`${name}/package.json`)),
-  });
-  const managedPiCommand = () => [process.execPath, require.resolve("pi-acp")];
+  const registry = createAgentRegistry({ overrides: withNativeCliLaunches(config.agents) });
   return {
     ...registry,
-    resolve(agentName: string) {
-      return resolveCanonicalAgentName(agentName) === "pi"
-        ? managedPiCommand()
-        : registry.resolve(agentName);
-    },
     inspect(agentId: string) {
-      if (resolveCanonicalAgentName(agentId) !== "pi") {
+      if (agentId.trim().toLowerCase() !== "pi" || Object.hasOwn(config.agents, "pi")) {
         return registry.inspect(agentId);
       }
-      const inspection = piRegistry.inspect(agentId);
-      return inspection?.launch.kind === "installed"
-        ? { ...inspection, launch: { kind: "installed" as const, argv: managedPiCommand() } }
-        : inspection;
+      const cli = createAgentRegistry({ overrides: { pi: ["pi"] } }).inspect("pi")?.launch;
+      return createAgentRegistry({
+        resolveExecutable: (command) =>
+          command === "pi" && cli?.kind === "installed" ? cli.argv[0] : undefined,
+        resolvePackageRoot: () =>
+          path.dirname(
+            createRequire(path.join(resolveAcpxPluginRoot(), "package.json")).resolve(
+              "pi-acp/package.json",
+            ),
+          ),
+      }).inspect("pi");
     },
   };
 }
@@ -65,7 +52,7 @@ export function listAcpxNativeAgents(
   agents: readonly NativeAgentDescriptor[],
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  const registry = createAcpxRuntimeAgentRegistry(config.agents);
+  const registry = createAcpxAgentRegistry(rawConfig);
   return agents.map((agent): AcpxNativeAgentStatus => {
     const cli = Object.hasOwn(config.agents, agent.id)
       ? undefined

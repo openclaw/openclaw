@@ -2,11 +2,13 @@
 
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { loadSettings } from "../../app/settings.ts";
 import { i18n } from "../../i18n/index.ts";
 import {
   invalidateConfigConnection,
@@ -16,6 +18,7 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -29,7 +32,7 @@ type RuntimeConfigState = {
   lastError: string | null;
 };
 
-function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
+function createRuntimeConfig(sourceConfig: Record<string, unknown>, canPatch: boolean) {
   const state: RuntimeConfigState = {
     connected: true,
     configLoading: false,
@@ -40,6 +43,7 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   return {
     state,
+    canPatch,
     notify: () => listeners.forEach((listener) => listener(state)),
     ensureLoaded: vi.fn(async () => undefined),
     refresh: vi.fn(async () => undefined),
@@ -51,13 +55,18 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown> = {}) {
-  const runtimeConfig = createRuntimeConfig(sourceConfig);
+async function mountPage(sourceConfig: Record<string, unknown> = {}, connecting = false) {
+  const runtimeConfig = createRuntimeConfig(sourceConfig, !connecting);
   const connected = createApplicationGatewaySnapshot({
     client: {} as GatewayBrowserClient,
+    hello: gatewayHelloForMethods(["config.get", "config.patch"]),
     phase: "connected",
   });
-  const { gateway, publish } = createApplicationGateway(connected);
+  const { gateway, publish } = createApplicationGateway(
+    connecting ? { ...connected, phase: "connecting", hello: null } : connected,
+  );
+  const theme = createApplicationTheme(loadSettings(gateway.connection.gatewayUrl), gateway);
+  onTestFinished(() => theme.dispose());
   const router = createRouter({
     routes: [
       definePage({ id: "labs", path: "/labs", component: () => ({}) }),
@@ -67,6 +76,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}) {
   const context = {
     basePath: "",
     gateway,
+    theme,
     runtimeConfig,
     router,
   } as unknown as ApplicationContext;
@@ -134,6 +144,45 @@ async function startSave(title = "Speech bubbles") {
 beforeEach(() => i18n.setLocale("en"));
 
 describe("LabsPage", () => {
+  it("keeps personal dictation available when admin controls disappear", async () => {
+    const { page, runtimeConfig, connected, publish } = await mountPage({}, true);
+    const publishCanPatch = (allowed: boolean) => {
+      runtimeConfig.canPatch = allowed;
+      runtimeConfig.notify();
+    };
+    expect(page.querySelector('[role="switch"]')).toBeNull();
+    publish(connected);
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    expect(runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
+    const audio = labToggle(page, "Transcript + audio");
+    publishCanPatch(true);
+    await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
+    expect(audio.checked).toBe(false);
+    audio.click();
+    await waitForSolid(() => expect(audio.checked).toBe(true));
+    runtimeConfig.ensureLoaded.mockClear();
+    const previous = labToggle(page);
+    publishCanPatch(false);
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    changeToggle(previous, true);
+    publish({ ...connected, phase: "reconnecting", hello: null });
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    expect(labToggle(page, "Transcript + audio")).toBe(audio);
+    publish({ ...connected, hello: gatewayHelloForMethods([], ["operator.read"]) });
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    expect(labToggle(page, "Transcript + audio")).toBe(audio);
+    expect(audio.checked).toBe(true);
+    audio.click();
+    await waitForSolid(() => expect(audio.checked).toBe(false));
+    expect(runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
+    publish(connected);
+    publishCanPatch(true);
+    await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
+    expect(runtimeConfig.ensureLoaded).toHaveBeenCalledOnce();
+    expect(audio.checked).toBe(false);
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
   it("defaults predictions off with Utility and saves each model without enabling the lab", async () => {
     const { page, runtimeConfig } = await mountPage();
     const toggle = labToggle(page, "Composer predictions");

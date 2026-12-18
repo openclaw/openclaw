@@ -56,7 +56,6 @@ const { realRuntime, startMock, stopMock, createServiceMock, nativePrograms } = 
 vi.mock("acpx/agent-registry", async (importActual) => {
   const actual = await importActual<typeof import("acpx/agent-registry")>();
   return {
-    ...actual,
     createAgentRegistry: (options: Parameters<typeof actual.createAgentRegistry>[0]) =>
       actual.createAgentRegistry({
         ...options,

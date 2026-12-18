@@ -34,11 +34,13 @@ available for user-installed browser code.
 
 ## Control UI Labs
 
-Open **Settings → Labs** to manage experiments that have a
-Control UI switch. Enabling or disabling a lab patches the saved Gateway
-config immediately without restarting the Gateway.
+Open **Settings → Labs** to try experimental features.
+[Transcript + audio](/web/control-ui/chat#voice-dictation) is off by default.
+It applies only to your profile in this browser on this Gateway. Turning it on
+or off doesn’t change Gateway settings.
 
-Labs includes Speech bubbles, Decision assistance, Composer predictions,
+Admins can also change Gateway-wide experiments without restarting the Gateway.
+These include Speech bubbles, Decision assistance, Composer predictions,
 Usage-ranked tool index,
 This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop. Under the default reload mode,
 desktop availability updates in connected Control UI pages. The Cloud device desktop lab

@@ -18,8 +18,6 @@ runtime-process-scripts.generated.mjs
 standalone-runtime-profile.mjs
 package.json
 packages/acp-core/package.json
-packages/acp-core/src/error-format.ts
-packages/acp-core/src/runtime/errors.ts
 packages/acp-core/src/structured-auth-redaction.ts
 packages/agent-core/package.json
 packages/agent-core/src/harness/compaction/file-operations.ts
@@ -1166,6 +1164,7 @@ src/infra/fixed-window-rate-limit.ts
 src/infra/format-time/duration-units.ts
 src/infra/format-time/format-duration-exact.ts
 src/infra/format-time/format-duration-internal.ts
+src/infra/fs-safe-copy-worker-contract.ts
 src/infra/fs-safe-copy.worker.ts
 src/infra/fs-safe-env.ts
 src/infra/fs-safe-filesystem-worker.ts

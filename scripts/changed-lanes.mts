@@ -90,7 +90,7 @@ export function hasConfigDocInput(changedPaths: string[]): boolean {
 
 export function hasSourcePolicyInput(changedPaths: string[]): boolean {
   return changedPaths.some((file) =>
-    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/env-var-count-budget\.txt$|scripts\/(?:check-env-var-count|check-lint-disables|lib\/shrink-ratchet)\.mts$)/u.test(
+    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|scripts\/(?:check-lint-disables|lib\/shrink-ratchet)\.mts$)/u.test(
       file,
     ),
   );
@@ -123,9 +123,9 @@ export const RELEASE_METADATA_PATHS = new Set([
   "apps/ios/CHANGELOG.md",
   "apps/macos/Sources/OpenClaw/Resources/Info.plist",
   ...CONFIG_DOC_BASELINE_PATHS,
+  "docs/cli/update/repair-and-recovery.md",
   "docs/install/updating.md",
   "docs/install/updating/automatic-updates.md",
-  "docs/install/updating/rollback-and-recovery.md",
   "docs/install/updating/update-methods.md",
   "package.json",
 ]);

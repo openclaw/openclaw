@@ -42,7 +42,6 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
-import { withToolSideEffectsNotice } from "../../shared/assistant-error-format.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -73,7 +72,6 @@ import type {
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
 import {
-  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -526,40 +524,26 @@ async function executeAgentTurnInternalLoop(
         !payload.isError ||
         !metadata?.terminalProviderError ||
         metadata.precedingInputAnswer ||
-        !failure
+        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
       ) {
         continue;
       }
       const raw = failure.rawError ?? "";
-      let error = failure.nativeError;
-      if (!error) {
-        if (failure.reason !== "server_error" && failure.reason !== "overloaded") {
-          continue;
-        }
-        error = new FailoverError(raw, {
-          reason: failure.reason,
-          rateLimitResetAt: failure.rateLimitResetAt,
-          rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
-        });
-      }
-      const facts = resolveReplyFailoverFacts(error, raw, runtimeConfig);
-      if (failure.nativeError && !facts.agentResponse) {
-        continue;
-      }
+      const error = new FailoverError(raw, {
+        reason: failure.reason,
+        rateLimitResetAt: failure.rateLimitResetAt,
+        rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
+      });
       const text = resolveSharedProviderFailureText({
         error,
-        facts: { ...facts, code: facts.specificProviderAccessFailure ?? facts.code },
+        facts: resolveReplyFailoverFacts(error, raw, runtimeConfig),
         sessionCtx: params.sessionCtx,
         audience,
         toolExecutionStarted,
         config: runtimeConfig,
       });
       if (text) {
-        payload.text =
-          failure.nativeError &&
-          (toolExecutionStarted || (runResult.meta.toolSummary?.calls ?? 0) > 0)
-            ? withToolSideEffectsNotice(text)
-            : text;
+        payload.text = text;
         sharedFailureRendered = true;
         break;
       }
@@ -569,27 +553,19 @@ async function executeAgentTurnInternalLoop(
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
   const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
     showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
-  for (const payload of runResult.payloads ?? []) {
-    const failure = getReplyPayloadMetadata(payload)?.providerFailure;
-    const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
-    if (!payload.isError || !copy) {
-      continue;
-    }
-    if (failure?.nativeError) {
-      payload.text = appendAudienceFailureDetail(
-        copy,
-        failure.nativeError,
-        params.sessionCtx,
-        runtimeConfig,
-      );
-    } else if ((groupChat || !showDetail) && (failure || copy !== payload.text)) {
-      payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+  if (groupChat || !showDetail) {
+    for (const payload of runResult.payloads ?? []) {
+      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
+      if (payload.isError && copy && (failure || copy !== payload.text)) {
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+      }
     }
   }
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!runResult.meta?.error?.notice && !sharedFailureRendered && !hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasNonErrorContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
+import {
+  type AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  createAgentDatabaseInspectionRefusal,
+} from "../../state/agent-database-admission.js";
 import { resolveGatewayStartupFailureExitCode } from "./startup-maintenance.js";
 import { prepareSystemdGatewayActivation } from "./systemd-activation.js";
 
@@ -10,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   begin: vi.fn(),
   preflight: vi.fn(),
   fullRepair: vi.fn(),
+  migrate: vi.fn(async () => ({ changes: [], warnings: [] })),
 }));
 
 vi.mock("node:timers/promises", () => ({
@@ -27,7 +33,11 @@ vi.mock("../../commands/doctor-maintenance.js", () => ({
 }));
 // mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
 vi.mock("../../commands/doctor-schema-migrations.js", () => ({
-  prepareDoctorDatabaseMigrations: async () => ({ changes: [], warnings: [] }),
+  prepareDoctorDatabaseMigrations: mocks.migrate,
+}));
+// mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
+vi.mock("../../infra/state-migrations.media-persistence.js", () => ({
+  migrateLegacyMediaPersistence: async () => ({ changes: [], warnings: [] }),
 }));
 // mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
 vi.mock("../../state/openclaw-state-db.js", () => ({
@@ -47,7 +57,10 @@ const contention = () =>
     { kind: "deferred", reason: "coordinator-contention" },
     { cause: new GatewayStateOwnerContentionError("/synthetic/openclaw.sqlite") },
   );
-const owner = (run = vi.fn(async () => undefined)) => ({ run, release: vi.fn(async () => {}) });
+const owner = (run = vi.fn(async (_callback?: () => Promise<unknown>) => undefined)) => ({
+  run,
+  release: vi.fn(async () => {}),
+});
 
 describe("prepareSystemdGatewayActivation", () => {
   beforeEach(() => {
@@ -67,6 +80,55 @@ describe("prepareSystemdGatewayActivation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it("migrates healthy stores past a corrupt agent but still stops on other refusals", async () => {
+    const corrupt = classifyAgentDatabaseFailure(
+      "beta",
+      "/synthetic/beta/openclaw-agent.sqlite",
+      Object.assign(new Error("database disk image is malformed"), { errcode: 11 }),
+    ) as AgentDatabaseAdmissionError;
+    const pending = createAgentDatabaseInspectionRefusal({
+      agentId: "gamma",
+      paths: ["/synthetic/gamma/openclaw-agent.sqlite"],
+      reason: "gamma inspection timed out",
+    });
+    const acquired = owner(
+      vi.fn(async (callback?: () => Promise<unknown>) => {
+        await callback?.();
+        return undefined;
+      }),
+    );
+    mocks.begin.mockResolvedValue(acquired);
+    mocks.fullRepair.mockResolvedValue({ changes: [], warnings: [] });
+    const healthy = { agentId: "main", path: "/synthetic/main/openclaw-agent.sqlite" };
+    mocks.preflight.mockResolvedValue({
+      indeterminate: [],
+      agentRefusals: [corrupt.refusal],
+      pendingMigrations: [{ path: healthy.path }],
+      agentDatabaseMigrationDiscovery: { discovery: { schemaTargets: [healthy] } },
+    });
+
+    await activate();
+    expect(acquired.run).toHaveBeenCalledOnce();
+    expect(mocks.migrate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        databasePaths: [healthy.path],
+        agentDatabaseTargets: [healthy],
+        pendingDatabasePaths: [healthy.path],
+      }),
+    );
+
+    mocks.preflight.mockResolvedValue({
+      indeterminate: [],
+      agentRefusals: [corrupt.refusal, pending],
+      pendingMigrations: [{ path: "/synthetic/main/openclaw-agent.sqlite" }],
+    });
+    const failure = await activate().catch((error: unknown) => error);
+    expect(findStartupMaintenanceRequiredError(failure)?.message).toContain(
+      "gamma inspection timed out",
+    );
+    expect(findStartupMaintenanceRequiredError(failure)?.message).not.toContain("beta");
   });
 
   it("waits for a transient state holder, then enters maintenance", async () => {

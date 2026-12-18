@@ -35,6 +35,7 @@ import { createSessionRowChildVisibility } from "./session-row-child-visibility.
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
+  readLinkedAncestorIds,
   sort as sortSessionRows,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
@@ -288,12 +289,24 @@ export function createSessionRowProjectionFixture(params: {
       );
     const selected = matching(query).filter(
       (row) =>
-        (!matchingKeys || matchingKeys.has(row.key)) && (!parentKey || row.parents.has(parentKey)),
+        (!matchingKeys || matchingKeys.has(row.key)) &&
+        (!parentKey || row.parents.has(parentKey) || query.sidebarChildKeys?.has(row.key)),
     );
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
+    readSidebarMoveAncestors: () =>
+      readLinkedAncestorIds(
+        projection.readLinkedWorkParents,
+        [...rows.values()].flatMap((row) =>
+          row.entry.$sidebarParentKey
+            ? matching({ key: row.entry.$sidebarParentKey, agentId: row.agentId })
+            : [],
+        ),
+      ),
+    readSidebarChildren: (key) =>
+      [...rows.values()].filter((row) => row.entry.$sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>

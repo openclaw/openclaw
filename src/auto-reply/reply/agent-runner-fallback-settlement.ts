@@ -1,9 +1,7 @@
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { FailoverError } from "../../agents/failover-error.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
-import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
@@ -14,7 +12,6 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
-import { readRunFailureCause } from "../../shared/run-failure-notice.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
@@ -91,24 +88,6 @@ export async function settleAgentFallbackCycle(params: {
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
     if (settledLifecycleTerminal) {
-      const selected = readRunFailureCause(extraData?.errorObservation);
-      const reason = FAILOVER_REASONS.find((value) => value === selected?.failoverReason);
-      if (selected && reason) {
-        const metadata = { ...extraData };
-        delete metadata.errorObservation;
-        settledLifecycleTerminal.emit(
-          "error",
-          new FailoverError(error.message, {
-            reason,
-            provider: selected.provider,
-            model: selected.model,
-            rateLimitResetAt: selected.rateLimitResetAt,
-            code: selected.code,
-          }),
-          metadata,
-        );
-        return;
-      }
       settledLifecycleTerminal.emit("error", error, extraData);
       return;
     }

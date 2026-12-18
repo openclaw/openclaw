@@ -410,15 +410,12 @@ describe("AcpSessionManager backend failover", () => {
       new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "primary backend unavailable"),
     );
     f.fallback.ensureSession.mockRejectedValue(
-      new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "fallback backend unavailable", {
-        agentResponse: { code: -32603, message: "Internal error: Provider denied this request." },
-      }),
+      new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "fallback backend unavailable"),
     );
     const turn = f.turn("unavailable");
     await expect(turn).rejects.toMatchObject({
       code: "ACP_BACKEND_UNAVAILABLE",
       message: expect.stringMatching(/All ACP backends failed \(2\)/),
-      agentResponse: { code: -32603, message: "Internal error: Provider denied this request." },
     });
     expect(f.fallback.runTurn).not.toHaveBeenCalled();
     expect(hoisted.requireAcpRuntimeBackendMock).toHaveBeenCalledWith("primary");

@@ -28,7 +28,7 @@ import type {
   SidebarOpenResult,
   SidebarSelection,
 } from "./components/chat-sidebar-content-types.ts";
-import type { ChatInputHistoryKeyInput } from "./input-history.ts";
+import type { ChatDraftChange, ChatInputHistoryKeyInput } from "./input-history.ts";
 import type { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SidebarLayout } from "./sidebar-layout.ts";
@@ -134,7 +134,7 @@ export type ChatPageHost = ChatHost &
     scrollToBottom: (opts?: { smooth?: boolean }) => void;
     loadAssistantIdentity: () => Promise<void>;
     handleChatScroll: (event: Event) => void;
-    handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
+    handleChatDraftChange: ChatDraftChange;
     handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
     handleSendChat: (
       messageOverride?: string,

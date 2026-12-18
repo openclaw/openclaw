@@ -496,11 +496,15 @@ export default defineSingleProviderPluginEntry({
         if (!providerConfig || !model) {
           return undefined;
         }
-        return {
-          ...model,
+        const route = {
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
+        };
+        return {
+          ...model,
+          ...route,
           provider: PROVIDER_ID,
+          endpointCapabilities: { ...route, input: model.input },
           input: model.input.filter(
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),

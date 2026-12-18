@@ -35,7 +35,11 @@ import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
-import { forkSessionLatestTurn, SessionForkNoContextError } from "./session-fork-run.js";
+import {
+  forkSessionLatestTurn,
+  resolveSessionForkExecutionWorkspace,
+  SessionForkNoContextError,
+} from "./session-fork-run.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
@@ -411,15 +415,22 @@ export async function runSessionSideFork(
           ? resolvedAttempt.auth.apiKey?.trim()
           : undefined;
       const sideRunId = params.authorityRunId;
+      const sandboxSessionKey = params.sandboxSessionKey ?? params.sessionKey ?? sessionId;
+      const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+        config: params.cfg,
+        agentId: sessionAgentId,
+        sessionKey: params.sessionKey,
+        entry: sandboxSessionKey === params.sessionKey ? params.sessionEntry : undefined,
+        workspaceDir,
+      });
       using placement = await prepareSessionPlacementSandbox({
         agentId: sessionAgentId,
         config: params.cfg,
         sessionId,
         sessionKey: params.sessionKey,
-        workspaceDir,
+        workspaceDir: executionWorkspaceDir,
       });
       placement.assertCurrent();
-      const sandboxSessionKey = params.sandboxSessionKey ?? params.sessionKey ?? sessionId;
       const sandbox =
         placement.sandbox ??
         (await resolveSandboxContext({
@@ -429,7 +440,7 @@ export async function runSessionSideFork(
               ? sessionAgentId
               : undefined,
           sessionKey: sandboxSessionKey,
-          workspaceDir,
+          workspaceDir: executionWorkspaceDir,
           preparedRuntimeStatus: await resolveSandboxRuntimeStatusAsync({
             cfg: params.cfg,
             agentId: sessionAgentId,

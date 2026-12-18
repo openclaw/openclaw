@@ -3,6 +3,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
+import { dictationSizeFailure } from "../../agents/dictation-audio.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
@@ -33,7 +34,6 @@ import {
   extractErrorHttpStatus,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
-import { readRunFailureCause } from "../../shared/run-failure-notice.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -94,18 +94,22 @@ export function resolveDeferredLifecycleTerminal(
   selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
+  const terminalMetadata =
+    result.meta.error?.reason === "model_not_found" && !Object.hasOwn(metadata, "errorObservation")
+      ? { ...metadata, errorObservation: { failoverReason: "model_not_found" } }
+      : metadata;
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   const selectedError = deferredError ?? selectedFallback;
   return recoveryError
     ? {
         error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+        metadata: { ...terminalMetadata, errorNotice: recoveryError, errorObservation: undefined },
       }
     : {
         error:
           resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
           selectedError,
-        metadata,
+        metadata: terminalMetadata,
       };
 }
 
@@ -232,13 +236,14 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ) {
         const { provider, model, reason, rawError, code, rateLimitResetAt } = terminalValue;
         const observed = projectChatErrorDetail(data.errorObservation);
-        if (!observed || (provider && model)) {
+        // Keep the embedded deadline for the same route. A typed throw for a
+        // different rate-limited route cannot inherit timing from that attempt.
+        if (
+          !observed ||
+          (reason === "rate_limit" && observed.failoverReason === reason && provider && model)
+        ) {
           const sameRoute =
-            observed?.provider === provider &&
-            observed?.model === model &&
-            observed?.failoverReason === reason
-              ? observed
-              : undefined;
+            observed?.provider === provider && observed?.model === model ? observed : undefined;
           const httpStatus = terminalValue.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
           data.errorObservation = projectChatErrorDetail({
             ...sameRoute,
@@ -250,7 +255,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
-              readRunFailureCause({ provider, code })?.code ??
               (code === "item_conflict" || code === "cyber_policy"
                 ? code
                 : classifySpecificProviderAccessFailure({
@@ -277,6 +281,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      const recordingFailure = data.phase === "error" && dictationSizeFailure(params);
+      if (recordingFailure) {
+        data.errorObservation = {
+          ...projectChatErrorDetail(data.errorObservation),
+          ...recordingFailure,
+        };
+      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&

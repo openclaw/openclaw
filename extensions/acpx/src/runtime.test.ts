@@ -298,26 +298,24 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     },
   );
 
-  it.each([
-    undefined,
-    { message: "Internal error: This account cannot use the selected model.", code: -32603 },
-  ])("keeps agent response separate from turn diagnostics: %j", async (agentResponse) => {
+  it("adds diagnostics to failed turns without settling prompt submission early", async () => {
     const promptStarted = createDeferred<void>();
     const { runtime, delegate } = await diagnosticRuntime("adapter disconnected after progress");
     const outputProgress: AcpRuntimeEvent = { ...progress, stream: "output" };
-    const error = { message: "Internal error", retryable: false, agentResponse };
-    const errorEvent: AcpRuntimeEvent = { type: "error", ...error };
     mockTurn(delegate, {
       promptStarted: promptStarted.promise,
-      events: events(outputProgress, errorEvent),
-      result: Promise.resolve({ status: "failed", error }),
+      events: events(outputProgress),
+      result: Promise.resolve({
+        status: "failed",
+        error: { message: "Internal error", retryable: false },
+      }),
     });
     const turn = runtime.startTurn(turnInput);
     let submitted = false;
     const observed = turn.promptStarted.then(() => {
       submitted = true;
     });
-    expect(await collectEvents(turn.events)).toEqual([outputProgress, errorEvent]);
+    expect(await collectEvents(turn.events)).toEqual([outputProgress]);
     expect(submitted).toBe(false);
     promptStarted.resolve();
     await observed;
@@ -328,7 +326,6 @@ describe("AcpxRuntime fresh reset wrapper", () => {
         code: "ACP_TURN_FAILED",
         message: expect.stringContaining("adapter disconnected after progress"),
         retryable: false,
-        agentResponse,
       },
     });
   });

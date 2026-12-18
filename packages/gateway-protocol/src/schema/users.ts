@@ -515,6 +515,7 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
+        roleDmAccess: Type.Optional(Type.Boolean()),
         unreachable: Type.Optional(
           Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
         ),

@@ -923,6 +923,34 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  it("rebuilds scheduled capabilities with the creator group and no second sender filter", async () => {
+    const scheduledToolPolicy = {
+      version: 1,
+      mode: "account",
+      ownerSessionKey: "agent:main:whatsapp:group:team",
+      ownerAccountId: "default",
+    };
+    const result = await compactWorkspace({
+      config: {
+        tools: { toolsBySender: { "*": { deny: ["read"] } } },
+        channels: { whatsapp: { groups: { team: { tools: { allow: ["read"] } } } } },
+      },
+      messageProvider: "whatsapp",
+      agentAccountId: "delivery",
+      scheduledToolPolicy,
+      senderIsOwner: false,
+      toolsAllow: ["read", "sessions_search", "sessions_history"],
+    });
+    expect(result.ok, result.reason).toBe(true);
+    expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+      scheduledToolPolicy,
+      conversationCapabilityProfile: {
+        sender: { isOwner: false },
+        policy: { groupPolicy: { allow: ["read"] }, senderPolicy: undefined },
+      },
+    });
+  });
+
   it("keeps manifest-profiled plugin tools executable during compaction", async () => {
     const toolName = "profiled_plugin_tool";
     const metadataSnapshot = {

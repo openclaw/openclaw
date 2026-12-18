@@ -10,6 +10,7 @@ import {
   collectTestObservations,
   compactTestObservations,
   decodeTestObservations,
+  maxDependencyEdges,
 } from "../../scripts/lib/ci-test-observations.mjs";
 
 const context = {
@@ -385,10 +386,10 @@ describe("CI observation export", () => {
       fileCount: 600,
       moduleCount: 16509,
       prefix: "",
-      compact: false,
+      compact: true,
       projected: true,
       preserveNative: true,
-      projectionLimited: true,
+      projectedFiles: 508,
     },
     {
       fileCount: 600,
@@ -421,7 +422,7 @@ describe("CI observation export", () => {
       preserveNative,
       singleProjected,
       distinctNative,
-      projectionLimited,
+      projectedFiles,
       projectionDropped,
     }) => {
       const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
@@ -528,7 +529,10 @@ describe("CI observation export", () => {
         for (const [index, row] of invocation.files.slice(0, -1).entries()) {
           if (singleProjected && index > 0) {
             expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
-          } else if (!projectionLimited && !projectionDropped) {
+          } else if (
+            !projectionDropped &&
+            (projectedFiles === undefined || index < projectedFiles)
+          ) {
             expect(row.dependencies).toEqual(
               [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
@@ -537,6 +541,20 @@ describe("CI observation export", () => {
             expect(row.dependencies).toBeNull();
             expect(row.dependencyReason).toBe("export-limit");
           }
+        }
+        if (projectedFiles !== undefined) {
+          expect(
+            invocation.files
+              .slice(0, -1)
+              .filter((row: { dependencies: string[] | null }) => row.dependencies !== null),
+          ).toHaveLength(projectedFiles);
+          expect(
+            invocation.files.reduce(
+              (total: number, row: { dependencies: string[] | null }) =>
+                total + (row.dependencies?.length ?? 0),
+              0,
+            ),
+          ).toBeLessThanOrEqual(maxDependencyEdges);
         }
         if (preserveNative) {
           expect(invocation.files.at(-1)?.dependencies).toEqual([

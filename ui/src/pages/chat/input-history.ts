@@ -47,9 +47,16 @@ export function recallPrefixEnd(state: ChatInputHistoryState, round: ChatInputRe
 
 type HistoryItem = ChatInputRecall["items"][number];
 
+export type ChatDraftChange = (
+  next: string,
+  mentions?: readonly HumanMention[],
+  source?: "dictation",
+) => void;
+
 export type ChatDraftWithRecall = ChatInputDraft & {
   sessionKey: string;
   chatInputRecall?: ChatInputRecall;
+  discardDraftRecording?: () => void;
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
@@ -98,13 +105,27 @@ export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
   state.chatInputRecall = undefined;
 }
 
+export function setChatInputDraft(
+  state: ChatDraftWithRecall,
+  ...[next, mentions, source]: Parameters<ChatDraftChange>
+) {
+  if (source !== "dictation") {
+    state.discardDraftRecording?.();
+  }
+  state.chatMessage = next;
+  state.chatMentions = mentions;
+}
+
 export function handleChatDraftChange(
   state: ChatInputHistoryState,
-  next: string,
-  mentions?: readonly HumanMention[],
+  ...[next, mentions, source]: Parameters<ChatDraftChange>
 ) {
-  state.chatMentions = mentions ?? updateHumanMentions(state.chatMessage, next, state.chatMentions);
-  state.chatMessage = next;
+  setChatInputDraft(
+    state,
+    next,
+    mentions ?? updateHumanMentions(state.chatMessage, next, state.chatMentions),
+    source,
+  );
   resetChatInputHistoryNavigation(state);
 }
 
@@ -166,8 +187,7 @@ export function selectChatInput(
   round.items[index] = text;
   round.index = index;
   state.chatInputRecall = round;
-  state.chatMessage = text;
-  state.chatMentions = [];
+  setChatInputDraft(state, text, []);
   return true;
 }
 
@@ -216,7 +236,7 @@ export function handleChatInputHistoryKey(
     }
   }
   if (index < 0) {
-    Object.assign(state, round.draft);
+    setChatInputDraft(state, round.draft.chatMessage, round.draft.chatMentions);
     resetChatInputHistoryNavigation(state);
     return true;
   }

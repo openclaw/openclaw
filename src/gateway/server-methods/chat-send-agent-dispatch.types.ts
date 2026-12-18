@@ -15,6 +15,7 @@ import type { createGatewayChatUserTurnController } from "./chat-user-turn-recor
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export type StartChatDispatchParams = {
+  wavBase64?: string;
   diagnostics: ChatSendDiagnostics;
   admissionStartedAt: number;
   admission: AdmittedChatSend;

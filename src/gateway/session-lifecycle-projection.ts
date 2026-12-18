@@ -26,10 +26,7 @@ export function resolveLifecycleFailureSummary(
   ) {
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
-      const text = includeProviderDetails ? notice.text : stripProviderErrorDetails(notice.text);
-      return notice.source === "policy" || event.data?.summaryAsTitle === true
-        ? text
-        : resolveSessionRunError({ error: text, errorKind: event.data?.errorKind }, status);
+      return includeProviderDetails ? notice.text : stripProviderErrorDetails(notice.text);
     }
   }
   return terminal && status

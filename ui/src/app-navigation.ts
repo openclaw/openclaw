@@ -244,6 +244,7 @@ const NON_ADMIN_SETTINGS_ROUTES: ReadonlySet<NavigationRouteId> = new Set([
   "skill-settings",
   "memory",
   "approvals",
+  "labs",
   "advanced",
   "debug",
   "logs",

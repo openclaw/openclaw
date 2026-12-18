@@ -5,58 +5,95 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { localWorkspaceDigestBytes } from "./local-workspace-cas.js";
 import { checkLocalWorkspaceExpiry } from "./local-workspace-expiry.js";
+import { localWorkspaceManifestDocument } from "./local-workspace-inventory.js";
 import {
   createLocalWorkspaceManifestTree,
   localWorkspaceManifestRootReference,
 } from "./local-workspace-manifest-tree.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import {
+  workerWorkspaceResultRef,
+  workerWorkspaceResultStaging,
+} from "./workspace-result-staging.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("rejects changed sizes before hashing retired files and still checks equal sizes", async () => {
-  const root = await fs.realpath(dirs.make("workspace-expiry-"));
-  const base = "a".repeat(40);
-  const files = ["first.txt", "last.txt"];
-  const records = createLocalWorkspaceManifestTree(
-    files.map((file) => ({
-      path: file,
-      type: "file" as const,
-      mode: 0o644,
-      size: 3,
-      sha256: createHash("sha256").update("old").digest("hex"),
-    })),
-  );
-  const row = {
-    revision: 0,
-    projection_path: root,
-    base_commit: base,
-    baseline_ref: localWorkspaceManifestRootReference(records, base),
-    baseline_json: null,
-    pending_ref: null,
-    source_paths_json: "[]",
-    tree_root_digest: localWorkspaceDigestBytes(records.get("")!.treeRef),
+function fileNode(file: string, contents: string) {
+  return {
+    path: file,
+    type: "file" as const,
+    mode: 0o644,
+    size: Buffer.byteLength(contents),
+    sha256: createHash("sha256").update(contents).digest("hex"),
   };
-  const expire = () =>
-    checkLocalWorkspaceExpiry(
-      row,
-      {
-        kind: "expire",
-        worktree: { path: root, repoRoot: root, removedAt: 1 },
-        checkReceipt: false,
-      },
-      records,
-    );
-  const changed = path.join(root, "last.txt");
-  await fs.writeFile(path.join(root, "first.txt"), "old");
-  await fs.writeFile(changed, "longer edit");
-  const metrics = { contentHashCount: 0, memoHitCount: 0 };
-  const check = () => withWorkspaceHashMemo(new Map(), expire, metrics);
-  await expect(check()).rejects.toThrow("unaccepted edits");
-  expect(metrics.contentHashCount).toBe(0);
-  await fs.writeFile(changed, "new");
-  await expect(check()).rejects.toThrow("unaccepted edits");
-  expect(metrics.contentHashCount).toBe(2);
-  expect(await fs.readFile(changed, "utf8")).toBe("new");
-  await fs.writeFile(changed, "old");
-  await expect(expire()).resolves.toEqual({ kind: "expire" });
-});
+}
+
+it.each([
+  { receipt: false, accepted: "old", differentSize: "longer edit", sameSize: "new" },
+  { receipt: true, accepted: "accepted", differentSize: "old", sameSize: "modified" },
+])(
+  "rejects retired file size changes before hashing and verifies equal sizes (receipt=$receipt)",
+  async ({ receipt, accepted, differentSize, sameSize }) => {
+    const root = await fs.realpath(dirs.make("workspace-expiry-"));
+    const repoRoot = receipt ? await fs.realpath(dirs.make("workspace-repo-")) : root;
+    const base = "a".repeat(40);
+    const first = fileNode("first.txt", "old");
+    const original = [first, fileNode("last.txt", "old")];
+    const current = [first, fileNode("last.txt", accepted)];
+    const records = createLocalWorkspaceManifestTree(original);
+    const changed = path.join(root, "last.txt");
+    await fs.writeFile(path.join(root, "first.txt"), "old");
+    const pending = receipt ? workerWorkspaceResultRef("expiry") : null;
+    if (pending) {
+      await fs.writeFile(changed, accepted);
+      const baseline = localWorkspaceManifestDocument(original, base);
+      const staged = localWorkspaceManifestDocument(current, base);
+      await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+        root: repoRoot,
+        stagingRoot: root,
+        stagedResultRef: pending,
+        baseManifestRef: baseline.manifestRef,
+        baseManifestRaw: baseline.rawManifest,
+        currentManifestRef: staged.manifestRef,
+        currentManifestRaw: staged.rawManifest,
+      });
+    }
+    const row = {
+      revision: 0,
+      projection_path: root,
+      base_commit: base,
+      baseline_ref: localWorkspaceManifestRootReference(records, base),
+      baseline_json: null,
+      pending_ref: pending,
+      source_paths_json: "[]",
+      tree_root_digest: localWorkspaceDigestBytes(records.get("")!.treeRef),
+    };
+    const expire = () =>
+      checkLocalWorkspaceExpiry(
+        row,
+        {
+          kind: "expire",
+          worktree: { path: root, repoRoot, removedAt: 1 },
+          checkReceipt: receipt,
+        },
+        records,
+      );
+    const metrics = { contentHashCount: 0, memoHitCount: 0 };
+    const check = () => withWorkspaceHashMemo(new Map(), expire, metrics);
+    await fs.writeFile(changed, differentSize);
+    await expect(check()).rejects.toThrow("unaccepted edits");
+    expect(metrics.contentHashCount).toBe(0);
+    await fs.writeFile(changed, sameSize);
+    await expect(check()).rejects.toThrow("unaccepted edits");
+    expect(metrics.contentHashCount).toBe(2);
+    expect(await fs.readFile(changed, "utf8")).toBe(sameSize);
+    await fs.writeFile(changed, accepted);
+    const result = await check();
+    expect(metrics.contentHashCount).toBe(4);
+    if (receipt) {
+      expect(result).toMatchObject({ kind: "expire", accepted: { entries: current } });
+    } else {
+      expect(result).toEqual({ kind: "expire" });
+    }
+  },
+);

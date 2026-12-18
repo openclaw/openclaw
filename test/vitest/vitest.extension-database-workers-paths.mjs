@@ -258,6 +258,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/compact.native.test.ts",
   "extensions/codex/src/app-server/event-projector.output-fidelity.native.test.ts",
   "extensions/codex/src/app-server/inference-proxy.native.test.ts",
+  "extensions/codex/src/app-server/interrupt-recovery.native.test.ts",
   "extensions/codex/src/app-server/native-command-auth.native.test.ts",
   "extensions/codex/src/app-server/reasoning-effort.native.test.ts",
   "extensions/codex/src/app-server/isolated-completion.native.test.ts",

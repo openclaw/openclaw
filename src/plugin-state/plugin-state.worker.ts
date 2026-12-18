@@ -413,7 +413,7 @@ export function executePluginStateCommand(
     );
   }
   try {
-    if (command.type === "pluginState.observe" && isPostgresSqlConnection(database.db)) {
+    if (command.type === "pluginState.observe") {
       admit("transaction");
       return ok(
         runSqliteReadSnapshotSync(database.db, () => {
@@ -446,12 +446,6 @@ export function executePluginStateCommand(
             switch (command.type) {
               case "pluginState.appendJournal":
                 return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
-              case "pluginState.observe":
-                return observePluginStateEntry(
-                  store,
-                  command.input,
-                  captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
-                );
               case "pluginState.compareUpdate":
               case "pluginState.compareDelete":
                 return compareAndApplyPluginStateEntry(

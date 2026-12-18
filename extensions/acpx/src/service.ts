@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
-import { createFileSessionStore } from "acpx/runtime";
+import { createAgentRegistry, createFileSessionStore } from "acpx/runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -14,10 +14,9 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { prepareAcpxCodexAuthConfig } from "./codex-auth-bridge.js";
-import { splitCommandParts } from "./command-line.js";
 import { DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
 import { resolveAcpxPluginConfig, toAcpMcpServers } from "./config.js";
-import { createAcpxRuntimeAgentRegistry } from "./native-agents.js";
+import { withNativeCliLaunches } from "./native-cli-launch.js";
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
   createAcpxProcessLeaseStore,
@@ -305,10 +304,6 @@ export function createAcpxRuntimeService(
             legacyBareSessionKeys.add(recordId.toLowerCase());
           }
         }
-        const agentRegistry = createAcpxRuntimeAgentRegistry(
-          pluginConfig.agents,
-          params.runtimeSource,
-        );
         return new AcpxRuntime({
           cwd: pluginConfig.cwd,
           agentProcessEnv: resolveAgentProcessEnv(),
@@ -319,10 +314,9 @@ export function createAcpxRuntimeService(
           openclawProcessLeaseStore: processLeaseStore,
           openclawWrapperRoot: wrapperRoot,
           sessionStore,
-          agentRegistry,
-          openclawManagedPiCommand: Object.hasOwn(pluginConfig.agents, "pi")
-            ? undefined
-            : splitCommandParts(agentRegistry.resolve("pi")),
+          agentRegistry: createAgentRegistry({
+            overrides: withNativeCliLaunches(pluginConfig.agents),
+          }),
           getProbeAgent,
           mcpServers: toAcpMcpServers(pluginConfig.mcpServers),
           pluginToolsMcpBridgeEnabled: pluginConfig.pluginToolsMcpBridge,

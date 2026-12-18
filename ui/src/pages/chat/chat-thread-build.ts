@@ -414,7 +414,7 @@ export function buildChatItems(
       };
       continue;
     }
-    if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
+    if (isContextCompactionMessage(msg)) {
       const matchesLive = compaction?.itemId
         ? matchesCompactionOperation(msg, compaction)
         : msg === manualMarker;

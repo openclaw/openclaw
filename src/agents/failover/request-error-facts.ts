@@ -6,7 +6,7 @@ import {
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
-import { describeFailoverError } from "../failover-error.js";
+import { describeFailoverError, isFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
@@ -14,7 +14,6 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
-import { resolveFailoverErrorPresentation } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
@@ -25,37 +24,33 @@ export function resolveReplyFailoverFacts(
   message: string,
   config?: OpenClawConfig,
 ) {
-  const { attempt: route, agentResponse } = resolveFailoverErrorPresentation(error);
+  const failover = isFailoverError(error) ? error : undefined;
+  const requested = failover?.requested;
+  const route = requested
+    ? failover?.attempts?.findLast(
+        (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
+      )
+    : undefined;
   const summary = describeFailoverError(error);
-  const selected = route ?? summary;
-  const agentMessage = agentResponse?.message.replace(/^Internal error(?::\s*|$)/iu, "");
-  const described = agentResponse
-    ? {
-        ...selected,
-        ...describeFailoverError(agentMessage),
-        provider: selected.provider,
-        model: selected.model,
-      }
-    : selected;
+  const described = route ?? summary;
   const routeError = route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error;
-  const rawError = agentMessage ?? routeError ?? summary.rawError ?? message;
+  const rawError = routeError ?? summary.rawError ?? message;
   // Finished text is still useful for legacy copy, but cannot supply a new
   // access subtype or override a typed status on an actual provider response.
-  const providerDiagnostic =
-    agentResponse === null
-      ? undefined
-      : (agentMessage ??
-        (!route ? summary.rawError : route.errorIsProviderDiagnostic ? routeError : undefined));
+  const providerDiagnostic = !route
+    ? summary.rawError
+    : route.errorIsProviderDiagnostic
+      ? routeError
+      : undefined;
   const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const providerStatus = described.status ?? diagnosticStatus;
   const providerRuntimeFailureKind =
     route &&
-    agentResponse !== null &&
     classifyProviderRuntimeFailureKind(
       {
         provider: route.provider,
         message: providerDiagnostic,
-        code: described.code,
+        code: route.code,
         status: providerStatus === 408 ? diagnosticStatus : providerStatus,
       },
       { providerPlugin: null },
@@ -69,7 +64,7 @@ export function resolveReplyFailoverFacts(
       : undefined;
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
-    storageFailure: agentResponse ? undefined : classifyGatewayStorageFailure(error),
+    storageFailure: classifyGatewayStorageFailure(error),
   });
   const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const nowMs = Date.now();
@@ -77,7 +72,7 @@ export function resolveReplyFailoverFacts(
     providerDeadline && described.rateLimitResetAt === undefined
       ? route
         ? resolveRetryAfterMs(routeError, nowMs)
-        : resolveRetryAfterMs(rawError, nowMs, agentResponse ? undefined : error)
+        : resolveRetryAfterMs(rawError, nowMs, error)
       : undefined;
   const rateLimitResetAt = asDateTimestampMs(
     described.rateLimitResetAt ??
@@ -89,21 +84,20 @@ export function resolveReplyFailoverFacts(
     status: providerStatus,
   });
   return {
-    agentResponse,
     rateLimitResetAt,
     specificProviderAccessFailure,
     requestedAttemptObservation: route && {
       provider: route.provider,
       model: route.model,
-      failoverReason: reason || undefined,
+      failoverReason: route.reason,
       ...((providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns") && {
         providerRuntimeFailureKind,
       }),
       httpStatus: providerStatus,
       rateLimitResetAt,
       providerErrorCode:
-        described.code === "item_conflict" || described.code === "cyber_policy"
-          ? described.code
+        route.code === "item_conflict" || route.code === "cyber_policy"
+          ? route.code
           : specificProviderAccessFailure,
     },
     reason: reason || undefined,
@@ -129,7 +123,6 @@ export function resolveReplyFailoverFacts(
         ? renderAssistantFormatFailureCopy(
             { errorMessage: rawError, errorCode: described.code },
             reason,
-            agentResponse !== undefined ? { includeRawFormatDetails: false } : undefined,
           )
         : transportCopy
           ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`

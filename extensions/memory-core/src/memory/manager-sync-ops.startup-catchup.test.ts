@@ -5,7 +5,6 @@ import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-f
 import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -70,7 +69,6 @@ describe("session startup catch-up", () => {
     await fs.mkdir(path.dirname(storePath), { recursive: true });
     await testState.writeConfig({ session: { store: storePath } });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     await captureRuntimeConfigAsyncReader()();
   }
 

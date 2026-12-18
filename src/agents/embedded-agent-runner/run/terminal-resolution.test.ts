@@ -15,8 +15,6 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
-import { FailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
-import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
 import {
@@ -455,55 +453,6 @@ describe("terminal resolution", () => {
     expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     expect(resolved.result.meta.error).toBeUndefined();
     expect(resolved.result.payloads ?? []).toEqual([]);
-  });
-
-  it("preserves non-native operational reasons and explicit deadlines", async () => {
-    const message = "429 Too Many Requests; retry after 60 seconds";
-    for (const reset of [undefined, 1_800_000_060_000]) {
-      const error = new FailoverError(message, {
-        reason: "rate_limit",
-        rawError: message,
-        rateLimitResetAt: reset,
-      });
-      const resolved = await resolveTerminal({
-        assistant: undefined,
-        attemptOverrides: {
-          terminal: { kind: "failed", source: "prompt", error },
-          replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
-        },
-      });
-      expectComplete(resolved);
-      expect(resolved.result.meta.error?.reason).toBe("rate_limit");
-      expect(resolved.result.meta.error?.rateLimitResetAt).toBe(reset);
-      expect(resolved.result.payloads?.find((reply) => reply.isError)?.failure).toBeUndefined();
-    }
-  });
-
-  it("preserves non-native preflight operational reasons and public notice", async () => {
-    const error = new AgentHarnessPreflightError("401 PRIVATE_PREFLIGHT_DIAGNOSTIC", {
-      userMessage: "Sign in before running this model.",
-    });
-    const expectedReason = resolveFailoverReasonFromError(error, "openai");
-    expect(expectedReason).toBeNull();
-    const payload = setReplyPayloadMetadata(
-      { text: "Existing provider notice", isError: true },
-      { providerFailure: { reason: "rate_limit", rateLimitResetAt: 1_800_000_060_000 } },
-    );
-    const resolved = await resolveTerminal({
-      assistant: undefined,
-      payloadsWithToolMedia: [payload],
-      attemptOverrides: {
-        terminal: { kind: "failed", source: "prompt", error },
-        replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
-      },
-    });
-    expectComplete(resolved);
-    expect(resolved.result.meta.error).toMatchObject({
-      reason: "rate_limit",
-      rateLimitResetAt: 1_800_000_060_000,
-      notice: error.userMessage,
-    });
-    expect(resolved.result.payloads?.find((reply) => reply.isError)?.failure).toBeUndefined();
   });
 
   it.each(["empty", "reasoning", "cleanup"])(

@@ -3,6 +3,7 @@ import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-liv
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { registerGoogleAudioInputStream } from "./audio-input-stream.js";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
 import { GOOGLE_GEMINI_DEFAULT_MODEL, applyGoogleGeminiModelDefault } from "./onboard.js";
@@ -206,7 +207,9 @@ export function buildGoogleProvider(): ProviderPlugin {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {
-        return async (...args) => (await loadGenerativeAiStream())(...args);
+        return registerGoogleAudioInputStream(async (...args) =>
+          (await loadGenerativeAiStream())(...args),
+        );
       }
       if (model.api === "google-interactions") {
         return async (...args) => (await loadInteractionsStream())(...args);
