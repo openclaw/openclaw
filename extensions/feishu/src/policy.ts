@@ -13,6 +13,7 @@ import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/conte
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ChannelGroupContext } from "../runtime-api.js";
+import { resolveFeishuAccount } from "./accounts.js";
 import { getFeishuRuntime } from "./runtime.js";
 import { detectIdType } from "./targets.js";
 import type { FeishuConfig } from "./types.js";
@@ -255,7 +256,7 @@ export function hasExplicitFeishuGroupConfig(params: {
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
   return resolveFeishuGroupConfig({
-    cfg: params.cfg.channels?.feishu,
+    cfg: resolveFeishuAccount(params).config,
     groupId: params.groupId,
   })?.tools;
 }

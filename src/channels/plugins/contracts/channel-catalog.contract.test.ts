@@ -6,7 +6,10 @@ import { isAgentToolExecutionAvailable } from "../../../agents/agent-tool-availa
 import { createOpenClawCodingToolsInternalAsync } from "../../../agents/agent-tools.js";
 import { resolveRuntimeChannelPromptContext } from "../../../agents/runtime-capabilities.js";
 import { buildAgentSystemPrompt } from "../../../agents/system-prompt.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../../../agents/test-helpers/tool-construction-plan.js";
+import {
+  createBaseOnlyToolConstructionPlan,
+  createOpenClawOnlyToolConstructionPlan,
+} from "../../../agents/test-helpers/tool-construction-plan.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isPrereleaseSemverVersion } from "../../../infra/npm-registry-spec.js";
@@ -117,6 +120,54 @@ it.each([
     expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
   },
 );
+it.each([
+  ["work", "oc_shared", ["read"]],
+  ["personal", "oc_shared", ["read", "write"]],
+  ["WORK", "oc_shared", ["read"]],
+  ["work", "oc_upper", ["read"]],
+  ["work", "oc_missing", ["read"]],
+  ["inherited", "oc_shared", ["read", "write"]],
+  ["default", "oc_shared", ["read", "write"]],
+  [undefined, "oc_shared", ["read", "write"]],
+] as const)(
+  "limits Feishu coding tools for account %s in %s to %j",
+  async (accountId, groupId, expectedTools) => {
+    const cfg: OpenClawConfig = {
+      ...config,
+      tools: { allow: ["read", "write"] },
+      channels: {
+        feishu: {
+          defaultAccount: "work",
+          groups: { "*": { tools: { allow: ["*"] } } },
+          accounts: {
+            Work: {
+              groups: {
+                oc_shared: { tools: { allow: ["read"] } },
+                OC_UPPER: { tools: { allow: ["read"] } },
+                "*": { tools: { allow: ["read"] } },
+              },
+            },
+            personal: { groups: { oc_shared: { tools: { allow: ["read", "write"] } } } },
+            inherited: {},
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await registerChannels("feishu");
+    const tools = await createOpenClawCodingToolsInternalAsync({
+      config: cfg,
+      sessionKey: `agent:main:feishu:group:${groupId}`,
+      messageProvider: "feishu",
+      agentAccountId: accountId,
+      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
+    });
+    expect(tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name)).toEqual(
+      expectedTools,
+    );
+  },
+);
+
 it.each([{ capabilities: undefined }, { capabilities: ["inlineButtons"] }])(
   "does not advertise unsupported callbacks with capabilities $capabilities",
   async ({ capabilities }) => {
