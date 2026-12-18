@@ -281,7 +281,7 @@ export function enqueueSessionEventForHost(
     assertSource();
     if (senderPolicyChanged) {
       throw new SessionWorkStartChangedError(
-        "Channel interaction sender policy changed before execution",
+        "The sender needs a fresh tool permission check. Try the interaction again.",
       );
     }
     input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [

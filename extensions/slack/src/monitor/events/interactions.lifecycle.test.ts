@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -49,8 +50,14 @@ function pauseDispatch() {
 }
 
 describe("Slack interaction lifecycle", () => {
-  it.each(["accepted", "refused", "duplicate"] as const)(
-    "keeps the captured destination through plugin dispatch and confirms only when %s",
+  it.each([
+    "accepted",
+    "refused",
+    "refused after delivery",
+    "refused after commit",
+    "duplicate",
+  ] as const)(
+    "keeps the captured destination and reports the button outcome when %s",
     async (admission) => {
       const { started, dispatch } = pauseDispatch();
       const accepted = createDeferred<Awaited<SessionEvent["accepted"]>>();
@@ -90,14 +97,18 @@ describe("Slack interaction lifecycle", () => {
       );
       await handling;
       expect(app.client.chat.update).toHaveBeenCalledTimes(admission === "accepted" ? 1 : 0);
+      expect(respond).not.toHaveBeenCalled();
       settled.resolve({
         status: "failed",
         executionStarted: false,
-        delivered: false,
+        delivered: admission === "refused after delivery",
+        conversationResultCommitted: admission === "refused after commit" ? true : undefined,
         error: "session replaced",
       });
-      await settled.promise;
-      await Promise.resolve();
+      await nextTurn();
+      expect(respond).toHaveBeenCalledTimes(
+        admission === "accepted" || admission === "refused" ? 1 : 0,
+      );
       expect(runtimeLog).toHaveBeenCalledWith(
         expect.stringContaining(
           admission === "accepted" ? "follow-up failed" : "follow-up refused",

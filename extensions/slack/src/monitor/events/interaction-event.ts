@@ -356,12 +356,10 @@ export async function enqueueSlackInteractionEvent(
     const accepted = await receipt.accepted;
     if (!accepted.ok) {
       log?.(`slack:interaction follow-up refused: ${accepted.error}`);
-      await onNotStarted?.();
-      return false;
     }
     void receipt.settled
       .then(async (outcome) => {
-        if (outcome.status !== "completed") {
+        if (accepted.ok && outcome.status !== "completed") {
           log?.(`slack:interaction follow-up ${outcome.status}: ${outcome.error ?? "cancelled"}`);
         }
         if (
@@ -379,7 +377,7 @@ export async function enqueueSlackInteractionEvent(
       .catch(() => {
         log?.("slack:interaction could not report follow-up status");
       });
-    return true;
+    return accepted.ok;
   } catch (error) {
     log?.(`slack:interaction follow-up refused: ${String(error)}`);
     return false;
