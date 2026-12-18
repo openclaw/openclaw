@@ -323,16 +323,13 @@ export function applyModelDefaults(
           asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        const defaultMaxTokens =
-          providerMaxTokens !== undefined
-            ? Math.min(providerMaxTokens, maxTokenContextWindow)
-            : resolveDefaultModelMaxTokens(
-                Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
-              );
         const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
+          providerMaxTokens ??
           asPositiveFiniteNumber(limits?.maxTokens) ??
-          defaultMaxTokens;
+          resolveDefaultModelMaxTokens(
+            Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
+          );
         const maxTokens = resolveNormalizedProviderModelMaxTokens({
           providerId,
           modelId: id,
