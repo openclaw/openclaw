@@ -203,6 +203,48 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it("forwards a Gateway-only account solely for live operator deletion", async ({
+    onTestFinished,
+  }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(telegramPlugin, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+    const params = { target: "-1001:topic:77", accountId: "remote-only" };
+    const invoke = (overrides: Partial<PluginActionInput>) =>
+      runPluginAction("telegram", {
+        action: "thread-delete",
+        cfg: { channels: { telegram: { botToken: "123456:topic-fixture" } } },
+        agentId: "main",
+        conversationReadOrigin: "direct-operator",
+        params,
+        gateway: {
+          clientName: GATEWAY_CLIENT_NAMES.CLI,
+          mode: GATEWAY_CLIENT_MODES.CLI,
+          localPortOverride: 23456,
+        },
+        ...overrides,
+      });
+    await expect(invoke({ gateway: undefined })).rejects.toThrow("Unknown account");
+    await expect(invoke({ dryRun: true })).rejects.toThrow("Unknown account");
+    await expect(invoke({ action: "thread-close" })).rejects.toThrow("Unknown account");
+    await expect(invoke({ conversationReadOrigin: undefined })).rejects.toThrow("Unknown account");
+    await expect(
+      invoke({
+        cfg: { channels: { telegram: { accounts: { "remote-only": { enabled: false } } } } },
+      }),
+    ).rejects.toThrow("disabled");
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    await invoke({});
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-delete",
+      params: { accountId: "remote-only" },
+    });
+  });
+
   it("forwards a single resolved topic identity for Gateway controls", async ({
     onTestFinished,
   }) => {

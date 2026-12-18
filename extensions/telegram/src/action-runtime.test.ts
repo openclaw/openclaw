@@ -1112,11 +1112,8 @@ describe("Telegram registered action authority and input contracts", () => {
           expect.soft(await getTopicMetadata(456, 77, scope)).toBeUndefined();
         }
         expect.soft(listBindingsForAccount(accountId)).toMatchObject([row]);
-        if (origin === "previous bot") {
-          expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
-        } else {
-          expect.soft(manager.getByConversationId(conversationId)).toMatchObject(row);
-        }
+        expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
+        expect.soft(manager.listBySessionKey(row.targetSessionKey)).toEqual([]);
         expect.soft(await loadBindingsFromStore(runtime, accountId)).toMatchObject([row]);
       } finally {
         await manager.stop();

@@ -147,12 +147,20 @@ async function initializeThreadBindingManager(
 
   const aliases: string[] = [];
   let foreign = 0;
+  let unverifiedPrivate = 0;
   const restored = (await loadBindingsFromStore(runtime, accountId)).filter((entry) => {
     if (entry.topicEndpoint !== undefined && entry.topicEndpoint !== endpoint) {
       foreign++;
       return false;
     }
     const topic = bindingTopic(entry.conversationId);
+    // Keep unowned rows for session teardown and deliberate rebind. Neither
+    // the current bot nor its deletion history proves who owned the old topic.
+    if (topic.scope === "dm" && (!entry.botUserId || !entry.topicEndpoint)) {
+      entry.unverifiedPrivateTopic = true;
+      unverifiedPrivate++;
+      return true;
+    }
     const visibility = topicVisibility(topic, entry.botUserId);
     if (visibility) {
       entry.topicVisibility = visibility;
@@ -170,6 +178,11 @@ async function initializeThreadBindingManager(
       `Skipped ${aliases.length} saved username topic bindings for ${accountId} (${examples.join(", ")}). Verify each forum and bind the session again using the numeric Telegram forum ID and topic ID. The saved bindings are unchanged.`,
     );
   }
+  if (unverifiedPrivate) {
+    createSubsystemLogger("telegram/bindings").warn(
+      `Skipped ${unverifiedPrivate} saved private topic bindings for ${accountId} without a bot or endpoint ID. Verify the bot, Bot API endpoint and topic, then bind the existing session again in the original integration.`,
+    );
+  }
   if (foreign) {
     createSubsystemLogger("telegram/bindings").warn(
       `Skipped ${foreign} saved topic bindings for ${accountId} on a different Bot API endpoint. Restore the original apiRoot and restart the account to use them.`,
@@ -177,6 +190,7 @@ async function initializeThreadBindingManager(
   }
   const unverified = new Set<string>();
   await withTopicBindingVisibility(
+    runtime.state,
     restored,
     () => {
       for (const entry of restored) {
@@ -545,16 +559,31 @@ async function initializeThreadBindingManager(
           record.topicVisibility = visibility;
         }
         const mutation = captureBindingMutation(manager, runtime, record);
+        // Only retire an unverified private row on a deliberate rebind of
+        // that same target. It must never supply metadata for the new route.
+        const saved =
+          existing ??
+          (privateTopic
+            ? getThreadBindingsState().bindingsByAccountConversation.get(
+                resolveStoredBindingKey({ accountId, conversationId }),
+              )
+            : undefined);
         const legacy =
-          record.topicEndpoint && existing && !existing.topicEndpoint
-            ? captureBindingMutation(manager, runtime, existing)
+          record.topicEndpoint &&
+          saved &&
+          !saved.topicEndpoint &&
+          (!saved.unverifiedPrivateTopic ||
+            (saved.targetSessionKey === targetSessionKey &&
+              saved.targetKind === targetKind &&
+              (!saved.botUserId || saved.botUserId === botUserId)))
+            ? captureBindingMutation(manager, runtime, saved)
             : undefined;
         const assertVisible = () => {
           if (visibility?.deleted) {
             throw new Error("This Telegram topic was deleted. Choose another topic.");
           }
         };
-        await withTopicBindingVisibility([record], async () => {
+        await withTopicBindingVisibility(runtime.state, [record], async () => {
           const assertBindingCurrent = () => {
             mutation.assertCurrent();
             legacy?.assertCurrent();

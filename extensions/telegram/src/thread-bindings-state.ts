@@ -51,6 +51,7 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
 // Account queues are independent. Register before the worker read so a deletion
 // in another queue also retires restores and new bindings awaiting publication.
 export async function withTopicBindingVisibility(
+  state: TelegramRuntime["state"],
   records: TelegramThreadBindingRecord[],
   publish: () => void | Promise<void>,
   unverified?: Set<string>,
@@ -67,7 +68,9 @@ export async function withTopicBindingVisibility(
     const keys = [...new Set(topics.map((topic) => topic.key))];
     // Only restoration can skip unreadable rows. New bindings must verify
     // their topic before writing, and publication errors always propagate.
-    const deleted = await readTelegramTopicDeletions(keys, undefined, unverified).catch(
+    // A binding can be requested from another plugin's invocation scope.
+    // Read receipts from the same Telegram instance that will persist the binding.
+    const deleted = await readTelegramTopicDeletions(keys, { state, unverified }).catch(
       (error: unknown) => {
         if (!unverified) {
           throw error;
@@ -139,7 +142,7 @@ export function selectActiveTelegramBinding(
   if (binding?.topicEndpoint !== undefined && binding.topicEndpoint !== endpoint) {
     return undefined;
   }
-  if (binding?.topicVisibility?.deleted) {
+  if (binding?.unverifiedPrivateTopic || binding?.topicVisibility?.deleted) {
     return undefined;
   }
   if (binding?.botUserId === undefined) {

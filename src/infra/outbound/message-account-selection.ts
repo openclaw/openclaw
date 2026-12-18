@@ -7,6 +7,10 @@ import {
 import { resolveChannelAccountEnabled } from "../../channels/account-summary.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import {
+  type ChannelMessageActionName,
+  resolveChannelMessageActionFacts,
+} from "../../channels/plugins/message-action-names.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,6 +20,10 @@ import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel } from "./channel-selection.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import {
+  hasExplicitMessageGateway,
+  type OutboundMessageGatewayOptionsInput,
+} from "./message-gateway-options.js";
 import { listRuntimeVisibleChannelPlugins } from "./runtime-visible-channels.js";
 
 export type MessageBroadcastAccountPlan = {
@@ -30,6 +38,11 @@ export async function validateExplicitMessageAccountSelection(params: {
   accountId?: unknown;
   plugin?: ChannelPlugin;
   checkResolvedAccount?: boolean;
+  operatorGatewayAction?: {
+    action: ChannelMessageActionName;
+    args: Record<string, unknown>;
+    gateway?: OutboundMessageGatewayOptionsInput;
+  };
 }): Promise<string | undefined> {
   const rawAccountId = normalizeOptionalString(params.accountId);
   if (!rawAccountId) {
@@ -67,6 +80,21 @@ export async function validateExplicitMessageAccountSelection(params: {
     }
   }
   if (!listedAccountId) {
+    // Only a live operator-only RPC may name an account absent from the CLI.
+    // The receiving Gateway validates it again without this delegation context.
+    const delegated = params.operatorGatewayAction;
+    if (
+      delegated &&
+      resolveChannelMessageActionFacts(delegated.action)?.operatorOnly &&
+      accountId === rawAccountId.toLowerCase() &&
+      !isChannelAccountExplicitlyDisabled({ cfg: params.cfg, channel: plugin.id, accountId }) &&
+      plugin.actions?.handleAction &&
+      plugin.actions.resolveExecutionMode?.({ action: delegated.action, args: delegated.args }) ===
+        "gateway" &&
+      (await hasExplicitMessageGateway({ config: params.cfg, ...delegated.gateway }))
+    ) {
+      return accountId;
+    }
     throw new MessageActionDeniedError(
       `Unknown account "${rawAccountId}" for channel ${channel}.`,
       "message_account_unknown",

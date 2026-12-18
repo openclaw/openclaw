@@ -4,6 +4,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 
 export type TopicRevisions = { stored: string | null; memory: string | null };
@@ -95,8 +96,11 @@ export function telegramTopicDeletionReceipt(key: string, value: unknown) {
   return receipt;
 }
 
-export function openTelegramTopicProgress(assertCurrent?: () => void) {
-  return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
+export function openTelegramTopicProgress(
+  assertCurrent?: () => void,
+  state = getTelegramRuntime().state,
+) {
+  return state.openKeyedStoreV2<TopicProgress>(
     {
       namespace: "telegram.topic-discovery",
       retention: "retained",
@@ -130,14 +134,21 @@ export function telegramTopicDeletionKey(
 
 export async function readTelegramTopicDeletions(
   keys: readonly string[],
-  assertCurrent?: () => void,
-  unverified?: Set<string>,
+  {
+    assertCurrent,
+    unverified,
+    state,
+  }: {
+    assertCurrent?: () => void;
+    unverified?: Set<string>;
+    state?: TelegramRuntime["state"];
+  } = {},
 ) {
   const deleted = new Set<string>();
   if (keys.length === 0) {
     return deleted;
   }
-  const store = openTelegramTopicProgress(assertCurrent);
+  const store = openTelegramTopicProgress(assertCurrent, state);
   const maxLookupKeys = 10_000;
   for (let offset = 0; offset < keys.length; offset += maxLookupKeys) {
     const batch = keys.slice(offset, offset + maxLookupKeys);
@@ -181,8 +192,7 @@ export async function readDeletedTelegramTopics(
     const unknown = new Set<string>();
     const receipts = await readTelegramTopicDeletions(
       candidates.map((id) => prefix + id),
-      undefined,
-      unknown,
+      { unverified: unknown },
     );
     for (const id of candidates) {
       if (unknown.has(prefix + id)) {
