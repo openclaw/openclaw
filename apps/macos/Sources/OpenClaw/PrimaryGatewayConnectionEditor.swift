@@ -36,20 +36,17 @@ final class PrimaryGatewayConnectionDraft {
     }
 
     var token: String {
-        didSet { if self.token != oldValue { self.replacedToken = true } }
+        didSet { if self.token != oldValue { self.references.remove(.token) } }
     }
 
     var password: String {
-        didSet { if self.password != oldValue { self.replacedPassword = true } }
+        didSet { if self.password != oldValue { self.references.remove(.password) } }
     }
 
     var identity: String
     var projectRoot: String
     var cliPath: String
-    private var unsupportedToken: Bool
-    private var unsupportedPassword: Bool
-    private var replacedToken = false
-    private var replacedPassword = false
+    private var references: Set<GatewayEndpointStore.Credential>
     private var hostKeyPolicy: CommandResolver.SSHHostKeyPolicy
     let hasEnvironmentAuthOverride: Bool
 
@@ -77,8 +74,7 @@ final class PrimaryGatewayConnectionDraft {
             : "18789"
         self.token = remote["token"] as? String ?? ""
         self.password = remote["password"] as? String ?? ""
-        self.unsupportedToken = remote["token"] != nil && !(remote["token"] is String)
-        self.unsupportedPassword = remote["password"] != nil && !(remote["password"] is String)
+        self.references = GatewayRemoteConfig.credentialReferences(in: remote)
         self.identity = settings.identity
         self.projectRoot = settings.projectRoot
         self.cliPath = settings.cliPath
@@ -91,14 +87,11 @@ final class PrimaryGatewayConnectionDraft {
     private func clearRouteCredentials() {
         self.token = ""
         self.password = ""
-        self.unsupportedToken = false
-        self.unsupportedPassword = false
+        self.references.removeAll()
     }
 
     func save() throws {
-        guard !self.unsupportedToken || self.replacedToken,
-              !self.unsupportedPassword || self.replacedPassword
-        else {
+        if !self.references.isEmpty, !self.token.isEmpty || !self.password.isEmpty {
             throw GatewayConnectionDraftError.credentialRequired
         }
         let configuration: PrimaryGatewayControlConfiguration
@@ -128,7 +121,7 @@ final class PrimaryGatewayConnectionDraft {
                 token: self.token,
                 password: self.password)
         }
-        try self.state.setPrimaryGateway(configuration, replacing: self.snapshot)
+        try self.state.setPrimaryGateway(configuration, replacing: self.snapshot, preservingReferences: self.references)
         if self.transport == .ssh {
             self.state.remoteProjectRoot = self.projectRoot
             self.state.remoteCliPath = self.cliPath
