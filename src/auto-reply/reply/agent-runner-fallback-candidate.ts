@@ -168,6 +168,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
+        resolveLiveSwitchFallbackPolicy: (selectedModel) =>
+          resolveModelFallbackOptions(
+            {
+              ...params.effectiveRun,
+              ...selectedModel,
+              hasSessionModelOverride: true,
+              modelOverrideSource: "user",
+              hasAutoFallbackProvenance: false,
+            },
+            params.runtimeConfig,
+          ).modelFallbackAvailability,
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
       },
