@@ -40,6 +40,14 @@ export function registerAgentTurnCommand(
       false,
     )
     .option("--deliver", "Send the agent's reply back to the selected channel", false)
+    .option(
+      "--require-attachment <path>",
+      "With --deliver: send the final only as one captioned message with this staged file, else nothing",
+    )
+    .option(
+      "--require-attachment-sha256 <hex>",
+      "Expected SHA-256 of the --require-attachment file",
+    )
     .option("--json", "Output result as JSON", false)
     .option(
       "--timeout <seconds>",

@@ -869,3 +869,113 @@ describe("deliverAgentCommandResult payload normalization", () => {
     }
   });
 });
+
+describe("deliverAgentCommandResult required final attachment", () => {
+  let dir: string;
+  let file: string;
+  let sha256: string;
+
+  beforeEach(async () => {
+    setSlackPlugin({});
+    outboundMock.mockReset();
+    outboundMock.mockResolvedValue(sentMessage);
+    normalizerMock.mockReset();
+    normalizerMock.mockImplementation(() => async (payload) => payload);
+    dir = await fs.mkdtemp(path.join((await import("node:os")).tmpdir(), "required-attachment-"));
+    file = path.join(dir, "reviewed.mp4");
+    await fs.writeFile(file, "reviewed video bytes");
+    sha256 = (await import("node:crypto"))
+      .createHash("sha256")
+      .update("reviewed video bytes")
+      .digest("hex");
+  });
+
+  afterEach(async () => {
+    setActivePluginRegistry(emptyRegistry);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const required = () => ({ requiredFinalAttachment: { path: file, sha256 } });
+
+  it("sends exactly one captioned message with the required file", async () => {
+    const delivered = await deliverForTest({
+      opts: required(),
+      payloads: [{ text: "Walkthrough of the new flow", mediaUrls: [file] }],
+    });
+
+    expect(outboundMock).toHaveBeenCalledTimes(1);
+    expectOutboundPayloads({ text: "Walkthrough of the new flow", mediaUrls: [file] });
+    expect(delivered.deliverySucceeded).toBe(true);
+  });
+
+  it.each([
+    ["a text-only final", [{ text: "The video is ready" }], "expected exactly one attachment"],
+    ["an empty final", [], "expected exactly one final payload, got 0"],
+    [
+      "two payloads",
+      [{ text: "Walkthrough" }, { text: "", mediaUrls: ["<file>"] }],
+      "expected exactly one final payload, got 2",
+    ],
+    [
+      "a different file",
+      [{ text: "Walkthrough", mediaUrls: ["/tmp/other.mp4"] }],
+      "not the required file",
+    ],
+    [
+      "two attachments",
+      [{ text: "Walkthrough", mediaUrls: ["<file>", "/tmp/other.mp4"] }],
+      "expected exactly one attachment, got 2",
+    ],
+    ["no caption", [{ text: "  ", mediaUrls: ["<file>"] }], "no caption"],
+  ])("refuses %s before any send", async (_name, payloads, reason) => {
+    const delivered = await deliverForTest({
+      opts: { ...required(), bestEffortDeliver: true },
+      payloads: (structuredClone(payloads) as ReplyPayload[]).map((payload) => {
+        if (payload.mediaUrls) {
+          payload.mediaUrls = payload.mediaUrls.map((url) => (url === "<file>" ? file : url));
+        }
+        return payload;
+      }),
+    });
+
+    expect(outboundMock).not.toHaveBeenCalled();
+    expect(delivered.deliverySucceeded).toBe(false);
+    expect(delivered.deliveryStatus).toMatchObject({
+      requested: true,
+      attempted: false,
+      status: "failed",
+      succeeded: false,
+      reason: "required_attachment_unmet",
+    });
+    expect(delivered.deliveryStatus?.errorMessage).toContain(reason);
+  });
+
+  it("refuses a caption the channel would split into extra messages", async () => {
+    const delivered = await deliverForTest({
+      cfg: { channels: { slack: { textChunkLimit: 10 } } } as OpenClawConfig,
+      opts: { ...required(), bestEffortDeliver: true },
+      payloads: [{ text: "A caption longer than ten characters", mediaUrls: [file] }],
+    });
+
+    expect(outboundMock).not.toHaveBeenCalled();
+    expect(delivered.deliveryStatus?.errorMessage).toContain("would be split");
+  });
+
+  it("refuses a file whose digest changed since review", async () => {
+    await fs.writeFile(file, "different bytes");
+    const delivered = await deliverForTest({
+      opts: { ...required(), bestEffortDeliver: true },
+      payloads: [{ text: "Walkthrough", mediaUrls: [file] }],
+    });
+
+    expect(outboundMock).not.toHaveBeenCalled();
+    expect(delivered.deliveryStatus?.errorMessage).toContain("digest does not match");
+  });
+
+  it("throws the refusal for strict delivery without sending", async () => {
+    await expect(
+      deliverForTest({ opts: required(), payloads: [{ text: "The video is ready" }] }),
+    ).rejects.toThrow("required final attachment not delivered");
+    expect(outboundMock).not.toHaveBeenCalled();
+  });
+});
