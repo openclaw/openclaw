@@ -53,7 +53,7 @@ import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
-import { resolveTelegramAccountBotId } from "./token.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 import {
   getTopicMetadata,
   isAutomaticTelegramTopicName,
@@ -335,8 +335,12 @@ export const dispatchTelegramMessage = async (
   // Naming is detached from the turn. A different bot may now own the
   // account even though the API client still points to the original bot.
   const isCurrentTopicBot = () =>
-    botUserId === undefined ||
-    botUserId === resolveTelegramAccountBotId(cfg, dispatchContext.accountId, "inspect");
+    isTelegramTopicBotCurrent(
+      cfg,
+      dispatchContext.accountId,
+      botUserId,
+      dispatchContext.explicitBotUserId,
+    );
   let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =

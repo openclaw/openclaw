@@ -40,6 +40,7 @@ import {
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 import { observeTelegramTopic } from "./topic-name-cache.js";
 
 const loadTelegramNativeCommandDeliveryRuntime = createLazyRuntimeModule(
@@ -81,6 +82,7 @@ export type TelegramCommandExecutorParams = {
   runtime: RuntimeEnv;
   accountId: string;
   mediaMaxBytes?: number;
+  explicitBotUserId?: number;
   resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   opts: Pick<
@@ -148,6 +150,7 @@ async function resolveTelegramCommandAuth(params: {
   cfg: OpenClawConfig;
   accountId: string;
   telegramCfg: TelegramAccountConfig;
+  explicitBotUserId?: number;
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
   resolveGroupPolicy: TelegramCommandExecutorParams["resolveGroupPolicy"];
@@ -163,6 +166,14 @@ async function resolveTelegramCommandAuth(params: {
     params.botUser,
     msg,
   );
+  const ownsTopic = () =>
+    isGroup ||
+    !isDmTopic ||
+    !threadSpec.id ||
+    isTelegramTopicBotCurrent(cfg, accountId, params.botUser.id, params.explicitBotUserId);
+  if (!ownsTopic()) {
+    return null;
+  }
   const inspectedRoute = await inspectTelegramConversationRouteAsync({
     isDmTopic,
     cfg,
@@ -368,6 +379,7 @@ async function resolveTelegramCommandAuth(params: {
       thread: threadSpec,
       isDmTopic,
       botUserId: params.botUser.id,
+      explicitBotUserId: params.explicitBotUserId,
       defaultAgentId: route.agentId,
     });
   }
@@ -384,6 +396,7 @@ async function resolveTelegramCommandAuth(params: {
     route,
     targetSessionKey,
     inspectedRoute,
+    ownsTopic,
     ownerContext,
   };
 }
@@ -414,6 +427,9 @@ export async function prepareTelegramCommandDispatch(
   }
   const { route, bindingMode } = auth.inspectedRoute;
   const nativeCommandRuntime = await loadTelegramNativeCommandRuntime();
+  if (!auth.ownsTopic()) {
+    return null;
+  }
   await touchTelegramConversationRoute(auth.inspectedRoute);
   if (bindingMode.kind === "configured") {
     const ensured = await nativeCommandRuntime.ensureConfiguredBindingRouteReady({

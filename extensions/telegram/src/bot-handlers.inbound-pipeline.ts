@@ -56,6 +56,7 @@ import {
 } from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
@@ -180,6 +181,19 @@ export function createTelegramInboundPipeline({
       } = gate.context;
 
       const dmTopic = resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg);
+      if (
+        threadSpec.scope === "dm" &&
+        threadSpec.id != null &&
+        dmTopic.isTopicMessage &&
+        !isTelegramTopicBotCurrent(
+          gate.context.cfg,
+          accountId,
+          botUserId,
+          handlerParams.explicitBotUserId,
+        )
+      ) {
+        return { kind: "ignored" };
+      }
       const sessionState = await resolveTelegramSessionState({
         chatId,
         isGroup,

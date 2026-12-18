@@ -94,7 +94,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
-  const sources = new Map<number, "binding" | "observed" | "configured" | "imported">();
+  const sources = new Map<number, "binding" | "observed" | "configured">();
   function match(target: string, threadId?: string, peerId?: string) {
     const stored = resolveTelegramStoredConversation(
       { target, threadId, peerId },
@@ -141,6 +141,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       legacy.push(id);
     }
   }
+  // Backfill registers addresses once. Later pages still need the source of each saved name.
+  const entryIds = [...sources.keys()];
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
@@ -155,7 +157,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
         if (!sources.has(id)) {
-          sources.set(id, "imported");
+          entryIds.push(id);
         }
       }
       if (enabled.length === legacy.length) {
@@ -165,7 +167,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   }
   return {
     parent: chatId,
-    entries: [...sources.keys()].map((id) => ({
+    entries: entryIds.map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
       name: snapshot.get(id)?.name,
@@ -180,7 +182,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
         target: address(id),
         threadId: String(id),
         name: topic?.name,
-        source: sources.get(id),
+        source: sources.get(id) ?? (direct && topic ? "imported" : undefined),
         observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,

@@ -37,7 +37,8 @@ import {
 import {
   applyTelegramTargetSession,
   hasTelegramDmThreadSession,
-  resolveTelegramConversationRoute,
+  inspectTelegramConversationRouteAsync,
+  touchTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
@@ -51,7 +52,7 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
-import { resolveTelegramAccountBotId } from "./token.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 import {
   observeTelegramTopic,
   resolveTelegramTopicNameCacheScope,
@@ -76,6 +77,7 @@ export type TelegramMessageContext = {
   turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
   botUserId?: number;
+  explicitBotUserId?: number;
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
   chatId: BuildTelegramMessageContextParams["primaryCtx"]["message"]["chat"]["id"];
   isGroup: boolean;
@@ -94,7 +96,7 @@ export type TelegramMessageContext = {
   topicNameSource?: TelegramTopicNameSource;
   historyKey?: string;
   historyLimit: BuildTelegramMessageContextParams["historyLimit"];
-  route: Awaited<ReturnType<typeof resolveTelegramConversationRoute>>["route"];
+  route: Awaited<ReturnType<typeof inspectTelegramConversationRouteAsync>>["route"];
   skillFilter: TelegramMessageContextPayload["skillFilter"];
   sendTyping: () => Promise<void>;
   sendRecordVoice: () => Promise<void>;
@@ -109,6 +111,7 @@ export const buildTelegramMessageContext = async ({
   nativeCommandNames,
   primaryCtx,
   botUserId = primaryCtx.me?.id,
+  explicitBotUserId,
   resolveDirectAvatar,
   allMedia,
   replyMedia = [],
@@ -177,7 +180,15 @@ export const buildTelegramMessageContext = async ({
     msg,
   );
   const dmTopicId = isDmTopic ? dmThreadId : undefined;
-  const conversationRoute = await resolveTelegramConversationRoute({
+  // Buffered updates can outlive a token-file change. Check before selecting
+  // a binding and again after the lookup, before touching the selected session.
+  const ownsTopic = () =>
+    dmTopicId == null ||
+    isTelegramTopicBotCurrent(cfg, account.accountId, botUserId, explicitBotUserId);
+  if (!ownsTopic()) {
+    return null;
+  }
+  const conversationRoute = await inspectTelegramConversationRouteAsync({
     isDmTopic,
     cfg,
     accountId: account.accountId,
@@ -187,6 +198,10 @@ export const buildTelegramMessageContext = async ({
     senderId,
     topicAgentId: topicConfig?.agentId,
   });
+  if (!ownsTopic()) {
+    return null;
+  }
+  await touchTelegramConversationRoute(conversationRoute);
   const { bindingMode } = conversationRoute;
   let { route } = conversationRoute;
   const resolveTopicMetadata = async (threadId: number) => {
@@ -321,20 +336,6 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
-    // A buffered update can outlive a token-file change. A private topic ID
-    // only identifies a topic for the bot that received the update.
-    if (
-      botUserId !== undefined &&
-      botUserId !== resolveTelegramAccountBotId(cfg, account.accountId, "inspect")
-    ) {
-      logInboundDrop({
-        log: logVerbose,
-        channel: "telegram",
-        reason: "private topic belongs to a previous bot",
-        target: account.accountId,
-      });
-      return null;
-    }
     const topic = await resolveTopicMetadata(dmThreadId);
     topicName = topic.topicName;
     topicNameSource = topic.nameSource;
@@ -599,6 +600,7 @@ export const buildTelegramMessageContext = async ({
     turn,
     primaryCtx,
     botUserId,
+    explicitBotUserId,
     msg,
     chatId,
     isGroup,
