@@ -34,7 +34,7 @@ export async function resolveTalkRealtimeProviderInstructions(params: {
   sessionKey: string;
   warn: (message: string) => void;
 }): Promise<string> {
-  return [params.configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions(params)]
+  return [params.configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions({ ...params, includeIdentity: true })]
     .filter((entry): entry is string => Boolean(entry?.trim()))
     .join("\n\n");
 }
