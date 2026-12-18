@@ -1273,6 +1273,10 @@ describe("upgrade survivor assertions", () => {
           const runtimeScripts = join(root, "runtime/scripts");
           const runtimeScenario = join(runtimeScripts, "e2e/lib/upgrade-survivor");
           cpSync(proof.stagedScenario!, runtimeScenario, { recursive: true });
+          cpSync(
+            "scripts/e2e/lib/json-output.mjs",
+            join(runtimeScripts, "e2e/lib/json-output.mjs"),
+          );
           mkdirSync(join(runtimeScripts, "lib"), { recursive: true });
           cpSync(
             "scripts/lib/release-version.mjs",

@@ -1,13 +1,29 @@
+import {
+  collectNestedErrorCandidates,
+  extractErrorCode,
+  formatErrorMessage,
+} from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION } from "../agents/failover/selected-auth-profile-copy.js";
 import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
+import { operatorRefusalGuidance } from "../gateway/operator-refusal.js";
+import {
+  MAX_RECONCILIATION_FILE_BYTES,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
+  RECOVERABLE_WORKSPACE_FILE_SUFFIX,
+} from "../gateway/worker-environments/workspace-inventory-limits.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
+import {
+  formatProviderCyberPolicyText,
+  isProviderRefusalNoticeText,
+} from "../shared/assistant-error-format.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
 import {
   HARNESS_UPDATE_PRESENTATION,
   readProviderRunFailurePresentation,
 } from "../shared/provider-run-failure-presentation.js";
+import { readStoredRequestFailureId } from "../shared/provider-run-failure-shape.js";
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
@@ -27,10 +43,12 @@ const managedWorktreeRecovery = {
   removed: {
     title: "The managed worktree was removed before this run could start.",
     description: "Select an available worktree or create a new one.",
+    requiresUserAction: true,
   },
   removing: {
     title: "The managed worktree is being removed.",
     description: "Wait for removal to finish, then select or create a worktree before retrying.",
+    requiresUserAction: true,
   },
   inUse: {
     title: "The managed worktree is in use.",
@@ -39,6 +57,33 @@ const managedWorktreeRecovery = {
   lockFailed: {
     title: "OpenClaw could not lock the managed worktree.",
     description: "Repair its Git metadata or create a new worktree before retrying.",
+    requiresUserAction: true,
+  },
+} satisfies Record<string, RunFailurePresentation>;
+
+export const MANUAL_RUN_FAILURE_RECOVERY = {
+  channelAccessEnded: {
+    title: "OpenClaw did not start this request.",
+    description: operatorRefusalGuidance("channel-access-ended"),
+    requiresUserAction: true,
+  },
+  toolPolicy: {
+    title: "The selected model cannot use the tools allowed in this chat.",
+    description:
+      "Choose a model from another provider, or ask an administrator to review this chat's tool settings.",
+    recoveries: ["choose_model"],
+  },
+  retriesDisabled: {
+    title: "Automatic retries are turned off for this chat.",
+    description:
+      "Choose another model, or ask an administrator to allow retries before continuing.",
+    recoveries: ["choose_model"],
+    requiresUserAction: true,
+  },
+  accountRemoved: {
+    title: "The selected account was removed.",
+    description: "Select a connected account or sign in again under Models, then retry.",
+    recoveries: ["open_models"],
   },
 } satisfies Record<string, RunFailurePresentation>;
 
@@ -59,8 +104,17 @@ export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(
 );
 export const STATE_CONTENTION_DIAGNOSTIC = STATE_CONTENTION_PRESENTATION.details;
 
-function readProviderRecoveryCandidates(observation: unknown) {
+function readProviderRecoveryCandidates(
+  observation: unknown,
+  names?: { provider?: string; model?: string },
+): RunFailurePresentation | undefined {
+  const facts = asOptionalRecord(observation);
+  const policyNotice = formatProviderCyberPolicyText(facts?.providerErrorCode ?? facts?.code);
+  if (policyNotice) {
+    return { title: policyNotice, requiresUserAction: true as const };
+  }
   return readProviderRunFailurePresentation(observation, {
+    names,
     openModelsAvailable: () => true,
     chooseModelAvailable: true,
   });
@@ -75,13 +129,33 @@ export function rewriteSessionRunFailurePresentation(
   const models = readProviderRecoveryCandidates(observation)?.recoveries?.includes("open_models");
   return {
     title,
+    ...(original?.requiresUserAction && { requiresUserAction: true as const }),
     recoveries:
       models && !recoveries.includes("open_models") ? [...recoveries, "open_models"] : recoveries,
   };
 }
 
+function recoverableWorkspaceFilePresentation(error: unknown) {
+  const diagnostic = error === undefined || error === null ? undefined : formatErrorMessage(error);
+  if (
+    diagnostic &&
+    (diagnostic.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
+      diagnostic.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
+    diagnostic.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
+  ) {
+    return {
+      title: `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.`,
+      description:
+        "Your pending workspace changes were preserved. Ask an administrator to recover the file, then retry this session.",
+      requiresUserAction: true as const,
+    };
+  }
+  return undefined;
+}
+
 /** These are presentation facts, never permission to retry or publish a run. */
 export function projectSessionRunFailurePresentation(params: {
+  error?: unknown;
   summary?: string;
   summaryAsTitle?: boolean;
   storedPresentation?: RunFailurePresentation;
@@ -92,30 +166,62 @@ export function projectSessionRunFailurePresentation(params: {
   names?: { provider?: string; model?: string };
 }): RunFailurePresentation | undefined {
   const stored = params.storedPresentation;
+  const liveSummary =
+    params.error === undefined || params.error === null ? undefined : params.summary;
   if (
     params.summaryAsTitle &&
     (!stored ||
       (stored.title === params.summary &&
         !stored.description &&
         !stored.recoveries &&
+        !stored.requiresUserAction &&
         !stored.details))
   ) {
-    const temporary = readTemporaryAuthorizationPresentation(params.summary);
+    const temporary = readTemporaryAuthorizationPresentation(liveSummary);
     if (temporary) {
       return temporary;
     }
-    if (params.recoverLegacyActions && params.summary && !params.errorKind) {
+    if (
+      (params.recoverLegacyActions || liveSummary !== undefined) &&
+      params.summary &&
+      !params.errorKind
+    ) {
       const classified = readProviderRecoveryCandidates(params.observation);
       if (classified) {
         return {
           title: stored?.title ?? plainTextProviderRejection(params.summary),
           recoveries: classified.recoveries ?? [],
+          ...(classified.requiresUserAction && { requiresUserAction: true as const }),
         };
       }
     }
   }
   if (stored) {
-    return stored;
+    const hostRecovery = liveSummary && hostRecoveryBySummary.get(liveSummary);
+    return hostRecovery &&
+      !readRunFailureCause(params.observation) &&
+      stored.recoveries === undefined &&
+      stored.requiresUserAction === undefined &&
+      formatRunFailurePresentationText(stored) === formatRunFailurePresentationText(hostRecovery)
+      ? hostRecovery
+      : stored;
+  }
+  const workspaceRecovery = recoverableWorkspaceFilePresentation(params.error);
+  if (workspaceRecovery) {
+    return workspaceRecovery;
+  }
+  if (
+    collectNestedErrorCandidates(params.error).some((error) => {
+      const code = extractErrorCode(error);
+      return code === "EACCES" || code === "EPERM";
+    })
+  ) {
+    return {
+      title: "OpenClaw cannot access a required file or folder.",
+      description:
+        "Ask the administrator of the computer running OpenClaw to restore access, then try again.",
+      requiresUserAction: true,
+    };
   }
   if (params.errorKind === "state_contention") {
     return STATE_CONTENTION_PRESENTATION;
@@ -129,6 +235,19 @@ export function projectSessionRunFailurePresentation(params: {
   if (harnessUpdate) {
     return HARNESS_UPDATE_PRESENTATION;
   }
+  const liveMessage =
+    params.error === undefined || params.error === null
+      ? undefined
+      : formatErrorMessage(params.error);
+  if (liveMessage && isProviderRefusalNoticeText(liveMessage)) {
+    return { title: liveMessage, requiresUserAction: true };
+  }
+  if (liveSummary) {
+    const hostRecovery = hostRecoveryBySummary.get(liveSummary);
+    if (hostRecovery && !readRunFailureCause(observation)) {
+      return hostRecovery;
+    }
+  }
   if (
     params.summary &&
     params.summaryAsTitle &&
@@ -141,13 +260,30 @@ export function projectSessionRunFailurePresentation(params: {
   if (params.summary && observation?.providerErrorCode === DEGENERATE_OUTPUT_ERROR_CODE) {
     return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
   }
-  if (params.summary && !params.summaryAsTitle) {
-    const hostRecovery = hostRecoveryBySummary.get(params.summary);
-    if (hostRecovery && !readRunFailureCause(observation)) {
-      return hostRecovery;
-    }
+  return readProviderRecoveryCandidates(observation, params.names);
+}
+
+export function shouldSuppressSessionRunFailureNotice(
+  params: Parameters<typeof projectSessionRunFailurePresentation>[0],
+): boolean {
+  const presentation = projectSessionRunFailurePresentation(params);
+  const providerPresentation = readProviderRecoveryCandidates(params.observation);
+  if (
+    presentation?.requiresUserAction === true ||
+    providerPresentation?.requiresUserAction === true
+  ) {
+    return false;
   }
-  return readProviderRunFailurePresentation(observation, { names: params.names });
+  const observation = asOptionalRecord(params.observation);
+  const providerFailure = readStoredRequestFailureId(
+    observation?.failoverReason,
+    observation?.providerErrorCode ?? observation?.code,
+  );
+  const recoveries =
+    providerFailure === "rate_limit" || providerFailure === "overloaded"
+      ? providerPresentation?.recoveries
+      : (presentation?.recoveries ?? providerPresentation?.recoveries);
+  return !recoveries?.some((recovery) => recovery !== "retry" && recovery !== "refresh");
 }
 
 export function renderManagedWorktreeFailureCopy(diagnostic: string): string | undefined {

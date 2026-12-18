@@ -334,7 +334,15 @@ it.each(["pre-start", "immediate", "deferred"] as const)(
       errorMessage: expected,
     });
     const history = projectChatDisplayMessages([assistant]);
-    expect(JSON.stringify(history)).toContain(expected);
-    expect(JSON.stringify(history)).not.toContain("sign in");
+    const visibleHistory = JSON.stringify(history);
+    expect(visibleHistory).toContain("This model request was not allowed.");
+    expect(visibleHistory).toContain(
+      "Ask an administrator to check the model access policy and request settings.",
+    );
+    expect(visibleHistory).toContain("Partial reply");
+    expect(visibleHistory).not.toContain("sign in");
+    expect(visibleHistory).not.toContain("model_request_policy_denied");
+    expect(visibleHistory).not.toContain("errorMessage");
+    expect(visibleHistory).not.toContain("errorCode");
   },
 );

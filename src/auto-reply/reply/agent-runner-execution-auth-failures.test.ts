@@ -33,14 +33,13 @@ const PROVIDER_LOGIN_PRESENTATION = providerLoginPresentation("/login openai");
 
 describe("executeAgentTurn: authentication failures", () => {
   it.each([
-    ["direct", "anthropic:pasted", 'Saved account "anthropic:pasted"'],
-    ["group", "anthropic:pasted", "The selected account"],
+    ["direct", "anthropic:pasted"],
+    ["group", "anthropic:pasted"],
     [
       "direct",
       "personal:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002",
-      "Selected personal account",
     ],
-  ])("delivers removed-account recovery in %s channel replies", async (chatType, id, label) => {
+  ])("delivers removed-account recovery in %s channel replies", async (chatType, id) => {
     const error = new CliCredentialRemovedError(id);
     state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new Error("private-wrapper", { cause: error }),
@@ -54,13 +53,17 @@ describe("executeAgentTurn: authentication failures", () => {
       ChatType: chatType,
     };
     const executeAgentTurn = await getExecuteAgentTurnForTest();
-    expect(await executeAgentTurn(params)).toMatchObject({
+    const result = await executeAgentTurn(params);
+    expect(result).toMatchObject({
       kind: "final",
       payload: {
-        text: `⚠️ ${label} was removed. Select a connected account or sign in again under Models, then retry. OpenClaw did not submit this turn.`,
+        text: expect.stringMatching(/account was removed.*Select a connected account or sign in/),
         isError: true,
       },
     });
+    if (result.kind === "final") {
+      expect(result.payload.text).not.toContain(id);
+    }
     if (id.startsWith("personal:")) {
       expect(error.message).not.toContain(id);
     }
@@ -283,7 +286,7 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
-  it("reports a rate-limited saved login without offering to sign in again", async () => {
+  it("keeps a temporary saved-login limit quiet without offering to sign in again", async () => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError("Auth profile failover exhausted", {
         reason: "rate_limit",
@@ -298,9 +301,7 @@ describe("executeAgentTurn: authentication failures", () => {
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
       expect(result.payload.isError).toBe(true);
-      expect(result.payload.text).toBe(
-        "Claude CLI is limiting requests. Wait a moment and try again.",
-      );
+      expect(result.payload.text).toBe("");
       expect(result.payload.presentation).toBeUndefined();
     }
   });

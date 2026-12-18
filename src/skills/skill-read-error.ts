@@ -2,11 +2,13 @@ export const SKILL_READ_RECOVERY_COPY = {
   changed: {
     title: "This skill's folder changed while it was in use.",
     description: "Wait for any update to finish, open Skills, choose Refresh, and try again.",
+    recoveries: ["refresh"] as const,
   },
   unavailable: {
     title: "This skill's folder is unavailable.",
     description:
       "Make sure it is still installed and any update has finished, open Skills, choose Refresh, and try again.",
+    requiresUserAction: true as const,
   },
 };
 

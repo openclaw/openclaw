@@ -153,6 +153,7 @@ export type SessionEventOptions = {
   deliver?: boolean;
   suppressErrorDelivery?: true;
   replyExpectation?: "optional";
+  failedExecSourceReplyOwed?: () => boolean;
   assertCurrent?: () => void;
 };
 
@@ -210,6 +211,7 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   execSourceRunId?: string;
+  failedExecSourceReplyOwed?: () => boolean;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;

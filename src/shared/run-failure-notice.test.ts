@@ -94,6 +94,7 @@ describe("desktop failure detail", () => {
           description: " Check the latest messages. ",
           recoveries: ["refresh", "invented", "start_new_session", "refresh", 5],
           details: "  Published diagnostic.  ",
+          requiresUserAction: true,
           rawError: "do not copy",
         },
       },
@@ -104,8 +105,17 @@ describe("desktop failure detail", () => {
       description: "Check the latest messages.",
       recoveries: ["refresh", "start_new_session"],
       details: "Published diagnostic.",
+      requiresUserAction: true,
     });
     expect(readDesktop(receipt)?.presentation?.title).toBe(message.openclawRunError.desktopSummary);
+    expect(
+      readRunFailureNotice({
+        openclawRunError: {
+          ...receipt.openclawRunError,
+          presentation: { title: "Unknown recovery", requiresUserAction: "true" },
+        },
+      })?.presentation,
+    ).not.toHaveProperty("requiresUserAction");
     expect(presentation && formatRunFailurePresentationText(presentation)).toBe(
       "The shared title. Check the latest messages.",
     );
@@ -144,9 +154,9 @@ it("keeps guidance for a model that was not found without a callable picker", ()
   });
 });
 
-it("offers retry for temporary overload but not for an unavailable route", () => {
+it("keeps temporary overload retry-only and unavailable routes actionable", () => {
   expect(readProviderRunFailurePresentation({ failoverReason: "overloaded" })).toMatchObject({
-    recoveries: ["retry", "choose_model"],
+    recoveries: ["retry"],
   });
   expect(readProviderRunFailurePresentation({ failoverReason: "route_unavailable" })).toEqual({
     title: "Model unavailable",
@@ -182,7 +192,7 @@ describe("provider notice presentation", () => {
     expect(readProviderRunFailurePresentation(facts, { nowMs: options.nowMs })).toEqual({
       title: "Rate limit reached",
       description: "The model provider is limiting requests to the selected model.",
-      recoveries: ["choose_model"],
+      recoveries: [],
     });
   });
 

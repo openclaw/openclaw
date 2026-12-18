@@ -2,7 +2,13 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestOwners,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { addSession } from "./bash-process-registry.js";
@@ -22,7 +28,13 @@ vi.mock("../sessions/owed.js", async (importOriginal) => ({
   }),
 }));
 
-it("delivers a finished command's result when its owed row cannot be stored", async () => {
+it.each([
+  { launch: "untracked", promotes: false },
+  { launch: "foreground", promotes: true },
+  { launch: "service", promotes: false },
+  { launch: "different owner", promotes: false },
+  { launch: "different store", promotes: false },
+])("enqueues a $launch result when its owed row cannot be stored", async ({ launch, promotes }) => {
   await withOpenClawTestState({ label: "exec-owe-failure" }, async (state) => {
     const sessionKey = "agent:main:exec-owe-failure";
     setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
@@ -48,8 +60,28 @@ it("delivers a finished command's result when its owed row cannot be stored", as
     });
     try {
       await prepareExecExitNotification(process, false, false);
+      if (launch !== "untracked") {
+        const identity = {
+          runId: launch === "different owner" ? "launch-B" : "launch-A",
+          agentId: "main",
+          sessionKey,
+          sessionId: "exec-owe-failure",
+          storePath: resolveOpenClawAgentSqlitePath({
+            agentId: launch === "different store" ? "other" : "main",
+            env: state.env,
+          }),
+        };
+        await withExecRequestTurn({ identity, failedSourceReplyOwed: () => true }, async () => {
+          Object.assign(
+            process,
+            withExecRequestOwners({}, captureExecRequestOwners(identity)),
+            launch === "service" ? { independentService: true } : {},
+          );
+        });
+      }
       addSession(process);
 
+      enqueue.mockClear();
       await maybeNotifyOnExit(process, "completed", false);
 
       expect(enqueue).toHaveBeenCalledTimes(1);
@@ -60,6 +92,7 @@ it("delivers a finished command's result when its owed row cannot be stored", as
         source: "exec",
         sourceRunId: "launch-A",
         execResultStored: false,
+        failedExecSourceReplyOwed: promotes ? expect.any(Function) : undefined,
       });
     } finally {
       resetProcessRegistryForTests();

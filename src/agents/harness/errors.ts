@@ -1,4 +1,8 @@
-import { HARNESS_UPDATE_REQUIRED_CODE } from "../../shared/run-failure-notice.js";
+import {
+  formatRunFailurePresentationText,
+  HARNESS_UPDATE_REQUIRED_CODE,
+  type RunFailurePresentation,
+} from "../../shared/run-failure-notice.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 
 export const MODEL_REQUEST_POLICY_DENIED_TEXT =
@@ -55,6 +59,7 @@ export class AgentHarnessPreflightError extends Error {
   readonly userMessage?: string;
   readonly desktopMessage?: string;
   readonly summaryAsTitle?: true;
+  readonly failurePresentation?: RunFailurePresentation;
 
   constructor(
     message: string,
@@ -63,12 +68,18 @@ export class AgentHarnessPreflightError extends Error {
       userMessage?: string;
       desktopMessage?: string;
       summaryAsTitle?: true;
+      failurePresentation?: RunFailurePresentation;
     },
   ) {
     super(message, options);
     this.name = "AgentHarnessPreflightError";
     this.scope = options?.scope;
-    this.userMessage = options?.userMessage;
+    this.failurePresentation = options?.failurePresentation;
+    this.userMessage =
+      options?.userMessage ??
+      (this.failurePresentation
+        ? formatRunFailurePresentationText(this.failurePresentation)
+        : undefined);
     this.desktopMessage = options?.desktopMessage;
     this.summaryAsTitle = options?.summaryAsTitle;
   }
@@ -95,7 +106,7 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
   constructor() {
     const message =
       "Session-keyed native runs require a host-admitted harness turn. Register this run from the host-provided runAttempt callback; use detached execution only for sessionless work.";
-    super(message, { userMessage: message });
+    super(message);
     this.name = "SessionControllerAdmissionRequiredError";
   }
 }

@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vitest";
 import * as loggingConfig from "../logging/config.js";
-import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "./error-diagnostics.js";
+import {
+  attachErrorDiagnostic,
+  copyErrorDiagnostic,
+  formatErrorMessageForDisplay,
+  readErrorUserMessage,
+} from "./error-diagnostics.js";
 import * as errors from "./errors.js";
 
 const token = "sk-abcdefghijklmnopqrstuv";
@@ -21,6 +26,24 @@ it("keeps bounded redacted diagnostics off frozen errors and follows wrapper gra
   expect(errors.formatErrorMessage(wrapper)).toBe('outer failure | {"cause":{}}');
   expect(Object.getOwnPropertyDescriptors(error)).toEqual(before);
   expect(formatErrorMessageForDisplay(new Error("unrelated failure"))).toBe("unrelated failure");
+});
+
+it("preserves explicitly declared public guidance separately from private diagnostics", () => {
+  const error = Object.freeze(new Error("private underlying error"));
+  const before = Object.getOwnPropertyDescriptors(error);
+  const publicMessage = "Choose a model that supports the configured context engine.";
+  expect(attachErrorDiagnostic(error, publicMessage, { userMessage: true })).toBe(error);
+  attachErrorDiagnostic(error, "later private diagnostic");
+  const wrapped = new Error("wrapper", { cause: error });
+  const copied = new Error("normalized wrapper");
+  copyErrorDiagnostic(wrapped, copied);
+  expect(readErrorUserMessage(wrapped)).toBe(publicMessage);
+  expect(readErrorUserMessage(copied)).toBe(publicMessage);
+  expect(formatErrorMessageForDisplay(copied)).toContain("later private diagnostic");
+  expect(Object.getOwnPropertyDescriptors(error)).toEqual(before);
+  expect(
+    readErrorUserMessage(attachErrorDiagnostic(new Error("ordinary"), "private-only")),
+  ).toBeUndefined();
 });
 
 it("reads primitive causes and propagates accessor failures", async () => {

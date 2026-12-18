@@ -4,12 +4,29 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { CliCredentialRemovedError } from "../../agents/cli-runner/auth-profile-preparation-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
+  AgentHarnessModelRequestPolicyError,
+  AgentHarnessPreflightError,
+  AgentHarnessToolPolicyError,
+  SessionControllerAdmissionRequiredError,
+} from "../../agents/harness/errors.js";
+import {
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+} from "../../agents/internal-runtime-context.js";
+import {
+  assertParticipationRuntime,
+  assertParticipationWorkerExecution,
+} from "../../agents/participation-ceiling.js";
+import {
+  createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
 } from "../../agents/reply-completion.js";
@@ -20,12 +37,15 @@ import {
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { ChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/session-lifecycle-projection.js";
 import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { attachErrorDiagnostic } from "../../infra/error-diagnostics.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
@@ -33,12 +53,13 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
+import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
 import {
-  GENERIC_RUN_FAILURE_TEXT,
   createRunAgentTurnParams,
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -150,44 +171,494 @@ it.each([
   },
 );
 
-it("records a started harness failure's own explanation in chat history", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot({});
-    await seed();
-    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
-    state.runWithModelFallbackMock.mockResolvedValueOnce({
-      result: {
-        payloads: [
-          {
-            text: `${notice} Note: some tool actions may have already been executed.`,
-            isError: true,
+it.each(
+  [
+    ...(["timeout", "billing"] as const).map((reason) => ({
+      name: reason,
+      failure: new FailoverError("PRIVATE_PROVIDER_FAILURE", {
+        provider: "fixture",
+        model: "fixture-model",
+        reason,
+      }),
+      visible: reason !== "timeout",
+    })),
+    ...[
+      { name: "unknown rate-limit wait", resetAfter: undefined, visible: false },
+      { name: "brief rate-limit wait", resetAfter: 30_000, visible: false },
+      { name: "one-minute rate-limit wait", resetAfter: 60_000, visible: false },
+      { name: "long rate-limit wait", resetAfter: 120_000, visible: true },
+    ].map(({ name, resetAfter, visible }) => ({
+      name,
+      bothPaths: true,
+      failure: () =>
+        new FailoverError("PRIVATE_RATE_LIMIT", {
+          provider: "fixture",
+          model: "fixture-model",
+          reason: "rate_limit",
+          status: 429,
+          rateLimitResetAt: resetAfter === undefined ? undefined : Date.now() + resetAfter,
+        }),
+      visible,
+    })),
+    {
+      name: "periodic account limit",
+      bothPaths: true,
+      decidedNotice: "Your account has reached its weekly limit. Choose another model.",
+      failure: new FailoverError("You've hit your weekly limit · resets 6pm (UTC)", {
+        provider: "fixture",
+        reason: "rate_limit",
+      }),
+      visible: true,
+    },
+    {
+      name: "long overload wait",
+      bothPaths: true,
+      failure: () =>
+        new FailoverError("PRIVATE_BUSY", {
+          provider: "fixture",
+          reason: "overloaded",
+          rateLimitResetAt: Date.now() + 120_000,
+        }),
+      visible: true,
+    },
+    {
+      name: "rate-limited restricted model",
+      failure: new FailoverError("PRIVATE_RESTRICTION", {
+        provider: "fixture",
+        reason: "rate_limit",
+        status: 403,
+        rawError: JSON.stringify({
+          error: {
+            type: "FreeTierError",
+            message: "This free tier is limited to the provider app.",
           },
-        ],
-        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
+        }),
+      }),
+      visible: true,
+    },
+    {
+      name: "retry-disabled rate limit",
+      bothPaths: true,
+      failure: new FailoverError("PRIVATE_RATE_LIMIT", {
+        provider: "fixture",
+        reason: "rate_limit",
+        rateLimitRetriesExhausted: 0,
+      }),
+      visible: true,
+    },
+    {
+      name: "overloaded provider",
+      bothPaths: true,
+      failure: new FailoverError("PRIVATE_BUSY", { provider: "fixture", reason: "overloaded" }),
+      visible: false,
+    },
+    ...(["role-denies", "sandbox-required", "access-check-unavailable"] as const).map(
+      (refusal) => ({
+        name: refusal,
+        failure:
+          refusal === "role-denies"
+            ? new Error("PRIVATE_ROLE_WRAPPER", { cause: new OperatorRefusalError(refusal) })
+            : new OperatorRefusalError(refusal),
+        visible: refusal !== "access-check-unavailable",
+      }),
+    ),
+    ...(["runtime", "worker"] as const).map((mode) => ({
+      name: "participation " + mode,
+      expectedStep:
+        mode === "runtime" ? /Choose an OpenClaw model/ : /Open a local OpenClaw session/,
+      expectedRecovery: mode === "runtime" ? "choose_model" : undefined,
+      failure: () => {
+        const ceiling = {
+          kind: "send" as const,
+          profileId: "fixture-participant",
+          sessionKey: target.sessionKey,
+        };
+        try {
+          if (mode === "runtime") {
+            assertParticipationRuntime(ceiling, "fixture-native");
+          } else {
+            assertParticipationWorkerExecution(ceiling);
+          }
+        } catch (error) {
+          if (error instanceof Error) {
+            return error;
+          }
+          throw error;
+        }
+        throw new Error("Participation guard did not reject the unsupported execution");
       },
-      provider: "acp-fixture",
-      model: "fixture-model",
-      attempts: [],
+      visible: true,
+    })),
+    {
+      name: "skill resource size repair",
+      failure: new SkillResourceDeliveryLimitError(),
+      visible: true,
+    },
+    {
+      name: "unclassified preflight",
+      failure: new AgentHarnessPreflightError("PRIVATE_PREFLIGHT: Please try again."),
+      visible: false,
+    },
+    ...([true, undefined] as const).map((summaryAsTitle) => ({
+      name: "legacy public preflight title=" + Boolean(summaryAsTitle),
+      failure: new AgentHarnessPreflightError("PRIVATE_SDK_DIAGNOSTIC", {
+        userMessage: [
+          INTERNAL_RUNTIME_CONTEXT_BEGIN,
+          "PRIVATE_SDK_CONTEXT",
+          INTERNAL_RUNTIME_CONTEXT_END,
+          "Reconnect the original conversation before continuing.",
+        ].join("\n"),
+        summaryAsTitle,
+      }),
+      visible: true,
+      expectedTitleOptIn: summaryAsTitle === true,
+      expectedDiagnostic: "PRIVATE_SDK_DIAGNOSTIC",
+    })),
+    {
+      name: "ordinary context repair after fallback",
+      failure: attachErrorDiagnostic(
+        new Error("PRIVATE_CONTEXT_DIAGNOSTIC"),
+        "This model cannot use the configured context engine. Choose a model that supports it.",
+        { userMessage: true },
+      ),
+      expectedStep: /configured context engine.*Choose a model/,
+      visible: true,
+    },
+    {
+      name: "SDK admission invariant",
+      failure: new SessionControllerAdmissionRequiredError(),
+      visible: false,
+    },
+    {
+      name: "busy worktree",
+      failure: new Error(
+        "The worktree is in use; wait for its current run or publication to finish.",
+      ),
+      visible: false,
+    },
+    {
+      name: "wrapped OAuth repair",
+      failure: createTestFallbackSummaryError({
+        message: "All models failed",
+        cause: new OAuthRefreshFailureError({ provider: "openai", message: "invalid_grant" }),
+        attempts: [{ provider: "openai", model: "fixture", error: "login failed", reason: "auth" }],
+        soonestCooldownExpiry: null,
+      }),
+      visible: true,
+    },
+    {
+      name: "mixed billing repair",
+      failure: new FailoverError("All models failed", {
+        reason: "format",
+        attempts: [
+          { provider: "fixture", model: "first", error: "billing failed", reason: "billing" },
+          { provider: "fixture", model: "last", error: "format failed", reason: "format" },
+        ],
+      }),
+      visible: true,
+    },
+    {
+      name: "model access policy repair",
+      failure: new AgentHarnessModelRequestPolicyError(),
+      expectedStep: /administrator.*model access policy and request settings/i,
+      visible: true,
+    },
+    {
+      name: "certificate repair",
+      failure: new FailoverError("PRIVATE_CERTIFICATE_FAILURE", {
+        provider: "fixture",
+        model: "fixture-model",
+        reason: "tls_certificate",
+      }),
+      expectedInlineStep: /administrator.*certificate/i,
+      visible: true,
+    },
+    {
+      name: "tool policy repair",
+      failure: new AgentHarnessToolPolicyError("PRIVATE_TOOL_POLICY", "PRIVATE_RUNTIME_LABEL"),
+      visible: true,
+    },
+    {
+      name: "removed account repair",
+      failure: new Error("PRIVATE_WRAPPER", {
+        cause: new CliCredentialRemovedError("PRIVATE_ACCOUNT_ID"),
+      }),
+      visible: true,
+    },
+  ].flatMap((testCase) =>
+    ("bothPaths" in testCase ? [false, true] : [false]).map((returned) => ({
+      failure: testCase.failure,
+      visible: testCase.visible,
+      decidedNotice: "decidedNotice" in testCase ? testCase.decidedNotice : undefined,
+      expectedStep: "expectedStep" in testCase ? testCase.expectedStep : undefined,
+      expectedRecovery: "expectedRecovery" in testCase ? testCase.expectedRecovery : undefined,
+      expectedInlineStep:
+        "expectedInlineStep" in testCase ? testCase.expectedInlineStep : undefined,
+      expectedTitleOptIn:
+        "expectedTitleOptIn" in testCase ? testCase.expectedTitleOptIn : undefined,
+      expectedDiagnostic:
+        "expectedDiagnostic" in testCase ? testCase.expectedDiagnostic : undefined,
+      returned,
+      name: (returned ? "returned " : "thrown ") + testCase.name,
+    })),
+  ),
+)(
+  "requires user action before surfacing a settled $name failure",
+  async ({
+    failure: input,
+    visible,
+    returned,
+    decidedNotice,
+    expectedStep,
+    expectedRecovery,
+    expectedInlineStep,
+    expectedTitleOptIn,
+    expectedDiagnostic,
+  }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const failure = typeof input === "function" ? input() : input;
+      setRuntimeConfigSnapshot({});
+      await seed("commentary");
+      const followup = createFollowupRun(target);
+      const partial = { text: "Work already completed." };
+      const warning = setReplyPayloadMetadata(
+        { text: "A tool could not read one file.", isError: true },
+        { toolErrorWarning: { toolName: "read" } },
+      );
+      const rawError =
+        failure instanceof FailoverError ? (failure.rawError ?? failure.message) : failure.message;
+      if (returned) {
+        assert(failure instanceof FailoverError);
+        const payload = setReplyPayloadMetadata(
+          { text: decidedNotice ?? "Provider failure", isError: true },
+          {
+            providerFailure: {
+              reason: failure.reason,
+              rawError,
+              rateLimitResetAt: failure.rateLimitResetAt,
+              rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
+            },
+          },
+        );
+        state.runWithModelFallbackMock.mockResolvedValueOnce({
+          result: {
+            payloads: [partial, warning, payload],
+            meta: {
+              error: {
+                kind: "incomplete_turn",
+                message: rawError,
+                fallbackSafe: false,
+                ...(decidedNotice ? { notice: decidedNotice } : {}),
+              },
+              continuationPending: true,
+              replayInvalid: true,
+            },
+          },
+          provider: failure.provider ?? followup.run.provider,
+          model: failure.model ?? followup.run.model,
+          attempts: [],
+        });
+      } else {
+        state.runEmbeddedAgentMock.mockRejectedValueOnce(failure);
+      }
+      const result = await runRawTurn({
+        ...createRunAgentTurnParams(followup),
+        sessionKey: target.sessionKey,
+      });
+      if (returned) {
+        assert(result.outcome.kind === "settled");
+        expect(result.outcome.status).toBe("failed");
+        expect(result.outcome.result.meta).toMatchObject({
+          error: { message: rawError, fallbackSafe: false },
+          continuationPending: true,
+          replayInvalid: true,
+        });
+        expect(result.outcome.result.payloads).toEqual(expect.arrayContaining([partial, warning]));
+        const errorPayload = result.outcome.result.payloads?.find(
+          (payload) => getReplyPayloadMetadata(payload)?.providerFailure,
+        );
+        const output = errorPayload?.text ?? result.outcome.terminalFailurePayload?.text;
+        expect(Boolean(output)).toBe(visible);
+        expect(output ?? "").not.toContain("PRIVATE_");
+        if (decidedNotice) {
+          expect(output).toBe(decidedNotice);
+          expect(result.outcome.result.meta.error?.notice).toBe(decidedNotice);
+        }
+      } else {
+        assert(result.outcome.kind === "rejected");
+        expect(Boolean(result.outcome.payload.text)).toBe(visible);
+        expect(result.outcome.payload.text).not.toContain("PRIVATE_");
+        if (failure instanceof AgentHarnessModelRequestPolicyError) {
+          expect(result.outcome.payload.text).toMatch(/administrator.*model access policy/i);
+        }
+        if (expectedInlineStep) {
+          expect(result.outcome.payload.text).toMatch(/check.*certificate/i);
+        }
+      }
+      const [terminal] = terminalEvents(result.runId);
+      assert(terminal);
+      expect(terminal.data).toMatchObject({ phase: "error", suppressErrorNotice: !visible });
+      await patchSessionEntryCore(target, () => ({
+        lifecycleRunId: result.runId,
+        activeWriterRunId: result.runId,
+      }));
+      await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          display: visible,
+          details: expect.objectContaining({ runId: result.runId, error: expect.any(String) }),
+        }),
+      ]);
+      if (expectedDiagnostic) {
+        expect(terminal.data.error).toContain(expectedDiagnostic);
+        expect(terminal.data.errorNotice).toBe(
+          "Reconnect the original conversation before continuing.",
+        );
+        expect((await reports())[0]).toMatchObject({
+          details: { error: expect.stringContaining(expectedDiagnostic) },
+        });
+        expect(loadSessionEntry(target)?.lastRunError).toBe(terminal.data.errorNotice);
+        const live = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+        try {
+          live.register(result.runId, target.sessionKey, result.runId);
+          await live.emit(result.runId, "lifecycle", terminal.data);
+          expect(live.chat().at(-1)?.[1]).toMatchObject({
+            state: "error",
+            errorMessage: terminal.data.errorNotice,
+          });
+          expect(live.agent().at(-1)?.[1]).toMatchObject({
+            data: { error: terminal.data.errorNotice, summaryAsTitle: expectedTitleOptIn },
+          });
+          expect(JSON.stringify([live.chat(), live.agent()])).not.toContain("PRIVATE_");
+        } finally {
+          await live.handler.dispose();
+        }
+      }
+      const history = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, {
+          mode: "full",
+          reason: "settled failure recovery",
+        }),
+        { includeCommentaryFallbacks: true },
+      );
+      expect(history.some((message) => message.openclawRunError !== undefined)).toBe(visible);
+      if (visible) {
+        const notice = readRunFailureNotice(history.at(-1));
+        assert(notice);
+        expect(
+          notice.presentation?.requiresUserAction === true ||
+            notice.presentation?.recoveries?.some(
+              (recovery) => recovery !== "retry" && recovery !== "refresh",
+            ),
+        ).toBe(true);
+        if (
+          failure instanceof FailoverError &&
+          (failure.reason === "rate_limit" || failure.reason === "overloaded")
+        ) {
+          expect(notice.presentation?.recoveries).toContain("choose_model");
+        }
+        if (expectedTitleOptIn !== undefined) {
+          expect(Boolean(notice.summaryAsTitle)).toBe(expectedTitleOptIn);
+          expect(JSON.stringify(notice)).not.toContain("PRIVATE_SDK_CONTEXT");
+          expect(
+            expectedTitleOptIn ? notice.presentation?.title : notice.presentation?.description,
+          ).toBe("Reconnect the original conversation before continuing.");
+        }
+        if (expectedInlineStep) {
+          expect(notice.presentation?.title).toMatch(expectedInlineStep);
+          expect(notice.presentation?.description).toBeUndefined();
+          expect(notice.presentation?.requiresUserAction).toBe(true);
+        }
+        if (expectedStep) {
+          expect(notice.presentation?.description).toMatch(expectedStep);
+          if (expectedRecovery) {
+            expect(notice.presentation?.recoveries).toContain(expectedRecovery);
+          } else {
+            expect(notice.presentation?.requiresUserAction).toBe(true);
+          }
+        }
+        if (failure instanceof Error && failure.cause instanceof CliCredentialRemovedError) {
+          expect(notice).toMatchObject({
+            cause: { provider: followup.run.provider, model: followup.run.model },
+            presentation: { recoveries: ["open_models"] },
+          });
+          expect(notice.cause).not.toHaveProperty("failoverReason");
+        }
+      }
+      expect(JSON.stringify(history)).toContain("Running it now.");
     });
-    const result = await runRawTurn({
-      ...createRunAgentTurnParams(createFollowupRun(target)),
-      sessionKey: target.sessionKey,
+  },
+);
+
+it.each([
+  {
+    name: "unclassified harness failure",
+    message: "internal harness detail",
+    notice: "Fixture ACP could not complete this turn because permission was not granted.",
+    payload: { text: "The run failed after some work.", isError: true },
+  },
+  {
+    name: "missing reply",
+    message: MISSING_REPLY_NOTICE_TEXT,
+    notice: MISSING_REPLY_NOTICE_TEXT,
+    payload: createMissingReplyNotice(),
+  },
+])(
+  "retains a $name without exposing a non-actionable notice",
+  async ({ message, notice, payload }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const toolWarning = setReplyPayloadMetadata(
+        { text: "A tool could not read one file.", isError: true },
+        { toolErrorWarning: { toolName: "read" } },
+      );
+      state.runWithModelFallbackMock.mockResolvedValueOnce({
+        result: {
+          payloads: [{ text: "Work already completed." }, toolWarning, payload],
+          meta: {
+            error: { kind: "incomplete_turn", message, notice },
+            continuationPending: true,
+          },
+        },
+        provider: "acp-fixture",
+        model: "fixture-model",
+        attempts: [],
+      });
+      const result = await runRawTurn({
+        ...createRunAgentTurnParams(createFollowupRun(target)),
+        sessionKey: target.sessionKey,
+      });
+      const [terminal] = terminalEvents(result.runId);
+      assert(terminal);
+      await patchSessionEntryCore(target, () => ({
+        lifecycleRunId: result.runId,
+        activeWriterRunId: result.runId,
+      }));
+      await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+      const history = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
+      );
+      assert(result.outcome.kind === "settled");
+      expect(result.outcome.status).toBe("failed");
+      expect(result.outcome.result.meta.error).toMatchObject({ message });
+      expect(result.outcome.terminalFailurePayload?.text).toBe("");
+      expect(result.outcome.result.payloads).toEqual([
+        { text: "Work already completed." },
+        toolWarning,
+      ]);
+      expect(result.outcome.result.meta.continuationPending).toBe(true);
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          display: false,
+          content: notice,
+          details: expect.objectContaining({ runId: result.runId }),
+        }),
+      ]);
+      expect(history.some((entry) => entry.openclawRunError !== undefined)).toBe(false);
     });
-    const [terminal] = terminalEvents(result.runId);
-    assert(terminal);
-    await patchSessionEntryCore(target, () => ({
-      lifecycleRunId: result.runId,
-      activeWriterRunId: result.runId,
-    }));
-    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
-    const history = projectChatDisplayMessages(
-      await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
-    );
-    expect(history.at(-1)).toMatchObject({
-      openclawRunError: { runId: result.runId, summary: notice },
-    });
-  });
-});
+  },
+);
 
 it("records a revoked queued request for the owner without channel delivery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -285,14 +756,14 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
   });
   const result = await runTurn(createRunAgentTurnParams(createFollowupRun()));
   const text = JSON.stringify(result);
-  expect(text).toContain("recovery is disabled");
+  expect(text).toContain("Automatic retries are turned off");
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.[0]?.text).toMatch(
-    /\n\nError details: rate limit exceeded\. Please try again in 221ms\.$/u,
-  );
+  expect(result.runResult.payloads?.[0]?.text).toMatch(/Choose another model.*allow retries/);
+  expect(result.runResult.payloads?.[0]?.text).not.toContain("retry.provider.maxRetries");
+  expect(result.runResult.meta.error?.message).toBe(rawError);
 });
 
-it("preserves retry exhaustion through external thrown failures", async () => {
+it("keeps a brief exhausted rate limit internal without restarting it", async () => {
   const rawError = "HTTP 429: An error occurred while processing your request. Try again in 221ms.";
   state.runWithModelFallbackMock.mockRejectedValueOnce(
     new FailoverError(rawError, {
@@ -306,7 +777,8 @@ it("preserves retry exhaustion through external thrown failures", async () => {
     ...createRunAgentTurnParams(createFollowupRun()),
     sessionCtx: { Provider: "whatsapp", MessageSid: "message" },
   });
-  expect(payload.text).toContain("9 automatic retries");
+  expect(payload.text).toBe("");
+  expect(state.runWithModelFallbackMock).toHaveBeenCalledOnce();
 });
 
 it.each([
@@ -456,7 +928,7 @@ it.each([
     expect(result.outcome).toMatchObject({
       kind: "rejected",
       payload: {
-        text: continuing ? "" : `${loss.message} This turn will not be continued automatically.`,
+        text: "",
       },
     });
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
@@ -625,10 +1097,15 @@ it("surfaces CLI max-turn recovery context at normal verbosity", async () => {
     ),
   );
 
-  const payload = await finalPayload();
+  const result = await runRawTurn();
 
-  expect(payload).toMatchObject({ isError: true, text: recoveryText });
-  expect(payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
+  assert(result.outcome.kind === "rejected");
+  expect(result.outcome.payload).toMatchObject({
+    isError: true,
+    text: expect.stringMatching(/work limit.*Narrow the task or increase the turn limit/),
+  });
+  expect(result.outcome.payload.text).not.toMatch(/run-max-turns|session-1|Claude CLI/);
+  expect(terminalEvents(result.runId)[0]?.data.error).toContain(recoveryText);
 });
 
 it("warns that interrupted CLI background work may have completed", () => {
@@ -653,20 +1130,21 @@ it("warns that interrupted CLI background work may have completed", () => {
   expect(payload?.text).toContain("task time limit in the OpenClaw app settings");
 });
 
-it("surfaces Codex app-server bridge failures instead of generic copy", async () => {
-  state.runWithModelFallbackMock.mockRejectedValueOnce(
-    new Error("codex app-server turn idle timed out waiting for turn/completed"),
-  );
+it("retains an unconfirmed bridge failure without a non-actionable reply", async () => {
+  const diagnostic = "codex app-server turn idle timed out waiting for turn/completed";
+  state.runWithModelFallbackMock.mockRejectedValueOnce(new Error(diagnostic));
 
-  const payload = await finalPayload({});
+  const result = await runRawTurn({});
 
-  expect(payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-  expect(payload.text).toContain("may still be running");
-  expect(payload.text).toContain("hasn't confirmed whether the task finished");
+  assert(result.outcome.kind === "rejected");
+  expect(result.outcome.payload.text).toBe("");
+  expect(terminalEvents(result.runId)).toMatchObject([
+    { data: { phase: "error", error: diagnostic, suppressErrorNotice: true } },
+  ]);
 });
 
 it.each(["off", "on", "full", "control-ui"] as const)(
-  "keeps unclassified failure detail separate and verbose-gated (%s)",
+  "keeps unclassified failure notices out of replies at every verbosity (%s)",
   async (surface) => {
     const controlUi = surface === "control-ui";
     state.isInternalMessageChannelMock.mockReturnValue(controlUi);
@@ -681,12 +1159,6 @@ it.each(["off", "on", "full", "control-ui"] as const)(
     });
 
     expect(payload.isError).toBe(true);
-    expect(payload.text).toBe(
-      controlUi
-        ? "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal."
-        : surface === "off"
-          ? GENERIC_RUN_FAILURE_TEXT
-          : "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
-    );
+    expect(payload.text).toBe("");
   },
 );

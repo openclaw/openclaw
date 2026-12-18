@@ -183,11 +183,28 @@ describe("durable pre-reply run failure", () => {
           }),
         );
         const savedGeneric = renderAssistantRequestFailureCopy({ reason: "timeout" });
-        expect(visible.at(-1)).toMatchObject({
-          openclawRunError: {
-            runId,
-            summary: history ? savedGeneric + notice.slice(generic.length) : savedGeneric,
-          },
+        const [saved] = await reports();
+        assert(isRecord(saved) && isRecord(saved.details));
+        expect(await reports()).toHaveLength(1);
+        expect(saved).toMatchObject({
+          display: false,
+          excludeFromContext: true,
+          content: history ? savedGeneric + notice.slice(generic.length) : savedGeneric,
+          details: { runId, error: expect.any(String) },
+        });
+        if (history) {
+          expect(saved.details.error).toContain("elapsed: 1200.004s");
+          expect(saved.details.error).toContain("limit: 1200s");
+          expect(saved.details.error).toContain("pending stage: saving conversation progress");
+        } else {
+          expect(saved.details.error).not.toContain("1200.004s");
+          expect(saved.details.error).not.toContain("saving conversation progress");
+        }
+        expect(visible.some((message) => message.openclawRunError !== undefined)).toBe(false);
+        expect(loadSessionEntry(target)).toMatchObject({
+          status: "timeout",
+          lastRunId: runId,
+          goal: { status: "active" },
         });
       });
     },
@@ -225,9 +242,17 @@ describe("durable pre-reply run failure", () => {
       const visible = projectChatDisplayMessages(
         await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
       );
-      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(visible.some((message) => message.openclawRunError !== undefined)).toBe(false);
       expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
-      expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
+      expect(await reports()).toMatchObject([
+        {
+          display: false,
+          excludeFromContext: true,
+          content: notice,
+          details: { runId, error: expect.stringContaining("mount") },
+        },
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({ status: "failed", lastRunId: runId });
     });
   });
 
@@ -277,10 +302,33 @@ describe("durable pre-reply run failure", () => {
         assert(input);
         const liveNotice =
           history === false ? `${notice}\n\nError details: Provider refused` : notice;
-        expect(
-          await amendSessionFailureNotice(input, event, { runId, notice: liveNotice }, () => {}),
-        ).toBe(liveNotice);
-        const presentation = { title: notice, recoveries };
+        const actionable =
+          reason === "model_not_found" || reason === "auth" || reason === "tls_certificate";
+        expect(before.display).toBe(actionable);
+        const recordsBefore = await reports();
+        const sessionBefore = structuredClone(loadSessionEntry(target));
+        const amended = await amendSessionFailureNotice(
+          input,
+          event,
+          { runId, notice: liveNotice },
+          () => {},
+        );
+        if (!actionable) {
+          expect(amended).toBeUndefined();
+          expect(await reports()).toEqual(recordsBefore);
+          expect(loadSessionEntry(target)).toEqual(sessionBefore);
+          const hidden = projectChatDisplayMessages(
+            await readSessionMessagesAsync(target, { mode: "full", reason: "hidden amendment" }),
+          );
+          expect(hidden.some((message) => message.openclawRunError !== undefined)).toBe(false);
+          return;
+        }
+        expect(amended).toBe(liveNotice);
+        const presentation = {
+          title: notice,
+          recoveries,
+          ...(reason === "tls_certificate" ? { requiresUserAction: true } : {}),
+        };
         const originalCause = observation ? { cause: observation } : {};
         expect(await reports()).toEqual([
           expect.objectContaining({
@@ -478,18 +526,30 @@ describe("durable pre-reply run failure", () => {
       expect(await reports()).toMatchObject([
         {
           content: notice,
-          display: true,
+          display: false,
+          excludeFromContext: true,
           details: { runId, error: notice },
         },
       ]);
       const visible = projectChatDisplayMessages(
         await readSessionMessagesAsync(target, { mode: "full", reason: "missing reply notice" }),
       );
-      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(visible.some((message) => message.openclawRunError !== undefined)).toBe(false);
+      const publicContent = visible.map((message) => ({
+        text: message.text,
+        content: Array.isArray(message.content)
+          ? message.content.filter((block) => !(isRecord(block) && block.type === "thinking"))
+          : message.content,
+        notice: message.openclawRunError,
+      }));
+      expect(JSON.stringify(publicContent)).not.toContain("Still deciding.");
+      expect(JSON.stringify(await reports())).not.toContain("Still deciding.");
+      expect(JSON.stringify(h.chat())).not.toContain("Still deciding.");
       expect(loadSessionEntry(target)).toMatchObject({
         status: "failed",
         abortedLastRun: false,
         lastRunId: runId,
+        goal: { status: "active" },
       });
     });
   });
@@ -634,11 +694,15 @@ describe("durable pre-reply run failure", () => {
           type: "custom_message",
           customType: "run-failed-before-reply",
           content: "Your request couldn't be completed.",
-          display: true,
+          display: false,
+          excludeFromContext: true,
           details: { runId, error },
         },
       ]);
+      expect(loadSessionEntry(target)).toMatchObject({ status: "failed", lastRunId: runId });
+      const rawFailure = await reports();
       await persistGatewaySessionLifecycleEvent({ ...target, event });
+      expect(await reports()).toEqual(rawFailure);
       await persistGatewaySessionLifecycleEvent({
         ...target,
         event: {
@@ -648,8 +712,12 @@ describe("durable pre-reply run failure", () => {
           data: { phase: "start", startedAt: 3_000 },
         },
       });
-      expect(await reports()).toHaveLength(1);
+      expect(await reports()).toEqual(rawFailure);
       expect(loadSessionEntry(target)?.goal).toEqual(goal);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "next-run failure scope" }),
+      );
+      expect(visible.some((message) => message.openclawRunError !== undefined)).toBe(false);
     });
   });
 
@@ -722,7 +790,9 @@ describe("durable pre-reply run failure", () => {
             openclawRunError: {
               cause: { provider: "openai", failoverReason: "auth" },
               presentation: {
-                title: "OpenClaw couldn’t sign in to the model provider.",
+                title: "Sign-in failed",
+                description: "OpenClaw couldn’t sign in to the model provider.",
+                recoveries: ["open_models"],
               },
             },
           });
@@ -732,7 +802,21 @@ describe("durable pre-reply run failure", () => {
           );
         }
         if (kind === "raw") {
-          expect(visible.at(-1)?.openclawRunError).not.toHaveProperty("presentation");
+          expect(report).toMatchObject({
+            display: true,
+            details: {
+              presentation: {
+                description: "OpenClaw couldn’t sign in to the model provider.",
+                recoveries: ["open_models"],
+              },
+            },
+          });
+          const rawNotice = visible.at(-1)?.openclawRunError;
+          assert(isRecord(rawNotice));
+          expect(rawNotice.presentation).toMatchObject({
+            description: "OpenClaw couldn’t sign in to the model provider.",
+            recoveries: ["open_models"],
+          });
         }
         expect(JSON.stringify(report)).not.toContain(secret);
         expect(JSON.stringify(visible)).not.toContain(secret);
@@ -801,6 +885,41 @@ describe("durable pre-reply run failure", () => {
         },
       });
       expect(JSON.stringify(visible)).not.toContain("PRIVATEPROVIDERDETAIL");
+      const formatNotice = visible.at(-1)?.openclawRunError;
+      assert(isRecord(formatNotice));
+      expect(formatNotice.presentation).toMatchObject({
+        recoveries: ["start_new_session", "choose_model"],
+      });
+      const stored = await reports();
+      expect(stored).toMatchObject([
+        {
+          display: true,
+          details: { presentation: { recoveries: ["start_new_session", "choose_model"] } },
+        },
+      ]);
+      const historical = await loadTranscriptEvents(target);
+      for (const entry of historical) {
+        if (isRecord(entry) && entry.customType === "run-failed-before-reply") {
+          assert(isRecord(entry.details));
+          entry.details = { runId: entry.details.runId, error: entry.details.error };
+        }
+      }
+      await replaceTranscriptEvents(target, historical);
+      const legacy = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, {
+          mode: "full",
+          reason: "text-only historical failure",
+        }),
+      );
+      expect(legacy.some((message) => message.openclawRunError !== undefined)).toBe(false);
+      expect(await reports()).toMatchObject([
+        { details: { error: expect.stringContaining("Unsupported parameter") } },
+      ]);
+      expect(await reports()).toEqual(
+        historical.filter(
+          (entry) => isRecord(entry) && entry.customType === "run-failed-before-reply",
+        ),
+      );
     });
   });
 
@@ -957,10 +1076,11 @@ describe("durable pre-reply run failure", () => {
       const visible = projectChatDisplayMessages(
         await readSessionMessagesAsync(target, { mode: "full", reason: "failure diagnostic" }),
       );
-      expect(visible.at(-1)).toMatchObject({
-        openclawRunError: { runId, summary: "Your request couldn't be completed." },
-      });
-      expect(visible.at(-1)).not.toHaveProperty("details.error");
+      expect(visible.some((message) => message.openclawRunError !== undefined)).toBe(false);
+      expect(JSON.stringify(visible)).not.toContain(context);
+      expect(JSON.stringify(visible)).not.toContain(cause);
+      expect(await reports()).toHaveLength(1);
+      expect(await reports()).toMatchObject([{ display: false, excludeFromContext: true }]);
       expect(report?.content).toBe("Your request couldn't be completed.");
     });
   });
@@ -1145,9 +1265,9 @@ describe("CLI history through Gateway terminal persistence", () => {
             customType: "run-failed-before-reply",
             content:
               "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
-            display: true,
+            display: false,
             excludeFromContext: true,
-            details: { runId: "cli-timeout-run", error: "Run timed out" },
+            details: expect.objectContaining({ runId: "cli-timeout-run", error: "Run timed out" }),
           }),
         ]);
         const otherAccount = await f.laterContext("account-b");
@@ -1173,15 +1293,21 @@ describe("CLI history through Gateway terminal persistence", () => {
       expect(completed).toBe(false);
       release.resolve();
       await finish;
+      expect(completed).toBe(true);
+      expect(
+        (await loadTranscriptEvents(f.cliTarget)).filter(
+          (entry) => isRecord(entry) && entry.customType === "run-failed-before-reply",
+        ),
+      ).toHaveLength(1);
       expect(await loadTranscriptEvents(f.cliTarget)).toContainEqual(
         expect.objectContaining({
           type: "custom_message",
           customType: "run-failed-before-reply",
           content:
             "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
-          display: true,
+          display: false,
           excludeFromContext: true,
-          details: { runId: "cli-timeout-run", error: "Run timed out" },
+          details: expect.objectContaining({ runId: "cli-timeout-run", error: "Run timed out" }),
         }),
       );
     });

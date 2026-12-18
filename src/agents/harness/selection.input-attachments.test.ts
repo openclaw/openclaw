@@ -157,8 +157,12 @@ it.each(["consent", "binding"])("keeps public guidance after native %s changes",
   await expect(runAgentHarnessAttempt(attempt, runtime)).rejects.toMatchObject({
     name: "AgentHarnessPreflightError",
     message,
-    desktopMessage: message,
-    userMessage: undefined,
+    ...(kind === "consent"
+      ? {
+          userMessage: expect.stringMatching(/Review this chat's permissions.*choose a model/),
+          failurePresentation: { recoveries: ["choose_model"] },
+        }
+      : { desktopMessage: message, userMessage: undefined }),
   });
   expect(dispatch).toHaveBeenCalledTimes(kind === "consent" ? 1 : 0);
   expect(nativeStart).not.toHaveBeenCalled();

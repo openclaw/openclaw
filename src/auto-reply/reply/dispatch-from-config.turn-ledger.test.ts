@@ -34,6 +34,29 @@ it("distinguishes visible progress from a settled terminal reply", async () => {
   expect(ledger.resolveTerminalDelivery()).toBe("delivered");
 });
 
+it.each([false, true])(
+  "does not count a delivered failure notice as an answer (status=%s)",
+  async (isStatusNotice) => {
+    const { ledger } = trackedLedger();
+    ledger.sendQueued("final", { text: "The request failed.", isError: true, isStatusNotice });
+    await ledger.settleQueued();
+    expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+    expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");
+
+    const answer = { text: "The requested answer." };
+    ledger.recordRoutedDelivery("final", answer, {
+      ok: true,
+      delivered: false,
+      queueCustody: "held",
+    });
+    expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+    expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
+
+    ledger.recordRoutedDelivery("final", answer, { ok: true, delivered: true });
+    expect(ledger.resolveTerminalDelivery("answer")).toBe("delivered");
+  },
+);
+
 it("preserves a legacy idle observer's rejection", async () => {
   const error = new Error("Synthetic idle failure");
   const ledger = createReplyTurnLedger({

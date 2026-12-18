@@ -248,15 +248,22 @@ already-prepared facts and can throw `Session capability metadata requires
 worker preparation`.
 
 For a known, actionable refusal, `AgentHarnessPreflightError` accepts an optional
-`userMessage`. Core renders this owner-authored public copy across chat surfaces
-without a verbose setting or generic retry/reset advice. Keep technical context
-in the error's `message` and `cause`; omit `userMessage` for diagnostic failures.
+`userMessage`. Core sanitizes this owner-authored public explanation and preserves
+it across chat and saved failure notices. Keep technical context in `message` and
+`cause`; omit `userMessage` for waits, stale ownership, retry-only failures and
+internal invariants. A `userMessage` property on an ordinary error is not this
+contract.
 
-For a terminal refusal whose public copy should also be the durable failure title,
-set `summaryAsTitle: true` together with `userMessage`. This explicit opt-in
-preserves the supplied guidance instead of applying typed provider recovery copy.
-Include a safe next step. Ordinary preflight errors retain their existing reply
-shape and recovery handling when the option is omitted.
+Set `summaryAsTitle: true` when that public explanation should also become the
+durable failure title. Without the opt-in, it remains the explanation beneath a
+generic title. This does not change the error's refusal or fallback semantics.
+
+When a repair needs a particular supported control, optional `failurePresentation`
+can supply its plain title/description and `recoveries`, for example
+`["choose_model"]` rather than `["start_new_session"]`. This enriches the existing
+`userMessage` contract; plugins do not need to migrate ordinary manual guidance.
+The surface checks action availability. Neither public copy nor a presentation
+permits execution, changes permissions, or restarts a run.
 
 ### Harness-owned auth bootstrap
 

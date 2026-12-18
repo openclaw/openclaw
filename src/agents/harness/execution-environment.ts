@@ -381,7 +381,23 @@ function assertPreparedAgentHarnessExecutionEnvironment(
   if (restriction) {
     throw new AgentHarnessPreflightError(restriction.message, {
       scope: "harness",
-      userMessage: restriction.message,
+      failurePresentation: {
+        title: "The selected model cannot use this chat's settings.",
+        description: {
+          "sandbox-required":
+            "This chat must stay in its sandbox. Choose a model that can run there.",
+          "remote-execution":
+            "Choose a model that supports this chat's remote environment, or open a local chat.",
+          "workspace-only": "Choose a model that can keep file access inside this workspace.",
+          sandbox:
+            "Choose a model that runs inside the sandbox, or review the access requested by this model before continuing.",
+          "permission-mode":
+            "Choose a model that supports this chat's permissions, or explicitly review the access requested by this model.",
+          "tool-policy": "Choose a model that can follow this chat's tool restrictions.",
+        }[restriction.reason],
+        requiresUserAction: true,
+        recoveries: ["choose_model"],
+      },
     });
   }
   const consented = nativeRuntimeConsent === harness.id;

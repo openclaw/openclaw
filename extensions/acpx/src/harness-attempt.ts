@@ -817,7 +817,7 @@ export async function runAcpHarnessAttempt(params: {
   function sessionChanged() {
     replaySafe = false;
     const message = `Your message was not sent: ${params.label}’s conversation history or available tools no longer match. Send your message again.`;
-    return Object.assign(new AgentHarnessPreflightError(message, { userMessage: message }), {
+    return Object.assign(new AgentHarnessPreflightError(message), {
       detailCode: AcpRuntimeError.sessionChangedBeforeSend,
     });
   }
@@ -1806,7 +1806,7 @@ export async function runAcpHarnessAttempt(params: {
     const emptyReply = !text.trim();
     if (emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
-      throw new AgentHarnessPreflightError(message, { userMessage: message });
+      throw new AgentHarnessPreflightError(message);
     }
     if (
       (emptyReply ||

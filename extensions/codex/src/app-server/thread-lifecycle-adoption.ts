@@ -305,10 +305,11 @@ function isCodexThreadNonRunning(
 const CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS = 60_000;
 
 function remoteCodexRecoveryError(
-  userMessage: string,
+  message: string,
   cause?: unknown,
+  userMessage?: string,
 ): AgentHarnessPreflightError {
-  return new AgentHarnessPreflightError(userMessage, { userMessage, cause });
+  return new AgentHarnessPreflightError(message, { cause, userMessage });
 }
 
 function observeCodexThreadConfiguration(
@@ -324,6 +325,8 @@ function observeCodexThreadConfiguration(
   if (remoteSystemError && thread.ephemeral === true) {
     throw remoteCodexRecoveryError(
       "Codex cannot unload this in-memory thread without losing its history. Continue it on its current Codex client.",
+      undefined,
+      "Continue this conversation in the application where it is already open so its history is preserved.",
     );
   }
   const managedThreadUnloading = usesManagedCodexThreadUnloading(params.appServer.start);
@@ -443,6 +446,8 @@ function observeCodexThreadConfiguration(
     if (!unloaded) {
       throw remoteCodexRecoveryError(
         "Codex still retains the previous remote thread runtime. The saved thread is preserved. Close it in other Codex clients and retry after the app-server unloads it.",
+        undefined,
+        "Close this conversation in other connected applications, then try again here. Its saved history is preserved.",
       );
     }
     throw remoteCodexRecoveryError(

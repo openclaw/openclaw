@@ -18,7 +18,10 @@ import {
   readNestedToolActivity,
   nestedToolActivityContent,
 } from "../sessions/nested-tool-activity.js";
-import { projectSessionRunFailurePresentation } from "../sessions/session-run-error-presentation.js";
+import {
+  projectSessionRunFailurePresentation,
+  shouldSuppressSessionRunFailureNotice,
+} from "../sessions/session-run-error-presentation.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -31,7 +34,6 @@ import {
   readRunFailureCause,
   readRunFailureNotice,
   readRunFailurePresentation,
-  RUN_FAILURE_FALLBACK_SUMMARY,
 } from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
 import {
@@ -71,11 +73,6 @@ import type {
 } from "./current-user-profile-display.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
-import {
-  MAX_RECONCILIATION_FILE_BYTES,
-  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
-  RECOVERABLE_WORKSPACE_FILE_SUFFIX,
-} from "./worker-environments/workspace-inventory-limits.js";
 
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
@@ -480,22 +477,6 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
-function recoverableWorkspaceFilePresentation(error: unknown) {
-  if (
-    typeof error === "string" &&
-    (error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
-      error.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
-    error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
-  ) {
-    return {
-      title: `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.`,
-      description:
-        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
-    };
-  }
-  return undefined;
-}
-
 function projectRunFailureNotices(
   messages: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
@@ -513,32 +494,31 @@ function projectRunFailureNotices(
         readNonBlankString(details?.desktopNotice) ??
         (notice && readNonBlankString(asOptionalRecord(message.openclawRunError)?.desktopSummary));
       const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
-      const recovery =
-        summary === RUN_FAILURE_FALLBACK_SUMMARY &&
-        !notice &&
-        !desktopSummary &&
-        !cause &&
-        !summaryAsTitle
-          ? recoverableWorkspaceFilePresentation(details?.error)
-          : undefined;
-      const projectedSummary = recovery ? recovery.title + "\n" + recovery.description : summary;
       const presentation = projectSessionRunFailurePresentation({
-        summary: projectedSummary,
-        summaryAsTitle: summaryAsTitle || Boolean(recovery),
+        summary,
+        summaryAsTitle,
         storedPresentation:
-          notice?.presentation ?? readRunFailurePresentation(details?.presentation) ?? recovery,
+          notice?.presentation ?? readRunFailurePresentation(details?.presentation),
         recoverLegacyActions: !desktopSummary,
         errorKind: details?.errorKind,
         observation: cause,
       });
-      return runId && projectedSummary
+      if (
+        shouldSuppressSessionRunFailureNotice({
+          storedPresentation: presentation,
+          observation: cause,
+        })
+      ) {
+        return [];
+      }
+      return runId && summary
         ? [
             {
               ...message,
               openclawRunError: {
                 runId,
-                summary: projectedSummary,
-                ...(summaryAsTitle || recovery ? { summaryAsTitle: true } : {}),
+                summary,
+                ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
                 ...(presentation ? { presentation } : {}),

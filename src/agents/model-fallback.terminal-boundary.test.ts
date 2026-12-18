@@ -1,5 +1,6 @@
 import { AgentProfilesError } from "agentprofiles";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import { captureSessionEventConfigPolicy } from "../auto-reply/reply/session-event-policy.js";
 import {
   SessionDeliveryGenerationRevokedError,
@@ -18,6 +19,8 @@ import {
 } from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
+import { attachErrorDiagnostic } from "../infra/error-diagnostics.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -75,6 +78,60 @@ const fallbackOptions = {
   manifestPlugins: [],
   fallbacksOverride: ["fixture-next/fixture-model"],
 };
+it.each([false, true])(
+  "preserves configured fallback with public context repair (success=%s)",
+  async (succeeds) => {
+    providerHook.mockReturnValue(undefined);
+    const errors: Error[] = [];
+    const visited: string[] = [];
+    const publicMessage =
+      "This model cannot use the configured context engine. Choose a model that supports it.";
+    const run = async (provider: string, model: string) => {
+      visited.push(provider + "/" + model);
+      if (succeeds && provider === "fixture-next") {
+        return "fallback answer";
+      }
+      const error = new Error(
+        "Agents API MVP currently supports only the default legacy context engine",
+      );
+      const classification = resolveModelFallbackError(error);
+      attachErrorDiagnostic(error, publicMessage, { userMessage: true });
+      expect(resolveModelFallbackError(error)).toEqual(classification);
+      expect(error).not.toBeInstanceOf(AgentHarnessPreflightError);
+      errors.push(error);
+      throw error;
+    };
+    const result = await runWithModelFallback({
+      ...fallbackOptions,
+      skipAuthProfileRuntime: true,
+      run,
+    }).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    expect(visited).toEqual(["fixture-provider/fixture-model", "fixture-next/fixture-model"]);
+    if (succeeds) {
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.result).toBe("fallback answer");
+      }
+      expect(errors).toHaveLength(1);
+    } else {
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBe(errors[1]);
+        expect(
+          buildExternalRunFailureReply({
+            message: formatErrorMessage(result.error),
+            error: result.error,
+          }),
+        ).toMatchObject({ text: publicMessage, failurePresentation: { requiresUserAction: true } });
+      }
+      expect(errors).toHaveLength(2);
+    }
+  },
+);
+
 function maxTurns() {
   return new FailoverError("recorded terminal stop", { reason: "unknown", code: "cli_max_turns" });
 }

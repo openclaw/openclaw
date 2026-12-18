@@ -74,9 +74,11 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
   })}\n`;
 }
 
-function containmentError(detail: string): AgentHarnessPreflightError {
+function containmentError(detail: string, nextStep: string): AgentHarnessPreflightError {
   const message = `Google Antigravity could not start a contained session for this restricted turn: ${detail}`;
-  return new AgentHarnessPreflightError(message, { userMessage: message });
+  return new AgentHarnessPreflightError(message, {
+    userMessage: `The selected model cannot start safely with this setup. ${nextStep}`,
+  });
 }
 
 async function exists(target: string): Promise<boolean> {
@@ -110,12 +112,16 @@ async function linkExact(target: string, linkPath: string): Promise<void> {
 
 async function assertOutsideWorkspace(cwd: string): Promise<void> {
   if (await exists(path.join(cwd, ".agents"))) {
-    throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
+    throw containmentError(
+      `${path.join(cwd, ".agents")} must not exist.`,
+      "Ask an administrator to review unexpected instruction files in the isolated workspace, or choose another model.",
+    );
   }
   for (let dir = cwd; ; dir = path.dirname(dir)) {
     if (await exists(path.join(dir, ".git"))) {
       throw containmentError(
         `${cwd} is inside the git repository at ${dir}. Move the OpenClaw state directory outside any git repository.`,
+        "Ask an administrator to move OpenClaw's state directory outside the repository, or choose another model.",
       );
     }
     if (path.dirname(dir) === dir) {
@@ -161,7 +167,10 @@ async function buildContainedRoot(root: string): Promise<void> {
   const cwd = path.join(root, "cwd");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
   if (!(await exists(token))) {
-    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
+    throw containmentError(
+      `${token} is missing. Sign in with \`agy --login\`, then retry.`,
+      "Sign in to Antigravity on the computer running OpenClaw, or choose another model.",
+    );
   }
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
@@ -235,6 +244,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (!isNativeAgyLaunch(params.command)) {
     throw containmentError(
       "it needs the Antigravity CLI launch (`agy acp`), not a configured antigravity command.",
+      "Ask an administrator to use the supported Antigravity launch command, or choose another model.",
     );
   }
   const [cli = ""] = params.command;
@@ -248,6 +258,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (!isAuditedVersion(version)) {
     throw containmentError(
       `Antigravity CLI ${version || "(unknown version)"} is older than ${AUDITED_AGY_VERSION.join(".")}. Update it with \`agy update\`, then retry.`,
+      "Ask an administrator to update Antigravity, or choose another model.",
     );
   }
   const root = path.join(params.stateDir, "acpx", "agy-contained");
@@ -266,7 +277,10 @@ export async function prepareAgyContainedLaunch(params: {
     "--include-default-customizations=false",
   ];
   if (command.some((arg) => arg.startsWith(SKIP_PERMISSIONS_FLAG))) {
-    throw containmentError(`its launch must not pass ${SKIP_PERMISSIONS_FLAG}.`);
+    throw containmentError(
+      `its launch must not pass ${SKIP_PERMISSIONS_FLAG}.`,
+      "Ask an administrator to remove the option that bypasses permissions, or choose another model.",
+    );
   }
   return { command, cwd, geminiDir };
 }
@@ -296,6 +310,7 @@ export async function assertAgyDefaultMode(params: {
   if (applied?.currentValue !== "default") {
     throw containmentError(
       `it stayed in permission mode "${applied?.currentValue ?? mode?.currentValue ?? "unknown"}" instead of "default".`,
+      "Choose another model that can enforce the required permissions. This model did not accept the safe mode.",
     );
   }
 }

@@ -201,6 +201,10 @@ async function prepareNativeSessionRuntime(
   if (!ownership) {
     throw new AgentHarnessPreflightError(
       "The pinned runtime's native session ownership is unavailable. Reattach the original native session instead of starting a replacement model run.",
+      {
+        userMessage:
+          "The original conversation needs to be reconnected. Reconnect the original conversation before continuing. It has not been replaced.",
+      },
     );
   }
   const operatorAuthority = readRunOperatorAuthority(runParams);
@@ -208,6 +212,10 @@ async function prepareNativeSessionRuntime(
   if (ownership.auth === "host" && !ownership.modelRef) {
     throw new AgentHarnessPreflightError(
       "The native session's model and provider are unavailable for host authentication. Reattach the original native session before retrying.",
+      {
+        userMessage:
+          "The original conversation needs to be reconnected. Reconnect the original conversation before continuing. It has not been replaced.",
+      },
     );
   }
   let currentOwnership = ownership;
@@ -325,6 +333,13 @@ export async function resolveEmbeddedRunModelSetup(params: {
   if (nativeSessionRuntime?.auth === "native" && requestStreamTransportOverrides) {
     throw new AgentHarnessPreflightError(
       "Native session connections cannot apply provider stream parameters. Use a concrete model chat for this request.",
+      {
+        failurePresentation: {
+          title: "These connection settings cannot be used in this conversation.",
+          description: "Start a new chat with a selected model to use these settings.",
+          recoveries: ["start_new_session"],
+        },
+      },
     );
   }
   const agentHarness =

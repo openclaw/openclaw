@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -20,7 +21,10 @@ import { testing as controllerTesting } from "../../sessions/session-controller.
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  buildKnownAgentRunFailureReplyPayload,
+  markAgentRunFailureReplyPayload,
+} from "./agent-runner-failure-reply.js";
 import {
   createDispatcher,
   diagnosticMocks,
@@ -34,9 +38,10 @@ import {
 import type { DispatchFromConfigParams } from "./dispatch-from-config.types.js";
 import { expectedNoQueuedReplyResult } from "./dispatch-result-expectations.test-support.js";
 import { resetInboundDedupe } from "./inbound-dedupe.js";
-import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { captureReplyDispatchDeliveryOutcome, createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   REPLY_OPERATION_RUN_STATE,
+  recordReplyOperationAgentTurn,
   type ReplyOperationRunState,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
@@ -283,6 +288,98 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    name: string;
+    outcome: string;
+    observed?: "answer" | "progress";
+    prior?: "delivered" | "silent" | "blocked";
+    pending?: true;
+  }>([
+    { name: "failure notice only", outcome: "missing" },
+    {
+      name: "owner confirmed answer",
+      outcome: "delivered",
+      observed: "answer",
+      prior: "delivered",
+    },
+    { name: "observed progress only", outcome: "pending", observed: "progress" },
+    { name: "answer transport pending", outcome: "pending", pending: true },
+    { name: "authored silence", outcome: "silent", prior: "silent" },
+    { name: "blocked", outcome: "blocked", prior: "blocked" },
+  ])(
+    "settles a failed source with $name as $outcome",
+    async ({ outcome, observed, prior, pending }) => {
+      const runState: ReplyOperationRunState = {};
+      const failure = new Error("fixture provider failure");
+      const notice = markAgentRunFailureReplyPayload({ text: "The provider could not finish." });
+      const answer = { text: "The requested answer." };
+      const progress = { text: "Still working.", isStatusNotice: true };
+      const observedPayload =
+        observed === "answer" ? answer : observed === "progress" ? progress : undefined;
+      const replies =
+        prior === "silent" || prior === "blocked" ? [] : pending ? [notice, answer] : [notice];
+      const attempts: Array<string | undefined> = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          attempts.push(payload.text);
+        },
+      });
+      mocks.routeReply.mockImplementation(async ({ payload }) => {
+        attempts.push(payload.text);
+        return pending && payload.text === answer.text
+          ? { ok: true, delivered: false, queueCustody: "held" }
+          : { ok: true, delivered: true };
+      });
+      const params = createVisibleDispatchParams(
+        async (_ctx, options) => {
+          const state = resolveReplyOperationRunState(options);
+          const operation = options?.replyOperation;
+          if (!options || !state || !operation) {
+            throw new Error("expected the dispatch reply owner and state");
+          }
+          options.onAgentRunStart?.("failed-source");
+          if (observedPayload) {
+            const receipt = captureReplyDispatchDeliveryOutcome(observedPayload);
+            const queued =
+              observed === "answer"
+                ? dispatcher.sendFinalReply(observedPayload)
+                : dispatcher.sendToolResult(observedPayload);
+            expect(queued).toBe(true);
+            await expect(receipt.promise).resolves.toBe("delivered");
+            await options.onObservedReplyDelivery?.();
+          }
+          if (prior) {
+            state.replyCompletion = resolveReplyCompletion("required", prior);
+          }
+          recordReplyOperationAgentTurn([state], operation, { kind: "rejected" });
+          operation.fail("run_failed", failure);
+          options.onAgentRunTerminalOutcome?.("failed");
+          return replies;
+        },
+        { dispatcher, replyOptions: { [REPLY_OPERATION_RUN_STATE]: runState } },
+      );
+      Object.assign(params.ctx, {
+        Provider: "slack",
+        Surface: "slack",
+        OriginatingChannel: "discord",
+      });
+
+      const result = await withReplyDispatcher({
+        dispatcher,
+        run: () => dispatchReplyFromConfig(params),
+      });
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      expectFailure(runState.agentTurnOwner, failure);
+      expect(runState.agentTurnOwner?.sourceReplyDelivered).toBe(false);
+      expect(runState.replyCompletion).toEqual({ expectation: "required", outcome });
+      expect(result.observedReplyDelivery).toBe(observed ? true : undefined);
+      expect(attempts).toEqual([
+        ...(observedPayload ? [observedPayload.text] : []),
+        ...replies.map(({ text }) => text),
+      ]);
+    },
+  );
 
   it("records a stopped run as aborted, not completed", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {

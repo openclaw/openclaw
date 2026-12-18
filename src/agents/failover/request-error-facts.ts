@@ -1,5 +1,8 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
   extractErrorHttpStatus,
@@ -14,15 +17,52 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import { getFailoverErrorCode } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
-import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
+import {
+  renderFailoverCodeUserCopy,
+  renderRateLimitResetCopy,
+  resolveProviderRequestFailureCopy,
+} from "./user-copy.js";
+
+export function resolveLiveRunFailureObservation(error: unknown, observation?: unknown) {
+  const existing = asOptionalRecord(observation);
+  if (existing || error === undefined || error === null) {
+    return existing;
+  }
+  if (
+    renderFailoverCodeUserCopy(
+      getFailoverErrorCode(error),
+      isFailoverError(error) ? error.reason : undefined,
+    )
+  ) {
+    return undefined;
+  }
+  const facts = resolveReplyFailoverFacts(error, formatErrorMessage(error), undefined, {
+    providerPlugin: null,
+  });
+  if (!facts.reason && !facts.specificProviderAccessFailure) {
+    return undefined;
+  }
+  return projectChatErrorDetail(
+    facts.requestedAttemptObservation ?? {
+      provider: facts.provider,
+      model: facts.model,
+      failoverReason: facts.reason,
+      httpStatus: facts.status,
+      rateLimitResetAt: facts.rateLimitResetAt,
+      providerErrorCode: facts.specificProviderAccessFailure,
+    },
+  );
+}
 
 export function resolveReplyFailoverFacts(
   error: unknown,
   message: string,
   config?: OpenClawConfig,
+  options?: { providerPlugin?: null },
 ) {
   const failover = isFailoverError(error) ? error : undefined;
   const requested = failover?.requested;
@@ -31,7 +71,7 @@ export function resolveReplyFailoverFacts(
         (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
       )
     : undefined;
-  const summary = describeFailoverError(error);
+  const summary = describeFailoverError(error, options);
   const described = route ?? summary;
   const routeError = route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error;
   const rawError = routeError ?? summary.rawError ?? message;
@@ -57,7 +97,10 @@ export function resolveReplyFailoverFacts(
     );
   const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
   const reason =
-    described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
+    described.reason ??
+    (options?.providerPlugin === null && !route
+      ? undefined
+      : classifyFailoverReason(rawError, { provider: described.provider, ...options }));
   const transportCopy =
     reason === "timeout" && (status === undefined || status === 408)
       ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "))

@@ -353,6 +353,15 @@ CLI logs render these diagnostics automatically; successful runs remain quiet.
 Native RPC error messages retain their original text; `agent.wait` renders the
 supplemental diagnostic at its terminal result boundary.
 
+For a known human-action repair on an error that must keep its existing fallback
+classification, `attachErrorDiagnostic(error, safeMessage, { userMessage: true })`
+also declares a public explanation. Core sanitizes it before displaying or saving
+it, and exposes it only if the operation still fails. The same annotation store
+keeps this explanation separate from later private diagnostics. Ordinary
+annotations remain operator-only. Use this opt-in only for an owner-established
+repair, never for an unknown failure or a wait/retry suggestion; it does not
+change the error's identity, message, code, retry policy, or configured fallbacks.
+
 Channel plugins must admit authenticated agent turns through their injected
 `api.runtime.agent.runCommandFromIngress(options, runtime)` capability. A named
 `options.messageChannel` must be a channel the calling plugin registers. Owner

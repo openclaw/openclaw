@@ -314,6 +314,15 @@ export function assertCodexBindingMayBeReplaced(
   if (expected) {
     throw new AgentHarnessPreflightError(
       `Codex native model ownership prevents ${operation}. Continue or compact the original session in its native runtime, or create a new chat with a concrete model; the original binding was preserved.`,
+      {
+        failurePresentation: {
+          title: "This conversation cannot be replaced during this operation.",
+          description:
+            "Continue or compact it in its original connection, or start a new chat with a selected model.",
+          requiresUserAction: true,
+          recoveries: ["start_new_session"],
+        },
+      },
     );
   }
   if (binding?.connectionScope === "supervision") {

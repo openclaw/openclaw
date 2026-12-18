@@ -706,13 +706,8 @@ it("separates background deliveries from the yielded reply that actually stopped
   expect(rows.map((row) => row.customType)).toEqual([
     "subagent-delivery-failed",
     "subagent-delivery-failed",
-    "run-failed-before-reply",
-    "run-failed-before-reply",
   ]);
-  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([
-    "yielded-request",
-    "subagent-delivery-failure:user-supplied:1",
-  ]);
+  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([]);
   expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
 });
 
@@ -721,7 +716,11 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   (desktopNotice) => {
     const receipt = {
       ...terminal(),
-      details: { runId: "run-a", desktopNotice },
+      details: {
+        runId: "run-a",
+        desktopNotice,
+        presentation: { title: "Choose another model.", recoveries: ["choose_model"] },
+      },
     };
     const [projected] = projectChatDisplayMessages([receipt]);
     if (!projected) {
@@ -741,6 +740,55 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
     }
   },
 );
+
+it.each([
+  {
+    title: "The managed worktree is in use.",
+    description: "Wait for its current run or publication to finish, then try again.",
+    visible: false,
+  },
+  ...(["text", "presentation", "action"] as const).map((metadata) => ({
+    title: "The managed worktree was removed before this run could start.",
+    description: "Select an available worktree or create a new one.",
+    metadata,
+    visible: metadata === "action",
+  })),
+  {
+    title: "An unclassified failure.",
+    description: "More information is available.",
+    visible: false,
+  },
+])("requires recorded action metadata for saved $title ($metadata)", (testCase) => {
+  const { title, description, visible } = testCase;
+  const metadata = "metadata" in testCase ? testCase.metadata : "presentation";
+  const projected = projectStable([
+    {
+      ...terminal(),
+      content: `${title} ${description}`,
+      details: {
+        runId: "run-a",
+        error: "Retained historical diagnostic.",
+        ...(metadata === "text"
+          ? {}
+          : {
+              presentation: {
+                title,
+                description,
+                ...(metadata === "action" ? { requiresUserAction: true } : {}),
+              },
+            }),
+      },
+    },
+  ]);
+  expect(projected).toHaveLength(visible ? 1 : 0);
+  if (visible) {
+    expect(readRunFailureNotice(projected[0])?.presentation).toMatchObject({
+      title,
+      description,
+      requiresUserAction: true,
+    });
+  }
+});
 
 describe("recoverable oversized workspace receipts", () => {
   const fallback = "Your request couldn't be completed.";
@@ -766,8 +814,18 @@ describe("recoverable oversized workspace receipts", () => {
     ["clipped", clipped],
     ["serialized", serialized],
     ["clipped serialized", truncateSessionRunError(serialized, 512)],
-  ])("shows only the safe size and recovery steps for the %s receipt", (_label, error) => {
-    const row = project(error);
+  ])("requires recorded recovery for the %s workspace receipt", (_label, error) => {
+    expect(project(error)).toBeUndefined();
+    const presentation = {
+      title: "A workspace file exceeds the 64 MiB limit.",
+      description:
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      requiresUserAction: true,
+    };
+    const row = project(error, presentation.title + "\n" + presentation.description, {
+      presentation,
+      summaryAsTitle: true,
+    });
     const notice = readRunFailureNotice(row, { audience: "desktop" });
     expect(notice).toEqual({
       runId: "run-a",
@@ -779,22 +837,23 @@ describe("recoverable oversized workspace receipts", () => {
         title: "A workspace file exceeds the 64 MiB limit.",
         description:
           "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+        requiresUserAction: true,
       },
     });
     expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
   });
 
-  it("keeps the existing notice when recovery was not offered or another summary was selected", () => {
+  it("does not invent workspace recovery for incomplete or independently classified receipts", () => {
     expect(clipped).toContain(" ... ");
     expect(clipped).not.toContain("openclaw sandbox recover");
     const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
-    expect(read(project(prefix + archivePath))).toBe(fallback);
-    expect(read(project(`Other: ${full}`))).toBe(fallback);
-    expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
-      fallback,
-    );
-    expect(read(project(clipped, "Operator notice."))).toBe("Operator notice.");
-    expect(read(project(clipped, fallback, { summaryAsTitle: true }))).toBe(fallback);
+    expect(read(project(prefix + archivePath))).toBeUndefined();
+    expect(read(project(`Other: ${full}`))).toBeUndefined();
+    expect(
+      read(project("Cloud workspace staged result exceeds its byte limit: " + suffix)),
+    ).toBeUndefined();
+    expect(read(project(clipped, "Operator notice."))).toBeUndefined();
+    expect(read(project(clipped, fallback, { summaryAsTitle: true }))).toBeUndefined();
     const [existing] = projectStable([
       {
         ...terminal(),
@@ -803,13 +862,11 @@ describe("recoverable oversized workspace receipts", () => {
         openclawRunError: { runId: "run-a", summary: fallback },
       },
     ]);
-    expect(read(existing)).toBe(fallback);
+    expect(read(existing)).toBeUndefined();
     expect(
       read(project(clipped, fallback, { cause: { provider: "fixture", failoverReason: "auth" } })),
     ).toBe(fallback);
-    expect(read(project(clipped, fallback, { desktopNotice: "Desktop notice." }))).toBe(
-      "Desktop notice.",
-    );
+    expect(read(project(clipped, fallback, { desktopNotice: "Desktop notice." }))).toBeUndefined();
   });
 });
 
@@ -832,15 +889,12 @@ it.each(["length", "stop"])("retains keyed commentary from a %s attempt", (stopR
   const commentary = assistant([phasedText("Running it now.", "commentary")], { stopReason });
   const options = { includeCommentaryFallbacks: true };
   const projected = projectStable([user, commentary, terminal()], options);
-  expect(projected).toHaveLength(3);
+  expect(projected).toHaveLength(2);
   expect(projected[1]).toMatchObject({
     content: [text("Running it now.")],
     openclawStreamFallback: { source: "segment", itemId: "commentary" },
   });
-  expect(readRunFailureNotice(projected[2])).toEqual({
-    runId: "run-a",
-    summary: "Recovery exhausted.",
-  });
+  expect(projected.some((row) => readRunFailureNotice(row))).toBe(false);
   expect(projectStable([commentary])).toEqual([]);
   expect(projectStable([{ ...commentary, display: false }], options)).toEqual([]);
   expect(projectChatDisplayMessage({ ...commentary, display: false }, options)).toBeUndefined();
@@ -1000,7 +1054,7 @@ it.each([
   }
 });
 
-it("shows one settled notice while preserving each attempt's partial output", () => {
+it("hides a non-actionable settled notice while preserving each attempt's partial output", () => {
   const partial = { ...failed, text: "", content: [text("The first step completed.")] };
   const empty = { ...failed, __openclaw: { id: "failed-again", seq: 3, runId: "run-a" } };
   const receipt = {
@@ -1012,32 +1066,33 @@ it("shows one settled notice while preserving each attempt's partial output", ()
   };
   const raw = [user, partial, empty, receipt];
   const projected = projectStable(raw);
-  expect(projected.map((message) => readRunFailureNotice(message)).filter(Boolean)).toEqual([
-    { runId: "run-a", summary: "The request failed after retries." },
-  ]);
+  expect(projected.map((message) => readRunFailureNotice(message)).filter(Boolean)).toEqual([]);
   expect(projected.filter((message) => message.role === "assistant")).toEqual([
     { ...partial, stopReason: undefined, errorMessage: undefined },
   ]);
-  expect(projected.at(-1)).toMatchObject({ role: "custom", content: receipt.content });
+  expect(projected).toHaveLength(2);
   expect(JSON.stringify(projected)).not.toContain("PRIVATE_PROVIDER_ERROR");
 });
 
 it.each([
   { content: [{ type: "image", url: "/media/proof.png", mimeType: "image/png" }] },
   { content: [tool] },
-])("keeps structured partial output separate from its final notice: %j", ({ content }) => {
-  const projected = projectChatDisplayMessages([{ ...failed, content }, terminal()]);
-  expect(projected).toHaveLength(2);
-  expect(projected[0]).toMatchObject({ role: "assistant", content });
-  expect(projected[0]).not.toHaveProperty("openclawRunError");
-  expect(projected[0]).not.toHaveProperty("stopReason");
-  expect(readRunFailureNotice(projected[1])?.runId).toBe("run-a");
-  let state = createSessionProjection({ sessionKey: "agent:main:split" }, projected);
-  for (const message of projected) {
-    state = projectLiveSessionMessage(state, message);
-  }
-  expect(state.messages).toEqual(projected);
-});
+])(
+  "keeps structured partial output when its non-actionable notice is hidden: %j",
+  ({ content }) => {
+    const projected = projectChatDisplayMessages([{ ...failed, content }, terminal()]);
+    expect(projected).toHaveLength(1);
+    expect(projected[0]).toMatchObject({ role: "assistant", content });
+    expect(projected[0]).not.toHaveProperty("openclawRunError");
+    expect(projected[0]).not.toHaveProperty("stopReason");
+    expect(projected.some((row) => readRunFailureNotice(row))).toBe(false);
+    let state = createSessionProjection({ sessionKey: "agent:main:split" }, projected);
+    for (const message of projected) {
+      state = projectLiveSessionMessage(state, message);
+    }
+    expect(state.messages).toEqual(projected);
+  },
+);
 
 it("retires repeated non-visible failed attempts after their run answers", () => {
   const failures = Array.from({ length: 4 }, (_, attempt) => ({
@@ -1083,7 +1138,13 @@ it.each([false, true])(
 );
 
 it("repairs only matching attempts when run identities interleave", () => {
-  const other = terminal("run-b");
+  const other = {
+    ...terminal("run-b"),
+    details: {
+      runId: "run-b",
+      presentation: { title: "Sign in again.", recoveries: ["open_models"] },
+    },
+  };
   expect(projectedIds([user, failed, other, answer])).toEqual([
     user["__openclaw"],
     other["__openclaw"],

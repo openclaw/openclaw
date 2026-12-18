@@ -43,6 +43,11 @@ export type ProviderFailureNotice = {
   setting?: ProviderFailureSetting;
 };
 
+export function hasLongProviderRateLimitWait(resetAt: unknown, nowMs = Date.now()): boolean {
+  const deadline = asDateTimestampMs(resetAt);
+  return deadline !== undefined && deadline > nowMs + 60_000;
+}
+
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
@@ -61,7 +66,7 @@ export function resolveProviderFailureNotice(
   if (
     failure.failoverReason === "rate_limit" &&
     resetAt !== undefined &&
-    resetAt > (options.nowMs ?? Date.now()) + 60_000
+    hasLongProviderRateLimitWait(resetAt, options.nowMs)
   ) {
     try {
       const reset = new Intl.DateTimeFormat(options.locale ?? "en", {

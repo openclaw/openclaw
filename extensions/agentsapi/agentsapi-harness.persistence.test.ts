@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import * as harnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -495,8 +496,10 @@ it("reports unsupported tool restrictions without replacing the bound native ses
       await expect(restricted).rejects.toBeInstanceOf(AgentHarnessPreflightError);
       await expect(restricted).rejects.toMatchObject({
         scope: "harness",
-        userMessage:
-          "Agents API cannot run with this chat's tool restrictions because it cannot enforce them on native tools. Choose a harness that supports these restrictions or update the tool settings.",
+        userMessage: expect.stringMatching(
+          /Choose a model from another provider.*review the tool settings/,
+        ),
+        failurePresentation: { recoveries: ["choose_model"] },
       });
       expect(create).toHaveBeenCalledTimes(1);
       expect(message).toHaveBeenCalledTimes(1);
@@ -522,9 +525,61 @@ it("reports Gateway sandbox placement with images", async () => {
       await expect(pending).rejects.toMatchObject({
         scope: "harness",
         message: "Agents API does not support Gateway sandbox placement.",
-        userMessage:
-          "Agents API cannot run in the configured Gateway sandbox. Choose a harness that supports Gateway sandbox placement before retrying.",
+        userMessage: expect.stringMatching(
+          /workspace settings.*Choose a model from another provider/,
+        ),
+        failurePresentation: { recoveries: ["choose_model"] },
       });
+    } finally {
+      await harness.dispose();
+    }
+  });
+});
+
+it("retains context-engine repair on the ordinary Error without starting a native session", async () => {
+  await withOpenClawTestState({ label: "agentsapi-context-repair" }, async (state) => {
+    const params = await createAttempt(state.stateDir);
+    const harness = registerHarness(state.env);
+    const committed = new Set<string>();
+    try {
+      const error = await harness
+        .runAttempt({
+          ...params,
+          contextEngine: {
+            info: {
+              id: "fixture-durable",
+              name: "Fixture durable engine",
+              transcriptSemantics: {
+                currentTurnFence: "before-current-turn-entry-v1",
+                turnAdvancementIdempotency: "atomic-idempotent-v1",
+              },
+            },
+            async ingest() {
+              return { ingested: true };
+            },
+            async assemble({ messages }) {
+              return { messages, estimatedTokens: 0 };
+            },
+            async compact() {
+              return { ok: true, compacted: false };
+            },
+            async commitTurn({ advancementKey }) {
+              const duplicate = committed.has(advancementKey);
+              committed.add(advancementKey);
+              return { status: duplicate ? "duplicate" : "committed" };
+            },
+          },
+        })
+        .catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(AgentHarnessPreflightError);
+      expect(error).toHaveProperty(
+        "message",
+        "Agents API MVP currently supports only the default legacy context engine",
+      );
+      expect(formatErrorMessageForDisplay(error)).toContain("Choose a model that supports it");
+      expect(createSession).not.toHaveBeenCalled();
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
     } finally {
       await harness.dispose();
     }

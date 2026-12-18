@@ -3320,6 +3320,7 @@ fi
 phase gateway-start ensure_gateway_started
 phase gateway-probes check_gateway_probes
 phase gateway-status check_gateway_status
+phase saved-notice-history node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-saved-notice-history "$(package_root)"
 run_missing_load_path_fixture ready
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase legacy-operator-cron-owners node scripts/e2e/lib/upgrade-survivor/assertions.mjs \

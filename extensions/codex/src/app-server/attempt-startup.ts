@@ -612,10 +612,7 @@ export async function startCodexAttemptThread(params: {
             if (!closed.exited) {
               const message =
                 "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
-              throw new AgentHarnessPreflightError(message, {
-                userMessage: message,
-                summaryAsTitle: true,
-              });
+              throw new AgentHarnessPreflightError(message);
             }
           }
           throw startupAttemptError;

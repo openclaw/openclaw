@@ -156,6 +156,36 @@ it.each([
             details: expect.objectContaining({ error: raw }),
           }),
         ]);
+        const legacy = {
+          role: "custom",
+          customType: "run-failed-before-reply",
+          content: summary,
+          details: {
+            runId,
+            error: raw,
+            summaryAsTitle: true,
+            cause: { provider: "openai" },
+            presentation: { title: summary },
+          },
+        };
+        const original = structuredClone(legacy);
+        expect(projectChatDisplayMessages([legacy])).toEqual([]);
+        const recordedAction = {
+          ...legacy,
+          details: {
+            ...legacy.details,
+            presentation: { title: summary, requiresUserAction: true },
+          },
+        };
+        const recordedOriginal = structuredClone(recordedAction);
+        expect(projectChatDisplayMessages([recordedAction])[0]).toMatchObject({
+          openclawRunError: {
+            summary,
+            presentation: { requiresUserAction: true },
+          },
+        });
+        expect(legacy).toEqual(original);
+        expect(recordedAction).toEqual(recordedOriginal);
       }
     });
   },

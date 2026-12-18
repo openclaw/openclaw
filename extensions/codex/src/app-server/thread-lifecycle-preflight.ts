@@ -105,6 +105,15 @@ function assertCodexThreadInferenceAuthority(
   const unavailable = () =>
     new AgentHarnessPreflightError(
       "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+      {
+        failurePresentation: {
+          title: "This connection cannot enforce your model access settings.",
+          description:
+            "Choose an OpenClaw model or ask an administrator to configure a supported managed connection.",
+          requiresUserAction: true,
+          recoveries: ["choose_model"],
+        },
+      },
     );
   if (!host.retainSourceAuthority) {
     throw unavailable();

@@ -342,11 +342,28 @@ export async function runCodexAppServerSideQuestion(
       surface: "/btw side-question mode",
     });
     if (nativeExecutionBlock) {
-      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock);
+      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock, {
+        failurePresentation: {
+          title: "Side questions cannot use this chat's execution settings.",
+          description:
+            "Ask the question in the main conversation, or choose an OpenClaw model that supports these settings.",
+          requiresUserAction: true,
+          recoveries: ["choose_model"],
+        },
+      });
     }
     if (!nativeToolSurfaceEnabled) {
       throw new CodexSideQuestionUnavailableError(
         "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
+        {
+          failurePresentation: {
+            title: "Side questions cannot follow this chat's tool restrictions.",
+            description:
+              "Ask the question in the main conversation, or choose an OpenClaw model that supports these restrictions.",
+            requiresUserAction: true,
+            recoveries: ["choose_model"],
+          },
+        },
       );
     }
     const clientOptions = {

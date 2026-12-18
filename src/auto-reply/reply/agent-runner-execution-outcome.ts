@@ -1,22 +1,78 @@
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
+import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
-import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import {
+  resolveReplyOperationRunState,
+  resolveReplySessionEventDelivery,
+} from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
+const execWakeLog = createSubsystemLogger("auto-reply/exec-wake");
+
+function captureFailedSourceReplyOwed(params: AgentTurnParams) {
+  const operation = params.replyOperation;
+  const { controllerInput: input, replyOperationRunStates, run } = params.followupRun;
+  const state = replyOperationRunStates?.length === 1 ? replyOperationRunStates[0] : undefined;
+  if (
+    !operation ||
+    !state ||
+    !input?.protocolRunId ||
+    input.custody.rpcAccepted !== true ||
+    getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind !== "chat-send" ||
+    run.internalEventExecution ||
+    (run.inputProvenance && run.inputProvenance.kind !== "external_user") ||
+    (run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode) === "message_tool_only" ||
+    !isRequiredReplyExpectation(run.terminalReplyExpectation)
+  ) {
+    return undefined;
+  }
+  return () => {
+    const owed =
+      input.phase === "consumed" &&
+      !input.abortSignal.aborted &&
+      !operation.abortSignal.aborted &&
+      !hasSteeredReplyInput(operation) &&
+      operation.result?.kind === "failed" &&
+      operation.result.code === "run_failed" &&
+      !operation.sourceReplyDelivered &&
+      state.agentTurnOwner === operation &&
+      isRequiredReplyExpectation(state.replyCompletion?.expectation) &&
+      state.replyCompletion?.outcome === "missing";
+    if (!owed && execWakeLog.isEnabled("debug")) {
+      const result = operation.result;
+      execWakeLog.debug("exec-wake required-result source not owed", {
+        consumed: input.phase === "consumed",
+        inputAborted: input.abortSignal.aborted,
+        operationAborted: operation.abortSignal.aborted,
+        steered: hasSteeredReplyInput(operation),
+        resultKind: result?.kind ?? null,
+        resultCode: result?.kind === "failed" || result?.kind === "aborted" ? result.code : null,
+        sourceDelivered: operation.sourceReplyDelivered,
+        ownerMatch: state.agentTurnOwner === operation,
+        replyExpectation: state.replyCompletion?.expectation ?? null,
+        replyOutcome: state.replyCompletion?.outcome ?? null,
+      });
+    }
+    return owed;
+  };
+}
 
 async function recordAgentTurnExecutionOutcome(
   params: AgentTurnParams,
@@ -140,7 +196,8 @@ export async function runAgentTurnWithOutcome(
   runId: string,
   run: () => Promise<AgentTurnExecutionResult>,
 ): Promise<AgentTurnExecutionResult> {
-  const eventExecution = params.followupRun.run.internalEventExecution;
+  const runSettings = params.followupRun.run;
+  const eventExecution = runSettings.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
   let completeLateExec: (() => Promise<void>) | undefined;
@@ -168,6 +225,29 @@ export async function runAgentTurnWithOutcome(
       }
       params.replyOperation?.abortSignal.throwIfAborted();
       eventExecution.assertCurrent?.();
+      if (isExecCompletionInputProvenance(runSettings.inputProvenance)) {
+        const deliveryEnabled =
+          resolveReplySessionEventDelivery(params.opts, runSettings) !== false;
+        const deliveryMode = deliveryEnabled
+          ? (runSettings.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode)
+          : undefined;
+        const eligible = deliveryEnabled && deliveryMode !== "message_tool_only";
+        const owed = eligible ? eventExecution.failedExecSourceReplyOwed?.() : undefined;
+        if (owed) {
+          runSettings.terminalReplyExpectation = "result-required";
+        }
+        if (execWakeLog.isEnabled("debug")) {
+          execWakeLog.debug("exec-wake required-result decision", {
+            source: "exec",
+            deliveryEnabled,
+            messageToolOnly: deliveryMode === "message_tool_only",
+            eligible,
+            readerPresent: eventExecution.failedExecSourceReplyOwed !== undefined,
+            readerPositive: owed ?? null,
+            applied: owed === true,
+          });
+        }
+      }
     }
     source.claim();
     sourceContinuation = prepareSourceReplyContinuation(params, runId);
@@ -199,6 +279,7 @@ export async function runAgentTurnWithOutcome(
         owners: eventExecution?.execRequestOwners,
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
+        failedSourceReplyOwed: captureFailedSourceReplyOwed(params),
       },
       () =>
         withVisibleWorkSessionReporter(

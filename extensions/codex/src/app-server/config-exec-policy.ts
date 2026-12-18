@@ -97,7 +97,16 @@ export function assertCodexAppServerAllowedForOpenClawExecMode(
     throw new AgentHarnessPreflightError(
       `Codex app-server local execution is unavailable because effective tools.exec.mode=${mode}. ` +
         "Execution-host approvals are authoritative. For gateway turns, inspect them with `openclaw approvals get --gateway` and update that same target with `openclaw approvals set --gateway --stdin`; for local `agent exec`, omit `--gateway`. Intentionally align that host policy before retrying.",
-      { scope: "harness" },
+      {
+        scope: "harness",
+        failurePresentation: {
+          title: "This model cannot follow this computer's execution restrictions.",
+          description:
+            "Choose an OpenClaw model that supports these restrictions, or ask an administrator to review the execution permissions.",
+          requiresUserAction: true,
+          recoveries: ["choose_model"],
+        },
+      },
     );
   }
 }

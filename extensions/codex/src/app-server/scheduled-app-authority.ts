@@ -57,6 +57,9 @@ export type ScheduledCodexAppCreatorAuth =
   | { kind: "prepared-profile"; profileId: string; accountId: string }
   | { kind: "configured-app-server"; connectionFingerprint: string };
 
+const SCHEDULED_APP_RECOVERY =
+  "This automation needs renewed approval. Ask its owner to review the connection and app permissions, then authorize the automation again.";
+
 export function buildScheduledCodexAppServerConnectionIdentity(
   appServer: Pick<
     CodexAttemptConnection["appServer"],
@@ -440,6 +443,7 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     const remaining = omittedAppIds.length - Math.min(omittedAppIds.length, 10);
     throw new AgentHarnessPreflightError(
       `Scheduled Codex apps are unavailable under the current policy or account: ${visibleIds}${remaining > 0 ? ` (and ${remaining} more)` : ""}. Restore access or reauthorize the automation from a fresh authenticated Codex owner turn.`,
+      { userMessage: SCHEDULED_APP_RECOVERY },
     );
   }
   const capturedById = new Map(scheduled.apps.map((app) => [app.id, app] as const));
@@ -576,6 +580,7 @@ export function assertScheduledCodexAppAuthorityRuntime(
   ) {
     throw new AgentHarnessPreflightError(
       "This automation's Codex app authority requires an isolated scheduled runtime. Reauthorize it from a supported Codex creator turn.",
+      { userMessage: SCHEDULED_APP_RECOVERY },
     );
   }
   if (scheduledAuth.kind === "configured-app-server") {
@@ -585,6 +590,7 @@ export function assertScheduledCodexAppAuthorityRuntime(
     if (connectionFingerprint !== scheduledAuth.connectionFingerprint) {
       throw new AgentHarnessPreflightError(
         "This automation was authorized for a different configured Codex app-server. Restore that connection or reauthorize the automation from a fresh owner turn.",
+        { userMessage: SCHEDULED_APP_RECOVERY },
       );
     }
     return;
@@ -598,6 +604,7 @@ export function assertScheduledCodexAppAuthorityRuntime(
   ) {
     throw new AgentHarnessPreflightError(
       `This automation was authorized for Codex profile ${scheduledAuth.profileId}, but that exact prepared account is not active. Restore the profile or reauthorize the automation from a fresh owner turn.`,
+      { userMessage: SCHEDULED_APP_RECOVERY },
     );
   }
 }

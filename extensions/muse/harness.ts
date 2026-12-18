@@ -54,8 +54,11 @@ export type MuseHarnessOptions = {
   logger?: Pick<PluginLogger, "warn">;
 };
 
-function museRefusal(message: string): AgentHarnessPreflightError {
-  return new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
+function museRefusal(message: string, nextStep?: string): AgentHarnessPreflightError {
+  return new AgentHarnessPreflightError(message, {
+    scope: "harness",
+    userMessage: nextStep ? `The selected model cannot use this setup. ${nextStep}` : undefined,
+  });
 }
 
 const APPROVAL_TIMEOUT_MS = 120_000;
@@ -102,11 +105,13 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       if (params.sandbox || params.requireWorkspaceOnly) {
         throw museRefusal(
           "Muse cannot enforce this OpenClaw sandbox or workspace-only policy. Select the openclaw runtime for this session.",
+          "Choose an OpenClaw model that can enforce this sandbox and workspace boundary.",
         );
       }
       if (params.thinkLevel === "adaptive" || params.thinkLevel === "persistent") {
         throw museRefusal(
           `Muse does not support ${params.thinkLevel} reasoning; choose a fixed thinking level.`,
+          "Choose a fixed thinking level, or select a model that supports the current level.",
         );
       }
       const target = params.sessionTarget;
@@ -131,7 +136,10 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           signal: params.abortSignal,
         });
         if (!auth.apiKey) {
-          throw museRefusal("The selected meta auth profile has no API key usable by Muse.");
+          throw museRefusal(
+            "The selected meta auth profile has no API key usable by Muse.",
+            "Connect a usable account under Models, or choose another model.",
+          );
         }
         apiKey = auth.apiKey;
       }
@@ -179,11 +187,13 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       if (security === "allowlist") {
         throw museRefusal(
           "Muse cannot enforce OpenClaw's exec allowlist. Use the openclaw runtime.",
+          "Choose an OpenClaw model that can follow the allowed-command list.",
         );
       }
       if (ask === "always") {
         throw museRefusal(
           "Muse cannot enforce exec ask: always for every native command. Use ask: on-miss/default, or the openclaw runtime.",
+          "Choose an OpenClaw model that can ask before every command.",
         );
       }
       const readOnly = security === "deny";

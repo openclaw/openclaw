@@ -154,6 +154,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
     first.options.execResultStored === member.options.execResultStored &&
+    first.options.failedExecSourceReplyOwed === member.options.failedExecSourceReplyOwed &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&
     channelRouteDedupeKey(first.options.deliveryContext) ===

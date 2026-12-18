@@ -43,5 +43,9 @@ export function assertNoUnimportedAgentCodexAuthFile(params: {
   const targetAgentId = params.agentId?.trim() || "<agent-id>";
   throw new AgentHarnessPreflightError(
     `A Codex auth file exists at ${authPath}, but agent-scoped Codex runs use OpenClaw's auth store and do not read that file. Preview only that credential import with \`openclaw migrate plan codex --from <codex-home> --agent ${targetAgentId} --include-secrets --item auth:openai\`, then run \`openclaw migrate apply codex --from <codex-home> --agent ${targetAgentId} --include-secrets --item auth:openai --yes\`. If the plan finds no credentials, remove the stale auth file.`,
+    {
+      userMessage:
+        "An older sign-in file needs attention. Ask an administrator to review and import the old sign-in file, or remove it if it is no longer needed.",
+    },
   );
 }

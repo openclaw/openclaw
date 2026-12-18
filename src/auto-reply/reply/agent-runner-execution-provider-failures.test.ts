@@ -15,7 +15,12 @@ import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
-import { seed, runId, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
+import {
+  reports,
+  seed,
+  runId,
+  target,
+} from "../../gateway/session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -32,10 +37,7 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import {
   PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
-  PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE,
-  PROVIDER_INTERNAL_ERROR_USER_MESSAGE,
   setupAgentRunnerExecutionTestState,
-  GENERIC_RUN_FAILURE_TEXT,
   getExecuteAgentTurnForTest,
   getRawExecuteAgentTurnForTest,
   initialFallbackAttemptOptions,
@@ -644,14 +646,14 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each([
-    ["Connection error.", "EAI_AGAIN", true, "Couldn't connect to the AI service."],
-    ["Connection error.", "ECONNRESET", true, "Couldn't connect to the AI service."],
-    ["Request timed out.", undefined, true, "The request took too long."],
-    ["408 Request Timeout", undefined, true, "The request took too long."],
-    ["Connection error.", undefined, false, "The request took too long."],
+    ["Connection error.", "EAI_AGAIN", true, "Couldn't connect to the AI service.", "dns"],
+    ["Connection error.", "ECONNRESET", true, "Couldn't connect to the AI service.", "connection"],
+    ["Request timed out.", undefined, true, "The request took too long.", undefined],
+    ["408 Request Timeout", undefined, true, "The request took too long.", undefined],
+    ["Connection error.", undefined, false, "The request took too long.", undefined],
   ] as const)(
     "preserves selected transport facts after fallback exhaustion: %s / %s / %s",
-    async (diagnostic, code, providerDiagnostic, title) => {
+    async (diagnostic, code, providerDiagnostic, title, runtimeKind) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         setRuntimeConfigSnapshot({});
         await seed();
@@ -733,16 +735,34 @@ describe("executeAgentTurn: provider failures", () => {
         );
         await Promise.all(terminalEvents);
         await expectDefined(persistence, "terminal history persistence");
-        finalPayload(result);
+        expect(finalPayload(result)).toMatchObject({ isError: true, text: "" });
         const frame = h.chat().at(-1)?.[1];
-        expect(frame?.errorDetail).toMatchObject({ ...requested, failoverReason: "timeout" });
+        expect(frame).toMatchObject({ state: "error", suppressErrorNotice: true });
+        expect(frame?.errorDetail).toMatchObject({
+          ...requested,
+          failoverReason: "timeout",
+          httpStatus: 408,
+        });
+        expect(frame?.errorDetail?.providerRuntimeFailureKind).toBe(runtimeKind);
+        expect(frame?.errorDetail?.providerErrorCode).toBeUndefined();
         expect(readProviderRunFailurePresentation(frame?.errorDetail)?.title).toBe(title);
+        const cause = {
+          ...requested,
+          failoverReason: "timeout",
+          ...(runtimeKind ? { providerRuntimeFailureKind: runtimeKind, httpStatus: 408 } : {}),
+        };
+        expect(readProviderRunFailurePresentation(cause)?.title).toBe(title);
+        expect(await reports()).toEqual([
+          expect.objectContaining({
+            display: false,
+            excludeFromContext: true,
+            details: expect.objectContaining({ runId, cause, error: expect.stringMatching(/\S/) }),
+          }),
+        ]);
         const history = projectChatDisplayMessages(
           await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
         );
-        expect(
-          readProviderRunFailurePresentation(readRunFailureNotice(history.at(-1))?.cause)?.title,
-        ).toBe(title);
+        expect(history.some((message) => readRunFailureNotice(message) !== undefined)).toBe(false);
       });
     },
   );
@@ -842,16 +862,33 @@ describe("executeAgentTurn: provider failures", () => {
           ...(requestedResetKnown ? { rateLimitResetAt: requestedReset } : {}),
         };
         const payload = finalPayload(result);
-        expect(payload.failure).toStrictEqual(failure);
+        if (requestedResetKnown) {
+          expect(payload.failure).toStrictEqual(failure);
+        } else {
+          expect(payload).toMatchObject({ isError: true, text: "" });
+        }
         const frames = h.chat().map(([, frame]) => frame);
         expect(frames).toMatchObject([{ state: "error", errorDetail: failure }]);
+        expect(frames[0]?.suppressErrorNotice === true).toBe(!requestedResetKnown);
+        expect(await reports()).toEqual([
+          expect.objectContaining({
+            display: requestedResetKnown,
+            details: expect.objectContaining({ cause: failure, error: expect.any(String) }),
+          }),
+        ]);
         if (!requestedResetKnown) {
           expect(frames[0]?.errorDetail?.rateLimitResetAt).toBeUndefined();
         }
         const history = projectChatDisplayMessages(
           await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
         );
-        expect(readRunFailureNotice(history.at(-1))?.cause).toStrictEqual(failure);
+        if (requestedResetKnown) {
+          expect(readRunFailureNotice(history.at(-1))?.cause).toStrictEqual(failure);
+        } else {
+          expect(history.some((message) => readRunFailureNotice(message) !== undefined)).toBe(
+            false,
+          );
+        }
       });
     },
   );
@@ -986,14 +1023,14 @@ describe("executeAgentTurn: provider failures", () => {
     },
   );
 
-  it("surfaces provider quota guidance for generic HTTP 429 failures before reply", async () => {
+  it("keeps generic HTTP 429 failures internal when no intervention is identified", async () => {
     const error = new Error(
       "Something went wrong while processing your request. Please try again.",
     );
     Object.assign(error, { status: 429 });
     const payload = await rejectedPayload(error);
-    expect(payload.text).toBe(PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE);
-    expect(payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
+    expect(payload).toMatchObject({ isError: true, text: "" });
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
   it.each(["partial", "control UI"])(
@@ -1050,17 +1087,8 @@ describe("executeAgentTurn: provider failures", () => {
       expect(failMock).toHaveBeenCalledWith("run_failed", error);
       const payload = finalPayload(result);
       expect(payload.isError).toBe(true);
-      if (surface === "control UI") {
-        expect(payload.text).toContain("Check the conversation before trying again");
-        expect(payload.text).toContain("openclaw logs --follow");
-        expect(payload.text).not.toContain("diagnostic-canary");
-      } else {
-        expect(payload.text).toContain(
-          "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: ",
-        );
-        expect(payload.text).toContain("reconnect before continuing");
-        expect(payload.text!.length).toBeLessThanOrEqual(1020);
-      }
+      expect(payload.text).toBe("");
+      expect(payload.text).not.toContain("diagnostic-canary");
       expect(partialAccepted).toBe(surface === "partial");
       expect(onBlockReply).not.toHaveBeenCalled();
     },
@@ -1122,7 +1150,7 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("openclaw doctor --fix");
   });
 
-  it("keeps the completed-work warning for a provider HTTP 408 after tool execution", async () => {
+  it("settles a provider HTTP 408 quietly without replay after tool execution", async () => {
     const followupRun = createFollowupRun({});
     followupRun.providerFailureAudience = "member";
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -1135,12 +1163,12 @@ describe("executeAgentTurn: provider failures", () => {
     });
     expect(finalPayload(result)).toMatchObject({
       isError: true,
-      text: "⚠️ The request to this assistant’s AI service timed out. Check the conversation for completed work before trying again.",
+      text: "",
     });
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
-  it("keeps the completed-work warning when a 503 wraps local worker overload", async () => {
+  it("settles local worker overload quietly without replay and retains its safe formatter", async () => {
     const err = new FailoverError("503 service unavailable", {
       reason: "overloaded",
       status: 503,
@@ -1161,7 +1189,7 @@ describe("executeAgentTurn: provider failures", () => {
       text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
     };
     const result = await executeTestTurn({ sessionCtx, followupRun });
-    expect(finalPayload(result)).toMatchObject(expected);
+    expect(finalPayload(result)).toMatchObject({ isError: true, text: "" });
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(
       buildKnownAgentRunFailureReplyPayload({
@@ -1174,7 +1202,7 @@ describe("executeAgentTurn: provider failures", () => {
   });
 
   it.each(["group"] as const)(
-    "surfaces provider HTTP 503 failures in Discord %s chats without replaying after tool execution",
+    "settles provider HTTP 503 quietly in Discord %s chats without replaying after tool execution",
     async (chatType) => {
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "exec" });
@@ -1194,7 +1222,7 @@ describe("executeAgentTurn: provider failures", () => {
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
       const payload = finalPayload(result);
-      expect(payload).toMatchObject({ isError: true, text: PROVIDER_INTERNAL_ERROR_USER_MESSAGE });
+      expect(payload).toMatchObject({ isError: true, text: "" });
       expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
       expect(payload.text).not.toContain(OPENAI_SERVICE_UNAVAILABLE_MESSAGE);
       expect(getReplyPayloadMetadata(payload)).toMatchObject({
@@ -1351,7 +1379,7 @@ describe("executeAgentTurn: provider failures", () => {
       const result = await executeTestTurn();
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(finalPayload(result).text).toContain("overloaded");
+      expect(finalPayload(result)).toMatchObject({ isError: true, text: "" });
     },
   );
 
@@ -1377,8 +1405,7 @@ describe("executeAgentTurn: provider failures", () => {
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
       const payload = finalPayload(result);
-      expect(payload.text).toContain("task took too long");
-      expect(payload.text).toContain("Check its results before trying again");
+      expect(payload).toMatchObject({ isError: true, text: "" });
     },
   );
 
@@ -1436,7 +1463,8 @@ describe("executeAgentTurn: provider failures", () => {
   it("redacts classified raw Codex API payloads in verbose external errors", async () => {
     const raw =
       'Codex error: {"type":"error","error":{"type":"server_error","message":"Something exploded"},"sequence_number":2}';
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error(raw));
+    const error = new Error(raw);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
     const payload = finalPayload(
       await executeTestTurn(undefined, {
         commandBody: "hello",
@@ -1444,8 +1472,16 @@ describe("executeAgentTurn: provider failures", () => {
       }),
     );
 
-    expect(payload.text).toBe("⚠️ The AI service is having trouble. Please try again in a moment.");
-    expect(payload.text).not.toContain("Something exploded");
+    expect(payload).toMatchObject({ isError: true, text: "" });
+    const formatted = buildKnownAgentRunFailureReplyPayload({
+      err: error,
+      sessionCtx: createMinimalRunAgentTurnParams().sessionCtx,
+      resolvedVerboseLevel: "on",
+    });
+    expect(formatted?.text).toBe(
+      "⚠️ The AI service is having trouble. Please try again in a moment.",
+    );
+    expect(formatted?.text).not.toContain("Something exploded");
   });
 
   const groupDetailConfig = { messages: { groupChat: { providerErrorDetails: true } } };
@@ -1465,7 +1501,32 @@ describe("executeAgentTurn: provider failures", () => {
     return finalPayload(await executeTestTurn()).text;
   };
 
-  it("tells direct chats the provider's reason and keeps groups generic by default", async () => {
+  const inspectDirectFailureFormat = async (error: unknown) => {
+    expect(await directTurn(error)).toBe("");
+    return expectDefined(
+      buildKnownAgentRunFailureReplyPayload({
+        err: error,
+        sessionCtx: createMinimalRunAgentTurnParams().sessionCtx,
+        resolvedVerboseLevel: "off",
+      }),
+      "formatted direct failure",
+    ).text;
+  };
+  const inspectGroupFailureFormat = async (error: unknown, enabled: boolean) => {
+    expect(await groupTurn(error, enabled)).toBe("");
+    return expectDefined(
+      buildKnownAgentRunFailureReplyPayload({
+        err: error,
+        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+        resolvedVerboseLevel: "off",
+        audience: "member",
+        config: enabled ? groupDetailConfig : undefined,
+      }),
+      "formatted group failure",
+    ).text;
+  };
+
+  it("keeps audience-specific provider formatting while suppressing transient delivery", async () => {
     const error = () =>
       new FailoverError("LLM request failed.", {
         reason: "server_error",
@@ -1475,13 +1536,13 @@ describe("executeAgentTurn: provider failures", () => {
           '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
       });
     const detail = "\n\nError details: Upstream provider openai returned 429: Rate limit reached";
-    expect(await directTurn(error())).toBe(
+    expect(await inspectDirectFailureFormat(error())).toBe(
       `⚠️ The AI service is having trouble. Please try again in a moment.${detail}`,
     );
     const generic =
       "⚠️ This assistant’s AI service couldn’t complete the request. Try again later.";
-    expect(await groupTurn(error(), false)).toBe(generic);
-    expect(await groupTurn(error(), true)).toBe(`${generic}${detail}`);
+    expect(await inspectGroupFailureFormat(error(), false)).toBe(generic);
+    expect(await inspectGroupFailureFormat(error(), true)).toBe(`${generic}${detail}`);
   });
 
   it("uses the audience toggles for returned and thrown failures, with the new group key winning", async () => {
@@ -1508,18 +1569,32 @@ describe("executeAgentTurn: provider failures", () => {
             new FailoverError("LLM request failed.", { reason: "server_error", rawError }),
           );
         }
-        const result = await executeTestTurn({
-          followupRun,
-          ...(shared
-            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
-            : {}),
-        });
-        const payload =
-          result.kind === "success"
-            ? expectDefined(result.runResult.payloads?.[0], "returned failure")
-            : finalPayload(result);
-        expect(payload.text).not.toContain("Error details:");
-        expect(payload.text).not.toContain("Upstream refused");
+        const sessionCtx = shared
+          ? createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0])
+          : createMinimalRunAgentTurnParams().sessionCtx;
+        const result = await executeTestTurn({ followupRun, sessionCtx });
+        if (result.kind === "success") {
+          expect(returned).toBe(true);
+          expect(result.runResult.payloads).toEqual([]);
+          expect(result.runResult.meta.error).toMatchObject({
+            kind: "server_error",
+            message: rawError,
+          });
+        } else {
+          expect(finalPayload(result)).toMatchObject({ isError: true, text: "" });
+        }
+        const formatted = expectDefined(
+          buildKnownAgentRunFailureReplyPayload({
+            err: new FailoverError("LLM request failed.", { reason: "server_error", rawError }),
+            sessionCtx,
+            resolvedVerboseLevel: "off",
+            config,
+            audience: "member",
+          }),
+          "formatted audience failure",
+        );
+        expect(formatted.text).not.toContain("Error details:");
+        expect(formatted.text).not.toContain("Upstream refused");
       }
     }
   });
@@ -1567,10 +1642,10 @@ describe("executeAgentTurn: provider failures", () => {
         rawError:
           '502 {"error":{"message":"Upstream openai failed for org-abc12345 user ops@example.com at https://gw.example.com/v1 host api.example.net ip 10.1.2.3 file /srv/app/key.txt id 123456789012 echo `cat notes`"}}',
       });
-    expect(await directTurn(error())).toContain(
+    expect(await inspectDirectFailureFormat(error())).toContain(
       "Error details: Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo `cat notes`",
     );
-    expect((await groupTurn(error(), true))?.split("\n\nError details: ")[1]).toBe(
+    expect((await inspectGroupFailureFormat(error(), true))?.split("\n\nError details: ")[1]).toBe(
       "Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo [output]",
     );
   });
@@ -1579,15 +1654,15 @@ describe("executeAgentTurn: provider failures", () => {
     const error = (rawError: string) =>
       new FailoverError("LLM request failed.", { reason: "server_error", rawError });
     const echo = "Upstream failed synthetic-private-tool-output x-api-key: abc123";
-    expect(await directTurn(error(echo))).toContain(
+    expect(await inspectDirectFailureFormat(error(echo))).toContain(
       "Error details: Upstream failed synthetic-private-tool-output",
     );
     for (const enabled of [false, true]) {
-      const text = await groupTurn(error(echo), enabled);
+      const text = await inspectGroupFailureFormat(error(echo), enabled);
       expect(text).not.toContain("Error details:");
       expect(text).not.toContain("synthetic-private-tool-output");
     }
-    const enveloped = await groupTurn(
+    const enveloped = await inspectGroupFailureFormat(
       error(
         '500 {"error":{"message":"Upstream failed. Tool said: synthetic-private-tool-output\\nmore"}}',
       ),
@@ -1596,7 +1671,7 @@ describe("executeAgentTurn: provider failures", () => {
     expect(enveloped?.split("\n\nError details: ")[1]).toBe("Upstream failed.");
   });
 
-  it("adds the provider's reason to rate-limit replies", async () => {
+  it("does not expose unknown rate-limit waits even when provider details are enabled", async () => {
     const error = () =>
       new FailoverError(
         "⚠️ The AI service needs a short break. Please try again in a few minutes.",
@@ -1608,13 +1683,9 @@ describe("executeAgentTurn: provider failures", () => {
             '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached for requests"}}',
         },
       );
-    expect(await directTurn(error())).toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: Rate limit reached for requests",
-    );
-    expect(await groupTurn(error(), false)).not.toContain("Error details:");
-    expect(await groupTurn(error(), true)).toMatch(
-      /\n\nError details: Rate limit reached for requests$/u,
-    );
+    expect(await directTurn(error())).toBe("");
+    expect(await groupTurn(error(), false)).toBe("");
+    expect(await groupTurn(error(), true)).toBe("");
   });
 
   it("keeps emitted notices audience-neutral while filtering delivered failures", async () => {

@@ -290,6 +290,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       desktopNotice,
       summaryAsTitle,
       errorObservation,
+      presentation,
     } = failedRun;
     const receipt = {
       target: {
@@ -309,6 +310,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       desktopNotice,
       summaryAsTitle,
       errorObservation,
+      presentation,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(

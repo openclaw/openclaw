@@ -138,7 +138,7 @@ describe("adopted thread restart wait", () => {
       await expect(waiting).rejects.toMatchObject({
         name: "CodexAdoptedThreadActiveError",
         message: expect.stringContaining("still active after the restart wait"),
-        userMessage: expect.stringContaining("That work is still running"),
+        userMessage: undefined,
       });
       expect(h.writes).toHaveLength(2);
       expect(spans).toEqual(["thread-read-adoption-status"]);

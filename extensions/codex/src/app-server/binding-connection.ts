@@ -64,6 +64,15 @@ export function assertCodexSessionRuntimeOwnership(
   if (binding?.preserveNativeModel !== true || auth !== expected.auth || hostModelChanged) {
     throw new AgentHarnessPreflightError(
       "Codex native session ownership is missing or changed. Reattach the original native session or create a new chat with a concrete model; no replacement thread was started.",
+      {
+        failurePresentation: {
+          title: "The original conversation needs to be reconnected.",
+          description:
+            "Reconnect the original conversation, or start a new chat with a selected model. The original conversation has been preserved.",
+          requiresUserAction: true,
+          recoveries: ["start_new_session"],
+        },
+      },
     );
   }
 }

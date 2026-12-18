@@ -63,7 +63,7 @@ export async function requireQueuedReplyDelivery(params: {
 export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
-  let terminalDelivery: ReplyDeliveryState = "missing";
+  let terminalDelivery: ReplyDeliveryState | "failure-notice" = "missing";
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
@@ -76,18 +76,22 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       return;
     }
     outcomes.add(outcome);
-    const terminalFailureNotice =
-      kind === "final" && payload.isError === true && payload.isStatusNotice === true;
-    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
+    const terminalFailure = kind === "final" && payload.isError === true;
+    if (
+      kind === "tool" ||
+      (!isReplyPayloadTerminalContent(payload) && !(terminalFailure && payload.isStatusNotice))
+    ) {
       return;
     }
     if (outcome === "delivered" && !pending) {
-      terminalDelivery = "delivered";
-    } else if (
-      terminalDelivery !== "delivered" &&
-      (pending || outcome === "failed-deliver" || outcome === "recovery-owned")
-    ) {
-      terminalDelivery = "pending";
+      if (terminalDelivery !== "delivered") {
+        terminalDelivery = terminalFailure ? "failure-notice" : "delivered";
+      }
+    } else if (pending || outcome === "failed-deliver" || outcome === "recovery-owned") {
+      pendingDelivery = true;
+      if (terminalDelivery !== "delivered" && terminalDelivery !== "failure-notice") {
+        terminalDelivery = "pending";
+      }
     }
   };
   const sendOperation = (
@@ -167,6 +171,13 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     hasObservedDelivery: () => outcomes.has("delivered"),
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
-    resolveTerminalDelivery: () => terminalDelivery,
+    resolveTerminalDelivery: (scope?: "answer"): ReplyDeliveryState =>
+      terminalDelivery !== "failure-notice"
+        ? terminalDelivery
+        : scope !== "answer"
+          ? "delivered"
+          : pendingDelivery
+            ? "pending"
+            : "missing",
   };
 }

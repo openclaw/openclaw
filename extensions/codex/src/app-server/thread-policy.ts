@@ -27,6 +27,10 @@ export class CodexIncognitoPolicyChangeError extends AgentHarnessPreflightError 
   constructor(policy = "generic instructions") {
     super(
       `Codex cannot change ${policy} in a live incognito conversation. No turn was sent and the conversation is preserved. Restore the previous settings to continue it, or start a new incognito conversation for the changed policy.`,
+      {
+        userMessage:
+          "These settings cannot change in an incognito conversation. Restore the previous settings, or start a new incognito conversation with the new settings.",
+      },
     );
     this.name = "CodexIncognitoPolicyChangeError";
   }
@@ -263,10 +267,6 @@ export async function assertAdoptedCodexThreadResumeAllowed(
       if (remaining <= 0) {
         throw new CodexAdoptedThreadActiveError(
           "Codex turn from before the Gateway restart is still active after the restart wait",
-          {
-            userMessage:
-              "The Gateway restarted while the agent was working on this request. That work is still running and its result will not appear in this reply. Send a new message after it finishes to continue.",
-          },
         );
       }
       await sleepWithAbort(Math.min(CODEX_RESTART_ACTIVE_THREAD_POLL_MS, remaining), params.signal);

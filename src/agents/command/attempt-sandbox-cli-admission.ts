@@ -31,5 +31,12 @@ export function assertSandboxedDelegatedChildNotCli(params: {
   }
   throw new AgentHarnessPreflightError(
     `This delegated run belongs to a sandboxed session, but resolved execution provider ${params.cliExecutionProvider} runs on the host and cannot honor the sandbox. Override agents.entries.<id>.subagents.model, agents.defaults.subagents.model, or the spawn model with an API-backed provider (and clear any pinned CLI runtime override), or change the agent's sandbox policy explicitly.`,
+    {
+      failurePresentation: {
+        title: "The selected model cannot run in this sandbox.",
+        description: "Choose an API-backed model that supports the sandbox.",
+        recoveries: ["choose_model"],
+      },
+    },
   );
 }

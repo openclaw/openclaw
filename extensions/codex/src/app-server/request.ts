@@ -537,7 +537,6 @@ export async function withCodexAppServerJsonClient<T>(
         "Codex app-server startup exceeded its wait budget. Retry this request; if it persists, check the Gateway logs.";
       throw new AgentHarnessPreflightError(message, {
         cause: error,
-        userMessage: message,
         scope: "harness",
       });
     }

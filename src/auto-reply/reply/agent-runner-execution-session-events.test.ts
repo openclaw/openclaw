@@ -8,6 +8,7 @@ import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
+import { createTestRpcSource } from "../../gateway/agent-turn/rpc-source.test-support.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -15,8 +16,13 @@ import {
   createAutomationResultRecorder,
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { releaseSessionControllerClaim } from "../../sessions/session-controller.mailbox-claim.js";
+import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
+import { claimSessionControllerTask } from "../../sessions/session-controller.mailbox-task.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -29,6 +35,7 @@ import {
 } from "./agent-runner-execution.test-support.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
@@ -258,24 +265,38 @@ describe("ordinary session event execution", () => {
   );
 
   it.each([
-    { steered: false, offersSilence: true },
-    { steered: true, offersSilence: false },
+    { source: "unknown", expectation: "optional" },
+    { source: "settled quiet", expectation: "optional" },
+    { source: "failed and owed", expectation: "result-required" },
+    { source: "failed but delivery suppressed", expectation: "optional" },
+    { source: "steered", expectation: "result-required" },
   ])(
-    "offers NO_REPLY to a main-chat exec wake only when no person is owed a result (steered=$steered)",
-    async ({ steered, offersSilence }) => {
+    "preserves the reply contract of a main-chat exec wake ($source)",
+    async ({ source, expectation }) => {
+      const failedSource = source.startsWith("failed");
+      const event = {
+        ...createEventExecution(),
+        failedExecSourceReplyOwed:
+          source === "unknown" || source === "steered" ? undefined : () => failedSource,
+        deliver: source === "failed but delivery suppressed" ? (false as const) : undefined,
+      };
       const followupRun = createFollowupRun({
         sessionKey: "agent:main:main",
         messageProvider: "telegram",
         inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: event,
       });
       const { replyOperation } = createMockReplyOperation();
-      if (steered) {
+      if (source === "steered") {
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
       state.runEmbeddedAgentMock.mockImplementation(
         async (params: RunEmbeddedAgentInternalParams) => {
           prompts.push(params.prompt);
+          if (source === "failed and owed") {
+            expect(params.terminalReplyExpectation).toBe("result-required");
+          }
           return { payloads: [{ text: "done" }], meta: {} };
         },
       );
@@ -287,7 +308,7 @@ describe("ordinary session event execution", () => {
 
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("[OpenClaw exec completion]");
-      if (offersSilence) {
+      if (expectation === "optional") {
         expect(prompts[0]).toContain("reply NO_REPLY only");
       } else {
         expect(prompts[0]).toContain("must end with a visible result");
@@ -295,6 +316,58 @@ describe("ordinary session event execution", () => {
       }
     },
   );
+
+  it("reads a failed exec source as owed only after its accepted RPC input retires", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const { runAgentTurnWithOutcome } = await import("./agent-runner-execution-outcome.js");
+    const runId = "exec-owed-source";
+    const sessionKey = "agent:main:exec-owed-source";
+    const sessionId = "exec-owed-session";
+    const storePath = makeTestSessionStorePath();
+    const rpc = createTestRpcSource({ kind: "chat-send", sessionKey, sessionId }, runId, storePath);
+    registerRpcSource(runId, rpc);
+    const mailboxClaim = await claimSessionControllerTask(rpc.input, () => {});
+    const replyOperation = createTestReplyOperation({ sessionKey, sessionId, mailboxClaim });
+    onTestFinished(async () => {
+      replyOperation.complete();
+      releaseSessionControllerClaim(mailboxClaim);
+      await mailboxClaim.settlement.promise;
+    });
+    const followupRun = createFollowupRun({
+      sessionKey,
+      sessionId,
+      terminalReplyExpectation: "required",
+    });
+    followupRun.controllerInput = rpc.input;
+    followupRun.replyOperationRunStates = [
+      {
+        agentTurnOwner: replyOperation,
+        replyCompletion: { expectation: "required", outcome: "missing" },
+      },
+    ];
+    let readOwed: (() => boolean) | undefined;
+    await runAgentTurnWithOutcome(
+      {
+        ...createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+        sessionKey,
+        storePath,
+      },
+      runId,
+      async () => {
+        readOwed = captureExecRequestOwners({ runId, sessionId })?.[0]?.failedSourceReplyOwed;
+        return { runId, outcome: { kind: "rejected", payload: {} } };
+      },
+    );
+    replyOperation.fail("run_failed");
+    expect(readOwed?.()).toBe(false);
+    retireSessionControllerInput(rpc.input);
+    replyOperation.complete();
+    releaseSessionControllerClaim(mailboxClaim);
+    await withinTest(rpc.input.settlement.promise, signal);
+    expect(readOwed?.()).toBe(true);
+  });
 
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";

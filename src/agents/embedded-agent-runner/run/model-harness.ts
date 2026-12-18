@@ -172,6 +172,10 @@ export function selectEmbeddedRunHarness(
     const subject = params.attempts !== undefined ? "Prepared auth routes" : "Prepared model route";
     throw new AgentHarnessPreflightError(
       `${subject} changed the session-pinned agent harness from "${params.pinnedHarnessId}" to "${selected.id}". Reattach the original native session or use a concrete model chat.`,
+      {
+        userMessage:
+          "The original conversation needs to be reconnected. Reconnect the original conversation before continuing. It has not been replaced.",
+      },
     );
   }
   return selected;

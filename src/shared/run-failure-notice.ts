@@ -40,6 +40,7 @@ export type RunFailurePresentation = {
   description?: string;
   /** Candidate actions. The surface still decides which actions are available. */
   recoveries?: readonly RunFailureRecovery[];
+  requiresUserAction?: true;
   /** Optional, explicitly public disclosure. Never a raw error observation. */
   details?: string;
 };
@@ -108,6 +109,7 @@ export function readRunFailurePresentation(value: unknown): RunFailurePresentati
     ...((recoveries.size > 0 || (Array.isArray(actions) && actions.length === 0)) && {
       recoveries: [...recoveries],
     }),
+    ...(record?.requiresUserAction === true && { requiresUserAction: true as const }),
     ...(details && { details }),
   };
 }

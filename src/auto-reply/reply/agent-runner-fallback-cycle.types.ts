@@ -8,6 +8,7 @@ import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { RunFailurePresentation } from "../../shared/run-failure-notice.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ThinkLevel } from "../thinking.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -94,6 +95,7 @@ export type AgentFallbackCycleResult =
       fallbackExhausted: boolean;
       fallbackAttempts: RuntimeFallbackAttempt[];
       terminalRunFailed: boolean;
+      failurePresentation?: RunFailurePresentation;
     })
   | Extract<AgentTurnInternalResult, { kind: "final" | "aborted" }>;
 

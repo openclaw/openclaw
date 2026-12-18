@@ -336,6 +336,29 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(String(emitted().data.error)).toContain("reported a billing problem");
   });
 
+  it("keeps structured auth recovery actionable without provider discovery", () => {
+    using classifyProvider = vi
+      .spyOn(providerFailover, "classifyProviderFailoverSignalWithPlugin")
+      .mockImplementation(() => {
+        throw new Error("Terminal presentation must not discover providers");
+      });
+    const terminal = createTerminal();
+
+    terminal.emit(
+      "error",
+      Object.assign(new Error("Authentication rejected"), { status: 401, provider: "fixture" }),
+    );
+
+    const { data } = emitted();
+    expect(data.errorObservation).toMatchObject({
+      provider: "fixture",
+      failoverReason: "auth",
+      httpStatus: 401,
+    });
+    expect(data.suppressErrorNotice).not.toBe(true);
+    expect(classifyProvider).not.toHaveBeenCalled();
+  });
+
   it.each(
     (["typed", "raw"] as const).flatMap((kind) => [
       [

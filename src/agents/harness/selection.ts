@@ -349,7 +349,14 @@ export async function runAgentHarnessAttempt(
             if (nativePermissionsConsented && !current.consented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
-              throw new AgentHarnessPreflightError(message, { desktopMessage: message });
+              throw new AgentHarnessPreflightError(message, {
+                failurePresentation: {
+                  title: "This chat's permissions changed.",
+                  description:
+                    "Review this chat's permissions, or choose a model that supports them before continuing.",
+                  recoveries: ["choose_model"],
+                },
+              });
             }
           }
           attempt.hostCapabilities?.assertActive();
@@ -648,7 +655,14 @@ function assertHarnessModelPolicySupport(
     ? resolveAgentHarnessOperatorPolicyError(harness, authority)
     : undefined;
   if (error) {
-    throw new AgentHarnessPreflightError(error);
+    throw new AgentHarnessPreflightError(error, {
+      failurePresentation: {
+        title: "This model cannot enforce your access settings.",
+        description:
+          "Choose an OpenClaw model, or ask an administrator to review the supported model connections.",
+        recoveries: ["choose_model"],
+      },
+    });
   }
   return authority;
 }

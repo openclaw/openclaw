@@ -6,6 +6,7 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveLiveRunFailureObservation } from "../agents/failover/request-error-facts.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
@@ -30,8 +31,10 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import {
+  formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
+  readRunFailurePresentation,
   RUN_FAILURE_FALLBACK_SUMMARY,
 } from "../shared/run-failure-notice.js";
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
@@ -39,6 +42,7 @@ import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-
 import {
   projectSessionRunFailurePresentation,
   renderManagedWorktreeFailureCopy,
+  shouldSuppressSessionRunFailureNotice,
   STATE_CONTENTION_SUMMARY,
 } from "./session-run-error-presentation.js";
 
@@ -55,6 +59,7 @@ type GatewaySessionRunFailure = {
   summaryAsTitle?: true;
   desktopNotice?: string;
   errorObservation?: unknown;
+  presentation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
 };
@@ -64,12 +69,12 @@ export async function recordGatewaySessionRunFailure(
 ): Promise<void> {
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
-  const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
+  const observation = resolveLiveRunFailureObservation(params.error, params.errorObservation);
   const keepProviderDetails = isProviderErrorDetailsEnabled(
     getRuntimeConfigSnapshot() ?? undefined,
     "history",
   );
-  const cause = readRunFailureCause(params.errorObservation);
+  const cause = readRunFailureCause(observation);
   const sanitized =
     sanitizeSessionRunError(
       keepProviderDetails
@@ -89,10 +94,16 @@ export async function recordGatewaySessionRunFailure(
     authKind === "auth_unavailable" || authKind === "refresh_contention"
       ? TEMPORARY_AUTHORIZATION_COPY[authKind]
       : undefined;
+  const selectedPresentation =
+    readRunFailurePresentation(params.presentation) ??
+    projectSessionRunFailurePresentation({ error: params.error });
   let content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
       : (params.notice ??
+        (selectedPresentation
+          ? formatRunFailurePresentationText(selectedPresentation)
+          : undefined) ??
         renderAssistantRequestFailureCopy({ storageFailure }) ??
         renderManagedWorktreeFailureCopy(sanitized) ??
         cyberPolicyNotice ??
@@ -147,17 +158,28 @@ export async function recordGatewaySessionRunFailure(
       : undefined;
   const presentation = !params.errorKind
     ? projectSessionRunFailurePresentation({
+        error: params.error,
         summary: content,
         summaryAsTitle: Boolean(summaryAsTitle),
+        storedPresentation: selectedPresentation,
         sessionRefreshRequired: params.sessionRefreshRequired,
-        observation: params.errorObservation,
+        observation,
         names,
       })
     : undefined;
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
     content,
-    display: params.suppressErrorNotice !== true,
+    display:
+      params.suppressErrorNotice !== true &&
+      !shouldSuppressSessionRunFailureNotice({
+        summary: content,
+        summaryAsTitle: Boolean(summaryAsTitle),
+        storedPresentation: presentation,
+        sessionRefreshRequired: params.sessionRefreshRequired,
+        errorKind: params.errorKind,
+        observation,
+      }),
     excludeFromContext: true,
     details: {
       runId,

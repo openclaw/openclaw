@@ -555,7 +555,8 @@ it("keeps explicitly text-only notices and non-retryable streaks in history", ()
 it.each([
   {
     cause: { provider: "acme", failoverReason: "tls_certificate" },
-    title: "Couldn't connect securely to the AI service.",
+    title:
+      "Couldn't connect securely to the AI service. Ask an administrator to check the certificate for this connection.",
   },
   {
     cause: { provider: "acme", code: "harness_update_required" },

@@ -375,11 +375,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   }
 
   await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
-  const replyCompletion = () => {
+  const replyCompletion = (scope?: "answer") => {
     if (dropHandledByOwner && isPolicyDrop()) {
       return resolveReplyCompletion("optional", "silent");
     }
-    const delivery = turnLedger.resolveTerminalDelivery();
+    const delivery = turnLedger.resolveTerminalDelivery(scope);
     const owned = state.replyOperationRunState.replyCompletion;
     return resolveReplyCompletion(
       owned?.expectation ?? "required",
@@ -542,7 +542,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         : "message_completed",
   );
   const completion = replyCompletion();
-  state.replyOperationRunState.replyCompletion = completion;
+  const ownedResult = state.replyOperationRunState.agentTurnOwner?.result;
+  state.replyOperationRunState.replyCompletion =
+    completion.outcome === "delivered" &&
+    ownedResult?.kind === "failed" &&
+    ownedResult.code === "run_failed"
+      ? replyCompletion("answer")
+      : completion;
   state.completeDispatchReplyOperation();
   const result = state.attachSourceReplyDeliveryMode({
     queuedFinal,

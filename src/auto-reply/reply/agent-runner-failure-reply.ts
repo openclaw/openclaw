@@ -32,7 +32,10 @@ import {
   ContextPreparationTimeoutError,
   findLocalWorkerTaskFailure,
 } from "../../agents/failover/local-preparation-error.js";
-import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
+import {
+  isPeriodicUsageLimitErrorMessage,
+  resolveExecutionApprovalFailureMessage,
+} from "../../agents/failover/message-patterns.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -47,7 +50,10 @@ import {
   renderRateLimitReplyCopy,
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
-import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import {
+  AgentHarnessToolPolicyError,
+  isAgentHarnessPreflightError,
+} from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import {
   createMissingReplyNotice,
@@ -59,6 +65,8 @@ import {
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { readErrorUserMessage } from "../../infra/error-diagnostics.js";
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,
@@ -68,10 +76,20 @@ import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-pa
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import {
+  MANUAL_RUN_FAILURE_RECOVERY,
+  projectSessionRunFailurePresentation,
+} from "../../sessions/session-run-error-presentation.js";
+import {
   isProviderRefusalNoticeText,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { hasLongProviderRateLimitWait } from "../../shared/provider-failure-notice.js";
+import {
+  formatRunFailurePresentationText,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+  type RunFailurePresentation,
+} from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -103,7 +121,13 @@ export function resolveReplyFailureSummary(params: {
   facts: ReplyFailoverFacts;
   attempts?: readonly ReplyFallbackAttempt[];
   config?: OpenClawConfig;
-}): { kind: "billing" | "rate_limit" | "overloaded"; text: string } | undefined {
+}):
+  | {
+      kind: "billing" | "rate_limit" | "overloaded";
+      text: string;
+      presentation?: RunFailurePresentation;
+    }
+  | undefined {
   const attempts = params.attempts;
   let kind = params.facts.reason;
   if (attempts?.length) {
@@ -123,6 +147,13 @@ export function resolveReplyFailureSummary(params: {
     return undefined;
   }
   const failoverError = isFailoverError(params.error) ? params.error : undefined;
+  if (
+    kind === "rate_limit" &&
+    (params.facts.rateLimitRetriesExhausted ?? attempts?.at(-1)?.rateLimitRetriesExhausted) === 0
+  ) {
+    const presentation = MANUAL_RUN_FAILURE_RECOVERY.retriesDisabled;
+    return { kind, text: formatRunFailurePresentationText(presentation), presentation };
+  }
   const facts = params.facts;
   const code = facts.code;
   const text =
@@ -154,7 +185,33 @@ export function resolveReplyFailureSummary(params: {
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
             });
-  return { kind, text };
+  const accountLimit =
+    kind === "rate_limit" &&
+    isPeriodicUsageLimitErrorMessage(failoverError?.rawError ?? params.message);
+  const longOverload =
+    kind === "overloaded" && hasLongProviderRateLimitWait(facts.rateLimitResetAt);
+  const presentation = projectSessionRunFailurePresentation({
+    observation: {
+      provider: facts.provider,
+      model: facts.model,
+      failoverReason: kind,
+      rateLimitResetAt: facts.rateLimitResetAt,
+    },
+  });
+  return {
+    kind,
+    text,
+    presentation: presentation && {
+      ...presentation,
+      ...((kind === "billing" || accountLimit || longOverload) && {
+        requiresUserAction: true as const,
+      }),
+      ...((accountLimit || longOverload) && {
+        description: "Choose another model to continue before this limit resets.",
+        recoveries: ["choose_model"] as const,
+      }),
+    },
+  };
 }
 
 function collapseRepeatedFailureDetail(message: string): string {
@@ -174,10 +231,24 @@ const PREFLIGHT_COMPACTION_FAILURE_PREFIX = "Preflight compaction required but f
 type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
   text: string;
   isGenericRunnerFailure: boolean;
-  summaryAsTitle?: true;
+  summaryAsTitle?: boolean;
+  failurePresentation?: RunFailurePresentation;
 };
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
+
+function declaredUserActionReply(text: string, summaryAsTitle = false): ExternalRunFailureReply {
+  return {
+    text,
+    isGenericRunnerFailure: false,
+    summaryAsTitle,
+    failurePresentation: {
+      title: summaryAsTitle ? text : RUN_FAILURE_FALLBACK_SUMMARY,
+      ...(!summaryAsTitle && { description: text }),
+      requiresUserAction: true,
+    },
+  };
+}
 
 export function isVerboseFailureDetailEnabled(level: VerboseLevel | undefined): boolean {
   return level === "on" || level === "full";
@@ -249,12 +320,35 @@ export function buildExternalRunFailureReply(
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
   const normalizedMessage = collapseRepeatedFailureDetail(message);
-  const removedCredential = collectErrorGraphCandidates(error, readErrorCauses).find(
-    (candidate) => candidate instanceof CliCredentialRemovedError,
-  );
-  if (removedCredential) {
+  for (const candidate of collectErrorGraphCandidates(error, readErrorCauses)) {
+    const failurePresentation =
+      candidate instanceof CliCredentialRemovedError
+        ? MANUAL_RUN_FAILURE_RECOVERY.accountRemoved
+        : candidate instanceof AgentHarnessToolPolicyError
+          ? MANUAL_RUN_FAILURE_RECOVERY.toolPolicy
+          : isAgentHarnessPreflightError(candidate) ||
+              candidate instanceof SkillResourceDeliveryLimitError ||
+              candidate instanceof OperatorRefusalError
+            ? candidate.failurePresentation
+            : undefined;
+    if (failurePresentation) {
+      return {
+        text: formatRunFailurePresentationText(failurePresentation),
+        failurePresentation,
+        summaryAsTitle: true,
+        isGenericRunnerFailure: false,
+      };
+    }
+    const userMessage = renderAgentHarnessPreflightUserMessage(candidate);
+    if (userMessage?.trim() && isAgentHarnessPreflightError(candidate)) {
+      return declaredUserActionReply(userMessage, candidate.summaryAsTitle === true);
+    }
+  }
+  const systemRepair = projectSessionRunFailurePresentation({ error });
+  if (systemRepair) {
     return {
-      text: `⚠️ ${removedCredential.userMessage(options?.includeAuthProfileId)}`,
+      text: formatRunFailurePresentationText(systemRepair),
+      failurePresentation: systemRepair,
       isGenericRunnerFailure: false,
     };
   }
@@ -283,7 +377,12 @@ export function buildExternalRunFailureReply(
         ];
     return {
       text: `⚠️ ${providerAuthFailure.message} ${next}`,
-      ...(recovery ? { presentation: recovery.presentation } : {}),
+      ...(recovery
+        ? {
+            presentation: recovery.presentation,
+            failurePresentation: { title: recovery.hint, recoveries: ["open_models"] as const },
+          }
+        : {}),
       isGenericRunnerFailure: false,
     };
   }
@@ -302,25 +401,7 @@ export function buildExternalRunFailureReply(
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}`, isGenericRunnerFailure: false };
   }
-  if (
-    collectErrorGraphCandidates(error, readErrorCauses).some(
-      (candidate) => candidate instanceof SkillResourceDeliveryLimitError,
-    )
-  ) {
-    return {
-      text: "⚠️ Selected skill resources exceed the 8 MiB delivery limit. Select fewer skills, then try again.",
-      isGenericRunnerFailure: false,
-    };
-  }
   if (isAgentHarnessPreflightError(error)) {
-    const userMessage = renderAgentHarnessPreflightUserMessage(error);
-    if (userMessage !== undefined) {
-      return {
-        text: userMessage,
-        isGenericRunnerFailure: false,
-        ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
-      };
-    }
     return buildUnclassifiedReply();
   }
   const localFailure = findLocalWorkerTaskFailure(error);
@@ -342,8 +423,23 @@ export function buildExternalRunFailureReply(
   const failoverFacts =
     options?.failoverFacts ??
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
+  const failureSummary =
+    options?.failureSummary ??
+    resolveReplyFailureSummary({
+      error,
+      message,
+      facts: failoverFacts,
+      attempts: readFallbackAttempts(error),
+    });
+  const declaredMessage = readErrorUserMessage(error);
+  if (declaredMessage && failureSummary?.kind !== "billing") {
+    const text = renderUserFacingText(declaredMessage, { errorContext: true });
+    if (text.trim()) {
+      return declaredUserActionReply(text);
+    }
+  }
   const failoverCodeCopy =
-    options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
+    failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
       ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
       : undefined;
   if (failoverCodeCopy) {
@@ -371,6 +467,7 @@ export function buildExternalRunFailureReply(
       return {
         text: `⚠️ ${providerLoginRecovery.hint}`,
         presentation: providerLoginRecovery.presentation,
+        failurePresentation: { title: providerLoginRecovery.hint, recoveries: ["open_models"] },
         isGenericRunnerFailure: false,
       };
     }
@@ -389,14 +486,33 @@ export function buildExternalRunFailureReply(
       text: providerLoginRecovery
         ? `${providerLoginRecovery.hint}\n\n${authProfileFailoverFailure}`
         : authProfileFailoverFailure,
-      ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
+      ...(providerLoginRecovery
+        ? {
+            presentation: providerLoginRecovery.presentation,
+            failurePresentation: {
+              title: providerLoginRecovery.hint,
+              recoveries: ["open_models"] as const,
+            },
+          }
+        : {}),
       isGenericRunnerFailure: false,
     };
   }
   const cliTerminalStopError = findCliTerminalStopError(error);
   if (cliTerminalStopError) {
+    const failurePresentation: RunFailurePresentation | undefined =
+      cliTerminalStopError.code === "cli_max_turns"
+        ? {
+            title: "The reply reached its work limit.",
+            description: "Narrow the task or increase the turn limit before continuing.",
+            requiresUserAction: true,
+          }
+        : undefined;
     return {
-      text: renderUserFacingText(cliTerminalStopError.message, { errorContext: true }),
+      text: failurePresentation
+        ? formatRunFailurePresentationText(failurePresentation)
+        : renderUserFacingText(cliTerminalStopError.message, { errorContext: true }),
+      failurePresentation,
       isGenericRunnerFailure: false,
     };
   }
@@ -413,7 +529,7 @@ export function buildExternalRunFailureReply(
   if (
     error instanceof FailoverError &&
     error.userMessage &&
-    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+    (failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
   ) {
     return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
   }
@@ -421,26 +537,26 @@ export function buildExternalRunFailureReply(
     failoverFacts.rateLimitRetriesExhausted !== undefined ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
-    const summary =
-      options?.failureSummary ??
-      resolveReplyFailureSummary({
-        error,
-        message,
-        facts: failoverFacts,
-        attempts: readFallbackAttempts(error),
-      });
-    if (summary) {
-      return { text: summary.text, isGenericRunnerFailure: false };
+    if (failureSummary) {
+      return {
+        text: failureSummary.text,
+        failurePresentation: failureSummary.presentation,
+        isGenericRunnerFailure: false,
+      };
     }
   }
   const providerRequestError = failoverFacts.providerRequestError;
   if (
-    options?.failureSummary &&
-    (options.shouldSurfaceToControlUi ||
-      options.failureSummary.kind === "billing" ||
+    failureSummary &&
+    (options?.shouldSurfaceToControlUi ||
+      failureSummary.kind === "billing" ||
       !providerRequestError)
   ) {
-    return { text: options.failureSummary.text, isGenericRunnerFailure: false };
+    return {
+      text: failureSummary.text,
+      failurePresentation: failureSummary.presentation,
+      isGenericRunnerFailure: false,
+    };
   }
   if (providerRequestError) {
     return { text: providerRequestError.userMessage, isGenericRunnerFailure: false };
@@ -452,7 +568,11 @@ export function buildExternalRunFailureReply(
       : undefined,
   );
   if (missingApiKeyFailure) {
-    return { text: missingApiKeyFailure, isGenericRunnerFailure: false };
+    return {
+      text: missingApiKeyFailure,
+      failurePresentation: { title: missingApiKeyFailure, recoveries: ["open_models"] },
+      isGenericRunnerFailure: false,
+    };
   }
   const codexAppServerFailure = renderCodexAppServerFailureCopy(normalizedMessage);
   if (codexAppServerFailure) {
@@ -556,6 +676,18 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   visibleReplyDelivered: () => Promise<boolean>;
 }): Promise<ReplyPayload | undefined> {
   const terminalError = params.result.meta?.error;
+  if (params.result.meta?.suppressErrorNotice) {
+    params.result.payloads = params.result.payloads?.filter((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return (
+        !payload.isError ||
+        (!isReplyPayloadTerminalContent(payload) && !metadata?.runFailureReply) ||
+        metadata?.precedingInputAnswer ||
+        metadata?.toolErrorWarning
+      );
+    });
+    return markAgentRunFailureReplyPayload({ text: "" });
+  }
   const missingReplyNotice =
     terminalError?.kind === "incomplete_turn" &&
     terminalError.message.startsWith(MISSING_REPLY_NOTICE_TEXT);
@@ -594,6 +726,18 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     (isRequiredReplyExpectation(replyExpectation) || !isSyntheticSourceReplyTurn(params.run))
   ) {
     return markAgentRunFailureReplyPayload({ text: terminalError.message });
+  }
+  if (terminalError) {
+    const reply = buildExternalRunFailureReply({
+      message: terminalError.message,
+      error: terminalError,
+    });
+    if (!reply.isGenericRunnerFailure) {
+      return markAgentRunFailureReplyPayload({
+        text: reply.text,
+        presentation: reply.presentation,
+      });
+    }
   }
   return buildTerminalAgentRunFailureReplyPayload({
     replyExpectation,
@@ -661,9 +805,11 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.summaryAsTitle
-      ? externalRunFailureReply.text
-      : withDetail(externalRunFailureReply.text),
+    text:
+      externalRunFailureReply.summaryAsTitle ||
+      externalRunFailureReply.failurePresentation?.requiresUserAction === true
+        ? externalRunFailureReply.text
+        : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

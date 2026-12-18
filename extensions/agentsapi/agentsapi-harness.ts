@@ -16,6 +16,7 @@ import {
   retainNativeSessionGenerationAuthority,
   wrapNativeSessionDeletionMutation,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { attachErrorDiagnostic } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { runAgentsApiAttempt, type AgentsApiPromptHistories } from "./agentsapi-attempt.js";
@@ -366,8 +367,12 @@ function validateAgentsApiInput(params: AgentHarnessAttemptParamsV2) {
       "Agents API cannot enforce this run's restrictions on native shell, file, or web-search tools.",
       {
         scope: "harness",
-        userMessage:
-          "Agents API cannot run with this chat's tool restrictions because it cannot enforce them on native tools. Choose a harness that supports these restrictions or update the tool settings.",
+        failurePresentation: {
+          title: "The selected model cannot use this chat's tool settings.",
+          description:
+            "Choose a model from another provider, or ask an administrator to review the tool settings.",
+          recoveries: ["choose_model"],
+        },
       },
     );
   }
@@ -378,12 +383,19 @@ function validateAgentsApiInput(params: AgentHarnessAttemptParamsV2) {
   if (params.sandbox) {
     throw new AgentHarnessPreflightError("Agents API does not support Gateway sandbox placement.", {
       scope: "harness",
-      userMessage:
-        "Agents API cannot run in the configured Gateway sandbox. Choose a harness that supports Gateway sandbox placement before retrying.",
+      failurePresentation: {
+        title: "The selected model cannot use this chat's workspace settings.",
+        description: "Choose a model from another provider that supports these settings.",
+        recoveries: ["choose_model"],
+      },
     });
   }
   if (params.contextEngine && params.contextEngine.info.id !== "legacy") {
-    throw new Error("Agents API MVP currently supports only the default legacy context engine");
+    throw attachErrorDiagnostic(
+      new Error("Agents API MVP currently supports only the default legacy context engine"),
+      "This model cannot use the configured context engine. Choose a model that supports it, or ask an administrator to review the context-engine setting.",
+      { userMessage: true },
+    );
   }
   return target;
 }

@@ -36,7 +36,11 @@ it.each([
     error: "Opaque private provider diagnostic",
     notice: selectedLoginSummary,
     summary: selectedLoginSummary,
-    presentation: { title: selectedLoginTitle, description: selectedLoginDescription },
+    presentation: {
+      title: selectedLoginTitle,
+      description: selectedLoginDescription,
+      recoveries: ["open_models"],
+    },
   },
   {
     error: selectedLoginSummary,
@@ -83,23 +87,33 @@ it.each([
     `⚠️ ${SKILL_READ_CHANGED_MESSAGE}`,
     "This skill's folder changed while it was in use.",
     "Wait for any update to finish, open Skills, choose Refresh, and try again.",
+    { recoveries: ["refresh"] },
   ],
   [
     `⚠️ ${SKILL_READ_UNAVAILABLE_MESSAGE}`,
     "This skill's folder is unavailable.",
     "Make sure it is still installed and any update has finished, open Skills, choose Refresh, and try again.",
+    { requiresUserAction: true },
   ],
   [
     "managed worktree was removed: /synthetic/workspace-main",
     "The managed worktree was removed before this run could start.",
     "Select an available worktree or create a new one.",
+    { requiresUserAction: true },
   ],
   [
     "managed worktree is unusable because its Git removal guard could not be acquired: /synthetic/workspace-main",
     "OpenClaw could not lock the managed worktree.",
     "Repair its Git metadata or create a new worktree before retrying.",
+    { requiresUserAction: true },
   ],
-] as const)("keeps exact sibling recovery for %s", async (error, title, description) => {
+  [
+    "Cloud workspace result is too large: synthetic-large.bin. The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.",
+    "A workspace file exceeds the 64 MiB limit.",
+    "Your pending workspace changes were preserved. Ask an administrator to recover the file, then retry this session.",
+    { requiresUserAction: true },
+  ],
+] as const)("keeps exact sibling recovery for %s", async (error, title, description, recovery) => {
   expect.hasAssertions();
   vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
     if (report.kind !== "custom") {
@@ -108,6 +122,7 @@ it.each([
     expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
       title,
       description,
+      ...recovery,
     });
     return { ok: true, value: undefined };
   });
@@ -128,39 +143,52 @@ it.each([
   ...[
     "No answer was returned. Ask again if you still need one.",
     "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying.",
-  ].map((notice) => [notice, notice, notice] as const),
-  ...[SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE].map(
-    (notice) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`] as const,
-  ),
+  ].map((notice) => [notice, notice, notice, false] as const),
+  ...(
+    [
+      [SKILL_READ_CHANGED_MESSAGE, false],
+      [SKILL_READ_UNAVAILABLE_MESSAGE, true],
+    ] as const
+  ).map(([notice, display]) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`, display] as const),
   [
     new Error("Sandbox container mount inspection timed out.", { cause: new Error("Aborted") }),
     "Sandbox container mount inspection timed out. | Aborted",
     "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.",
+    false,
   ],
   ...storageFailures.map(([error, , summary]) => {
     const content = `⚠️ ${summary} For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\` in your terminal.`;
-    return [error, expect.any(String), content] as const;
+    return [error, expect.any(String), content, false] as const;
   }),
+  [
+    "The worktree is in use; wait for its current run or publication to finish.",
+    "The worktree is in use; wait for its current run or publication to finish.",
+    "The managed worktree is in use. Wait for its current run or publication to finish, then try again.",
+    false,
+  ],
   [
     "Managed worktree binding changed.",
     "Managed worktree binding changed.",
     "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
+    false,
   ],
   [
     "managed worktree was removed: /synthetic/workspace-main",
     expect.any(String),
     "The managed worktree was removed before this run could start. Select an available worktree or create a new one.",
+    true,
   ],
   [
     Object.assign(new Error("EACCES: permission denied, scandir '/synthetic/workspace-main'"), {
       code: "EACCES",
     }),
     "EACCES: permission denied, scandir '/synthetic/workspace-main'",
-    "Your request couldn't be completed.",
+    "OpenClaw cannot access a required file or folder. Ask the administrator of the computer running OpenClaw to restore access, then try again.",
+    true,
   ],
 ] as const)(
   "appends failure copy and retains its diagnostic: %s",
-  async (error, diagnostic, content) => {
+  async (error, diagnostic, content, display) => {
     expect.hasAssertions();
     vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
       if (report.kind !== "custom") {
@@ -169,7 +197,7 @@ it.each([
       expect(report.selectReport(undefined)).toMatchObject({
         customType: "run-failed-before-reply",
         content,
-        display: true,
+        display,
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });

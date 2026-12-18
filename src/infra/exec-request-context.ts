@@ -55,6 +55,7 @@ export type ExecRequestIdentity = {
 
 export type ExecRequestOwner = {
   identity: Readonly<ExecRequestIdentity>;
+  failedSourceReplyOwed?: () => boolean;
   readonly turnRunIds: Set<string>;
   readonly controller: AbortController;
   readonly signal: AbortSignal;
@@ -338,6 +339,7 @@ export async function withExecRequestTurn<T>(
     owners?: readonly ExecRequestOwner[];
     continues?: boolean;
     abortSignal?: AbortSignal;
+    failedSourceReplyOwed?: () => boolean;
   },
   run: () => Promise<T>,
 ): Promise<T> {
@@ -356,6 +358,14 @@ export async function withExecRequestTurn<T>(
     if (params.identity.runId) {
       owner.turnRunIds.add(params.identity.runId);
     }
+  }
+  const soleOwner = owners.length === 1 ? owners[0] : undefined;
+  if (
+    soleOwner &&
+    params.failedSourceReplyOwed &&
+    matchesExecRequestTurn(soleOwner.identity, identity)
+  ) {
+    soleOwner.failedSourceReplyOwed ??= params.failedSourceReplyOwed;
   }
   const turn = {
     identity,
