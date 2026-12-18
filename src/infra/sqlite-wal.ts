@@ -67,21 +67,6 @@ const MEDIUM_SQLITE_CACHE_KIB = 16_384;
 const LARGE_SQLITE_CACHE_KIB = 65_536;
 const MEDIUM_SQLITE_MMAP_BYTES = 256 * 1024 * 1024;
 const LARGE_SQLITE_MMAP_BYTES = 2 * GIB;
-const MAX_CACHED_JOURNAL_POLICIES = 64;
-const cachedJournalPolicies = new Map<string, ReturnType<typeof resolvePathJournalPolicy>>();
-
-function rememberJournalPolicy(
-  databasePath: string,
-  policy: ReturnType<typeof resolvePathJournalPolicy>,
-): void {
-  if (cachedJournalPolicies.size >= MAX_CACHED_JOURNAL_POLICIES) {
-    const oldest = cachedJournalPolicies.keys().next().value;
-    if (oldest !== undefined) {
-      cachedJournalPolicies.delete(oldest);
-    }
-  }
-  cachedJournalPolicies.set(databasePath, policy);
-}
 
 export function resolveSqlitePerformancePragmas(options?: {
   databasePath?: string;
@@ -102,8 +87,7 @@ export function resolveSqlitePerformancePragmas(options?: {
   }
   const isLarge = effectiveBytes >= LARGE_HOST_MEMORY_BYTES;
   const platform = options?.platform ?? process.platform;
-  const journalPolicy = options?.journalPolicy ?? cachedJournalPolicies.get(databasePath);
-  const allowMmap = platform !== "win32" && journalPolicy === "wal";
+  const allowMmap = platform !== "win32" && options?.journalPolicy === "wal";
   return {
     cacheSizeKiB: isLarge ? LARGE_SQLITE_CACHE_KIB : MEDIUM_SQLITE_CACHE_KIB,
     ...(allowMmap
@@ -347,9 +331,6 @@ export function configureSqliteWalMaintenance(
   const journalPolicy = options.databasePath
     ? resolvePathJournalPolicy(options.databasePath)
     : "wal";
-  if (options.databasePath) {
-    rememberJournalPolicy(options.databasePath, journalPolicy);
-  }
   options.onJournalPolicyResolved?.(journalPolicy);
   if (journalPolicy === "unsupported") {
     refuseUnsupportedFilesystem(options);
