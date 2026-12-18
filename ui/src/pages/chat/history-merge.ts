@@ -14,6 +14,7 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import {
   type ApplicationChatSubmissions,
   type RetainedChatSubmission,
@@ -30,6 +31,7 @@ import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
+import { settleDictationHistory } from "./chat-dictation.ts";
 import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
@@ -449,6 +451,20 @@ export function getChatSessionProjection(
 
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
+}
+
+export function readChatRunFailure(owner: object, runId: string) {
+  const message = chatSessionProjections
+    .get(owner)
+    ?.projection?.entries.findLast(
+      (entry) =>
+        entry.identity?.runId === runId &&
+        !entry.identity.isImported &&
+        entry.identity.role === "custom" &&
+        asNullableRecord(entry.message)?.customType === "run-failed-before-reply",
+    )?.message;
+  const notice = readRunFailureNotice(message);
+  return { message, cause: notice?.runId === runId ? notice.cause : undefined };
 }
 
 export function getChatRunOwner(owner: object): string | undefined {
@@ -990,6 +1006,7 @@ export function reduceChatSessionProjection(
     projection.messages !== current.messages &&
     (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
   ) {
+    settleDictationHistory(owner, projection, preparedEvent);
     settleChatFailureEvidence(
       owner,
       scope.sessionKey ?? owner.sessionKey,

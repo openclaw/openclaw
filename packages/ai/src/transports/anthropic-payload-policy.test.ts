@@ -8,7 +8,7 @@ import {
   prepareSystemPrompt,
   SYSTEM_PROMPT_CACHE_BOUNDARY,
 } from "../utils/system-prompt-cache-boundary.js";
-import { buildAnthropicRequest } from "./anthropic-messages.js";
+import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import {
   applyAnthropicPayloadPolicyToParams,
   isAnthropicServerToolClearingEnabled,
@@ -19,6 +19,39 @@ import {
 const model = { provider: "anthropic", api: "anthropic-messages", contextWindow: 200_000 };
 
 registerParityHostLifecycle();
+
+it.each([false, true, undefined])(
+  "respects temperature support after payload replacement (%s)",
+  async (supportsTemperature) => {
+    const custom = {
+      ...anthropicModel,
+      id: "custom-chat",
+      provider: "fixture",
+      compat: { supportsTemperature },
+    };
+    const { params } = await prepareAnthropicRequest(
+      { model: custom.id, max_tokens: 64, messages: [], stream: true },
+      custom,
+      {
+        onPayload: () => ({
+          model: custom.id,
+          max_tokens: 64,
+          messages: [],
+          stream: true,
+          temperature: 0.2,
+          top_p: 0.7,
+        }),
+      },
+      undefined,
+    );
+    expect(params.top_p).toBe(0.7);
+    if (supportsTemperature === false) {
+      expect(params).not.toHaveProperty("temperature");
+    } else {
+      expect(params.temperature).toBe(0.2);
+    }
+  },
+);
 
 it("normalizes each live system revision and cache policy once without sharing editable blocks", async () => {
   const revisions = ["First 🦞", "Second"].map((prefix) =>
