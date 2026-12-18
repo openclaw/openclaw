@@ -255,7 +255,7 @@ export function readModelContextNavigationRevision(
     sqliteSessionIdWriteScope(sessionId),
   ]);
   return revision === readSqliteDatabaseWriteRevision(database, { requireSettled: true })
-    ? token
+    ? (token ?? revision)
     : undefined;
 }
 
