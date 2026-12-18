@@ -686,8 +686,6 @@ struct ChatProTab: View {
     private var headerAgentIdentity: some View {
         if let childKey, let childName {
             self.sessionHeaderText(title: childName, subtitle: self.viewModel?.subagentChatStatus(for: childKey))
-        } else if self.childKey != nil {
-            self.sessionHeaderText(title: self.headerSessionTitle, subtitle: nil)
         } else if self.viewModel?.isNewChatDraft == true {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
         } else {
@@ -784,12 +782,7 @@ struct ChatProTab: View {
 
     private var headerSessionTitle: String? {
         let title = self.headerNonMainSession?.title
-        let sideChat = (self.childKey != nil && self.childName == nil) ||
-            self.viewModel?.activeSessionEntry()?.createdSurface == "side-chat"
-        guard sideChat else { return title }
-        let prefix = String(localized: "Side chat")
-        guard let title, !title.isEmpty, title != prefix else { return prefix }
-        return "\(prefix) · \(title)"
+        return self.viewModel?.activeSessionEntry()?.createdSurface == "side-chat" ? ChatSideChat.title(title) : title
     }
 
     private var headerProjectName: String? {
@@ -960,7 +953,7 @@ struct ChatProTab: View {
 
     /// The strip above the composer says why it can't send, so the field keeps its usual prompt.
     private var messagePlaceholder: String {
-        if self.childName != nil { return String(localized: "Message subagent") }
+        if self.childKey != nil { return String(localized: "Message subagent") }
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
     }
 

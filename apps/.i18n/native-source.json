@@ -2515,7 +2515,6 @@
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.43897219557a06ad","source":"Message %@"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5b99d43ec0bd6619","source":"Message subagent"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9e6ea5261ba60fc0","source":"Not connected yet"},
-    {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.18b282438241f78f","source":"Side chat"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2ae773ba1d30ceae","source":"Voice off"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.9c60d46ba33836b2","source":"Back"},
     {"path":"apps/ios/Sources/Usage/NativeUsageSummary.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.77f8ca43d524247b","source":"Resets %@"},

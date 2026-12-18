@@ -5,6 +5,12 @@ import OpenClawProtocol
 import SwiftUI
 
 enum ChatSideChat {
+    static func title(_ title: String?) -> String {
+        let prefix = String(localized: "Side chat")
+        guard let title, !title.isEmpty, title != prefix else { return prefix }
+        return "\(prefix) · \(title)"
+    }
+
     static func canCreate(scopes: Set<String>) -> Bool {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
@@ -36,11 +42,9 @@ enum ChatSideChat {
 @MainActor
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
-    let key: String
     let model: OpenClawChatViewModel
 
     init(key: String, appModel: NodeAppModel) {
-        self.key = key
         let store = appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(
@@ -65,18 +69,15 @@ struct ChatSideChatSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
-        let prefix = String(localized: "Side chat")
-        guard let row = self.visit.model.activeSessionEntry(),
-              let title = SessionPresentation.title(row, includesRoutingFallback: false),
-              !title.isEmpty, title != prefix else { return prefix }
-        return "\(prefix) · \(title)"
+        ChatSideChat.title(self.visit.model.activeSessionEntry().flatMap {
+            SessionPresentation.title($0, includesRoutingFallback: false)
+        })
     }
 
     var body: some View {
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
-                sideChatKey: self.visit.key,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,
