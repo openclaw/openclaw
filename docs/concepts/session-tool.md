@@ -580,7 +580,7 @@ only the exact unconsumed pending input can be re-admitted.
 - **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after input admission without waiting for a reply.
 - **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
 - **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session. A send from a session whose permission mode is narrower than the recipient's does not join: it starts its own turn and reports `targetDisposition: "queued"`, except a send to the sender's own child and a supervised child's report to its completion owner, which join as described here; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
-- **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
+- **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn. It leaves a task paused for its children intact, but it answers a task paused with `waitFor: "message"`: the registry then settles that task as done, without announcing it, and the followup carries its own result.
 
 A new turn for your native child starts only after Gateway admission
 and input preparation. If admission rejects the turn, the send returns an error
@@ -597,7 +597,7 @@ and child failures can therefore continue already authorized work with owner-onl
 plugin tools. This does not make the child an owner or treat its text as a user
 instruction. A new user turn, revoked ownership, changed conversation, or Gateway
 restart invalidates the retained authority.
-The original paused child task remains separate from an explicit followup.
+The original paused child task remains separate from an explicit followup, except that a followup from the same requester closes a message wait as described above.
 
 Retries with the same input ID reconcile retained Gateway admission and reply
 receipts before admitting another execution.
