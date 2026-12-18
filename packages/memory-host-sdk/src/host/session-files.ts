@@ -358,14 +358,17 @@ export async function streamSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
   stream?: SessionEntryStream,
+  signal?: AbortSignal,
 ): Promise<SessionEntrySummary | null> {
-  const [summary] = await streamSessionEntries([{ absPath, options: opts, stream }]);
+  const [summary] = await streamSessionEntries([{ absPath, options: opts, stream }], signal);
   return summary ?? null;
 }
 
 export async function streamSessionEntries(
   inputs: readonly SessionEntryStreamInput[],
+  signal?: AbortSignal,
 ): Promise<(SessionEntrySummary | null)[]> {
+  signal?.throwIfAborted();
   const results: (SessionEntrySummary | null)[] = inputs.map(() => null);
   const workerIndexes: number[] = [];
   const otherEntries: Promise<void>[] = [];
@@ -430,6 +433,7 @@ export async function streamSessionEntries(
           await stream?.onPage?.(page);
         }
       },
+      signal,
     );
   };
   const prepareWorkerEntries = async () => {
@@ -447,19 +451,30 @@ export async function streamSessionEntries(
       }
       const input = inputs[index]!;
       const identity = resolveBuildSessionSqliteIdentity(input.absPath, input.options ?? {})!;
-      results[index] = await readRestoredSessionTranscript(identity, async () => {
-        const [restored] = await streamWorkerEntries([index]);
-        if (!restored || "cold" in restored) {
-          throw new SessionTranscriptColdError(identity.sessionId);
-        }
-        return (
-          restored.summary &&
-          attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
-        );
-      });
+      results[index] = await readRestoredSessionTranscript(
+        identity,
+        async () => {
+          const [restored] = await streamWorkerEntries([index]);
+          if (!restored || "cold" in restored) {
+            throw new SessionTranscriptColdError(identity.sessionId);
+          }
+          return (
+            restored.summary &&
+            attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
+          );
+        },
+        undefined,
+        signal,
+      );
     }
   };
-  await Promise.all([...otherEntries, prepareWorkerEntries()]);
+  const pending = [...otherEntries, prepareWorkerEntries()];
+  try {
+    await Promise.all(pending);
+  } catch (error) {
+    await Promise.allSettled(pending);
+    throw error;
+  }
   return results;
 }
 

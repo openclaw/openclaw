@@ -624,7 +624,12 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         hardMaxInputTokens: EMBEDDING_BATCH_MAX_TOKENS,
       };
       if (source === "sessions" && entry.streamSessionExport) {
-        const prepared = await prepareSessionIndexSource(entry, settings, this.workspaceDir);
+        const prepared = await prepareSessionIndexSource(
+          entry,
+          settings,
+          this.workspaceDir,
+          signal,
+        );
         signal?.throwIfAborted();
         this.dirty ||= !prepared;
         return prepared && { entry, source, chunks: prepared.chunks };

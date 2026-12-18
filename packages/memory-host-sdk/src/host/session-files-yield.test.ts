@@ -141,3 +141,43 @@ describe("buildSessionEntry responsiveness", () => {
     },
   );
 });
+
+it("settles the current SQLite export page but refuses later delivery after stop", async () => {
+  const root = sessionDirs.make();
+  const scope = {
+    agentId: "main",
+    sessionId: "cancel-export",
+    sessionKey: "agent:main:cancel-export",
+    storePath: path.join(root, "sessions.json"),
+  };
+  await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  expect(
+    replaceTranscriptEventsSync(
+      scope,
+      Array.from({ length: 3 }, (_, index) => ({
+        type: "message",
+        id: `row-${index}`,
+        message: { role: "user", content: `row${index} `.repeat(200_000) },
+      })),
+    ),
+  ).toBe(true);
+  const controller = new AbortController();
+  const reason = new Error("session export stopped");
+  let completedPages = 0;
+  await expect(
+    streamSessionEntry(
+      scope.sessionKey,
+      scope,
+      {
+        async onPage() {
+          controller.abort(reason);
+          await Promise.resolve();
+          completedPages++;
+        },
+      },
+      controller.signal,
+    ),
+  ).rejects.toBe(reason);
+  expect(completedPages).toBe(1);
+  expect((await buildSessionEntry(scope.sessionKey, scope))?.content).toContain("row2");
+});

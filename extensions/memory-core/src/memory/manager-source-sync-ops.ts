@@ -466,7 +466,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         hash,
         sessionId: corpusEntry.sessionId,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream),
+          streamSessionEntry(absPath, options, stream, this.syncSignal),
       });
     };
     const syncFiles = async (batch: string[]) => {
@@ -482,6 +482,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
         })),
+        this.syncSignal,
       );
       this.syncSignal?.throwIfAborted();
       return await runWithConcurrency(

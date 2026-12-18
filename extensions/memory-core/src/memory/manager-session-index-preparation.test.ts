@@ -5,7 +5,7 @@ import type {
   SessionEntrySummary,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type { MemoryIndexTask, MemoryIndexTaskResult } from "./manager-cpu-worker-runtime.js";
 import { prepareSessionIndexInWorker } from "./manager-cpu-worker-runtime.js";
@@ -74,11 +74,13 @@ function exportOf(source: MemoryIndexPreparationInput, linesPerPage = 97) {
 function prepareSession(
   source: MemoryIndexPreparationInput,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
+  signal?: AbortSignal,
 ) {
   const { content: _content, source: _source, entry, ...settings } = source;
   return prepareSessionIndexInWorker(
     { ...settings, entry: { path: entry.path, mtimeMs: entry.mtimeMs } },
     streamExport,
+    signal,
   );
 }
 
@@ -252,5 +254,51 @@ it.each(["cancellation", "source failure"] as const)(
       await observed;
       await pool.close();
     }
+  },
+);
+
+it("does not start an indexing consumer for the first page arriving after stop", async () => {
+  const controller = new AbortController();
+  const reason = new Error("export stopped before first page");
+  using worker = vi.spyOn(WorkerTaskPool.prototype, "run");
+  await expect(
+    prepareSession(
+      input(""),
+      async (stream) => {
+        controller.abort(reason);
+        return pagedExport(1, () => "late page")(stream);
+      },
+      controller.signal,
+    ),
+  ).rejects.toBe(reason);
+  expect(worker).not.toHaveBeenCalled();
+});
+
+it.each(["page", "reset"] as const)(
+  "joins the started consumer and refuses a new %s after stop",
+  async (handoff) => {
+    const source = input("User: preserved retry");
+    const controller = new AbortController();
+    const reason = new Error("export stopped between pages");
+    await expect(
+      prepareSession(
+        source,
+        async (stream) => {
+          await exportOf(source)(stream);
+          controller.abort(reason);
+          if (handoff === "reset") {
+            await stream.onReset?.();
+          } else {
+            await exportOf(source)(stream);
+          }
+          return summary;
+        },
+        controller.signal,
+      ),
+    ).rejects.toBe(reason);
+    const retried = await prepareSession(source, exportOf(source));
+    expect({ contentHash: undefined, chunks: retried!.chunks }).toEqual(
+      prepareMemoryIndexChunks(source),
+    );
   },
 );

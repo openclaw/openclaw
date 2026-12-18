@@ -376,13 +376,16 @@ class SessionIndexPageHandoff {
 export async function prepareSessionIndexInWorker(
   input: SessionIndexPreparation,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
+  signal?: AbortSignal,
 ): Promise<{ chunks: IndexedMemoryChunk[] } | null> {
+  signal?.throwIfAborted();
   const chunks: IndexedMemoryChunk[] = [];
   const handoff = new SessionIndexPageHandoff();
   let indexed: Promise<void> | undefined;
   const startIndexing = () => {
     if (!indexed) {
-      indexed = chunkSessionPages(input, handoff, chunks).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      indexed = chunkSessionPages(input, handoff, chunks, signal).catch((error: unknown) => {
         handoff.abort(error);
         throw error;
       });
@@ -392,10 +395,12 @@ export async function prepareSessionIndexInWorker(
   };
   const summary = await streamExport({
     onPage: (page) => {
+      signal?.throwIfAborted();
       void startIndexing();
       return handoff.offer(sessionIndexPages(page));
     },
     onReset: () => {
+      signal?.throwIfAborted();
       void startIndexing();
       return handoff.offer([{ lines: [], done: false, reset: true }]);
     },
@@ -414,6 +419,7 @@ export async function prepareSessionIndexInWorker(
     return null;
   }
   await startIndexing();
+  signal?.throwIfAborted();
   return summary ? { chunks } : null;
 }
 
@@ -421,9 +427,13 @@ async function chunkSessionPages(
   input: SessionIndexPreparation,
   handoff: SessionIndexPageHandoff,
   chunks: IndexedMemoryChunk[],
+  signal?: AbortSignal,
 ) {
   const result = await sessionIndexing.run(
-    { kind: "prepare-session", input },
+    () => {
+      signal?.throwIfAborted();
+      return { kind: "prepare-session", input };
+    },
     {
       inputBytes: SESSION_INDEX_PAGE_INPUT_BYTES,
       onRequest: async (value) => {

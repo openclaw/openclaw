@@ -104,6 +104,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     candidates: MemoryEmbeddingCacheCandidate[],
     generation: MemorySemanticProviderGeneration,
   ) {
+    const signal = this.syncSignal;
     const hashes = candidates.map((candidate) => candidate.chunk.hash);
     const meta = generation.database.facts.meta;
     const providerIdentities = generation.identities.filter(
@@ -137,6 +138,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     const uniqueHashes = [...published.keys()];
     const cached = new Map<string, number[]>();
     for (let start = 0; start < uniqueHashes.length; start += pageHashes) {
+      signal?.throwIfAborted();
       const page = uniqueHashes.slice(start, start + pageHashes);
       const read = await generation.database.read(
         {
@@ -152,6 +154,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           },
         },
         () => {
+          signal?.throwIfAborted();
           if (!generation.database.isOpen) {
             throw new Error("Memory database owner is closed");
           }

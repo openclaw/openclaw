@@ -97,11 +97,15 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     signal = this.syncSignal,
   ): Promise<SessionTranscriptCorpusEntry[]> {
     signal?.throwIfAborted();
-    let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
-      config: this.cfg,
-      includeContentRevision: false,
-      readOnly: this.database.readOnly,
-    });
+    let entries = await listSessionTranscriptCorpusEntriesForAgent(
+      this.agentId,
+      {
+        config: this.cfg,
+        includeContentRevision: false,
+        readOnly: this.database.readOnly,
+      },
+      signal,
+    );
     signal?.throwIfAborted();
     entries = entries.filter((entry) => {
       const archivedSessionKey =

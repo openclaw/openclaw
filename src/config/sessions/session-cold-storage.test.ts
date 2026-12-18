@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { streamSessionEntries } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -281,6 +282,39 @@ describe("cold transcript storage workers", () => {
       expect(fixture.snapshot()).toEqual(before);
     },
   );
+
+  it("keeps the committed restore but leaves later exports cold after stop", async () => {
+    const fixture = await createBatchFixture();
+    await expectCounts(maintain(fixture), 2);
+    const controller = new AbortController();
+    const reason = new Error("batch export stopped after restoration");
+    const siblingRows = transcriptRows(fixture, fixture.secondScope.sessionId);
+    const restore = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+      async <Result>(...args: Parameters<typeof restore<Result>>) => {
+        const result = await restore<Result>(...args);
+        if (args[0].diagnostics?.kind === "cold-restore") {
+          controller.abort(reason);
+        }
+        return result;
+      },
+    );
+    await expect(
+      streamSessionEntries(
+        [fixture.scope, fixture.secondScope].map((scope) => ({
+          absPath: scope.sessionKey,
+          options: scope,
+        })),
+        controller.signal,
+      ),
+    ).rejects.toBe(reason);
+    expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+    expect(transcriptRows(fixture, fixture.secondScope.sessionId)).toEqual(siblingRows);
+    expect(
+      readSessionColdTranscript(fixture.database(), fixture.secondScope.sessionId),
+    ).toBeDefined();
+    expect(await loadTranscriptEvents(fixture.scope)).toHaveLength(3);
+  });
 
   it("reuses cold restoration execution after closing each database lease and preserves every transcript", async () => {
     const fixture = await createBatchFixture();

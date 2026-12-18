@@ -22,6 +22,7 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../../../../src/state/openclaw-agent-db.js";
+import * as agentExecution from "../../../../src/state/openclaw-agent-execution.js";
 import { tableExists } from "../../../../src/state/openclaw-state-db-schema-helpers.js";
 import { openOpenClawStateDatabase } from "../../../../src/state/openclaw-state-db.js";
 import {
@@ -93,6 +94,32 @@ function pauseDirectoryDiscovery(sessionsDir: string) {
 }
 
 describe("listSessionTranscriptCorpusEntriesForAgent", () => {
+  it("refuses database preparation after an interrupted archive scan", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      await seedSession(storePath, "cancel-inventory");
+      const controller = new AbortController();
+      const reason = new Error("corpus scan stopped");
+      const readdir = fs.readdir;
+      using prepare = vi.spyOn(agentExecution, "prepareOpenClawAgentDatabaseExecution");
+      let admittedBeforeStop = 0;
+      using discovery = vi.spyOn(fs, "readdir").mockImplementationOnce(async (...args) => {
+        const entries = await readdir(...args);
+        admittedBeforeStop = prepare.mock.calls.length;
+        controller.abort(reason);
+        return entries;
+      });
+      await expect(
+        listCorpus("main", { includeContentRevision: false }, controller.signal),
+      ).rejects.toBe(reason);
+      expect(discovery).toHaveBeenCalled();
+      expect(prepare).toHaveBeenCalledTimes(admittedBeforeStop);
+      await expect(listCorpus("main", { includeContentRevision: false })).resolves.toEqual([
+        expect.objectContaining({ sessionId: "cancel-inventory" }),
+      ]);
+    });
+  });
+
   it.each([false, true])(
     "observes committed and admitted-raw corpus changes (readOnly: %s)",
     async (readOnly) => {
