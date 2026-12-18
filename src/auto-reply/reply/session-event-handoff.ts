@@ -185,7 +185,7 @@ export function enqueueSessionEventForHost(
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   let abandoned = false;
-  let admittedSenderName: string | undefined;
+  let admittedContext: ReturnType<typeof buildSessionEventContext>;
   let senderPolicyChanged = false;
   const admissionPolicy = {
     get changed() {
@@ -381,8 +381,10 @@ export function enqueueSessionEventForHost(
     }
     const interaction = target && readSessionEventInteraction(target);
     if (interaction) {
-      await reauthorizeSessionEventInteraction(interaction);
-      senderPolicyChanged ||= interaction.senderName !== admittedSenderName;
+      senderPolicyChanged ||= await reauthorizeSessionEventInteraction(
+        interaction,
+        admittedContext,
+      );
       assertEffectCurrent();
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
@@ -666,7 +668,7 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
-    admittedSenderName = ctx.SenderName;
+    admittedContext = ctx;
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&

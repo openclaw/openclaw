@@ -287,6 +287,18 @@ async function captureSlackInteractionEventRoute(
         ) {
           return false;
         }
+        if (auth.profileUnavailable) {
+          return {
+            unavailableProfile: {
+              conversationSenderKeys:
+                chatType === "direct"
+                  ? []
+                  : Object.values(current.channelsConfig ?? {}).flatMap((room) =>
+                      Object.keys(room.toolsBySender ?? {}),
+                    ),
+            },
+          };
+        }
         return { senderName: auth.senderName };
       },
     });

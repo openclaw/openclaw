@@ -410,6 +410,18 @@ describe("registerSlackInteractionEvents", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
+  it("rechecks the global shortcut after the last direct allowlist entry is removed", async () => {
+    const { ctx, getShortcutHandler } = setupInteractions({
+      dmPolicy: "allowlist",
+      allowFrom: ["U123"],
+    });
+    await getShortcutHandler()({ ack, body: shortcutBody() });
+    const source = captureInteraction.mock.calls[0]?.[2];
+    await expect(source?.reauthorize()).resolves.toBeTruthy();
+    ctx.allowFrom = [];
+    await expect(source?.reauthorize()).resolves.toBe(false);
+  });
+
   it("enqueues structured events and updates button rows", async () => {
     const { ctx, app, act, resolveSessionKey } = interactionContext({
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
@@ -1326,16 +1338,19 @@ describe("registerSlackInteractionEvents", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
-  it("requires direct access for a workspace modal with only a user", async () => {
-    const { submit } = setupInteractions({ dmEnabled: false });
-    await submit(modalView({ callback_id: "openclaw:routing_form" }, { userId: "U444" }), "U444");
-    expect(ack).toHaveBeenCalledOnce();
-    expect(captureInteraction).not.toHaveBeenCalled();
-    expect(enqueueEvent).not.toHaveBeenCalled();
-  });
+  it.each([{ dmEnabled: false }, { allowFrom: [] }])(
+    "requires direct access for a workspace modal with only a user (%j)",
+    async (policy) => {
+      const { submit } = setupInteractions(policy);
+      await submit(modalView({ callback_id: "openclaw:routing_form" }, { userId: "U444" }), "U444");
+      expect(ack).toHaveBeenCalledOnce();
+      expect(captureInteraction).not.toHaveBeenCalled();
+      expect(enqueueEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it("captures typed modal inputs with normalized, UTF-16-safe rich text", async () => {
-    const { submit, ctx } = setupInteractions({ allowFrom: [] });
+    const { submit, ctx } = setupInteractions({ dmPolicy: "allowlist", allowFrom: ["U444"] });
     await submit(
       modalView(
         { id: "V400", callback_id: "openclaw:routing_form" },

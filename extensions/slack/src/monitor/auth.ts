@@ -44,7 +44,12 @@ type SlackChannelMembersCacheEntry = {
 
 type SlackIngressChannelType = NonNullable<SlackMessageEvent["channel_type"]>;
 type SlackSystemEventAuthorization = ({ allowed: true } | { allowed: false; reason: string }) &
-  Partial<{ channelType: SlackIngressChannelType; channelName: string; senderName: string }>;
+  Partial<{
+    channelType: SlackIngressChannelType;
+    channelName: string;
+    senderName: string;
+    profileUnavailable: true;
+  }>;
 
 const slackChannelMembersCache = new WeakMap<
   SlackMonitorContext,
@@ -447,7 +452,11 @@ export async function authorizeSlackSystemEventSender(params: {
         authMode: systemInteractiveEvent && hasAnyCommandAllowlist ? "command" : "inbound",
         mayPair: false,
       },
-      dmPolicy: isDirectMessage ? "open" : "disabled",
+      dmPolicy: !isDirectMessage
+        ? "disabled"
+        : systemInteractiveEvent
+          ? params.ctx.dmPolicy
+          : "open",
       groupPolicy: isGroupDm
         ? "allowlist"
         : systemInteractiveEvent && hasAnyCommandAllowlist
@@ -460,7 +469,10 @@ export async function authorizeSlackSystemEventSender(params: {
         groupAllowFromFallbackToAllowFrom: false,
         mutableIdentifierMatching: params.ctx.allowNameMatching ? "enabled" : "disabled",
       },
-      allowFrom: isDirectMessage ? wildcardWhenOpen(normalizedOwnerAllowFromLower) : ownerAllowFrom,
+      allowFrom:
+        isDirectMessage && !systemInteractiveEvent
+          ? wildcardWhenOpen(ownerAllowFrom)
+          : ownerAllowFrom,
       groupAllowFrom,
       command:
         systemInteractiveEvent && hasAnyCommandAllowlist
@@ -496,6 +508,9 @@ export async function authorizeSlackSystemEventSender(params: {
       channelType,
       channelName,
       ...(params.interactiveEvent && senderInfo?.name ? { senderName: senderInfo.name } : {}),
+      ...(params.refreshSender && senderInfo && "error" in senderInfo
+        ? { profileUnavailable: true }
+        : {}),
     };
   }
   if (channelType === "im" || !channelId) {

@@ -37,6 +37,11 @@ to the person who used the control. This also applies when the interaction
 runs in a shared session or selects a message written by someone else. OpenClaw
 checks access again before queued work starts.
 
+If Slack can't load your profile, OpenClaw can still apply tool rules that
+match your Slack user ID. If your name could change which tools the agent
+can use, OpenClaw stops the request before the agent starts. Try again when
+Slack can load your profile.
+
 OpenClaw acknowledges shortcuts and modal submissions to Slack before it
 checks whether it can queue the request. If the startup log says Slack
 interaction follow-ups are disabled, send your request as a message.

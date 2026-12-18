@@ -9,6 +9,8 @@ import { attachBoltIngress, type SlackIngressQueue } from "./src/monitor/ingress
 import { createMonitorTestContext } from "./src/monitor/monitor-context.test-support.js";
 import { setSlackRuntime } from "./src/runtime.js";
 
+export { resolveSlackGroupToolPolicy } from "./src/group-policy.js";
+
 export function createSlackShortcut(params: {
   runtime: PluginRuntime;
   cfg: OpenClawConfig;
@@ -16,7 +18,8 @@ export function createSlackShortcut(params: {
   actionTs: string;
   senderId: string;
   initialName?: string;
-  profileFailure?: "once" | "ongoing";
+  profileFailure?: "once" | "ongoing" | "nameless";
+  global?: boolean;
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
     channelId: "slack",
@@ -56,7 +59,9 @@ export function createSlackShortcut(params: {
   } else {
     lookup.mockRejectedValueOnce(new Error("Profile unavailable"));
   }
-  if (params.profileFailure) {
+  if (params.profileFailure === "nameless") {
+    lookup.mockResolvedValue({ ok: true, user: { id: params.senderId } });
+  } else if (params.profileFailure) {
     const outage = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
     if (params.profileFailure === "once") {
       lookup.mockRejectedValueOnce(outage);
@@ -83,13 +88,17 @@ export function createSlackShortcut(params: {
       let acknowledged = false;
       await receive({
         body: {
-          type: "message_action",
+          ...(params.global
+            ? { type: "shortcut" as const }
+            : {
+                type: "message_action" as const,
+                channel: { id: "C1" },
+                message: { ts: "1700000000.000001", user: "U2" },
+              }),
           action_ts: params.actionTs,
           callback_id: "inspect",
           team: { id: "T1" },
-          channel: { id: "C1" },
           user: { id: params.senderId },
-          message: { ts: "1700000000.000001", user: "U2" },
         },
         ack: async () => {
           acknowledged = true;

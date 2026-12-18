@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import {
   createHostIngressFixture,
   ingressInput,
@@ -10,12 +11,20 @@ import {
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
-import { resolveToolsBySender } from "../../config/tools-by-sender.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { buildGatewayRestartResumeText } from "../../gateway/session-restart-resume-prompt.js";
+import {
+  addChannelAllowFromStoreEntry,
+  removeChannelAllowFromStoreEntry,
+} from "../../pairing/pairing-store.js";
+import { readChannelAllowFromStore } from "../../pairing/pairing-store.read.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../../plugins/legacy-sdk-resource-host.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { markPluginRegistryActive } from "../../plugins/registry-lifecycle.js";
 import { createOwnershipRecord } from "../../plugins/registry-ownership.test-support.js";
@@ -182,35 +191,54 @@ it("runs a channel event under the group policy of the conversation its producer
 it("keeps the admitted channel requester on a policy retry and refuses revoked interactions", async () => {
   const channel = "slack";
   const accountId = "team";
+  type ShortcutProfile = {
+    senderId: string;
+    initialName?: string;
+    profileFailure?: "once" | "ongoing" | "nameless";
+    global?: boolean;
+  };
+  const { createSlackShortcut, resolveSlackGroupToolPolicy } = await loadBundledPluginFacade<{
+    resolveSlackGroupToolPolicy: NonNullable<
+      NonNullable<ChannelPlugin["groups"]>["resolveToolPolicy"]
+    >;
+    createSlackShortcut: (
+      params: {
+        runtime: ReturnType<typeof createPluginRuntime>;
+        cfg: OpenClawConfig;
+        stateDir: string;
+        actionTs: string;
+      } & ShortcutProfile,
+    ) => {
+      receive: () => Promise<void>;
+      stop: () => void;
+      replace: () => void;
+      close: () => Promise<void>;
+    };
+  }>({ pluginId: channel, artifactBasename: "interaction.test-api.js" });
   const plugin: ChannelPlugin = {
     ...createChannelTestPluginBase({ id: channel }),
-    groups: {
-      resolveToolPolicy: (group) => {
-        if (group.accountId !== accountId) {
-          return undefined;
-        }
-        if (group.groupId?.toUpperCase() === "C99") {
-          return { deny: ["exec"] };
-        }
-        if (group.groupId?.toUpperCase() === "C1" && group.groupSpace === "T1") {
-          return resolveToolsBySender({
-            ...group,
-            toolsBySender: {
-              "id:U1": { deny: ["edit"] },
-              "name:ada": { deny: ["web_search"] },
-              "*": { deny: ["write"] },
-            },
-          });
-        }
-        return undefined;
-      },
-    },
+    groups: { resolveToolPolicy: resolveSlackGroupToolPolicy },
   };
   await withTestChannelRegistry(plugin, () =>
     withOpenClawTestState({ label: "channel-interaction" }, async ({ env, stateDir }) => {
       let config: OpenClawConfig = {
         agents: { entries: { main: {} } },
-        channels: { slack: { groupPolicy: "open", allowFrom: ["U5", "U1"] } },
+        channels: {
+          slack: {
+            groupPolicy: "open",
+            dmPolicy: "pairing",
+            channels: {
+              "team:T1:channel:C1": {
+                toolsBySender: {
+                  "id:U1": { deny: ["edit"] },
+                  "name:ada": { deny: ["web_search"] },
+                  "*": { deny: ["write"] },
+                },
+              },
+              "team:T1:channel:C99": { tools: { deny: ["exec"] } },
+            },
+          },
+        },
         tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
       };
       openOpenClawStateDatabase({ env });
@@ -223,10 +251,13 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const database = openOpenClawAgentDatabase({ agentId: "main", env });
       const host = createHostIngressFixture(channel, config, { getRuntimeConfig: () => config });
       const runtime = createPluginRuntime();
+      const sdkResources = new LegacyPluginSdkResourceHost();
+      onTestFinished(() => sdkResources.close());
+      bindLegacyPluginSdkResourceHost(host.owner.resolveGatewayContext, sdkResources);
       bindGatewayContextResolver(runtime, host.owner.resolveGatewayContext);
-      bindGatewayContextResolver(runtime.subagent, () =>
-        host.owner.isLive() ? host.gateway : undefined,
-      );
+      const resolveChannelGateway = () => (host.owner.isLive() ? host.gateway : undefined);
+      bindGatewayContextResolver(resolveChannelGateway, host.owner.resolveGatewayContext);
+      bindGatewayContextResolver(runtime.subagent, resolveChannelGateway);
       const builder = createRuntimeTestRegistry(runtime);
       onTestFinished(async () => void (await disposePluginRegistryInstances(builder.registry)));
       const record = createOwnershipRecord(channel, { origin: "bundled" });
@@ -274,7 +305,14 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         const context = inbound.buildContext({ ...message, channelIngress });
         const expectedTarget = await captureInteraction("main", sessionKey, {
           context,
-          reauthorize: async () => allowed && { senderName: profiles.get(senderId) },
+          reauthorize: async () => {
+            if (!allowed) {
+              return false;
+            }
+            return context.SenderName && !profiles.has(senderId)
+              ? { unavailableProfile: { conversationSenderKeys: [] } }
+              : { senderName: profiles.get(senderId) };
+          },
         });
         return (destination = to) =>
           system.enqueueSessionEvent("Interaction", {
@@ -292,21 +330,25 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       }
       const attempts: unknown[] = [];
       const starts: unknown[] = [];
-      let beforeShortcutStart: (() => void) | undefined;
+      let beforeShortcutStart: (() => void | Promise<void>) | undefined;
       using boundary = vi
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
         .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
           const execution = replyOptions?.internalEventExecution;
+          const capabilityProfile = await prepareConversationCapabilityProfile({
+            requesterOrigin: captureInboundRequesterOrigin(ctx),
+            config: cfg,
+            agentId: "main",
+            sessionKey: ctx.SessionKey,
+            messageProvider: ctx.OriginatingChannel,
+            agentAccountId: ctx.AccountId,
+          });
           const attempt = {
             sender: ctx.SenderId,
             owner: getCommandOwnerAuthority(ctx)?.isCurrent() ?? false,
             principal: replyOptions?.sessionPrincipalTurn,
-            senderPolicy: resolveSenderToolPolicy({
-              ...captureInboundRequesterOrigin(ctx),
-              config: cfg,
-              agentId: "main",
-            })?.deny,
-            roomPolicy: resolveInboundConversationToolPolicy({ ctx, config: cfg })?.deny,
+            senderPolicy: capabilityProfile.policy.senderPolicy?.deny,
+            roomPolicy: capabilityProfile.policy.groupPolicy?.deny,
           };
           attempts.push(attempt);
           if (attempts.length === 1) {
@@ -325,10 +367,20 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             setRuntimeConfigSnapshot(config);
             execution?.assertCurrent?.();
           }
-          beforeShortcutStart?.();
+          await beforeShortcutStart?.();
           await execution?.beforeStart?.();
           execution?.onStarted?.("interaction-run");
-          starts.push(attempt);
+          starts.push({
+            ...attempt,
+            name: ctx.SenderName,
+            tools: projectConversationToolNames({
+              capabilityProfile,
+              toolNames: ["read", "write", "edit", "web_search"],
+              warn: (message) => {
+                throw new Error(message);
+              },
+            }),
+          });
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         });
       await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
@@ -389,39 +441,25 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       if (!instance) {
         throw new Error("Missing registered Slack instance");
       }
-      type ShortcutProfile = {
-        senderId: string;
-        initialName?: string;
-        profileFailure?: "once" | "ongoing";
-      };
-      const { createSlackShortcut } = await loadBundledPluginFacade<{
-        createSlackShortcut: (
-          params: {
-            runtime: typeof runtime;
-            cfg: OpenClawConfig;
-            stateDir: string;
-            actionTs: string;
-          } & ShortcutProfile,
-        ) => {
-          receive: () => Promise<void>;
-          stop: () => void;
-          replace: () => void;
-          close: () => Promise<void>;
-        };
-      }>({ pluginId: channel, artifactBasename: "interaction.test-api.js" });
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
-      const expectCompleted = async (receipt: ReturnType<typeof system.enqueueSessionEvent>) => {
+      const expectCompleted = async (
+        receipt: ReturnType<typeof system.enqueueSessionEvent>,
+        scenario: string,
+      ) => {
         const acceptance = await receipt.accepted;
         if (!acceptance.ok) {
-          throw acceptance.cause ?? new Error(acceptance.error);
+          throw new Error(`${scenario}: ${acceptance.error}`, { cause: acceptance.cause });
         }
-        await expect(receipt.settled).resolves.toMatchObject({
+        await expect(receipt.settled, scenario).resolves.toMatchObject({
           status: "completed",
           executionStarted: true,
         });
       };
       const retired = { ...stopped, error: expect.stringContaining("interaction access ended") };
-      const outcomes = [];
+      const pairing = { channel, accountId, entry: "U9", env };
+      await expect(addChannelAllowFromStoreEntry(pairing)).resolves.toMatchObject({
+        changed: true,
+      });
       const scenarios: (ShortcutProfile & { retire?: "stop" | "replace"; refuse?: boolean })[] = [
         { senderId: "U5" },
         { senderId: "U5", initialName: "Grace" },
@@ -430,6 +468,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { senderId: "U1", initialName: "Ada", profileFailure: "ongoing" },
         { senderId: "U5", initialName: "Ada", profileFailure: "once" },
         { senderId: "U5", initialName: "Ada", profileFailure: "ongoing", refuse: true },
+        { senderId: "U6", profileFailure: "ongoing", refuse: true },
+        { senderId: "U7", profileFailure: "nameless" },
+        { senderId: "U9", global: true, initialName: "Ada" },
+        { senderId: "U9", global: true, initialName: "Ada", refuse: true },
       ];
       for (const { retire, refuse, ...profile } of scenarios) {
         const shortcut = instance.run(() =>
@@ -443,7 +485,20 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         );
         try {
           enqueue.mockClear();
-          beforeShortcutStart = retire ? shortcut[retire] : undefined;
+          const before = attempts.length;
+          if (profile.global) {
+            beforeShortcutStart = async () => {
+              await expect(
+                readChannelAllowFromStore(channel, process.env, accountId),
+              ).resolves.toHaveLength(1);
+              if (refuse) {
+                const revoked = await removeChannelAllowFromStoreEntry(pairing);
+                expect(revoked).toMatchObject({ changed: true, allowFrom: [] });
+              }
+            };
+          } else if (retire) {
+            beforeShortcutStart = shortcut[retire];
+          }
           await instance.run(shortcut.receive);
           expect(enqueue).toHaveBeenCalledOnce();
           const receipt = enqueue.mock.results[0];
@@ -451,28 +506,36 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             throw new Error("Missing Slack shortcut receipt");
           }
           if (retire || refuse) {
-            outcomes.push(await receipt.value.settled);
+            const outcome = await receipt.value.settled;
+            expect.soft(outcome).toMatchObject(retire || profile.global ? retired : stopped);
           } else {
-            await expectCompleted(receipt.value);
+            await expectCompleted(
+              receipt.value,
+              `${profile.senderId} ${profile.profileFailure ?? profile.initialName ?? "recovered"}`,
+            );
+            if (profile.senderId === "U1") {
+              expect.soft(attempts.length - before).toBe(1);
+            }
           }
         } finally {
           beforeShortcutStart = undefined;
           await shortcut.close();
         }
       }
+      const beforeRename = attempts.length;
       const byId = await capture(main, "U1");
       profiles.set("U1", "Grace");
-      await expectCompleted(byId());
-      expect({ outcomes, started: starts.slice(beforeRecovery) }).toMatchObject({
-        outcomes: [retired, retired, stopped],
-        started: [
-          { sender: "U5", roomPolicy: ["web_search"] },
-          { sender: "U5", roomPolicy: ["web_search"] },
-          { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
-          { sender: "U5", roomPolicy: ["web_search"] },
-          { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
-        ],
-      });
+      await expectCompleted(byId(), "ID policy after rename");
+      expect.soft(attempts.length - beforeRename).toBe(1);
+      expect(starts.slice(beforeRecovery)).toMatchObject([
+        { sender: "U5", roomPolicy: ["web_search"] },
+        { sender: "U5", roomPolicy: ["web_search"] },
+        { sender: "U1", name: undefined, tools: ["write", "web_search"] },
+        { sender: "U5", name: "Ada", tools: ["read", "write", "edit"] },
+        { sender: "U7", name: undefined, tools: ["read", "edit", "web_search"] },
+        { sender: "U9", roomPolicy: undefined },
+        { sender: "U1", name: "Grace", tools: ["write", "web_search"] },
+      ]);
       const missing = await capture(main, "U4");
       profiles.delete("U4");
       await expect(missing().settled).resolves.toMatchObject(stopped);

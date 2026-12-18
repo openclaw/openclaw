@@ -6,7 +6,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
-import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   captureRequesterOrigin,
@@ -34,6 +34,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
+import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
 import type {
@@ -76,6 +77,7 @@ import {
   type PreparedCommandOwnerAuthority,
 } from "../command-owner-facts.js";
 import { readChannelOperatorRefusal, readVerifiedChannelRequester } from "../requester-profile.js";
+import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import {
   captureInboundRequesterOrigin,
@@ -84,9 +86,14 @@ import {
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
+type InteractionSender = {
+  senderName?: string;
+  unavailableProfile?: { conversationSenderKeys: string[] };
+};
+
 export type SessionEventInteraction = Readonly<{
   context: BuiltChannelInboundEventContext;
-  reauthorize: () => Promise<false | { senderName?: string }>;
+  reauthorize: () => Promise<false | InteractionSender>;
 }>;
 
 type CapturedSessionEventInteraction = SessionEventInteraction & { senderName?: string };
@@ -652,7 +659,10 @@ export function readSessionEventInteraction(target: SessionEventTarget) {
   return interaction;
 }
 
-function interactionNeedsSenderName(context: BuiltChannelInboundEventContext, name: string) {
+function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: InteractionSender) {
+  if (!refreshed.unavailableProfile && context.SenderName === refreshed.senderName) {
+    return false;
+  }
   const config = getSessionEventRuntimeConfig();
   const policies = (senderName?: string) => {
     const ctx = { ...context, SenderName: senderName };
@@ -665,26 +675,46 @@ function interactionNeedsSenderName(context: BuiltChannelInboundEventContext, na
       conversation: resolveInboundConversationToolPolicy({ ctx, config }),
     };
   };
-  return !isDeepStrictEqual(policies(name), policies());
+  const current = policies(refreshed.senderName);
+  if (!refreshed.unavailableProfile) {
+    return !isDeepStrictEqual(current, policies(context.SenderName));
+  }
+  const agent = context.AgentId ? resolveAgentConfig(config, context.AgentId) : undefined;
+  const keys = [
+    ...Object.keys(agent?.tools?.toolsBySender ?? {}),
+    ...Object.keys(config.tools?.toolsBySender ?? {}),
+    ...refreshed.unavailableProfile.conversationSenderKeys,
+  ];
+  const names = new Set<string>();
+  if (context.SenderName) {
+    names.add(context.SenderName);
+  }
+  for (const key of keys) {
+    const parsed = parseToolsBySenderTypedKey(key);
+    if (parsed?.type === "name") {
+      names.add(parsed.value);
+    }
+  }
+  for (const name of names) {
+    if (!isDeepStrictEqual(current, policies(name))) {
+      throw new Error(
+        "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
+      );
+    }
+  }
+  return false;
 }
 
 export async function reauthorizeSessionEventInteraction(
   interaction: CapturedSessionEventInteraction,
+  admitted: RuntimeMsgContext,
 ) {
   const { context } = interaction;
   const refreshed = await interaction.reauthorize();
   if (!refreshed) {
     throw new Error("Channel interaction access ended before execution");
   }
-  if (
-    interaction.senderName &&
-    !refreshed.senderName &&
-    interactionNeedsSenderName(context, interaction.senderName)
-  ) {
-    throw new Error(
-      "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
-    );
-  }
+  const changed = interactionSenderPolicyChanged(admitted, refreshed);
   const owner = getCommandOwnerAuthority(context);
   if (owner?.channelPrincipal) {
     const { channelId, accountId, senderId } = owner.channelPrincipal;
@@ -706,6 +736,8 @@ export async function reauthorizeSessionEventInteraction(
     throw new Error("Channel interaction requester is no longer current");
   }
   interaction.senderName = refreshed.senderName;
+  admitted.SenderName = refreshed.senderName;
+  return changed;
 }
 
 export function readSessionEventTargetScheduledRequesterRef(
