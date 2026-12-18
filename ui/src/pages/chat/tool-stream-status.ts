@@ -4,6 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
+import { readContextHandoff } from "../../../../src/shared/context-handoff-fact.js";
 import {
   isCompletedModelFallback,
   readRequestedFastMode,
@@ -294,6 +295,27 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   }, FALLBACK_TOAST_DURATION_MS);
 }
 
+function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEventPayload) {
+  const { phase, provider, model, contextHandoff } = payload.data;
+  if ((phase !== "start" && phase !== "model") || !acceptsToolStreamSession(host, payload)) {
+    return;
+  }
+  if (
+    phase === "start" &&
+    host.chatContextHandoff &&
+    host.chatContextHandoff.runId !== payload.runId
+  ) {
+    host.chatContextHandoff = null;
+  }
+  const fact =
+    phase === "model" && typeof provider === "string" && typeof model === "string"
+      ? readContextHandoff(contextHandoff, `${provider}/${model}`)
+      : undefined;
+  if (fact && !fact.idle) {
+    host.chatContextHandoff = { ...fact, runId: payload.runId };
+  }
+}
+
 function handleLifecycleApprovalEvent(host: ToolStreamHost, payload: AgentEventPayload): boolean {
   const phase = toTrimmedString(payload.data?.phase);
   if (phase !== "waiting-approval" && phase !== "approval-resolved") {
@@ -403,6 +425,7 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
       return true;
     }
     handleLifecycleCompactionEvent(host, payload);
+    handleLifecycleContextHandoff(host, payload);
   } else if (payload.stream !== "fallback") {
     return false;
   }

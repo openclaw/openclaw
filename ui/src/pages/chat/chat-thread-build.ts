@@ -518,6 +518,11 @@ export function buildChatItems(
       items.push(inline);
     }
   }
+  // The latest turn shows the view its running request was sent until a saved reply records it.
+  const live = props.liveContextHandoff;
+  if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
+    handoffs.set(live.route, { ...live, detail: t("chat.systemNotice.contextHandoffSent") });
+  }
   settleHandoff();
   const group = (source: ChatItem[], onset?: Extract<ChatItem, { kind: "stream" }>) =>
     groupChatDisplayItems(

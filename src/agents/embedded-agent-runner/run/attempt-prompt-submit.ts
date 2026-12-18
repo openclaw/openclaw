@@ -8,7 +8,11 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
+import {
+  type ContextHandoffRecord,
+  emitContextHandoff,
+  withContextHandoff,
+} from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -77,6 +81,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     EmbeddedRunAttemptParams,
     | "promptCacheKey"
     | "replayCurrentTranscript"
+    | "runId"
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
@@ -241,6 +246,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
             assertRequestCurrent();
           }
           if (foregroundRequest) {
+            if (!attemptDispatched && input.contextHandoff) {
+              emitContextHandoff({
+                runId: attempt.runId,
+                sessionKey: attempt.sessionKey,
+                provider: model.provider,
+                model: model.id,
+                record: input.contextHandoff,
+              });
+            }
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
