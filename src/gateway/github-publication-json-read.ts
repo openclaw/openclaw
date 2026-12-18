@@ -48,6 +48,9 @@ export function createGitHubPublicationJsonReader(params: {
     });
     assertCurrent();
     if (response.code !== 0 || response.error) {
+      if (requireSuccess && isGitHubPublicationRejection(response.stderr.toString("utf8"))) {
+        throw unavailable();
+      }
       if (
         requireSuccess ||
         (query?.requireResponse && !isGitHubPublicationRejection(response.stderr.toString("utf8")))

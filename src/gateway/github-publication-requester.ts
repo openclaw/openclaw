@@ -126,13 +126,13 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
       requestedScopes: ["operator.write"],
       allowedScopes: scopes,
     });
-  requester.assertCurrent();
+  requester.assertInvocationCurrent();
   return {
     scopes,
     operatorWrite,
-    assertCurrent: requester.assertCurrent,
+    assertCurrent: requester.assertInvocationCurrent,
     assertOperatorWrite: () => {
-      requester.assertCurrent();
+      requester.assertInvocationCurrent();
       if (!operatorWrite) {
         throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
       }

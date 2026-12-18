@@ -305,7 +305,7 @@ export function createGitHubPublicationCoordinator(params: {
             const policy = requester;
             const assertRequester = () => {
               assertCurrent();
-              policy.assertCurrent();
+              policy.assertInvocationCurrent();
             };
             const updateTargetDigest = gitHubPublicationUpdateTargetDigest(row);
             let target = await prepareGitHubPublicationTarget({

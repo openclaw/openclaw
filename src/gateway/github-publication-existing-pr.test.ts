@@ -481,6 +481,80 @@ describe("shared publication to a prepared original PR", () => {
     );
   });
 
+  it.each(["forbidden", "not found", "unavailable", "rate limit"] as const)(
+    "classifies interrupted bound publication branch preflight: %s",
+    async (failure) => {
+      const f = await fixture(true);
+      f.afterPush(async () => {
+        throw Object.assign(new Error("Gateway stopped after the accepted push"), {
+          name: "AbortError",
+        });
+      });
+      await expect(f.publish("interrupted-preflight")).rejects.toThrow(
+        "Gateway stopped after the accepted push",
+      );
+      f.afterPush(undefined);
+      const pending = (await f.coordinator.latestShared(f.publicationSession))!.result;
+      const headCommit = f.pr.head.sha;
+      expect(pending.status).toBe("publishing");
+      expect(f.readReceipt(pending.requestId)).toMatchObject({ head_commit: headCommit });
+      await fs.writeFile(path.join(f.local.cwd, "later.txt"), "later staged work\n");
+      await f.local.git("add", "later.txt");
+      await fs.writeFile(path.join(f.local.cwd, "later.txt"), "later unstaged work\n");
+      await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "unrequested continuation\n");
+      const before = await readPublicationWorktreeState(f.local);
+      let unavailable = true;
+      const branchEndpoint = `repos/${f.headRepo.full_name}/branches/${encodeURIComponent(f.pr.head.ref)}`;
+      const deniedReads: string[] = [];
+      overrideCommands((argv) => {
+        if (!unavailable || !argv.includes(branchEndpoint)) {
+          return undefined;
+        }
+        deniedReads.push(branchEndpoint);
+        const reason =
+          failure === "forbidden"
+            ? "gh: Forbidden (HTTP 403)"
+            : failure === "not found"
+              ? "gh: Not Found (HTTP 404)"
+              : failure === "unavailable"
+                ? "gh: Service Unavailable (HTTP 503)"
+                : "gh: API rate limit exceeded (HTTP 403)";
+        return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+      });
+      const restarted = f.restart();
+      await restarted.resumeSessionRequests();
+      const result = await restarted.readAsync(pending.requestId);
+      if (failure === "forbidden" || failure === "not found") {
+        expect(result, JSON.stringify(result)).toMatchObject({
+          requestId: pending.requestId,
+          status: "failed",
+          code: "unavailable",
+          nextAction: expect.stringContaining("write eligibility"),
+        });
+      } else {
+        expect(result, JSON.stringify(result)).toMatchObject({
+          requestId: pending.requestId,
+          status: "publishing",
+        });
+        unavailable = false;
+        await restarted.resumeSessionRequests();
+        expect(await restarted.readAsync(pending.requestId)).toMatchObject({
+          requestId: pending.requestId,
+          status: "published",
+          url: f.pr.html_url,
+          headCommit,
+        });
+      }
+      expect(deniedReads).toHaveLength(1);
+      expect(f.pr.head.sha).toBe(headCommit);
+      expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+      expect((await restarted.latestShared(f.publicationSession))!.result.requestId).toBe(
+        pending.requestId,
+      );
+      f.expectWrites(1);
+    },
+  );
+
   it.each([
     "rate limit",
     "service unavailable",
