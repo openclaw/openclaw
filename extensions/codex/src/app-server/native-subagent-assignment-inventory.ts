@@ -1098,6 +1098,9 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (surviving) {
+            if (surviving.submission) {
+              this.savedAdmissions.add(surviving.submission);
+            }
             const agentPath = batch.workerPaths
               .get(surviving.nativeParentThreadId)
               ?.get(childThreadId);

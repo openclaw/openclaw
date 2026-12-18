@@ -62,6 +62,7 @@ type SubmissionCustody = {
   release: () => void;
   recorded: Promise<void>;
   restartProtected: boolean;
+  assignmentOnly?: boolean;
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -432,22 +433,34 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  capture(
+  restoreAssignment(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    this.registerSubmission(state, receipt, { assignmentOnly: true });
+  }
+
+  private registerSubmission(
     state: ParentState,
     receipt: CodexNativeSubagentSubmission,
-    owner?: ParentOwner,
-    persist = false,
-    completionCustody = owner?.completionCustody,
-  ): void {
+    {
+      owner,
+      persist,
+      completionCustody,
+      assignmentOnly,
+    }: {
+      owner?: ParentOwner;
+      persist?: boolean;
+      completionCustody?: AgentHarnessCompletionCustody;
+      assignmentOnly?: boolean;
+    },
+  ): SubmissionCustody | undefined {
     if (this.disposed || !this.isCurrent(state)) {
-      return;
+      return undefined;
     }
     const entries = this.pending.get(state) ?? new Map<string, SubmissionCustody>();
     const key = `${receipt.parentTurnId}\0${receipt.callId}\0${receipt.childThreadId}`;
     if (entries.has(key)) {
-      return;
+      return undefined;
     }
-    const foreground = state.owners.size > 0;
+    const foreground = !assignmentOnly && state.owners.size > 0;
     const custody: SubmissionCustody = {
       completionCustody: completionCustody?.retain(),
       receipt,
@@ -455,11 +468,26 @@ export class CodexNativeSubagentSubmissionOwner {
       release: foreground ? this.dependencies.retain(state, receipt.childThreadId) : () => {},
       recorded: Promise.resolve(),
       restartProtected: !persist,
-      phase: foreground ? "captured" : "detached",
+      assignmentOnly,
+      phase: assignmentOnly ? "promoting" : foreground ? "captured" : "detached",
       attempt: 0,
     };
     entries.set(key, custody);
     this.pending.set(state, entries);
+    return custody;
+  }
+
+  capture(
+    state: ParentState,
+    receipt: CodexNativeSubagentSubmission,
+    owner?: ParentOwner,
+    persist = false,
+    completionCustody = owner?.completionCustody,
+  ): void {
+    const custody = this.registerSubmission(state, receipt, { owner, persist, completionCustody });
+    if (!custody) {
+      return;
+    }
     if (persist) {
       const assignment = this.dependencies.recordPendingAssignment(
         state,
@@ -810,7 +838,7 @@ export class CodexNativeSubagentSubmissionOwner {
   ): void {
     const custody = this.queuedCustody(state, submission);
     const parentThreadId = this.nativeParentThreadId(state, submission.childThreadId);
-    const save = (current = custody?.completionCustody) => {
+    const save = (current = custody?.completionCustody ?? hold) => {
       const write = this.dependencies.recordPendingAssignment(state, submission, parentThreadId, {
         completion,
         custody: current,
@@ -971,13 +999,15 @@ export class CodexNativeSubagentSubmissionOwner {
     child: ChildState,
     completion?: CodexNativeSubagentCompletion,
   ): void {
-    for (const { receipt, phase } of this.childSubmissions(state, child)) {
+    for (const custody of this.childSubmissions(state, child)) {
+      const { receipt } = custody;
       if (
         completion &&
-        phase === "promoting" &&
+        custody.phase !== "settled" &&
         receipt.submissionId === child.nativeTurnId &&
         this.isCurrent(state)
       ) {
+        this.transferExecution(custody);
         this.persistCompletion(state, receipt, completion, child.completionCustody);
       }
       this.dependencies.admissionCustody.submissionInteraction(state, receipt)?.release();
@@ -996,6 +1026,7 @@ export class CodexNativeSubagentSubmissionOwner {
           if (
             (child.completionDelivery?.isConsumed() ||
               (child.subscriptionClosed && !child.pendingCompletion)) &&
+            !custody.assignmentOnly &&
             state.submissionStore
           ) {
             await state.submissionStore.consume(custody.receipt, () =>
@@ -1027,6 +1058,7 @@ export class CodexNativeSubagentSubmissionOwner {
         await custody.recorded;
         assertAdmission();
         if (
+          !custody.assignmentOnly &&
           state.submissionStore &&
           !(await state.submissionStore.consume(custody.receipt, assertAdmission))
         ) {

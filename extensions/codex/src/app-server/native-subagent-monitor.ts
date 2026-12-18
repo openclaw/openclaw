@@ -561,6 +561,14 @@ class Monitor {
         child.recoverInitialAssignment = !readCodexNativeSubagentRunId(assignment.runId)?.turnId
           ? true
           : undefined;
+        if (
+          assignment.submission &&
+          !assignment.recordedCompletion &&
+          recovery.nativeTurnId === assignment.nativeTurnId &&
+          !recovery.resumable
+        ) {
+          this.submissions.restoreAssignment(state, assignment.submission);
+        }
         this.recordRecoveredChildTurn(state, child, recovery);
         if (recovery.resumable) {
           this.settleResumableChild(state, child);
@@ -1873,7 +1881,10 @@ class Monitor {
     this.submissions.settleChildInput(
       state,
       childState,
-      completion === childState.fallbackCompletion ? undefined : acceptedCompletion,
+      completion === childState.fallbackCompletion ||
+        (childState.cancellationRequested && acceptedCompletion.status === "cancelled")
+        ? undefined
+        : acceptedCompletion,
     );
     releaseNativeModelExecution(childState);
     childState.terminal = true;

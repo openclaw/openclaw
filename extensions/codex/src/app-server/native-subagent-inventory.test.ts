@@ -3583,6 +3583,95 @@ describe("native pending assignment inventory through registered monitor admissi
     await client.startTurn("followup-turn");
     return { f, client, parent, first };
   }
+  it.each([
+    ["embedded", false],
+    ["pending", false],
+    ["embedded", true],
+    ["pending", true],
+  ] as const)(
+    "saves a restored assignment before delivery (%s receipt, retry=%s)",
+    async (receipt, retry) => {
+      const f = await fixture({ sqlite: true });
+      const { second, submission, save } = submittedReply(f);
+      const pending = receipt === "pending";
+      let writes = 0;
+      interceptMutation(f, async (mut, commit) => {
+        if (!pending && mut.kind === "record-native-subagent-submission") {
+          return false;
+        }
+        if (mut.kind === "record-native-subagent-assignment" && mut.assignment.recordedCompletion) {
+          writes++;
+          if (retry && writes === 1) {
+            return false;
+          }
+        }
+        return commit();
+      });
+      expect(await save()).toBe(pending);
+      expect(await f.record({ ...second, submission })).toBe(true);
+      expect(storedReceipts(f)).toHaveLength(pending ? 1 : 0);
+      const client = createClient();
+      const history = createDeferred<History>();
+      const release = createDeferred<void>();
+      const first = finalHistory("first-turn", "Original result");
+      const active = prependHistory(
+        threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+        first,
+      );
+      let held = false;
+      client.setThreadReadFactory("child-thread", () => {
+        if (pending && !held) {
+          held = true;
+          return history.promise;
+        }
+        return active;
+      });
+      const parent = await f.register(client);
+      onTestFinished(async () => {
+        release.resolve();
+        history.resolve(active);
+        client.close();
+        parent.closeCaller();
+      });
+      await parent.ready;
+      expect(held).toBe(pending);
+      expect(parent.listPendingChildren()).toContainEqual(
+        expect.objectContaining({ runId: second.runId }),
+      );
+      await parent.unregister();
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      f.deliver.mockImplementationOnce(async ({ completionCustody }) => {
+        assert(completionCustody?.isCurrent());
+        await release.promise;
+        return { delivered: true, path: "direct" };
+      });
+      const completed = completeChild(client, "Only reply", second.nativeTurnId);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: second.runId, result: "Only reply" }),
+        );
+        if (retry) {
+          expect(writes).toBe(1);
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        const store = f.newBindingStore();
+        expect(
+          await store.readNativeSubagentAssignments?.(f.identity, f.historyOwner()),
+        ).toMatchObject([{ ...second, submission, recordedCompletion: { result: "Only reply" } }]);
+        expect(writes).toBe(retry ? 2 : 1);
+      } finally {
+        release.resolve();
+        history.resolve(active);
+        await completed;
+      }
+      await vi.waitFor(async () => {
+        expect(await f.assignments()).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+      });
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    },
+  );
   it("recovers the only queued answer after restoring a receipt without its assignment", async () => {
     let refused = false;
     const { f, client, parent, first } = await startQueuedTurns(false, (inv) =>
