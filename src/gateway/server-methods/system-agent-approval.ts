@@ -405,6 +405,8 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         if (!reply) {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");
         }
+        // The refusal completes without an approval owner to release our retention.
+        releaseCancellation();
         const guidance =
           configReview.retry === "arguments"
             ? "No change was made. Retry with config set and the complete updated args list so the command and its credential arguments can be reviewed together."

@@ -524,6 +524,10 @@ export function releaseAgentRunApprovalAuthorityCancellation(
   getAgentRunRegistryState().approvalClaimCancellationSignals?.delete(authority.claimId);
 }
 
+export function retainedAgentRunApprovalAuthorityCancellationCountForTest(): number {
+  return getAgentRunRegistryState().approvalClaimCancellationSignals?.size ?? 0;
+}
+
 export function isAgentRunApprovalAuthorityToolCancelled(
   authority: AgentRunDelegatedAuthority,
 ): boolean {
