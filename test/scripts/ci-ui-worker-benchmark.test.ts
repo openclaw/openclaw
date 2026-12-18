@@ -33,6 +33,18 @@ describe("UI worker-count measurement", () => {
         { directory: "/sys/fs/cgroup/job", counters: { "cpu.max": "200000 100000" } },
       ]),
     ).toThrow("below four");
+    const disabled = { directory: "/sys/fs/cgroup/job", counters: { "cpu.max": null } };
+    const reader = (code: string, controllers: string) => ({
+      readFileSync(file: string) {
+        if (file.endsWith("cpu.max")) {
+          throw Object.assign(new Error(code), { code });
+        }
+        return controllers;
+      },
+    });
+    expect(() => assertUiCpuQuotas([disabled], reader("ENOENT", "memory io"))).not.toThrow();
+    expect(() => assertUiCpuQuotas([disabled], reader("ENOENT", "cpu memory"))).toThrow("missing");
+    expect(() => assertUiCpuQuotas([disabled], reader("EACCES", "memory io"))).toThrow("missing");
   });
 
   it("retains assertion names and rejects skipped or todo cases", () => {
@@ -194,29 +206,32 @@ describe("UI worker-count measurement", () => {
     }
   });
 
-  it("records hosted setup failures and preserves an existing terminal result", () => {
-    const pilot = readWorkflow(".github/workflows/openclaw-performance.yml").jobs.ui_worker_pilot;
-    const finalizer = pilot.steps.find(
-      (step: { name?: string }) => step.name === "Finalize pilot evidence",
-    );
-    expect(finalizer.if).toBe("always()");
-    const cwd = createTempDir("ui-worker-setup-failure-");
-    const run = (status: string) =>
-      execFileSync("/bin/bash", ["-c", finalizer.run], {
-        cwd,
-        env: { ...process.env, JOB_STATUS: status },
+  it.skipIf(process.platform === "win32")(
+    "records hosted setup failures and preserves an existing terminal result",
+    () => {
+      const pilot = readWorkflow(".github/workflows/openclaw-performance.yml").jobs.ui_worker_pilot;
+      const finalizer = pilot.steps.find(
+        (step: { name?: string }) => step.name === "Finalize pilot evidence",
+      );
+      expect(finalizer.if).toBe("always()");
+      const cwd = createTempDir("ui-worker-setup-failure-");
+      const run = (status: string) =>
+        execFileSync("/bin/bash", ["-c", finalizer.run], {
+          cwd,
+          env: { ...process.env, JOB_STATUS: status },
+        });
+      run("failure");
+      const result = () =>
+        JSON.parse(readFileSync(path.join(cwd, ".artifacts/ui-worker-pilot/failed.json"), "utf8"));
+      expect(result()).toEqual({
+        diagnosticOnly: true,
+        qualified: false,
+        phase: "workflow",
+        jobStatus: "failure",
+        rows: [],
       });
-    run("failure");
-    const result = () =>
-      JSON.parse(readFileSync(path.join(cwd, ".artifacts/ui-worker-pilot/failed.json"), "utf8"));
-    expect(result()).toEqual({
-      diagnosticOnly: true,
-      qualified: false,
-      phase: "workflow",
-      jobStatus: "failure",
-      rows: [],
-    });
-    run("success");
-    expect(result().jobStatus).toBe("failure");
-  });
+      run("success");
+      expect(result().jobStatus).toBe("failure");
+    },
+  );
 });

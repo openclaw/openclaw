@@ -60,14 +60,32 @@ export function readUiWorkerCases(text: string, root: string): NodeCacheManifest
 
 export function assertUiCpuQuotas(
   groups: Array<{ directory: string; counters: Record<string, string | null> }>,
+  fsImpl: { readFileSync(file: string, encoding: "utf8"): string } = fs,
 ) {
   for (const { directory, counters } of groups) {
     const value = counters["cpu.max"];
     if (value === null || value === undefined) {
-      if (directory !== "/sys/fs/cgroup") {
-        throw new Error("UI worker pilot is missing CPU quota evidence");
+      if (directory === "/sys/fs/cgroup") {
+        continue;
       }
-      continue;
+      try {
+        fsImpl.readFileSync(path.join(directory, "cpu.max"), "utf8");
+      } catch (error) {
+        if (z.object({ code: z.literal("ENOENT") }).safeParse(error).success) {
+          counters["cpu.max.error"] = "ENOENT";
+          let controllers: string | undefined;
+          try {
+            controllers = fsImpl.readFileSync(path.join(directory, "cgroup.controllers"), "utf8");
+          } catch {}
+          if (controllers !== undefined) {
+            counters["cgroup.controllers"] = controllers;
+            if (!controllers.trim().split(/\s+/u).includes("cpu")) {
+              continue;
+            }
+          }
+        }
+      }
+      throw new Error("UI worker pilot is missing CPU quota evidence");
     }
     const quota = value.trim().split(/\s+/u);
     if (
@@ -273,6 +291,7 @@ export async function main() {
         const time = path.join(output, `${id}.time.json`);
         const log = path.join(output, `${id}.log`);
         const args = [
+          "-q",
           "-f",
           timeFormat,
           "-o",
@@ -329,9 +348,6 @@ export async function main() {
           throw new Error("UI worker pilot case identities changed");
         }
         const { overlap, intervals } = readUiWorkerExecution(reportText);
-        if (overlap !== workers) {
-          throw new Error(`Observed ${overlap} overlapping modules, expected ${workers}`);
-        }
         const after = resourceSnapshot();
         if (
           JSON.stringify(after.capacity) !== JSON.stringify(initial.capacity) ||
@@ -358,6 +374,9 @@ export async function main() {
         rows.push(row);
         write(`${id}.result.json`, row);
         console.log(JSON.stringify({ id, workers, overlap, timing: row.timing }));
+        if (overlap !== workers) {
+          throw new Error(`Observed ${overlap} overlapping modules, expected ${workers}`);
+        }
         if (!baseline) {
           baseline = row.timing;
         } else if (workers === 2 && hasUiWorkerRegression(baseline, row.timing)) {
