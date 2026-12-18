@@ -8,6 +8,8 @@ const CODEX_APP_SERVER_STARTUP_TIMEOUT_FLOOR_MS = 100;
 const CODEX_APP_SERVER_STARTUP_REQUEST_TIMEOUT_MULTIPLE = 10;
 export const TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS = 2 * 60_000;
 export const TURN_FINALIZE_DRAIN_ABORT_GRACE_MS = 5_000;
+// A delivered final reply should normally finish through Codex turn/completed.
+export const FINAL_SOURCE_REPLY_COMPLETION_GRACE_MS = 10_000;
 
 export const CODEX_APP_SERVER_INITIALIZE_TIMEOUT_MESSAGE = "codex app-server initialize timed out";
 
