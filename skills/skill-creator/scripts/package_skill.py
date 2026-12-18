@@ -139,7 +139,7 @@ def package_skill(skill_path, output_dir=None):
 
 def main():
     if len(sys.argv) < 2:
-        print(f'Usage: python3 "{sys.argv[0]}" <skill-directory> [output-directory]')
+        print(f'Usage: "{sys.executable}" "{sys.argv[0]}" <skill-directory> [output-directory]')
         sys.exit(1)
 
     skill_path = sys.argv[1]
