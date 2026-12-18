@@ -20,6 +20,8 @@ export type AcpPendingPrompt = {
   ledgerSessionId?: string;
   idempotencyKey: string;
   replyRunId?: string;
+  yieldedChildren?: Map<string, string>;
+  yieldWait?: (message?: unknown) => Promise<boolean>;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -55,6 +57,7 @@ type AcpPendingToolCall = {
 };
 
 export type AcpAgentWaitResult = {
+  yielded?: boolean;
   status?: "ok" | "error" | "timeout" | "pending";
   endedAt?: number;
   stopReason?: string;
@@ -64,6 +67,10 @@ export type AcpAgentWaitResult = {
 
 export function activeReplyRunId(pending: AcpPendingPrompt): string {
   return pending.replyRunId ?? pending.idempotencyKey;
+}
+
+export function ownedRunId(pending: AcpPendingPrompt): string {
+  return pending.yieldedChildren ? activeReplyRunId(pending) : pending.idempotencyKey;
 }
 
 export function isTerminalAgentWaitResult(

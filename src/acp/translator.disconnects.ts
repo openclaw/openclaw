@@ -39,7 +39,7 @@ export class AcpTranslatorDisconnects {
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
     private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
-    private readonly followSteerTarget: (pending: AcpPendingPrompt, runId: string) => void,
+    private readonly followReplyRun: (pending: AcpPendingPrompt, runId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -197,12 +197,17 @@ export class AcpTranslatorDisconnects {
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
-      if (!currentPending) {
+      if (
+        !currentPending ||
+        activeReplyRunId(currentPending) !== waitRunId ||
+        currentPending.disconnectContext !== disconnectContext
+      ) {
         continue;
       }
       if (result?.status === "pending") {
         void currentPending.confirmAcceptance?.();
       }
+      const noCachedResult = result?.status === "timeout" && result.endedAt === undefined;
       if (isTerminalAgentWaitResult(result, deadlineExpired)) {
         await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
@@ -210,8 +215,18 @@ export class AcpTranslatorDisconnects {
       if (this.disconnectGeneration !== observedDisconnectGeneration) {
         continue;
       }
-      if (result && currentPending.replyRunId) {
-        this.followSteerTarget(currentPending, currentPending.replyRunId);
+      if (
+        currentPending.yieldWait &&
+        !subscriptionError &&
+        !this.activeDisconnectContext &&
+        noCachedResult
+      ) {
+        currentPending.disconnectContext = undefined;
+        await currentPending.yieldWait();
+        continue;
+      }
+      if (result && currentPending.replyRunId && !currentPending.yieldWait) {
+        this.followReplyRun(currentPending, currentPending.replyRunId);
         continue;
       }
       if (subscriptionError) {
