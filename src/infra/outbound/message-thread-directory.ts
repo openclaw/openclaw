@@ -1,3 +1,5 @@
+import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type {
   ConversationListParams,
   ConversationListResult,
@@ -47,9 +49,24 @@ export async function listKnownThreads(
       signal: ctx.input.abortSignal,
     };
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
-    const result = await (gateway.request
-      ? gateway.request<ConversationListResult>(options, {})
-      : callGatewayLeastPrivilege<ConversationListResult>(options));
+    let result: ConversationListResult;
+    try {
+      result = await (gateway.request
+        ? gateway.request<ConversationListResult>(options, {})
+        : callGatewayLeastPrivilege<ConversationListResult>(options));
+    } catch (error) {
+      // Older closed schemas only identify the rejected field in the validation message.
+      // Keep the RPC code and never retry without the requested scope.
+      if (
+        isGatewayProtocolResponseError(error) &&
+        error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+        error.message ===
+          "invalid conversations.list params: at root: unexpected property 'threads'"
+      ) {
+        error.message += ". Update the Gateway and retry.";
+      }
+      throw error;
+    }
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
     if (notice !== "acknowledge" && !result.threads) {
       throw new Error(
