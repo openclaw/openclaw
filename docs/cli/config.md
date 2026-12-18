@@ -13,6 +13,9 @@ Validation, dry-run, and config-update reports escape terminal control character
 in config file paths. JSON path fields and the raw path from `openclaw config file`
 retain their original values.
 
+`config get`, `config schema`, and `config validate` read plugin metadata from
+the state database in place without staging a database copy.
+
 When a local Gateway owns the state directory, `config set`, `config patch`, and
 `config unset` route the write through that Gateway instead of writing the file
 themselves. The CLI prepares the same change and validation as an offline write,

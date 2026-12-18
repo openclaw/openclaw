@@ -175,7 +175,7 @@ See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 | Text-to-speech         | Yes                           |
 | Realtime voice         | Yes (Google Live API)         |
 | Image understanding    | Yes                           |
-| Audio transcription    | Yes                           |
+| Audio transcription    | Yes (batch and streaming)     |
 | Video understanding    | Yes                           |
 | Web search (Grounding) | Yes                           |
 | Thinking/reasoning     | Yes (Gemini 2.5+ / Gemini 3+) |
@@ -394,6 +394,15 @@ Here is the clean reply text.
 
 A Google Cloud API key restricted to the Gemini API works; this is not the Cloud
 Text-to-Speech API. For low-latency conversations, use realtime voice instead.
+
+## Speech-to-text
+
+For batch transcription, add `{ provider: "google", model: "gemini-transcribe-1", capabilities: ["audio"] }`
+to `tools.media.models`. Set `tools.media.audio.language` for language hints.
+Keep the default for custom prompts.
+
+[Voice Call streaming](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
+and Talk use `gemini-transcribe-live-1`. Only confirmed transcripts trigger replies.
 
 ## Realtime voice
 

@@ -55,6 +55,138 @@
       "destination": "/web/dashboards#retired-workspaces"
     },
     {
+      "source": "/plugins/reference/admin-http-rpc",
+      "destination": "/plugins/admin-http-rpc"
+    },
+    {
+      "source": "/plugins/reference/agent-guidance",
+      "destination": "/plugins/agent-guidance"
+    },
+    {
+      "source": "/plugins/reference/agentsapi",
+      "destination": "/plugins/agentsapi"
+    },
+    {
+      "source": "/plugins/reference/apple-fm",
+      "destination": "/plugins/apple-fm"
+    },
+    {
+      "source": "/plugins/reference/beam",
+      "destination": "/plugins/beam"
+    },
+    {
+      "source": "/plugins/reference/cloudflare",
+      "destination": "/plugins/cloudflare"
+    },
+    {
+      "source": "/plugins/reference/copilot",
+      "destination": "/plugins/copilot"
+    },
+    {
+      "source": "/plugins/reference/facetime",
+      "destination": "/plugins/facetime"
+    },
+    {
+      "source": "/plugins/reference/geolocation",
+      "destination": "/plugins/geolocation"
+    },
+    {
+      "source": "/plugins/reference/github",
+      "destination": "/plugins/github"
+    },
+    {
+      "source": "/plugins/reference/google-meet",
+      "destination": "/plugins/google-meet"
+    },
+    {
+      "source": "/plugins/reference/knowledge",
+      "destination": "/plugins/knowledge"
+    },
+    {
+      "source": "/plugins/reference/llama-cpp",
+      "destination": "/plugins/llama-cpp"
+    },
+    {
+      "source": "/plugins/reference/logbook",
+      "destination": "/plugins/logbook"
+    },
+    {
+      "source": "/plugins/reference/mcp-relay",
+      "destination": "/plugins/mcp-relay"
+    },
+    {
+      "source": "/plugins/reference/memory-lancedb",
+      "destination": "/plugins/memory-lancedb"
+    },
+    {
+      "source": "/plugins/reference/memory-wiki",
+      "destination": "/plugins/memory-wiki"
+    },
+    {
+      "source": "/plugins/reference/muse",
+      "destination": "/plugins/muse"
+    },
+    {
+      "source": "/plugins/reference/oc-path",
+      "destination": "/plugins/oc-path"
+    },
+    {
+      "source": "/plugins/reference/onepassword",
+      "destination": "/plugins/onepassword"
+    },
+    {
+      "source": "/plugins/reference/onnx",
+      "destination": "/plugins/onnx"
+    },
+    {
+      "source": "/plugins/reference/parallel",
+      "destination": "/tools/parallel-search"
+    },
+    {
+      "source": "/plugins/reference/session-share",
+      "destination": "/plugins/session-share"
+    },
+    {
+      "source": "/plugins/reference/slack-huddles",
+      "destination": "/plugins/slack-huddles"
+    },
+    {
+      "source": "/plugins/reference/subq",
+      "destination": "/plugins/subq"
+    },
+    {
+      "source": "/plugins/reference/team-reports",
+      "destination": "/plugins/team-reports"
+    },
+    {
+      "source": "/plugins/reference/teams-meetings",
+      "destination": "/plugins/teams-meetings"
+    },
+    {
+      "source": "/plugins/reference/typesafe",
+      "destination": "/plugins/typesafe"
+    },
+    {
+      "source": "/plugins/reference/vault",
+      "destination": "/plugins/vault"
+    },
+    {
+      "source": "/plugins/reference/voice-call",
+      "destination": "/plugins/voice-call"
+    },
+    {
+      "source": "/plugins/reference/workboard",
+      "destination": "/plugins/workboard"
+    },
+    {
+      "source": "/plugins/reference/zalouser",
+      "destination": "/plugins/zalouser"
+    },
+    {
+      "source": "/plugins/reference/zoom-meetings",
+      "destination": "/plugins/zoom-meetings"
+    },
+    {
       "source": "/providers/qwen-oauth",
       "destination": "/providers/qwen#getting-started"
     },

@@ -143,6 +143,7 @@ it("uses only a template argument that switches a thinking marker, including for
   const template =
     "{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}" + branch;
   expect(mapProps({ chat_template: template })?.config.reasoning).toBe(true);
+  expect(mapProps({ chat_template: branch })?.config.reasoning).toBe(true);
   for (const props of [
     { chat_template: branch.replace("if enable_thinking", "if ns.enable_thinking") },
     { chat_template: "{% set enable_thinking = true %}" + branch },
@@ -160,9 +161,67 @@ it("uses only a template argument that switches a thinking marker, including for
   expect(scalar?.config.compat?.defaultThinkingLevel).toBeUndefined();
 });
 
+it.each([
+  ["enable_thinking", true],
+  ["enable_thinking if enable_thinking is defined else True", true],
+  ["enable_thinking|default(true)", true],
+  ["enable_thinking | default(true, false)", true],
+  ["enable_thinking | default(true, boolean=false)", true],
+  ["enable_thinking | default(default_value=true, boolean=false)", true],
+  ["enable_thinking | d(true)", true],
+  ["enable_thinking | default(true, boolean=true)", false],
+  ["enable_thinking | default(false, true)", true],
+  ["enable_thinking or False", true],
+  ["enable_thinking and true", true],
+  ["enable_thinking is true", true],
+  ["enable_thinking or true", false],
+  ["enable_thinking and false", false],
+  ["enable_thinking|default(true, true)", false],
+  ["enable_thinking is defined", false],
+] as const)("checks whether %s keeps an explicit thinking choice", (expression, switchable) => {
+  const branch = "{% if enable_thinking %}{{ '<think>' }}{% endif %}";
+  const template = `{% set enable_thinking = ${expression} %}${branch}`;
+  for (const props of [
+    { chat_template: template },
+    { chat_template: branch, chat_template_tool_use: template },
+  ]) {
+    const config = mapProps(props)?.config;
+    expect(config?.reasoning).toBe(switchable);
+    expect(config?.compat?.thinkingLevels).toEqual(switchable ? ["off", "low"] : undefined);
+  }
+});
+
 it("rejects malformed and non-model rows", () => {
   expect(mapLlamaServerModel({ id: " " })).toBeNull();
   expect(mapLlamaServerModel({ id: "model", object: "collection" })).toBeNull();
+});
+
+it.each([
+  ["https://models.example/proxy/v1/", true],
+  ["https://MODELS.example:443/proxy/v1", true],
+  ["https://models.example/proxy", false],
+  ["https://models.example/proxy/v1?pool=other", false],
+  ["https://models.example/proxy/V1", false],
+])("keeps discovered facts on the model transport at %s", (baseUrl, matches) => {
+  const discovered = mapLlamaServerModel(
+    { ...row("local"), meta: { n_params: 596049920 } },
+    { chat_template_caps: { supports_tool_calls: true } },
+  );
+  if (!discovered) {
+    throw new Error("expected a discovered model");
+  }
+  const { parameterCount: _count, compat: _compat, ...configured } = discovered.config;
+  const { models } = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "https://models.example/proxy",
+      models: [{ ...configured, baseUrl }],
+    },
+    discoveredModels: [discovered],
+  });
+  expect(models).toHaveLength(1);
+  expect(models[0]?.baseUrl).toBe(baseUrl);
+  expect(models[0]?.parameterCount).toBe(matches ? 596049920 : undefined);
+  expect(models[0]?.compat?.supportsTools).toBe(matches ? true : undefined);
 });
 
 it("keeps explicit model rows ahead of discovered rows", () => {
