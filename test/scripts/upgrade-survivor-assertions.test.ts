@@ -392,14 +392,6 @@ describe("upgrade recovery result assertions", () => {
       const tag = join(root, "installed.tgz");
       const build = { version: lifecycle.after.version, buildId: "selected" };
       writeJson(candidate, build);
-      const run = {
-        ...lifecycle,
-        trigger: "cli",
-        target: { kind: "package", tag, version: build.version },
-        before: build,
-        after: build,
-        steps: [{ step: "restart", status: "skipped" }],
-      };
       const install = { name: "package-install", exitCode: 0 };
       const advice = {
         name: "advisory:node-restart",
@@ -409,6 +401,16 @@ describe("upgrade recovery result assertions", () => {
         exitCode: 0,
         stdoutTail:
           "Node-only hosts: this package update does not restart a retained node runtime.",
+      };
+      const projected = { step: advice.name, status: "completed", exitCode: 0 };
+      const skipped = { step: "restart", status: "skipped" };
+      const run = {
+        ...lifecycle,
+        trigger: "cli",
+        target: { kind: "package", tag, version: build.version },
+        before: build,
+        after: build,
+        steps: [{ step: install.name, status: "completed", exitCode: 0 }, projected, skipped],
       };
       const verify = (patch = {}, installed = tag, server = build) => {
         writeJson(receipt, {
@@ -433,6 +435,7 @@ describe("upgrade recovery result assertions", () => {
       };
       const result = verify();
       expect(result.status, result.stderr).toBe(0);
+      expect(verify({ steps: [install], run: { ...run, steps: [skipped] } }).status).toBe(0);
       expect(verify({}, "").status).toBe(1);
       expect(verify({}, join(root, "other.tgz")).status).toBe(1);
       expect(verify({}, tag, { ...build, buildId: "old" }).status).toBe(1);
@@ -441,6 +444,11 @@ describe("upgrade recovery result assertions", () => {
         { run: { ...run, status: "failed" } },
         { run: { ...run, steps: [] } },
         { run: { ...run, steps: [...run.steps, { step: "restart", status: "completed" }] } },
+        { steps: [install] },
+        { steps: [install, advice, advice] },
+        { run: { ...run, steps: [skipped] } },
+        { run: { ...run, steps: [...run.steps, projected] } },
+        { run: { ...run, steps: [skipped, { ...projected, exitCode: 1 }] } },
         { steps: [install, advice, { name: "gateway-restart", exitCode: 0 }] },
         { steps: [install, { ...advice, command: "openclaw node restart" }] },
         { steps: [install, { name: advice.name, exitCode: 0 }] },

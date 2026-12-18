@@ -1810,21 +1810,29 @@ function assertManualTarballUpdate(receipt, build, tarball) {
   );
   assert(!run.origin?.packageRelease, "Unexpected package activation");
   const mutation = /swap|activat|restart|rollback|rolled-back/u;
+  const advice = "advisory:node-restart";
+  const commands = receipt.steps.filter(({ name }) => name === advice);
   assert(
     !receipt.failedStep &&
+      commands.length <= 1 &&
       receipt.steps.every(
         ({ name, command: stepCommand }) =>
           typeof name === "string" &&
           (!mutation.test(name) ||
-            (name === "advisory:node-restart" &&
-              stepCommand === "describe node package activation")),
+            (name === advice && stepCommand === "describe node package activation")),
       ),
     "Unexpected package mutation or failure",
+  );
+  // updateRunStepsFromResultStep drops the command when projecting the advisory.
+  assertStrict.deepEqual(
+    run.steps.filter(({ step }) => step === advice),
+    commands.map(({ name, exitCode }) => ({ step: name, status: "completed", exitCode })),
   );
   for (const { step, status } of run.steps) {
     assert(
       typeof step === "string" &&
-        (status === "skipped" || (status === "completed" && !mutation.test(step))),
+        (status === "skipped" ||
+          (status === "completed" && (step === advice || !mutation.test(step)))),
       "Unexpected activation or unfinished step",
     );
   }
