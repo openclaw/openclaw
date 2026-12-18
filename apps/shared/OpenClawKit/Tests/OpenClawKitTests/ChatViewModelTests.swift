@@ -5020,6 +5020,16 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingRunCount } == 1)
     }
 
+    @Test @MainActor func `sequence gap keeps a settled run failure visible until reconnect`() async throws {
+        let (_, vm) = await makeViewModel(historyResponses: [historyPayload(), historyPayload(), historyPayload()])
+        try await loadAndWaitBootstrap(vm: vm)
+        vm.errorText = "Couldn’t finish the reply."
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == "Couldn’t finish the reply.")
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect(vm.errorText == nil)
+    }
+
     @Test @MainActor func `sequence gap re-adopts active run from history`() async throws {
         let initialHistory = historyPayload()
         let recoveredHistory = historyPayload(
@@ -7311,6 +7321,25 @@ struct ChatViewModelTests {
         await finalRefresh?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
         #expect(await MainActor.run { vm.messages.contains(where: { $0.role == "assistant" }) })
+    }
+
+    @Test func `run error arriving after a sequence gap still reaches the user`() async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload()],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
+
+        let send = try #require(await sendUserMessage(vm))
+        await send.value
+        let runId = try await waitForLastSentRunId(transport)
+        // The gap releases the run; its history read does not list it as in flight.
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await MainActor.run { vm.pendingRunCount == 0 && vm.errorText == nil })
+
+        let refresh = await vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+            runId: runId, sessionKey: "main", state: "error", message: nil, errorMessage: "Provider failed")))
+        await refresh?.value
+        #expect(await MainActor.run { vm.errorText == "Couldn’t finish the reply." })
     }
 
     @Test func `surfaces assistant error message after own run refresh`() async throws {
