@@ -680,7 +680,9 @@ describe("chat pane message cuts", () => {
     "keeps a new %s draft when history actions load after rewind confirmation",
     async (edit) => {
       vi.stubGlobal("sessionStorage", createStorageMock());
-      onTestFinished(() => vi.unstubAllGlobals());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
       const { pane, state } = createForkPane(vi.fn());
       const rewind = vi.fn(async () => ({ editorText: "old prompt" }));
       Object.assign(state.sessions, { rewind });
