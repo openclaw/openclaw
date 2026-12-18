@@ -132,6 +132,17 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "OPENAI_AZURE_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/azure-realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-azure-realtime-conversation",
+      mode: "conversation",
+      inputTranscriptionModel: true,
+    },
+  ],
+  [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
     {
@@ -365,7 +376,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M3",
     "extensions/minimax/model-profiles/m3.yml",
-    { provider: "minimax", canonicalModelId: "MiniMax-M3", defaultThinkingLevels: ["adaptive"] },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      defaultThinkingLevels: ["adaptive"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "KIMI_K3",
@@ -530,6 +546,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:deepgram-realtime-transcription",
       segmentation: "endpointing",
+      inputAudio: true,
     },
   ],
   [

@@ -3,8 +3,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../auto-reply/reply/session.js";
 import { prepareQualifiedSessionEntryTarget } from "../config/sessions/session-accessor.entry.js";
@@ -483,15 +484,11 @@ it.for([false, true])(
       if (revoked) {
         await removeSessionMember(scope, identityId);
       }
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = runOpenClawAgentWriteAdmission(scope, async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const gate = createEnteredGate();
+      const writer = runOpenClawAgentWriteAdmission(scope, gate.wait);
       const effect = vi.fn(() => "accepted");
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(gate.entered, signal);
         const checked = authorization.withCurrent!(effect);
         if (revoked) {
           await expect(withinTest(checked, signal)).rejects.toThrow(
@@ -503,7 +500,7 @@ it.for([false, true])(
           expect(effect).toHaveBeenCalledOnce();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await writer;
         authorization.release?.();
       }
