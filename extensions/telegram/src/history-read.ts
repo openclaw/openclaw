@@ -171,7 +171,11 @@ export async function readTelegramHistoryAction(
   };
   const account = inspectTelegramAccount({ cfg: currentConfig, accountId: scope.accountId });
   if (!account.enabled || !account.configured || account.accountId !== scope.accountId) {
-    throw new Error("Telegram history is unavailable for the current account.");
+    throw new Error(
+      scope.listing
+        ? "Telegram thread listing is unavailable. Check that the current account is enabled and configured."
+        : "Telegram history is unavailable for the current account.",
+    );
   }
   const policy = {
     cfg: currentConfig,
@@ -189,7 +193,11 @@ export async function readTelegramHistoryAction(
         senderId: scope.senderId,
       });
     } else if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-      throw new Error("Telegram history read is not permitted by the current group policy.");
+      throw new Error(
+        scope.listing
+          ? "Telegram thread listing is blocked by group policy. Try an allowed chat or topic."
+          : "Telegram history read is not permitted by the current group policy.",
+      );
     }
     assertCurrent();
   };
