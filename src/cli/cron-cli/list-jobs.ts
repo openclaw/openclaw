@@ -184,6 +184,17 @@ function isMissingCronGetError(error: unknown, id: string): error is Error {
   );
 }
 
+export function findCronJobByName(jobs: readonly CronJob[], name: string): CronJob | undefined {
+  const needle = normalizeLowercaseStringOrEmpty(name);
+  const matches = jobs.filter(
+    (candidate) => normalizeLowercaseStringOrEmpty(candidate.name) === needle,
+  );
+  if (matches.length > 1) {
+    throw createCronAmbiguousNameError(matches);
+  }
+  return matches[0];
+}
+
 export async function findCronJobByIdOrName(
   opts: GatewayRpcOpts,
   idOrName: string,
@@ -219,17 +230,8 @@ export async function findCronJobByIdOrName(
     { allowLegacyUnversionedPagination },
   );
   const needle = normalizeLowercaseStringOrEmpty(idOrName);
-  let job = inventory.jobs.find(
-    (candidate) => normalizeLowercaseStringOrEmpty(candidate.id) === needle,
-  );
-  if (!job) {
-    const matches = inventory.jobs.filter(
-      (candidate) => normalizeLowercaseStringOrEmpty(candidate.name) === needle,
-    );
-    if (matches.length > 1) {
-      throw createCronAmbiguousNameError(matches);
-    }
-    job = matches[0];
-  }
+  const job =
+    inventory.jobs.find((candidate) => normalizeLowercaseStringOrEmpty(candidate.id) === needle) ??
+    findCronJobByName(inventory.jobs, idOrName);
   return { job, deliveryPreview: job ? inventory.deliveryPreviews?.[job.id] : undefined };
 }
