@@ -317,6 +317,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         : resolveOperatorRolePolicy(policyClient, params.context.getRuntimeConfig());
     const sandboxRequired =
       currentRole()?.sandbox === "required" || toolPolicy?.sandboxRequired === true;
+    if (params.nativeWebSearch && sandboxRequired) {
+      denied("Native web search is unavailable when sandboxing is required.");
+    }
     let sessionRetired = false;
     let actorRetired = false;
     let invocationClosed = false;

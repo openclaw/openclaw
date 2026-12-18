@@ -37,7 +37,9 @@ export function resolveRuntimeLlmActionTarget(
 export function captureRuntimeLlmInvocationSource(pluginId?: string): RuntimeLlmInvocationSource {
   const borrowed = readPluginSessionWorkAuthority();
   const caller = getGatewayToolCallerModelSource();
-  const nativePluginId = pluginId ?? getPluginRuntimeGatewayRequestScope()?.pluginId;
+  const nativePluginId =
+    normalizeOptionalString(getPluginRuntimeGatewayRequestScope()?.pluginId) ??
+    normalizeOptionalString(pluginId);
   return {
     pluginId: nativePluginId,
     borrowed,

@@ -11,6 +11,7 @@ import {
   prepareGatewaySessionAccessAuthority,
   type GatewaySessionAccessAuthority,
 } from "../../gateway/session-access-authority.js";
+import { SessionMutationAuthorizationChangedError } from "../../gateway/session-mutation-authorization-error.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import {
@@ -124,35 +125,45 @@ export function bindLlmOperatorAuthority(
       };
       assertCurrent();
       if (params.execution?.nativeWebSearch) {
-        if (native) {
-          await native.authorize();
-        } else if (borrowed) {
-          await borrowed.authorizeNativeWebSearch?.();
-        } else if (caller?.nativeWebSearch) {
-          const resolved = resolveInProcessGatewayDispatch("tools.invoke", caller);
-          const prepared = await prepareGatewaySessionAccessAuthority({
-            policy: { mode: "write", requiredTool: "web_search" },
-            nativeWebSearch: caller.nativeWebSearch,
-            requestParams: caller,
-            client: resolved.operatorSourceClient,
-            context: resolved.context,
-            ownSessionOnly: false,
-            hasCurrentClientAuthority: resolved.hasCurrentClientAuthority,
-            assertInvocationCurrent: () => {
+        try {
+          if (native) {
+            await native.authorize();
+          } else if (borrowed) {
+            await borrowed.authorizeNativeWebSearch?.();
+          } else if (caller?.nativeWebSearch) {
+            const resolved = resolveInProcessGatewayDispatch("tools.invoke", caller);
+            const prepared = await prepareGatewaySessionAccessAuthority({
+              policy: { mode: "write", requiredTool: "web_search" },
+              nativeWebSearch: caller.nativeWebSearch,
+              requestParams: caller,
+              client: resolved.operatorSourceClient,
+              context: resolved.context,
+              ownSessionOnly: false,
+              hasCurrentClientAuthority: resolved.hasCurrentClientAuthority,
+              assertInvocationCurrent: () => {
+                assertCurrent();
+                resolved.assertContextCurrent();
+                resolved.assertInvocationCurrent();
+              },
+            });
+            try {
               assertCurrent();
-              resolved.assertContextCurrent();
-              resolved.assertInvocationCurrent();
-            },
-          });
-          try {
-            assertCurrent();
-            nativeAccess = prepared.authority.retain();
-            resources.defer(nativeAccess.release);
-          } finally {
-            prepared.authority.release();
+              nativeAccess = prepared.authority.retain();
+              resources.defer(nativeAccess.release);
+            } finally {
+              prepared.authority.release();
+            }
           }
+          assertCurrent();
+        } catch (error) {
+          if (
+            error instanceof SessionMutationAuthorizationChangedError &&
+            error.error.code === "FORBIDDEN"
+          ) {
+            throw createLlmOperatorAuthorizationError(error);
+          }
+          throw error;
         }
-        assertCurrent();
       }
       const signals = [
         params.signal,
