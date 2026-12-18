@@ -58,7 +58,7 @@ class WorkflowAdmissionTests(unittest.TestCase):
         (output / "evidence").mkdir(parents=True)
         sentinel = output / "build-sentinel"
         environment = {**self.environment, **values, "AOT_ROOT": str(output), "SENTINEL": str(sentinel)}
-        # Bash3.2 does not apply errexit to every failing compound command.
+
         result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
             block + '\nprintf reached > "$SENTINEL"\n'], cwd=self.repo, env=environment,
             capture_output=True, text=True)
@@ -211,7 +211,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertNotEqual(process.returncode, 0)
             receipt = json.loads((self.root / "evidence/interrupted.json").read_text())
             self.assertIn("SIGTERM", receipt["failure"])
-            # Delivery of SIGKILL and scheduler removal are asynchronous.
+
             deadline = time.monotonic() + 5
             while True:
                 probe = subprocess.run(["ps", "-p", str(child_pid), "-o", "stat="], capture_output=True, text=True)

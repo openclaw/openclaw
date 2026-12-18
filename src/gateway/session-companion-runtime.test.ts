@@ -24,6 +24,7 @@ import * as hydration from "../config/sessions/session-transcript-hydration.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -126,7 +127,7 @@ describe("Side chat with a published Gateway runtime", () => {
           modelId: "test-model",
           codeModeOverride: runParams.codeModeOverride,
           disableToolSearch: runParams.disableToolSearch,
-          toolsAllow: runParams.toolsAllow,
+          toolsAllow: toolGrantNames(runParams.toolsAllow),
           modelToolsEnabled: true,
           executeTool: async () => ({ content: [], details: {} }),
         });
@@ -160,7 +161,6 @@ describe("Side chat with a published Gateway runtime", () => {
         const seededEntry = { sessionId: selected.sessionId, updatedAt: 1 };
         await patchSessionEntryCore(selected, () => seededEntry, {
           fallbackEntry: seededEntry,
-          // Prevent fixture-seed maintenance from overlapping the hydration SQL measurement.
           skipMaintenance: true,
         });
         const selectedManager = SessionManager.open(selected);
@@ -171,14 +171,12 @@ describe("Side chat with a published Gateway runtime", () => {
         });
         await waitForSessionTranscriptProjection(selected);
         const retained = selectedManager.getPersistedEntries();
-        // Admission must use committed Gateway policy, not the caller's stale config.
         const committedConfig = { ...cfg, messages: { responsePrefix: "committed" } };
         setRuntimeConfigSnapshot(committedConfig);
         await refreshPreparedModelRuntimeSnapshots(committedConfig, {
           gatewayLifecycle: true,
           catalogMode: "static",
         });
-        // Keep source-module preparation outside the RPC deadline and hydration barrier.
         await import("../agents/embedded-agent-runner/run.js");
         let connected = true;
         const invoke = async (question: string, signal?: AbortSignal) => {

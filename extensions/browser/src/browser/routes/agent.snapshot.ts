@@ -82,7 +82,6 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   const originalBuffer = capture.buffer;
   if (annotations?.length) {
     const orig = normalized.sourceDimensions;
-    // Preserve coordinates when dimensions are unavailable or identical bytes cannot rescale boxes.
     if (originalBuffer !== normalized.buffer && orig?.width && orig?.height) {
       const next = await getImageMetadata(normalized.buffer);
       if (
@@ -419,7 +418,6 @@ export function registerBrowserAgentSnapshotRoutes(
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
-            // Labels write an image.
             if (!plan.labels && !usesChromeMcp) {
               noteBrowserPageAccess("read");
             }
@@ -486,6 +484,7 @@ export function registerBrowserAgentSnapshotRoutes(
             const finalizedBase = finalizeRoleSnapshot({
               ...builtWithUrls,
               maxChars: plan.resolvedMaxChars,
+              limit: plan.limit,
             });
             const finalized =
               built.truncated && !finalizedBase.truncated
@@ -601,6 +600,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              limit: plan.limit,
               ...(plan.wantsRoleSnapshot
                 ? {
                     selector: plan.selectorValue,
@@ -641,6 +641,7 @@ export function registerBrowserAgentSnapshotRoutes(
                   : {}),
                 timeoutMs: plan.timeoutMs,
                 maxChars: plan.resolvedMaxChars,
+                limit: plan.limit,
                 options: snapshotOptions,
                 delta,
               });

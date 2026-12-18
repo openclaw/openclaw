@@ -138,7 +138,7 @@ function publicationRequest(ready = readyRelease(), resumeRunId = "") {
 
 describe("release readiness contract", () => {
   it("transports the original FRV identity on prepared and direct npm adoption", () => {
-    const parent = parse(readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"));
+    const parent = releaseWorkflow("publish");
     expect(parent.jobs.resolve_release_target.outputs.plugin_npm_artifact).toContain(
       "steps.full_manifest.outputs.plugin_npm_artifact",
     );
@@ -298,6 +298,10 @@ describe("release readiness contract", () => {
 });
 
 type Trace = { event: string; args?: string[]; [key: string]: unknown };
+
+function releaseWorkflow(name: "prepare" | "promote" | "publish") {
+  return parse(readFileSync(`.github/workflows/openclaw-release-${name}.yml`, "utf8"));
+}
 
 function writeFixtureFile(root: string, file: string, content: string) {
   const path = join(root, file);
@@ -502,15 +506,42 @@ function bridgeFixture(releaseRunAttempt = 1, conclusion = "success") {
   };
 }
 
+type BridgeFixture = ReturnType<typeof bridgeFixture>;
+
+function runReady(
+  fixture: BridgeFixture,
+  args: string[],
+  output: string,
+  { cwd = fixture.root, env = fixture.env }: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+) {
+  return spawnSync(
+    process.execPath,
+    [
+      join(fixture.scripts, "openclaw-release-ready.mjs"),
+      ...args,
+      "--output",
+      join(fixture.root, output),
+    ],
+    { cwd, env, encoding: "utf8", timeout: 10_000 },
+  );
+}
+
+function runWorkflowStep(fixture: BridgeFixture, run: string, overrides: NodeJS.ProcessEnv = {}) {
+  return spawnSync("bash", ["-c", run], {
+    cwd: dirname(fixture.scripts),
+    env: { ...fixture.env, ...overrides },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+}
+
 describe("release readiness executable handoff", () => {
   it.each([
     ["prepare", "prepare", "dispatch-prepare"],
     ["promote", "publish", "dispatch-publish"],
   ] as const)("fails visibly on main before starting %s", (workflowName, jobName, operation) => {
     const fixture = finalizationFixture();
-    const workflow = parse(
-      readFileSync(`.github/workflows/openclaw-release-${workflowName}.yml`, "utf8"),
-    );
+    const workflow = releaseWorkflow(workflowName);
     expect(
       runInNewContext(workflow.jobs[jobName].if, {
         github: { repository: REPOSITORY, ref: "refs/heads/main" },
@@ -518,21 +549,9 @@ describe("release readiness executable handoff", () => {
         startsWith: (value: string, prefix: string) => value.startsWith(prefix),
       }),
     ).toBe(true);
-    const result = spawnSync(
-      process.execPath,
-      [
-        join(fixture.scripts, "openclaw-release-ready.mjs"),
-        operation,
-        "--output",
-        join(fixture.root, "wrong-ref"),
-      ],
-      {
-        cwd: fixture.root,
-        env: { ...fixture.env, GITHUB_REF_NAME: "main", GITHUB_REF: "refs/heads/main" },
-        encoding: "utf8",
-        timeout: 10_000,
-      },
-    );
+    const result = runReady(fixture, [operation], "wrong-ref", {
+      env: { ...fixture.env, GITHUB_REF_NAME: "main", GITHUB_REF: "refs/heads/main" },
+    });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("frozen protected release-publish tag");
     expect(fixture.trace()).toEqual([
@@ -552,12 +571,11 @@ describe("release readiness executable handoff", () => {
   });
 
   it.each([
-    ...(["core", "clawhub"] as const).flatMap((lane) =>
-      (["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
-        lane,
-        failure,
-      })),
-    ),
+    { lane: "core", failure: "none" } as const,
+    ...(["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
+      lane: "clawhub" as const,
+      failure,
+    })),
     { lane: "core", failure: "missing-descriptor" } as const,
   ])(
     "verifies only the $lane publication lane before dispatch (ClawHub failure=$failure)",
@@ -636,9 +654,7 @@ describe("release readiness executable handoff", () => {
         FIXTURE_FAILED_PACKAGE: failure === "transfer" ? "clawhub:extensions/three" : "",
         FIXTURE_MISSING_CLAWHUB_PUBLISHER: failure === "publisher" ? "true" : "",
       };
-      const workflow = parse(
-        readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"),
-      );
+      const workflow = releaseWorkflow("publish");
       const jobs = Object.values(workflow.jobs) as Array<{
         steps?: Array<{ name: string; run?: string; "continue-on-error"?: boolean }>;
       }>;
@@ -727,23 +743,9 @@ describe("release readiness executable handoff", () => {
         "dispatch.json",
         JSON.stringify(publicationRequest()),
       );
-      const result = spawnSync(
-        process.execPath,
-        [
-          join(fixture.scripts, "openclaw-release-ready.mjs"),
-          "verify",
-          "--request",
-          request,
-          "--output",
-          join(fixture.root, "verified"),
-        ],
-        {
-          cwd: fixture.root,
-          env: { ...fixture.env, GITHUB_RUN_ATTEMPT: "2" },
-          encoding: "utf8",
-          timeout: 10_000,
-        },
-      );
+      const result = runReady(fixture, ["verify", "--request", request], "verified", {
+        env: { ...fixture.env, GITHUB_RUN_ATTEMPT: "2" },
+      });
       if (attempt === 1 && ["success", "failure"].includes(conclusion)) {
         expect(result.status, result.stderr).toBe(0);
         expect(fixture.trace().filter((entry) => entry.event !== "gh")).toEqual(
@@ -753,17 +755,10 @@ describe("release readiness executable handoff", () => {
         );
         expect(readFileSync(fixture.env.GITHUB_OUTPUT, "utf8")).toContain("verified=true");
         if (conclusion === "failure") {
-          const validated = spawnSync(
-            process.execPath,
-            [
-              join(fixture.scripts, "openclaw-release-ready.mjs"),
-              "validate-request",
-              "--request",
-              request,
-              "--output",
-              join(fixture.root, "validated"),
-            ],
-            { cwd: fixture.root, env: fixture.env, encoding: "utf8", timeout: 10_000 },
+          const validated = runReady(
+            fixture,
+            ["validate-request", "--request", request],
+            "validated",
           );
           expect(validated.status, validated.stderr).toBe(0);
           expect(
@@ -784,21 +779,9 @@ describe("release readiness executable handoff", () => {
     "refuses to repeat %s in a rerun",
     (operation) => {
       const fixture = bridgeFixture();
-      const result = spawnSync(
-        process.execPath,
-        [
-          join(fixture.scripts, "openclaw-release-ready.mjs"),
-          operation,
-          "--output",
-          join(fixture.root, "rerun"),
-        ],
-        {
-          cwd: fixture.root,
-          env: { ...fixture.env, GITHUB_RUN_ATTEMPT: "2" },
-          encoding: "utf8",
-          timeout: 10_000,
-        },
-      );
+      const result = runReady(fixture, [operation], "rerun", {
+        env: { ...fixture.env, GITHUB_RUN_ATTEMPT: "2" },
+      });
       expect(result.status).toBe(1);
       expect(result.stderr).toMatch(/dispatch|already ran/u);
       expect(fixture.trace()).toEqual([]);
@@ -810,19 +793,14 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
   const fixture = bridgeFixture();
   const signedTagObjectSha = "d".repeat(40);
   mkdirSync(join(fixture.scripts, "lib"), { recursive: true });
-  copyFileSync(
-    resolve("scripts/lib/release-publish-children.sh"),
-    join(fixture.scripts, "lib/release-publish-children.sh"),
-  );
-  copyFileSync(
-    resolve("scripts/release-tooling-identity.mjs"),
-    join(fixture.scripts, "release-tooling-identity.mjs"),
-  );
-  copyFileSync(resolve("scripts/lib/plain-gh.mjs"), join(fixture.scripts, "lib/plain-gh.mjs"));
-  copyFileSync(
-    resolve("scripts/linux-app-channel.mjs"),
-    join(fixture.scripts, "linux-app-channel.mjs"),
-  );
+  for (const file of [
+    "lib/release-publish-children.sh",
+    "release-tooling-identity.mjs",
+    "lib/plain-gh.mjs",
+    "linux-app-channel.mjs",
+  ]) {
+    copyFileSync(resolve("scripts", file), join(fixture.scripts, file));
+  }
   const statePath = writeFixtureFile(
     fixture.root,
     "github-state.json",
@@ -993,8 +971,6 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
   `,
   );
   chmodSync(gh, 0o755);
-  // Keep archive transport hermetic on hosts without unzip, while the real
-  // evidence reader still verifies the ZIP digest, entry list, and manifest.
   const unzip = writeFixtureFile(
     fixture.root,
     "bin/unzip",
@@ -1053,18 +1029,12 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
       if (!request) {
         mockReadiness(fixture.scripts, ready);
       }
-      const workflow = parse(
-        readFileSync(
-          `.github/workflows/openclaw-release-${owner === "button" ? "promote" : "publish"}.yml`,
-          "utf8",
-        ),
-      );
+      const workflow = releaseWorkflow(owner === "button" ? "promote" : "publish");
       const job = workflow.jobs[owner === "button" ? "finalize" : "finalize_github_release"];
       const step = job.steps.find(
         (entry: { run?: string; env?: { RELEASE_TAG?: string } }) =>
           entry.run && entry.env?.RELEASE_TAG,
       );
-      // Bash 5.3 can block on these JSON here-strings on macOS.
       return spawnSync(process.platform === "darwin" ? "/bin/bash" : "bash", ["-c", step.run], {
         cwd: dirname(fixture.scripts),
         env: {
@@ -1168,8 +1138,6 @@ async function preparationEvidence(
     skip_package_telegram_e2e: String(beta),
     trusted_workflow_json: publicationDispatchEnvelope(qualificationTooling, intent, laneInputs),
   });
-  // Produce admission through its real owner; the child CLI authenticates its
-  // archive, source blobs, operator authority, and frozen coverage via fake GitHub I/O.
   const qualification = qualificationAdmissionFixture(true, {
     inputs: qualificationInputs,
     candidateSha: SOURCE_SHA,
@@ -1644,7 +1612,7 @@ async function preparationFixture(
   `,
   );
   chmodSync(git, 0o755);
-  const workflow = parse(readFileSync(".github/workflows/openclaw-release-prepare.yml", "utf8"));
+  const workflow = releaseWorkflow("prepare");
   const step = workflow.jobs.prepare.steps.find(
     (entry: { id?: string }) => entry.id === "dispatch",
   );
@@ -1653,17 +1621,11 @@ async function preparationFixture(
     evidence,
     requestPath: join(fixture.env.RUNNER_TEMP, "release-ready/request.json"),
     prepare(request?: unknown, attempt = 1, actualInputs: Record<string, unknown> = {}) {
-      return spawnSync("bash", ["-c", step.run], {
-        cwd: dirname(fixture.scripts),
-        env: {
-          ...fixture.env,
-          PUBLISH_INPUTS: JSON.stringify({ ...selectedInputs, ...actualInputs }),
-          FIXTURE_AUTHENTICATE_FRV: "true",
-          PREPARATION_REQUEST: request === undefined ? "" : JSON.stringify(request),
-          GITHUB_RUN_ATTEMPT: String(attempt),
-        },
-        encoding: "utf8",
-        timeout: 10_000,
+      return runWorkflowStep(fixture, step.run, {
+        PUBLISH_INPUTS: JSON.stringify({ ...selectedInputs, ...actualInputs }),
+        FIXTURE_AUTHENTICATE_FRV: "true",
+        PREPARATION_REQUEST: request === undefined ? "" : JSON.stringify(request),
+        GITHUB_RUN_ATTEMPT: String(attempt),
       });
     },
     validate(env: NodeJS.ProcessEnv = {}) {
@@ -1710,7 +1672,7 @@ async function preparationFixture(
 function publicationFixture(overrides: Record<string, unknown> = {}, ready = readyRelease()) {
   const fixture = finalizationFixture(overrides);
   mockReadiness(fixture.scripts, ready);
-  const workflow = parse(readFileSync(".github/workflows/openclaw-release-promote.yml", "utf8"));
+  const workflow = releaseWorkflow("promote");
   const step = workflow.jobs.publish.steps.find(
     (entry: { id?: string }) => entry.id === "dispatch",
   );
@@ -1744,17 +1706,11 @@ function publicationFixture(overrides: Record<string, unknown> = {}, ready = rea
     ready,
     requestPath: join(fixture.env.RUNNER_TEMP, "release-button/dispatch.json"),
     publish(extraEnv: Record<string, string> = {}) {
-      return spawnSync("bash", ["-c", step.run], {
-        cwd: dirname(fixture.scripts),
-        env: {
-          ...fixture.env,
-          NODE_OPTIONS: `--require=${fault}`,
-          PREPARED_ARTIFACT: JSON.stringify(readinessDescriptor()),
-          OPENCLAW_NPM_RESUME_RUN_ID: "",
-          ...extraEnv,
-        },
-        encoding: "utf8",
-        timeout: 10_000,
+      return runWorkflowStep(fixture, step.run, {
+        NODE_OPTIONS: `--require=${fault}`,
+        PREPARED_ARTIFACT: JSON.stringify(readinessDescriptor()),
+        OPENCLAW_NPM_RESUME_RUN_ID: "",
+        ...extraEnv,
       });
     },
   };
@@ -1863,18 +1819,9 @@ describe("publication dispatch retention", () => {
       }),
     );
     for (const operation of ["verify", "validate-request"]) {
-      const result = spawnSync(
-        process.execPath,
-        [
-          join(fixture.scripts, "openclaw-release-ready.mjs"),
-          operation,
-          "--request",
-          request,
-          "--output",
-          join(fixture.root, operation),
-        ],
-        { cwd: dirname(fixture.scripts), env: fixture.env, encoding: "utf8", timeout: 10_000 },
-      );
+      const result = runReady(fixture, [operation, "--request", request], operation, {
+        cwd: dirname(fixture.scripts),
+      });
       expect(result.status, result.stderr).toBe(1);
     }
     expect(fixture.trace().filter((entry) => entry.args?.includes("POST"))).toEqual([]);
@@ -1961,6 +1908,11 @@ describe("release preparation recovery", () => {
     },
   );
 
+  const dockerOnly = {
+    PUBLICATION_CONSUMER: "docker-only",
+    PUBLISH_DOCKER_ONLY: "true",
+    PUBLISH_OPENCLAW_NPM: "false",
+  };
   it.each([
     ["normal-windows", "normal", {}, true],
     ["prepared-windows", "prepared", {}, true],
@@ -1968,26 +1920,8 @@ describe("release preparation recovery", () => {
     ["invalid-digest", "normal", { WINDOWS_NODE_INSTALLER_DIGESTS: '{"installer":"bad"}' }, false],
     ["core-normal", "normal", { PUBLICATION_CONSUMER: "core-npm" }, true],
     ["core-prepared", "prepared", { PUBLICATION_CONSUMER: "core-npm" }, true],
-    [
-      "docker-normal",
-      "normal",
-      {
-        PUBLICATION_CONSUMER: "docker-only",
-        PUBLISH_DOCKER_ONLY: "true",
-        PUBLISH_OPENCLAW_NPM: "false",
-      },
-      true,
-    ],
-    [
-      "docker-prepared",
-      "prepared",
-      {
-        PUBLICATION_CONSUMER: "docker-only",
-        PUBLISH_DOCKER_ONLY: "true",
-        PUBLISH_OPENCLAW_NPM: "false",
-      },
-      true,
-    ],
+    ["docker-normal", "normal", dockerOnly, true],
+    ["docker-prepared", "prepared", dockerOnly, true],
     [
       "docker-contradiction",
       "normal",
@@ -2004,9 +1938,7 @@ describe("release preparation recovery", () => {
       "wrong-docker-target",
       "prepared",
       {
-        PUBLICATION_CONSUMER: "docker-only",
-        PUBLISH_DOCKER_ONLY: "true",
-        PUBLISH_OPENCLAW_NPM: "false",
+        ...dockerOnly,
         EXPECTED_SHA: "c".repeat(40),
       },
       false,
@@ -2021,7 +1953,6 @@ describe("release preparation recovery", () => {
       expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
       expect(fixture.trace().filter((entry) => entry.args?.includes("POST"))).toEqual([]);
       expect(existsSync(fixture.requestPath)).toBe(false);
-      // One strict pass reads each immutable archive once, not once per adapter.
       for (const id of [990, 991]) {
         const reads = fixture
           .trace()
@@ -2077,19 +2008,11 @@ describe("release preparation recovery", () => {
     "seals both preparation targets by default (missing publisher=%s)",
     async (missingPublisher) => {
       const fixture = await preparationFixture();
-      const workflow = parse(
-        readFileSync(".github/workflows/openclaw-release-prepare.yml", "utf8"),
-      );
+      const workflow = releaseWorkflow("prepare");
       const step = workflow.jobs.seal.steps.find((entry: { id?: string }) => entry.id === "seal");
-      const result = spawnSync("bash", ["-c", step.run], {
-        cwd: dirname(fixture.scripts),
-        env: {
-          ...fixture.env,
-          PREPARATION_REQUEST: JSON.stringify(preparationRequest()),
-          FIXTURE_MISSING_CLAWHUB_PUBLISHER: String(missingPublisher),
-        },
-        encoding: "utf8",
-        timeout: 10_000,
+      const result = runWorkflowStep(fixture, step.run, {
+        PREPARATION_REQUEST: JSON.stringify(preparationRequest()),
+        FIXTURE_MISSING_CLAWHUB_PUBLISHER: String(missingPublisher),
       });
       expect(result.status, result.stderr).toBe(missingPublisher ? 1 : 0);
       expect(
@@ -2287,11 +2210,8 @@ process.exitCode = 1;
         const verify = workflow.jobs.verify.steps.find((step: { run?: string }) =>
           step.run?.includes("openclaw-release-ready.mjs verify"),
         );
-        const verified = spawnSync("bash", ["-c", verify.run], {
-          cwd: dirname(fixture.scripts),
-          env: { ...fixture.env, RELEASE_REQUEST: JSON.stringify(request) },
-          encoding: "utf8",
-          timeout: 10_000,
+        const verified = runWorkflowStep(fixture, verify.run, {
+          RELEASE_REQUEST: JSON.stringify(request),
         });
         expect(verified.status, verified.stderr).toBe(0);
         const finalized = fixture.run("button", "v2026.9.2", "beta", request);
@@ -2311,21 +2231,11 @@ process.exitCode = 1;
     "rejects malformed resume run %s without dispatching publication",
     (resumeRunId) => {
       const fixture = finalizationFixture();
-      const result = spawnSync(
-        process.execPath,
-        [
-          join(fixture.scripts, "openclaw-release-ready.mjs"),
-          "dispatch-publish",
-          `--openclaw-npm-resume-run-id=${resumeRunId}`,
-          "--output",
-          join(fixture.root, "invalid-resume"),
-        ],
-        {
-          cwd: dirname(fixture.scripts),
-          env: fixture.env,
-          encoding: "utf8",
-          timeout: 10_000,
-        },
+      const result = runReady(
+        fixture,
+        ["dispatch-publish", `--openclaw-npm-resume-run-id=${resumeRunId}`],
+        "invalid-resume",
+        { cwd: dirname(fixture.scripts) },
       );
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("openclaw_npm_resume_run_id must be a positive safe integer");
@@ -2472,9 +2382,7 @@ describe("prepared Windows handoff", () => {
       };
       mockReadiness(fixture.scripts, ready);
       const request = publicationRequest(ready);
-      const workflow = parse(
-        readFileSync(".github/workflows/openclaw-release-promote.yml", "utf8"),
-      );
+      const workflow = releaseWorkflow("promote");
       const job = workflow.jobs.publish_windows;
       expect(job, "prepared publication must retain optional Windows handoff").toBeDefined();
       expect(job["continue-on-error"]).toBe(true);
@@ -2517,11 +2425,8 @@ describe("prepared Windows handoff", () => {
       const step = job.steps.find(
         (entry: { name?: string }) => entry.name === "Dispatch detached Windows promotion",
       );
-      const result = spawnSync("bash", ["-c", step.run], {
-        cwd: dirname(fixture.scripts),
-        env: { ...fixture.env, RELEASE_REQUEST: JSON.stringify(request) },
-        encoding: "utf8",
-        timeout: 10_000,
+      const result = runWorkflowStep(fixture, step.run, {
+        RELEASE_REQUEST: JSON.stringify(request),
       });
       expect(result.status, result.stderr).toBe(digests && !dispatchFailure ? 0 : 1);
       const dispatches = fixture.trace().filter((entry) => entry.event === "windows-dispatch");
@@ -2543,12 +2448,7 @@ describe("prepared Windows handoff", () => {
           (entry: { name?: string }) => entry.name === "Record failed Windows dispatch",
         );
         expect(failureStep.if).toBe("${{ failure() }}");
-        const reported = spawnSync("bash", ["-c", failureStep.run], {
-          cwd: dirname(fixture.scripts),
-          env: fixture.env,
-          encoding: "utf8",
-          timeout: 10_000,
-        });
+        const reported = runWorkflowStep(fixture, failureStep.run);
         expect(reported.status, reported.stderr).toBe(0);
         expect(reported.stdout).toContain("npm and GitHub publication remain complete");
         expect(readFileSync(fixture.env.GITHUB_STEP_SUMMARY, "utf8")).toContain(
@@ -2564,7 +2464,7 @@ describe("prepared Windows handoff", () => {
           (entry: { name?: string }) => entry.name === "Upload Windows dispatch evidence",
         ).with.name,
       ).toContain("${{ github.run_id }}-${{ github.run_attempt }}");
-      const parent = parse(readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"));
+      const parent = releaseWorkflow("publish");
       const finalizesParent = runInNewContext(parent.jobs.finalize_github_release.if.slice(3, -2), {
         always: () => true,
         contains: (value: string, part: string) => value.includes(part),

@@ -41,11 +41,6 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
   return metadata?.itemId === entryId;
 }
 
-/**
- * Host-side hydration through the transcript reader. This module reaches the reader runtime and
- * cold-storage restoration. The reader worker constructs SessionManagerCore directly and must
- * never import this module: its private build would re-emit the host graph as its own chunks.
- */
 export class SessionManagerHydration extends SessionManagerCore {
   private fullReload?: {
     revision: number;
@@ -125,7 +120,6 @@ export class SessionManagerHydration extends SessionManagerCore {
     return { entry: event, messages };
   }
 
-  /** Prepare off-thread and publish the entire view only while this manager is unchanged. */
   async setSessionTargetAsync(
     target: SessionTranscriptRuntimeTarget,
     signal?: AbortSignal,
@@ -135,7 +129,7 @@ export class SessionManagerHydration extends SessionManagerCore {
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    mode: "retarget" | "reload" | "complete" | SessionManagerTranscriptCohort,
+    mode: "retarget" | "reload" | "complete" | "compaction" | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
@@ -150,7 +144,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     const prior = recovery ? undefined : this.captureTranscriptView();
     const hydration = prepareSessionManagerHydration(capturedTarget, {
       caller: mode === "complete" ? "model-complete" : "model-reload",
-      limits: mode === "complete" ? undefined : this.boundedContextLimits,
+      limits:
+        mode === "complete"
+          ? undefined
+          : mode === "compaction"
+            ? { compaction: true }
+            : this.boundedContextLimits,
       signal,
       manager: this,
       retarget:
@@ -240,12 +239,17 @@ export class SessionManagerHydration extends SessionManagerCore {
       : Promise.resolve(false);
   }
 
-  /** Reload an existing view without changing the runtime working directory. */
   async reloadPersistedTranscriptAsync(signal?: AbortSignal): Promise<void> {
     if (!this.persistenceTarget) {
       return;
     }
     await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
+  }
+
+  async loadCompactionHistory(signal?: AbortSignal): Promise<void> {
+    if (this.persistenceTarget) {
+      await this.hydrateSessionTarget(this.persistenceTarget, "compaction", signal);
+    }
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {

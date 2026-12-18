@@ -58,7 +58,6 @@ const blockedFailure = (reason: string): WorkerToolAdmissionResult => ({
   reason,
 });
 
-/** Resolve which placement tools on this surface match active before_tool_call policy. */
 function resolveWorkerPlacementToolAdmissionScope(
   surface: WorkerToolSurface,
 ): WorkerPlacementToolAdmissionScope | undefined {
@@ -144,7 +143,6 @@ function prepareWorkerToolAdmission(params: {
     matchAll: params.scope.matchAll,
     toolNames: params.scope.toolNames,
     admit(request, authority): Promise<WorkerToolAdmissionResult> {
-      // Restore turn context first so the RPC caller identity stays innermost.
       return runInTurnContext(() =>
         authority.runWithCaller(callerSource, async (operationalRunInstance) => {
           const signal = authority.signal
@@ -178,8 +176,6 @@ function prepareWorkerToolAdmission(params: {
             runBeforeToolCallHookForRun(
               {
                 toolName,
-                // A trusted policy can edit even nested arguments in place. Keep the
-                // original wire input intact to decide whether the worker needs a rewrite.
                 params: structuredClone(inputParams),
                 toolCallId: request.toolCallId,
                 ...(request.attemptId ? { attemptId: request.attemptId } : {}),
@@ -248,7 +244,6 @@ function prepareWorkerToolAdmission(params: {
           ) {
             return blockedFailure("Rewritten tool parameters change during JSON serialization");
           }
-          // A bare allow tells the worker to reuse its original prepared object.
           if (encoded === JSON.stringify({ outcome: "allow", params: inputParams })) {
             return { outcome: "allow" };
           }

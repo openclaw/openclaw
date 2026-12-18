@@ -75,11 +75,8 @@ class RosterActivityStore {
       onSnapshot: () => this.synchronize(),
       onAttach: () => {
         cleanups = [
-          // Visible consumers share this capability-owned all-agent window and metadata projection.
           context.agents.subscribe(() => this.project()),
-          // Identity receipts update names and avatars in the shared roster snapshot.
           context.agentIdentity.subscribe(() => this.project()),
-          // Session observer failures propagate through the shared roster snapshot.
           context.sessions.subscribe(() => {
             if (this.current.subscriptionError !== context.sessions.eventSubscriptionError) {
               this.project();
@@ -142,8 +139,10 @@ class RosterActivityStore {
       subscriptionError: this.context.sessions.eventSubscriptionError,
       cards: agentRosterCards(
         this.context.agents.state.agentsList ?? undefined,
-        result?.sessions.filter((row) => row.archived !== true) ?? [],
+        result?.sessions ?? [],
         (id) => this.context.agentIdentity.get(id),
+        result?.agentActivity,
+        result?.activityExclusions?.keys(),
       ),
     });
   }
@@ -194,6 +193,7 @@ class RosterActivityStore {
           rowMode: "sidebar",
           includeDerivedTitles: true,
           includeLastMessage: true,
+          includeAgentActivity: true,
           archivedFilter: "all",
           involvingMe: this.involvingMe,
           excludeDock: true,
@@ -206,8 +206,6 @@ class RosterActivityStore {
         metadataError: null,
       };
       this.binding = binding;
-      // The capability owns one bounded window, including its enriched pages,
-      // mutation receipts, event reconciliation, and refresh pacing.
       binding.observation = this.context.sessions.observeList(binding.query, (snapshot) => {
         if (this.isCurrent(binding)) {
           binding.snapshot = snapshot;
@@ -263,8 +261,6 @@ class RosterActivityStore {
           }
           return;
         }
-        // Membership has no dependency on agent display metadata. Keep its single
-        // managed window moving while names and avatars hydrate independently.
         const membership = (
           initial
             ? this.context.sessions.refreshList(binding.query)

@@ -28,7 +28,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import * as publicationSource from "./github-publication-source.js";
 import { readGitHubPublicationRequestAsync } from "./github-publication-store-async.js";
 import {
@@ -242,11 +242,13 @@ describe("shared worktree receipt observation", () => {
       });
       const original = await createSystemGitHubPublicationRequesterFixture(parent);
       onTestFinished(original.release);
-      const transferred = await prepareGitHubPublicationTaskRequester(
-        original.requester,
+      const transferred = await admitGitHubPublicationRequester(
         { agentId: session.agentId, sessionKey: session.sessionKey },
-        origin,
-        getRuntimeConfig,
+        {
+          transfer: original.requester,
+          origin,
+          getCommittedRuntimeConfig: getRuntimeConfig,
+        },
       );
       onTestFinished(transferred.release);
       const requestId = `parent-${kind}-receipt`;
@@ -546,7 +548,6 @@ describe("shared worktree receipt observation", () => {
         });
       }
       const database = openOpenClawStateDatabase();
-      // v2026.9.1 persisted these receipt fields without any lifecycle companion.
       if (missing === "table") {
         database.db.exec("DROP TABLE github_publication_session_lifecycles");
       } else {
@@ -568,7 +569,6 @@ describe("shared worktree receipt observation", () => {
           status,
         });
         expect(await fs.readFile(databasePath)).toEqual(bytes);
-        // Live readers may create WAL/SHM; historical rows and other artifacts stay unchanged.
         expect(
           (await fs.readdir(path.dirname(databasePath))).filter(
             (name) =>

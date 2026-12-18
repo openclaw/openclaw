@@ -9,7 +9,6 @@ import * as profileLocks from "./oauth-profile-lock.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./store-runtime.js";
 import type { OAuthCredential } from "./types.js";
 
-// Unlike the queue fixture, this test keeps the real file-lock owner.
 afterEach(() => vi.restoreAllMocks());
 
 it("cancels credential observation while the profile lock remains held", async () => {

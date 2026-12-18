@@ -64,8 +64,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           const workspace = path.join(stateDir, "workspace");
           const prefix = `interactive_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
           const port = await acquireTestPortBlock({ offsets: [0] });
-          // PTY helpers inherit their parent's environment. Explicitly clear it so
-          // discovery cannot borrow a real account, provider key, or operator state.
           const env: NodeJS.ProcessEnv = {
             ...Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined])),
             PATH: path.dirname(nodeExecutable),
@@ -160,13 +158,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
             await answer(setup, "No thanks");
             if (entry === "crestodian") {
               await answer(setup, "What would you like to create?");
-              await answer(setup, "What should we call your first agent?");
             } else {
               await answer(setup, "How should I set things up?", "\x1b[B\r");
               await answer(setup, "May I look around to find your AI access?", "\x1b[B\r");
             }
-            // The provider picker always offers Skip last. No inference call is
-            // needed to prove setup persistence or process ownership handoff.
             await answer(setup, "Model/auth provider", "\x1b[A\r");
             await setup.waitForOutput("Add AI later:");
             expect((await setup.waitForExit()).exitCode, setup.output()).toBe(0);

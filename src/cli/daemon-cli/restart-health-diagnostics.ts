@@ -96,7 +96,6 @@ export function formatGatewayRestartFailure(params: {
   health: GatewayRestartSnapshot;
   port: number;
   defaultTimeoutSeconds: number;
-  /** The lifecycle action to name; `gateway start` and install never restart anything. */
   action?: "start" | "restart";
 }): { statusLine: string; failMessage: string } {
   const { action = "restart" } = params;

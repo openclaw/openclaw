@@ -126,7 +126,6 @@ suite.define(() => {
     expect(await trigger.isVisible()).toBe(false);
     expect(await details.isVisible()).toBe(false);
 
-    // Empty Details runs discovery without requesting its desktop composition.
     discovery.release();
     await gateway.waitForRequest("cron.list", { match: { sessionKey: key } });
     await nextPaint(page);
@@ -237,8 +236,6 @@ suite.define(() => {
           }
           return width;
         };
-        // CI can skip every middle frame. Sample the actual transition timeline
-        // when it starts, then restore playback for the final geometry check.
         const captureTransition = (event: Event) => {
           if (
             !(event instanceof TransitionEvent) ||

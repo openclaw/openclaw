@@ -1,4 +1,3 @@
-// Cold usage-cache catch-up through the real Gateway and signed synthetic WebSocket clients.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -47,7 +46,6 @@ config.agents = {
   defaults: { ...config.agents?.defaults, model: "synthetic/model" },
 };
 writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
-// Inspect the exclusively owned fixture before the Gateway opens it.
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.ts");
 const { resolveOpenClawAgentSqlitePath } =
   await import("../../src/state/openclaw-agent-db.paths.ts");
@@ -120,7 +118,6 @@ let measured = false;
 let started = 0;
 let sendCpuUs = 0;
 let sendFrames = 0;
-// The proxy preserves both send overloads and forwards the original socket receiver.
 const { value: originalSend } = Object.getOwnPropertyDescriptors(WebSocket.prototype).send;
 assert(originalSend);
 WebSocket.prototype.send = new Proxy(originalSend, {

@@ -91,4 +91,54 @@ describe("running update status", () => {
       }
     },
   );
+
+  it.each([
+    { state: "scheduled", connected: true, live: true, restartScheduled: true },
+    { state: "fresh", connected: true, live: true, restartScheduled: false },
+    { state: "retained", connected: true, live: false, restartScheduled: false },
+    { state: "disconnected", connected: false, live: false, restartScheduled: false },
+  ] as const)(
+    "agrees with the run owner on a $state restart",
+    ({ state, connected, live, restartScheduled }) => {
+      const run = createUpdateRunFixture({
+        phase: "restarting",
+        steps: [
+          { step: "activating", status: "completed", startedAtMs: 100, endedAtMs: 200 },
+          { step: "restarting", status: "in_progress", startedAtMs: 200 },
+        ],
+      });
+      mountUpdates(
+        createProps({
+          connected,
+          updateBusy: true,
+          update: {
+            updateRun: run,
+            updateRunLive: live,
+            updateRunRestartScheduled: restartScheduled,
+          },
+        }),
+      );
+      const current = now();
+      const title = current.querySelector(".updates-event__title")?.textContent;
+      const restartStep = current.querySelector('[data-step="restart"]')?.textContent;
+      expect(current.dataset.tone).toBe(connected ? "accent" : "warn");
+      expect(title).toBe(
+        state === "scheduled"
+          ? "Restart scheduled · the Gateway is still running"
+          : "Gateway is restarting",
+      );
+      expect(restartStep).toContain(
+        {
+          scheduled: "Waiting to restart",
+          fresh: "so far",
+          retained: "In progress",
+          disconnected: "Gateway offline",
+        }[state],
+      );
+      expect(restartStep).not.toContain(state === "fresh" ? "Offline" : "so far");
+      if (state !== "disconnected") {
+        expect(restartStep).not.toContain("Offline");
+      }
+    },
+  );
 });

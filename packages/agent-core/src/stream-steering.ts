@@ -1,15 +1,19 @@
 import type { StreamOptions, UserMessage } from "@openclaw/llm-core";
-import { getInternalSteeringQueueObserver } from "./internal-hooks.js";
+import {
+  getInternalSteeringQueueObserver,
+  hasInternalSteeringPreparation,
+  prepareInternalSteeringMessage,
+} from "./internal-hooks.js";
 import type { AgentLoopConfig } from "./types.js";
 
-/** Forward queued input while its normal transcript owner retains commit ordering. */
 export function createStreamSteering(
   config: AgentLoopConfig,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   convertSteering: AgentLoopConfig["convertToLlm"],
 ) {
   const observer = getInternalSteeringQueueObserver(config.getSteeringMessages);
   let open = true;
+  let liveRead: AbortController | undefined;
   let cleanup: (() => void) | undefined;
   let forwarding = Promise.resolve();
   let needsContinuation: (() => boolean) | undefined;
@@ -18,6 +22,7 @@ export function createStreamSteering(
   let submitted = false;
   const stop = () => {
     open = false;
+    liveRead?.abort();
     if (observer) {
       observer.onChange = undefined;
     }
@@ -26,31 +31,52 @@ export function createStreamSteering(
     release?.();
   };
   const onActiveResponse: NonNullable<StreamOptions["onActiveResponse"]> = (control) => {
-    if (!open || signal?.aborted) {
+    if (!open || signal.aborted) {
       return undefined;
     }
     needsContinuation = control.needsContinuation;
     cleanup = config.onActiveResponse?.(control) ?? undefined;
     const forward = () => {
-      if (!open || signal?.aborted || failure || !observer || submitted) {
+      if (!open || signal.aborted || failure || !observer || submitted) {
         return;
       }
       const messages = observer.peek();
       if (messages.length === 0) {
         return;
       }
-      // One batch owns this response's continuation. Later arrivals can steer
-      // its successor, without changing an already accepted context projection.
       submitted = true;
-      // Reserve before conversion or network awaits: once a submission may have
-      // crossed the wire, local cancellation must not claim it was withdrawn.
-      const release = observer.reserve(messages);
+      const pending = messages.filter(hasInternalSteeringPreparation);
+      let release = pending.length ? undefined : observer.reserve(messages);
+      const preparations: Array<(accepted: boolean) => void> = [];
       let dispatched = false;
       forwarding = forwarding
         .then(async () => {
-          if (!open || signal?.aborted) {
-            release();
+          if (!open || signal.aborted) {
             return;
+          }
+          if (!release) {
+            liveRead = new AbortController();
+            const readSignal = AbortSignal.any([signal, liveRead.signal]);
+            const batchStartedAt = performance.now();
+            for (const message of pending) {
+              if (readSignal.aborted) {
+                return;
+              }
+              const preparation = prepareInternalSteeringMessage(
+                message,
+                readSignal,
+                batchStartedAt,
+              );
+              if (preparation) {
+                preparations.push(await preparation);
+              }
+            }
+            liveRead = undefined;
+            const current = observer.peek();
+            if (!open || signal.aborted || messages.some((message, i) => current[i] !== message)) {
+              return;
+            }
+            release = observer.reserve(messages);
           }
           const converted = await convertSteering([...messages]);
           const userMessages = converted.filter(
@@ -58,25 +84,31 @@ export function createStreamSteering(
           );
           if (
             !open ||
-            signal?.aborted ||
+            signal.aborted ||
             userMessages.length !== converted.length ||
             userMessages.length === 0
           ) {
-            release();
             stop();
             return;
           }
           dispatched = true;
           if (!(await control.steer(userMessages))) {
-            release();
+            dispatched = false;
             stop();
           }
         })
         .catch((error: unknown) => {
-          if (!dispatched) {
-            release();
+          if (!liveRead?.signal.aborted || error !== liveRead.signal.reason) {
+            failure ??= { error };
           }
-          failure ??= { error };
+        })
+        .finally(() => {
+          for (const finish of preparations) {
+            finish(dispatched && !failure);
+          }
+          if (!dispatched) {
+            release?.();
+          }
         });
     };
     if (observer) {

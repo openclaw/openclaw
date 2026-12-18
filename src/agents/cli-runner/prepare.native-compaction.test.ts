@@ -17,10 +17,12 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
+import { decodeClaudeCliNodeRunParams } from "../../node-host/invoke-agent-cli-claude-params.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import {
@@ -56,7 +58,7 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
-const sent: CliBackendExecuteContext[] = [];
+const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
@@ -79,12 +81,11 @@ beforeEach(() => {
             "claude-opus-4-7": "opus",
           },
         },
-        // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
         validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push(input);
             if (input.args.includes("missing-picture")) {
               throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
@@ -116,7 +117,12 @@ beforeEach(() => {
       return createTestMcpLoopbackClientGrant(grant);
     },
     bindMcpLoopbackClientGrantAdmission: () => true,
-    activateMcpLoopbackClientGrantCapture: () => ({ captureNativeToolAuthority: () => true }),
+    activateMcpLoopbackClientGrantCapture: () => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }),
     revokeMcpLoopbackClientGrant: () => true,
     revokeMintedMcpLoopbackClientGrant: () => true,
     resolveMcpLoopbackPolicyTools,
@@ -267,9 +273,13 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
   ).rejects.toThrow("The current Claude account cannot read the selected conversation.");
 
+  const currentScreenshot = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
   const recover = async (boundary?: CliHistoryBoundary) => {
     const context = await prepare(boundary, {
       controlOperation: "fork",
+      images: [
+        { type: "image", data: currentScreenshot.toString("base64"), mimeType: "image/png" },
+      ],
       sessionKey: "agent:main:fork",
       cliSessionBinding: { sessionId: nativeSessionId, resumeCheckpointId: "missing-picture" },
       forkCliSessionOnResume: true,
@@ -286,6 +296,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   expect(retry?.promptContext?.forkInputImages?.map((image) => image.data)).toEqual([
     blue.toString("base64"),
     png.toString("base64"),
+    currentScreenshot.toString("base64"),
   ]);
   expect(retry?.prompt.includes("Discarded caption")).toBe(false);
   expect(retry?.prompt).toMatch(
@@ -336,6 +347,65 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   }
 });
 
+it("compacts on a paired node through stdin without replaying a local prefix", async ({
+  onTestFinished,
+}) => {
+  const config: OpenClawConfig = {
+    agents: { defaults: { modelProfile: "openclaw/gpt-5" } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  await run(config, { prompt: "local turn", extraSystemPrompt: "LOCAL-PREFIX" });
+  expect(sent[0]?.systemPrompt).toContain("LOCAL-PREFIX");
+
+  const compact = "/compact keep decisions";
+  const previousHash = sha256Hex("earlier profile");
+  const invoke = vi
+    .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
+    .mockImplementation(async (request) => {
+      const { argv, stdin, systemPrompt, env, clearEnv, timeoutMs, idleTimeoutMs } = request;
+      const decoded = await decodeClaudeCliNodeRunParams(
+        JSON.stringify({ argv, stdin, systemPrompt, env, clearEnv, timeoutMs, idleTimeoutMs }),
+      );
+      expect(decoded.stdin).toBe(compact);
+      expect(decoded.argv).toEqual(expect.arrayContaining(["--resume", nativeSessionId]));
+      expect(decoded.argv).not.toContain("--disable-slash-commands");
+      expect(decoded.systemPrompt).toBeUndefined();
+      for (const event of [
+        { type: "system", subtype: "compact_boundary" },
+        { type: "user", isSynthetic: true, isReplay: false, uuid: "summary-checkpoint" },
+        { type: "result", subtype: "success", result: "" },
+      ]) {
+        request.onProgress(JSON.stringify({ ...event, session_id: nativeSessionId }) + "\n");
+      }
+      return {
+        ok: true,
+        payloadJSON: JSON.stringify({ exitCode: 0, stderrTail: "", truncated: false }),
+      };
+    });
+  onTestFinished(() => invoke.mockRestore());
+  const context = await fixture.prepare({
+    config,
+    sessionKey: fixture.session.sessionTarget.sessionKey,
+    provider: "claude-cli",
+    model: "opus",
+    sessionEntry: { sessionId: "session-test", updatedAt: 1, execHost: "node", execNode: "node-a" },
+    cliSessionId: nativeSessionId,
+    cliSessionBinding: { sessionId: nativeSessionId, extraSystemPromptHash: previousHash },
+    controlOperation: "compact",
+    prompt: compact,
+  });
+  try {
+    expect(context.extraSystemPromptHash).toBe(previousHash);
+    await expect(executePreparedCliRun(context, nativeSessionId)).resolves.toMatchObject({
+      resumeCheckpointId: "summary-checkpoint",
+    });
+    expect(invoke).toHaveBeenCalledOnce();
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+});
+
 it.each([
   ["default tools", false],
   ["workspace-only tools with a managed native tool", true],
@@ -345,7 +415,7 @@ it.each([
     const { dir, sessionTarget } = fixture.session;
     const managedNativeTools = { default: ["Agent"] };
     const config: OpenClawConfig = {
-      agents: { defaults: { workspace: dir } },
+      agents: { defaults: { workspace: dir, modelProfile: "openclaw/gpt-5" } },
       session: { store: sessionTarget.storePath },
       plugins: workspaceOnly
         ? { enabled: false, entries: { anthropic: { config: { managedNativeTools } } } }
@@ -353,9 +423,7 @@ it.each([
       tools: { allow: ["read"], ...(workspaceOnly ? { fs: { workspaceOnly: true } } : {}) },
     };
     setRuntimeConfigSnapshot(config);
-    // Only the reply pipeline knows inbound metadata; compaction must still send it.
     await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
-    // Compaction runs as its own resumed process; read what that process receives.
     let compaction: { argv: string[]; systemPrompt: string } | undefined;
     supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
       if (spawn.mode !== "child") {
@@ -377,7 +445,7 @@ it.each([
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
-    // Turns replace Claude Code's prompt with OpenClaw's; the compaction process must too.
+    expect(turn?.systemPrompt).toContain("<persona_latch>");
     expect(compaction?.systemPrompt).toBe(turn?.systemPrompt);
     expect(compaction?.argv).not.toContain("--append-system-prompt-file");
     expect(compaction?.argv.at(-1)).toBe("/compact");

@@ -58,9 +58,8 @@ export async function resolveSlackDmHistoryContext(params: {
         if (params.currentMessageTs && message.ts === params.currentMessageTs) {
           return [];
         }
-        const body = resolveSlackMessageText(message, {
-          forwardedText: resolveSlackForwardedAttachmentText(message.attachments),
-        });
+        const forwardedText = resolveSlackForwardedAttachmentText(message.attachments);
+        const body = resolveSlackMessageText(message, { forwardedText });
         return body ? [{ message, body }] : [];
       })
       .slice(0, maxMessages)
@@ -81,7 +80,6 @@ export async function resolveSlackDmHistoryContext(params: {
         ),
       ),
     ];
-    // Match thread history's bounded lookups; repeated authors share one request.
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
         const user = await params.ctx.resolveUserName(userId, params.eventScope);

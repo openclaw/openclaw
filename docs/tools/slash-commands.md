@@ -107,6 +107,9 @@ Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
 The original topic keeps its session; future replies in the new topic use the
 copied session. The new topic has the same supergroup audience.
 
+A new fork of a group or channel session records that room; scheduled runs the
+fork owns use the room's tool policy.
+
 The new topic starts with a literal recap of the last three available visible
 text messages. This recap is not the context limit: the session fork inherits the
 existing conversation snapshot. Hidden reasoning and tool output are not posted.
@@ -486,7 +489,6 @@ list of requirements reaches the agent complete.
 
 | Command                                                                             | Description                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/dreaming [on\|off\|status\|help]`                                                 | Toggle memory dreaming (owner or Gateway admin). See [Dreaming](/concepts/dreaming)                                                                                                            |
 | `/pair [qr\|status\|pending\|approve\|cleanup\|notify]`                             | Manage device pairing. See [Pairing](/channels/pairing)                                                                                                                                        |
 | [`/voice`](/nodes/talk#choose-a-talk-voice-from-chat) `status\|list\|set <voiceId>` | Manage Talk voice config. Discord native name: `/talkvoice`                                                                                                                                    |
 | `/codex <action> ...`                                                               | Bind, steer, and inspect the Codex app-server harness (status, threads, resume, model, fast, permissions, compact, review, mcp, skills, and more). See [Codex harness](/plugins/codex-harness) |
@@ -500,6 +502,7 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 User-invocable skills are exposed as slash commands:
 
 - `/skill <name> [input]` always works as the generic entrypoint.
+- A [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) import slug also works with `/skill` when it matches one visible skill. Exact command and skill names take precedence.
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
@@ -720,8 +723,9 @@ Questions can span multiple lines or start on the line after `/btw` or `/side`. 
 
 Unlike a normal message:
 
-- Uses the current session as background context.
-- In Codex harness sessions, runs as an ephemeral Codex side thread.
+- Runs as a fork of the current session: same model, history, and prompt prefix.
+- Runs only read-only tools; tools that change files or state are refused.
+- In Codex harness sessions, runs as an ephemeral Codex side thread with the parent thread's native tools instead.
 - Does **not** change future session context.
 - Is not written to transcript history.
 
@@ -760,7 +764,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
     - A later slash token at the caret keeps its completion menu even when the draft starts with another command. Enter or clicking a command runs only that invocation; Tab completes without sending. Active freeform argument collection still owns slash-like argument text.
     - A slash token at the start of the draft is the draft's own command even when text follows it, such as `/loop` typed in front of a pasted prompt. Its menu offers every command, selecting completes the token in place and keeps the text as arguments, and selecting `/goal` opens Goal mode with that text as the objective.
     - In Control UI (WebChat), selecting a skill from slash completion inserts the existing `$skill-name` reference into the message (for example, `Please use $weather to check Sydney`).
-    - Inline command dispatch follows the same connection, permission, and confirmation checks as sending that command by itself. Typing slash-like prose without selecting or submitting the completion does not execute it.
+    - Inline commands require explicit menu selection and the usual connection, permission, and confirmation checks. Otherwise, Enter sends slash-like prose as one message.
     - On external channels, unauthorized text command-only messages are silently ignored. Inline `/...` tokens are treated as plain text. Native `/compact` returns an authorization refusal when a channel-admitted sender cannot use the command. Reset denials show a permission reply only when the request and reply stay in WebChat.
 
   </Accordion>
@@ -786,7 +790,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
     How skill slash commands are registered and gated.
   </Card>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="/tools/skills#create-a-skill" icon="hammer">
     Build a skill that registers its own slash command.
   </Card>
   <Card title="BTW" href="/tools/btw" icon="comments">

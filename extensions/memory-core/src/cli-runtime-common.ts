@@ -18,7 +18,6 @@ import {
   resolveDefaultAgentId,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import {
   formatMemoryCoreSidecarNotice,
@@ -28,7 +27,6 @@ import {
 import type { MemoryCommandOptions } from "./cli.types.js";
 import { getMemorySearchManager } from "./memory/index.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import type { ShortTermAuditSummary } from "./short-term-promotion.js";
 const { warn } = theme;
 export type MemoryManager = NonNullable<
   Awaited<ReturnType<typeof getMemorySearchManager>>["manager"]
@@ -107,25 +105,8 @@ type MemoryManagerPurpose = Parameters<typeof getMemorySearchManager>[0]["purpos
 function emitMemoryCommandWarning(message: string, toStderr: boolean): void {
   defaultRuntime[toStderr ? "error" : "log"](warn(terminalText`${message}`));
 }
-/** Tells the operator that a Memory Core command acts on its sidecar index only. */
 export function emitMemoryCoreSidecarNotice(owner: string, params?: { json?: boolean }): void {
   emitMemoryCommandWarning(formatMemoryCoreSidecarNotice(owner), Boolean(params?.json));
-}
-export function resolveMemoryPluginConfig(cfg: OpenClawConfig): Record<string, unknown> {
-  return resolvePluginConfigObject(cfg, "memory-core") ?? {};
-}
-export function formatAuditCounts(audit: ShortTermAuditSummary): string {
-  const coverage = audit.conceptTagScripts;
-  const scriptCoverage = coverage
-    ? (["latin", "cjk", "mixed", "other"] as const)
-        .flatMap((script) => {
-          const count = coverage[`${script}EntryCount`];
-          return count > 0 ? [`${count} ${script}`] : [];
-        })
-        .join(", ")
-    : "";
-  const suffix = scriptCoverage ? ` · scripts=${scriptCoverage}` : "";
-  return `${audit.entryCount} entries · ${audit.promotedCount} promoted · ${audit.conceptTaggedEntryCount} concept-tagged · ${audit.spacedEntryCount} spaced${suffix}`;
 }
 function resolveExplicitMemoryAgent(cfg: OpenClawConfig, agent?: string): string | undefined {
   const trimmed = agent?.trim();
@@ -159,12 +140,10 @@ export async function withMemoryCommand(params: {
   inspectSources?: boolean;
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
-  /** Refuse instead of answering from the sidecar index when another plugin owns the slot. */
   requiresMemorySlot?: boolean;
   run: (context: { manager: MemoryManager; cfg: OpenClawConfig; agentId: string }) => Promise<void>;
 }): Promise<OpenClawConfig> {
   const { agent, json } = params.options;
-  // Status owns one aggregate document; single-agent commands report acquisition failures here.
   const onUnavailable = json && !params.allAgents ? defaultRuntime.writeJson : undefined;
   const { config: cfg, diagnostics } = await loadMemoryCommandConfig(
     params.commandName,

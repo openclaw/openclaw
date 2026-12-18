@@ -543,9 +543,9 @@ timeline for current status.
     | Migrating surface | Replacement |
     | ----------------- | ----------- |
     | Removed `loadSessionStore(...)` and `resolveSessionStoreEntry(...)`, including package-root `loadSessionStore(...)` | `await getSessionEntryAsync(...)` for one scoped row or `await listSessionEntriesAsync(...)` for scoped metadata iteration from `openclaw/plugin-sdk/session-store-runtime`. |
-    | Removed `updateSessionStore(...)`, package-root `saveSessionStore(...)`, and SDK file-store writes | `patchSessionEntry(...)`, `upsertSessionEntry(...)`, and `deleteSessionEntry(...)` from `openclaw/plugin-sdk/session-store-runtime`; mutate only the intended rows instead of replacing a detached whole-store snapshot. |
+    | Removed `updateSessionStore(...)`, package-root `saveSessionStore(...)`, and SDK file-store writes | Use `openclaw/plugin-sdk/session-store-runtime` to [patch a single entry](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes). Use `await prepareSessionEntryPatch(...)` for a callback or `await applySessionEntryPatch(...)` for prepared data. For upserts and deletes, await `upsertSessionEntry(...)` or `deleteSessionEntry(...)`. |
     | Removed `LoadSessionStoreOptions` and `UpdateSessionStoreOptions` | Parameters accepted by the scoped row APIs; the whole-store cache and callback options no longer apply. |
-    | Removed `resolveSessionFilePath(...)` | Session identity (`agentId`, `sessionKey`, and `sessionId`) with `openclaw/plugin-sdk/session-transcript-runtime`, or Gateway methods that operate on the current session. |
+    | Removed `resolveSessionFilePath(...)` | For raw events, use `await loadTranscriptEvents({ agentId, sessionKey, sessionId, storePath })` from `openclaw/plugin-sdk/session-store-runtime`. Use Gateway history for visible messages. |
     | Removed `resolveSessionTranscriptPathInDir(...)` and `resolveAndPersistSessionFile(...)` | Session identity and Gateway methods that operate on the current session. |
     | `readLatestAssistantTextFromSessionTranscript(...)` | Identity-backed transcript readers exposed by the current runtime context, or Gateway history/session methods when the plugin is outside the transcript owner path. |
     | `SessionTranscriptUpdate.sessionFile` | `SessionTranscriptUpdate.target` with `agentId`, `sessionKey`, and `sessionId`. |

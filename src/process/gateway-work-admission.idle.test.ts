@@ -1,4 +1,3 @@
-// Covers the one-shot wait for detached root work before databases close.
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import {

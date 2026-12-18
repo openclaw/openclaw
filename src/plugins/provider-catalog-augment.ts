@@ -1,4 +1,3 @@
-/** Supplemental model catalog rows from provider plugins' augment hooks. */
 import { runProviderIsolated } from "../agents/provider-failure-isolation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";

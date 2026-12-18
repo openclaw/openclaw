@@ -331,7 +331,6 @@ describe("hosted model pricing", () => {
     expect(await costFor(config, "zero-fixture", agentDir, "venice")).toEqual(tokenRates(0, 0));
   });
 
-  // The bundled Anthropic manifest prices its claude-cli backend as anthropic.
   async function resolveClaudeCliCost(pricing: Record<string, unknown>) {
     const agentDir = tempDirs.make("openclaw-price-as-");
     vi.stubEnv("OPENCLAW_STATE_DIR", agentDir);
@@ -390,7 +389,6 @@ describe("hosted model pricing", () => {
     const anthropic = await costFor(config, "claude-opus-5-5", agentDir, "anthropic");
     expect(anthropic).toMatchObject({ input: 4, output: 20 });
     expect(await costFor(config, "claude-opus-5-5", agentDir, "proxy")).toEqual(anthropic);
-    // Only an id the vendor publishes inherits its price; a local server never does.
     expect(await costFor(config, "claude-opus-5-5-unpublished", agentDir, "proxy")).toBeUndefined();
     expect(await costFor(local, "claude-opus-5-5", agentDir, "proxy")).toBeUndefined();
   });
@@ -595,7 +593,6 @@ describe("hosted model pricing", () => {
       await prepareCatalog({ minVersion: "2026.7.0", providers: { anthropic: { models } } });
       return (await prepareModelPricingContext(proxy)).fingerprint;
     };
-    // An unpriced vendor row moves no price table, but it decides who prices the proxy row.
     expect(await withVendorRow([{ id: "vendor-owned", pricing: { status: "unknown" } }])).not.toBe(
       await withVendorRow([]),
     );
@@ -809,11 +806,8 @@ describe("standalone v2 pricing", () => {
             source: "openRouter",
             alternatives: [{ input: 2.5, output: 5, source: "liteLLM" }],
           },
-          // A mirror's unflagged upstream rate for a vendor model with an unknown row.
           "vendor/catalogued": { input: 5, output: 10, source: "openRouter" },
-          // An unflagged rate under an alias of that unknown row.
           "vendor/catalogued-latest": { input: 6, output: 11, source: "openRouter" },
-          // A reseller's promotional rate for a vendor model that has its own catalog row.
           "vendor/rowpriced": {
             input: 2,
             output: 10,
@@ -822,7 +816,6 @@ describe("standalone v2 pricing", () => {
           },
         },
         providerPricing: {
-          // A mirror's standalone rate colliding with an unknown catalog row.
           "vendor/catalogued": { input: 7, output: 7, source: "modelsDev" },
         },
       }),

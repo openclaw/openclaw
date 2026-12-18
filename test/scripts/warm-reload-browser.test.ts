@@ -12,7 +12,6 @@ vi.mock("playwright", async (importOriginal) => ({
 }));
 vi.mock("../../scripts/lib/managed-cleanup-handoff.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/managed-cleanup-handoff.mts")>()),
-  // Injected browser failures have no live process; isolate the runner's claim.
   failManagedCleanup: vi.fn(),
 }));
 beforeEach(() => vi.clearAllMocks());

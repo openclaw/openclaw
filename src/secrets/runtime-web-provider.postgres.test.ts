@@ -94,7 +94,6 @@ async function checkWebProvider(database: OpenClawConfig["database"], publishRec
           Boolean(readDeferredPluginMigrationReceipt(resolveOpenClawStateSqlitePath(env))),
         ).toBe(publishReceipt);
 
-        // Source capture may copy files in a worker, never on the Gateway's event loop.
         using copies = vi.spyOn(fsSafe, "copyFileDescriptorSync");
         const snapshot = await prepareSecretsRuntimeSnapshot({
           config,

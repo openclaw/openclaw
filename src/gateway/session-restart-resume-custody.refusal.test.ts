@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -18,19 +19,16 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
-// This project shares its module graph between files. Spy on the admitted source owner
-// already used by custody; a module factory can replace only this suite's later import.
 let restore: MockInstance<typeof operatorRecovery.restoreGatewayQueuedOperatorRecovery>;
 beforeEach(() => {
   restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
 });
 
 const DAY_MS = 24 * 60 * 60_000;
-// The fixed wording: no requester, grant, or result content.
 const NOTICE =
-  "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
+  "OpenClaw did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
 const MISSING_SOURCE_NOTICE =
-  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+  "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 const target = () => ({
   agentId: "main",
   physicalAgentId: "main",
@@ -57,7 +55,6 @@ function openChat(name: string) {
   return { sessionKey, ...entry };
 }
 
-/** A finished child whose result is still owed to its requesting chat. */
 function owedChild(
   chat: ReturnType<typeof openChat>,
   runId: string,
@@ -79,7 +76,6 @@ function owedChild(
     endedAt,
     delivery: { status: "pending" },
     completion: { required: true, resultText: `Saved output for ${runId}` },
-    // The source value is opaque here; each child gets its own so attempts count per child.
     requesterOperatorSource: { kind: "unavailable", reason: runId } as never,
   });
   if (capturedAt !== undefined) {
@@ -152,26 +148,167 @@ it.for([
       await restartRecovery();
       await restartRecovery();
 
-      // Settled once: the second restart no longer re-admits them.
       for (const child of children) {
         expect(attemptsFor(child)).toBe(1);
         const settled = subagentRuns.get(child.runId);
         expect(settled?.delivery?.status).toBe("discarded");
         expect(settled?.suppressCompletionDelivery).toBe(true);
-        // The undelivered result stays in the run record.
         expect(settled?.completion).toEqual(child.completion);
       }
       const shown = await notices(requesting, notice);
       expect(shown).toHaveLength(1);
       expect(await notices(other, notice)).toEqual([]);
       for (const child of children) {
-        // No run, child or requester identity in the chat row, including its details.
         expect(JSON.stringify(shown[0])).not.toContain(child.childSessionKey);
         expect(JSON.stringify(shown[0])).not.toContain(child.runId);
         expect(JSON.stringify(shown[0])).not.toContain(`Saved output for ${child.runId}`);
       }
     }),
 );
+
+it.each([
+  { evidence: "consumed", delivered: true },
+  { evidence: "linked correction", delivered: true },
+  { evidence: "committed input", delivered: true },
+  { evidence: "private successor", delivered: true },
+  { evidence: "public successor", delivered: true },
+  { evidence: "empty successor", delivered: false },
+  { evidence: "different child", delivered: false },
+  { evidence: "waiting", delivered: false },
+])(
+  "reports a missing requester source only for results still owed ($evidence)",
+  ({ evidence, delivered }) =>
+    withState(async () => {
+      const original = openChat("settled-before-restart");
+      const child = owedChild(original, "settled-child", Date.now());
+      child.spawnMode = "run";
+      if (evidence === "public successor") {
+        delete child.completionTarget;
+      }
+      const chat = evidence.endsWith("successor")
+        ? { ...original, sessionId: "successor", lifecycleRevision: "successor-rev" }
+        : original;
+      if (chat !== original) {
+        replaceSessionEntrySync(
+          { ...target(), sessionKey: chat.sessionKey },
+          {
+            sessionId: chat.sessionId,
+            lifecycleRevision: chat.lifecycleRevision,
+            updatedAt: Date.now(),
+          },
+        );
+      }
+      const runId = `announce:requester-settle:main:${chat.sessionKey}:${child.runId}`;
+      child.requesterSettleWake = {
+        status: "dispatching",
+        attemptCount: 1,
+        batchRunIds: [child.runId],
+      };
+      const consumed = evidence === "consumed" || evidence === "linked correction";
+      child.delivery = {
+        status: "pending",
+        requesterDelivery: { state: consumed ? "consumed" : "waiting", runId },
+      };
+      if (evidence === "linked correction") {
+        child.watchdogStopped = true;
+        child.execution.outcome = { status: "error", error: "run stalled" };
+        child.lateExecCompletion = { runId: "late-command" };
+      }
+      if (
+        evidence === "committed input" ||
+        evidence === "private successor" ||
+        evidence === "public successor" ||
+        evidence === "different child"
+      ) {
+        await sessionAccessor.appendTranscriptMessage(
+          { ...target(), ...chat },
+          {
+            message: {
+              role: "user",
+              content: "Captured child result",
+              timestamp: Date.now(),
+              idempotencyKey: `${runId}:user`,
+              provenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_settle",
+                sourceSessionKey:
+                  evidence === "different child"
+                    ? "agent:main:subagent:other"
+                    : child.childSessionKey,
+              },
+            },
+          },
+        );
+      }
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+      restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
+
+      await restartRecovery();
+      await restartRecovery();
+
+      const settled = subagentRuns.get(child.runId);
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
+      expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
+      if (delivered) {
+        expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
+      }
+      expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
+      expect(settled?.requesterSettleWake).toBeUndefined();
+    }),
+);
+
+it("retains a committed batch across an interruption between child recoveries", () =>
+  withState(async () => {
+    const chat = openChat("committed-batch");
+    const first = owedChild(chat, "alpha", Date.now());
+    const second = owedChild(chat, "beta", Date.now());
+    const batchRunIds = [first.runId, second.runId];
+    const runId = `announce:requester-settle:main:${chat.sessionKey}:alpha,beta`;
+    for (const child of [first, second]) {
+      child.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      child.delivery = { status: "pending", requesterDelivery: { state: "waiting", runId } };
+    }
+    saveSubagentRegistryChangesToSqlite(subagentRuns, batchRunIds);
+    await sessionAccessor.appendTranscriptMessage(
+      { ...target(), ...chat },
+      {
+        message: {
+          role: "user",
+          content: "Both results",
+          timestamp: Date.now(),
+          idempotencyKey: runId + ":user",
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: first.childSessionKey,
+          },
+        },
+      },
+    );
+    const unavailable = new OperatorRefusalError("requester-source-unavailable");
+    restore
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
+      .mockRejectedValue(unavailable);
+    await restartRecovery();
+    for (const id of batchRunIds) {
+      subagentRuns.delete(id);
+    }
+    clearSubagentRunsReadCacheForTest();
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    expect(subagentRuns.get(second.runId)?.delivery).toMatchObject({
+      status: "pending",
+      requesterDelivery: { state: "consumed", runId },
+    });
+    await restartRecovery();
+    expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(0);
+    for (const id of batchRunIds) {
+      expect(subagentRuns.get(id)?.delivery).toMatchObject({
+        status: "delivered",
+        requesterDelivery: { state: "consumed", runId },
+      });
+    }
+  }));
 
 it("settles a refused result older than 7 days without a chat notice", () =>
   withState(async () => {
@@ -216,7 +353,6 @@ it("keeps a refused child pending when its notice cannot be written, without fai
       expect(warnings).toContainEqual(
         expect.stringContaining("Restart completion refusal settlement failed in"),
       );
-      // Settlement errors stay inside the chat's recovery, so recovered siblings keep custody.
       expect(warnings).not.toContainEqual(
         expect.stringContaining(`Restart completion recovery failed for ${chat.sessionKey}:`),
       );
@@ -231,7 +367,6 @@ it("keeps a refused child pending when its notice cannot be written, without fai
 it("notifies for an old row whose result was captured recently", () =>
   withState(async () => {
     const chat = openChat("recaptured");
-    // Created and ended a month ago, but its result was captured yesterday.
     const child = owedChild(
       chat,
       "recaptured-child",
@@ -248,8 +383,8 @@ it("notifies for an old row whose result was captured recently", () =>
   }));
 
 it.for([
+  ["role change", () => new OperatorRefusalError("role-denies")],
   ["thrown policy error", () => refusal("policy-check-failed")],
-  // A refusal without an ended-grant or deleted-profile cause, such as admission's refuse().
   ["refusal without an ended-access cause", () => new OperatorRefusalError("sign-in-ended")],
   ["unavailable owner", () => new GatewayOperatorAccessUnavailableError()],
   ["database error", () => new Error("database is locked")],

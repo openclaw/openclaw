@@ -7,7 +7,6 @@ import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { writeSessionEntrySnapshots } from "./session-entry-snapshots.js";
 import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
 
-/** Remove the logical entry while retaining its node-owned transcript windows. */
 export function clearSqliteSessionEntryPreservingWindows(
   database: OpenClawAgentDatabase,
   params: { sessionId: string; sessionKey: string; updatedAt: number },

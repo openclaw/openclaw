@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listRawChannelPluginCatalogEntries } from "../../../channels/plugins/catalog.js";
+import { resolveIsNixMode } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import {
@@ -56,7 +57,6 @@ import { resolveCompatibilityHostVersion } from "../../../version.js";
 import { collectEffectiveConfiguredChannelOwnerPluginIds } from "./missing-configured-plugin-install.ids.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-/** Collects dependency failures only for enabled, canonically recorded npm installs. */
 function collectInstalledPluginMissingRequiredDependencies(params: {
   cfg: OpenClawConfig;
   isRepairTarget: (pluginId: string) => boolean;
@@ -127,7 +127,6 @@ export type DownloadableInstallCandidate = Pick<
   versionBoundToOpenClaw?: boolean;
 };
 
-/** Keep doctor diagnostics and actual package repair on the same discovery snapshot. */
 export async function resolveConfiguredPluginInstallContext(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -236,7 +235,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
         continue;
       }
       const installPath = records[pluginId]?.installPath;
-      // A same-id source copy must never authorize replacing the recorded package.
       if (
         installPath &&
         diagnostic.source &&
@@ -298,7 +296,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
     ...installedPluginIdsWithStaleVersionBoundRuntimePackages,
     ...installedPluginMissingRequiredDependencies.keys(),
   ]);
-  // Hollow packages need the recorded updater's fresh-generation path, not direct replacement.
   const repairableConfiguredPluginIds = new Set(
     [...installedPluginIdsWithRepairablePackages].filter(
       (pluginId) =>
@@ -471,6 +468,9 @@ export async function resolveConfiguredPluginInstallContext(params: {
       currentRecords: Record<string, PluginInstallRecord>,
       deferredPluginIds: ReadonlySet<string>,
     ) {
+      if (resolveIsNixMode(params.env)) {
+        return [];
+      }
       const missingPluginIds = [...params.configuredPluginIds].filter((pluginId) => {
         if (operatorManagedPluginIds.has(pluginId) || deferredPluginIds.has(pluginId)) {
           return false;

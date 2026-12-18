@@ -14,7 +14,6 @@ afterEach(() => {
   environment = undefined;
 });
 
-/** Builds preload env and installs explicit Bun Worker preload forwarding for the test. */
 export function sqliteWorkerPreloadEnv(preloadPath: string): Record<string, string> {
   environment ??= captureEnv([
     "NODE_OPTIONS",
@@ -37,7 +36,6 @@ export function sqliteWorkerPreloadEnv(preloadPath: string): Record<string, stri
       `await import(${JSON.stringify(preloadUrl)});`,
   ).toString("base64");
   const preload = `data:text/javascript;base64,${loader}`;
-  // Bun does not apply env.BUN_OPTIONS to Workers with an explicit environment.
   const workerExecArgv = vi
     .spyOn(runtimeWorkerUrl, "resolveRuntimeWorkerThreadExecArgv")
     .mockImplementation((...args) => {

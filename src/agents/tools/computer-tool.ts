@@ -57,7 +57,6 @@ import { jsonResult, textResult } from "./tool-results.js";
 
 export type { ComputerContextEpoch, ComputerToolTransport } from "./computer-tool-shared.js";
 
-// Action families from cua-driver-rs-v0.20.0.
 const ELEMENT_ACTIONS = [
   "left_click",
   "right_click",
@@ -88,7 +87,6 @@ const PIXEL_ACTIONS = [
   "scroll",
 ] as const satisfies readonly ComputerUseV2ActionName[];
 
-/** Build bounded model guidance from the selected node's advertised v2 families. */
 function buildComputerToolDescription(
   capabilities?: ComputerUseCapabilityDescriptor,
   targetScope: "paired" | "node" | "session" = "paired",
@@ -156,6 +154,9 @@ function buildComputerToolDescription(
             ...(hasAccessibilityObservation ? ["accessibility"] : []),
           ].join(" and ")} data.`
         : "",
+    hasAction("run_steps")
+      ? 'When labels suffice, get_window_state with includeScreenshot:false skips capture. Use run_steps with windowRef and observationId, omitting deliveryMode. Every step needs a current elementRef, e.g. [{"type":"notes","elementRef":"fieldRef"},{"click":"buttonRef"}]. Type before clicks. To type after a click, use the returned view in a new call.'
+      : "",
     hasWindowState && hasAccessibilityObservation && hasAction("get_accessibility_tree")
       ? "Use `get_accessibility_tree` for unfiltered desktop discovery. For a window subtree or `query`, `depth`, and `maxElements` filters, use `get_window_state` with `windowRef`."
       : "",
@@ -164,10 +165,13 @@ function buildComputerToolDescription(
       ? "Window inputs follow `details.coordinateSpace`: `image-pixels` uses the delivered image; accessibility bounds retain provider-native units."
       : "",
     hasBackground && hasForeground
-      ? 'For window input, use `deliveryMode:"background"` first. Escalate to foreground only after that attempt reports ineffective or refused.'
+      ? 'For single window actions, try `deliveryMode:"background"` first. Use foreground only if refused or ineffective.'
       : hasBackground
         ? 'For window input, use the advertised `deliveryMode:"background"` path.'
         : "",
+    hasAction("run_steps") && hasAction("bring_to_front")
+      ? "Use bring_to_front before formatting text in an inactive window. Background controls can report success without changing the document."
+      : "",
     hasAction("hold_key")
       ? "Use `hold_key` for a bounded keyboard hold when sustained input is needed."
       : hasAction("key")
@@ -220,6 +224,21 @@ function projectComputerActResultMetadata(result: ComputerActResult) {
   };
 }
 
+function computerFailureDetails(action: ComputerToolAction, result: ComputerActResult) {
+  if (action !== "run_steps" || result.ok) {
+    return {};
+  }
+  const step = result.details?.failedStep;
+  const recovery = result.details?.recovery;
+  return {
+    ok: false,
+    error:
+      typeof step === "number" && typeof recovery === "string"
+        ? `Step ${step} failed. ${recovery}`
+        : "Batch failed. Check the window before continuing.",
+  };
+}
+
 function computerActResultText(action: ComputerToolAction, result: ComputerActResult): string {
   return JSON.stringify({ action, ...projectComputerActResultMetadata(result) });
 }
@@ -229,8 +248,6 @@ async function projectComputerImage(params: {
   action: ComputerToolAction;
   referenceWidth: number;
 }) {
-  // Keep the delivered pixels within the replay cap so later turns cannot
-  // resize the image underneath the coordinates bound to it.
   const content = await sanitizeContentBlocksImages(
     params.image
       ? [{ type: "image", data: params.image.base64, mimeType: params.image.mimeType }]
@@ -263,16 +280,11 @@ function prepareComputerArguments(args: unknown): unknown {
 export function createComputerTool(options?: {
   config?: OpenClawConfig;
   computerExecutionId?: string;
-  /** Stable run scope used to deduplicate a replayed model tool call on the node. */
   idempotencyScope?: string;
-  /** Tracks whether the current screenshot pixels still reach model context. */
   contextEpoch?: ComputerContextEpoch;
-  /** Host-owned session desktop; omitted for ordinary paired-node selection. */
   transport?: ComputerToolTransport;
-  /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
   boundComputerClose?: true;
-  /** Attempt owner for deterministic provider-execution cleanup. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
 }): AnyAgentTool {
   const executionId = options?.computerExecutionId ?? crypto.randomUUID();
@@ -280,7 +292,6 @@ export function createComputerTool(options?: {
   const availableActions = (actions: readonly ComputerUseV2ActionName[]) =>
     availableComputerActions(actions, hasCleanupOwner);
   const configuredLimits = resolveImageSanitizationLimits(options?.config);
-  // Replay sanitization must not resize the image underneath its coordinate frame.
   const referenceWidth = Math.max(
     1,
     Math.min(COMPUTER_REF_WIDTH, configuredLimits.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX),
@@ -290,8 +301,6 @@ export function createComputerTool(options?: {
     : options?.pairedNodeComputerUse?.gateway?.configured === false
       ? "node"
       : "paired";
-  // Harnesses serialize the schema before execution; a prepared desktop must
-  // advertise its full action surface before the first observation.
   const initialCapabilities =
     options?.transport?.computerUse ?? options?.pairedNodeComputerUse?.guidanceCapabilities;
   const preparedPairedActions = options?.transport ? undefined : options?.pairedNodeComputerUse;
@@ -306,11 +315,6 @@ export function createComputerTool(options?: {
     targetScope,
   );
   let capabilityNotice: string | undefined;
-  // Serialize execute() per tool instance. This runtime can dispatch parallel
-  // tool calls (some providers enable it by default), but desktop input and the
-  // shared target/frame/button state must apply in model order, not completion
-  // order: a click racing a type could type into the wrong app, and split
-  // mouse down/move/up could interleave. Chaining preserves invocation order.
   let opQueue: Promise<unknown> = Promise.resolve();
   const serialize = (
     fn: () => Promise<AgentToolResult<unknown>>,
@@ -338,7 +342,6 @@ export function createComputerTool(options?: {
     transport: options?.transport,
     gatewayStatus: options?.pairedNodeComputerUse?.gateway,
     onCapabilitiesChanged: (capabilities) => {
-      // Live target facts append to history, never rewrite the provider prefix.
       capabilityNotice = `Current computer capabilities: ${JSON.stringify({
         actions: availableActions(capabilities?.actions ?? COMPUTER_TOOL_ACTIONS),
         targets: capabilities?.targets,
@@ -439,7 +442,6 @@ export function createComputerTool(options?: {
     label: "Computer",
     name: "computer",
     executionMode: "sequential",
-    // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },
     interruptible: (args) => isRecord(args) && args.action === "wait",
     description: buildComputerToolDescription(initialCapabilities, targetScope),
@@ -453,6 +455,18 @@ export function createComputerTool(options?: {
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;
+        // Parse the action before target lookup can prepare an attached desktop.
+        const wireParams = isComputerActAction(action)
+          ? buildComputerActParams({ action, input: params, executionId, refWidth: referenceWidth })
+          : undefined;
+        const waitSeconds =
+          action === "wait"
+            ? (readFiniteNumberParam(params, "duration", {
+                min: 0,
+                max: MAX_WAIT_SECONDS,
+                message: `duration must be 0-${MAX_WAIT_SECONDS} seconds for wait`,
+              }) ?? 1)
+            : undefined;
         const gatewayOpts = readGatewayCallOptions(params);
         const resolved = await session.resolveTarget({
           action,
@@ -479,7 +493,6 @@ export function createComputerTool(options?: {
           session.setTarget(resolved.target);
           const target = resolved.target;
           const observation = result.observation;
-          // Observation images have no context-presence tracking, so they must never be deduplicated.
           const { content, image, dimensions } = await projectComputerImage({
             image: observation?.base64
               ? {
@@ -490,8 +503,6 @@ export function createComputerTool(options?: {
             action: observationAction,
             referenceWidth,
           });
-          // Pixels belong only in image content. Metadata describes the delivered bitmap;
-          // accessibility bounds retain the provider's coordinate space.
           const metadata = projectComputerActResultMetadata(result);
           if (metadata.observation && dimensions) {
             Object.assign(metadata.observation, dimensions, {
@@ -525,8 +536,8 @@ export function createComputerTool(options?: {
             details: {
               ...computerTargetDetails(target),
               action: precedingAction?.action ?? observationAction,
+              ...computerFailureDetails(action, precedingAction?.result ?? result),
               screenIndex: target.screenIndex,
-              // Keep mutation evidence separate from the read's coordinate space and other metadata.
               result: precedingAction
                 ? projectComputerActResultMetadata(precedingAction.result)
                 : metadata,
@@ -546,15 +557,9 @@ export function createComputerTool(options?: {
               "Agent took control of this desktop; the operator can take control again.",
             );
           }
-          if (action === "wait") {
-            const seconds =
-              readFiniteNumberParam(params, "duration", {
-                min: 0,
-                max: MAX_WAIT_SECONDS,
-                message: `duration must be 0-${MAX_WAIT_SECONDS} seconds for wait`,
-              }) ?? 1;
-            await sleep(Math.round(seconds * 1000), signal);
-            noteLines.push(`waited ${seconds}s`);
+          if (waitSeconds !== undefined) {
+            await sleep(Math.round(waitSeconds * 1000), signal);
+            noteLines.push(`waited ${waitSeconds}s`);
           }
           return await captureAndDeliverScreenshot({
             noteLines,
@@ -565,17 +570,9 @@ export function createComputerTool(options?: {
           });
         }
 
-        if (!isComputerActAction(action)) {
+        if (!wireParams) {
           throw new Error(`Unknown action: ${action}`);
         }
-        const wireParams = buildComputerActParams({
-          action,
-          input: params,
-          executionId,
-          screenIndex: resolved.target.screenIndex,
-          displayFrameId: resolved.frame?.displayFrameId,
-          refWidth: referenceWidth,
-        });
         const actResult = await session.invokeComputerAct({
           resolved,
           wireParams,
@@ -585,7 +582,6 @@ export function createComputerTool(options?: {
         if (actResult.observation || isComputerObservationAction(action, params.dialogAction)) {
           return await deliverObservation(actResult);
         }
-        // Browser preparation can launch a different window; its old native target is not an after-image.
         const windowRef = "windowRef" in wireParams ? wireParams.windowRef : undefined;
         const observeWindow =
           windowRef &&
@@ -619,7 +615,6 @@ export function createComputerTool(options?: {
         } catch (err) {
           session.setTarget(resolved.target);
           signal?.throwIfAborted();
-          // Input landed; a failed follow-up observation should not fail the action.
           const permissionMissing = readNodePermissionError(err);
           return textResult(
             `${computerActResultText(action, actResult)}\nfollow-up ${observeWindow ? "observation" : "screenshot"} failed: ${formatErrorMessage(err)}`,
@@ -628,6 +623,7 @@ export function createComputerTool(options?: {
               action,
               screenIndex: resolved.target.screenIndex,
               result: actResult,
+              ...computerFailureDetails(action, actResult),
               ...(permissionMissing ? { permissionMissing } : {}),
             },
           );

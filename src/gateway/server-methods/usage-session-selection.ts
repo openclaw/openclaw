@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import {
   listMemorySessionStoreTargets,
   type GatewayStoredSessionTarget,
@@ -106,7 +107,6 @@ export type UsageSessionSelection = UsageSessionSummaryTarget & {
   label?: string;
   updatedAt: number;
   storeEntry?: SessionEntry;
-  /** Recorded lineage attribution when a retained instance has no current store row. */
   creatorEntry?: SessionEntry;
   scope?: "instance" | "family";
   sessionFamilyKey?: string;
@@ -114,6 +114,7 @@ export type UsageSessionSelection = UsageSessionSummaryTarget & {
   includedSessionIds?: string[];
   contextTarget?: { storeTarget: GatewayStoredSessionTarget["storeTarget"]; storedKey: string };
   contextWeight?: SessionEntry["systemPromptReport"];
+  hasContextWeight?: boolean;
 };
 
 export function projectUsageCreator(
@@ -154,23 +155,6 @@ export async function selectUsageSessions(params: {
   startMs: number;
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
-  /**
-   * Transcripts to select instead of the agents' whole discovery, each with the key of its
-   * row (a retained or ownerless transcript names its `sessionFile`, an owned SQLite
-   * transcript none): selection then reads only `keys` and no private sessions.
-   */
-  page?: {
-    sessions: Array<{
-      agentId: string;
-      sessionId: string;
-      mtime: number;
-      key: string;
-      sessionFile?: string;
-    }>;
-    keys: ReadonlySet<string>;
-    /** `<key>\0<session id>`: recorded history the whole store gives to another owner. */
-    historyElsewhere: ReadonlySet<string>;
-  };
 }): Promise<UsageSessionSelection[]> {
   const {
     config,
@@ -189,7 +173,7 @@ export async function selectUsageSessions(params: {
   const selection = prepareSessionRowSelection(
     projection,
     effectiveAgentId ? { agentId: effectiveAgentId } : {},
-    { metadataPrepared: true, ...(params.page ? { candidateKeys: params.page.keys } : {}) },
+    { metadataPrepared: true },
   );
   const store: Record<string, SessionEntry> = {};
   const targetsBySessionKey = new Map<string, UsageSessionTarget>();
@@ -197,8 +181,7 @@ export async function selectUsageSessions(params: {
     store[key] = entry;
     targetsBySessionKey.set(key, selection.getTarget(key)!);
   }
-  // Private sessions remain with their process-local owner, outside the resident roster.
-  for (const target of params.page ? [] : listMemorySessionStoreTargets()) {
+  for (const target of listMemorySessionStoreTargets()) {
     if (effectiveAgentId && target.agentId !== effectiveAgentId) {
       continue;
     }
@@ -221,28 +204,8 @@ export async function selectUsageSessions(params: {
     scopedStore,
     targetsBySessionKey,
   );
-  // Only an individual instance can skip discovery. Families need the actual
-  // historical sources, including retained JSONL artifacts beside SQLite windows.
-  const discoveredSessions = params.page
-    ? params.page.sessions.flatMap(({ key, ...session }) => {
-        if (session.sessionFile) {
-          return [{ ...session, sessionFile: session.sessionFile }];
-        }
-        const target = targetsBySessionKey.get(key);
-        return target
-          ? [
-              {
-                ...session,
-                sessionFile: formatSqliteSessionFileMarker({
-                  agentId: session.agentId,
-                  sessionId: session.sessionId,
-                  storePath: target.storeTarget.storePath,
-                }),
-              },
-            ]
-          : [];
-      })
-    : !specificKey || groupingMode === "family"
+  const discoveredSessions =
+    !specificKey || groupingMode === "family"
       ? await discoverAllSessionsForUsage({
           config,
           ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
@@ -266,7 +229,6 @@ export async function selectUsageSessions(params: {
     if (groupingMode !== "family") {
       return { ...base, instances: [currentInstance] };
     }
-    // Historical ids belong to this agent; identical ids owned by other agents stay separate.
     const includedSessionIds = [
       ...new Set(
         [base.sessionId, ...(base.storeEntry?.usageFamilySessionIds ?? [])]
@@ -276,14 +238,11 @@ export async function selectUsageSessions(params: {
     ].filter(
       (id) =>
         id === base.sessionId ||
-        (familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
-          base.sessionId &&
-          !params.page?.historyElsewhere.has(`${base.key}\0${id}`)),
+        familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
+          base.sessionId,
     );
     return {
       ...base,
-      // Discovery owns SQLite/archive precedence; loading must not guess storage
-      // from the current instance, because one family can span both sources.
       instances: includedSessionIds.flatMap((id) => {
         const instance =
           id === base.sessionId
@@ -312,8 +271,6 @@ export async function selectUsageSessions(params: {
       scopedParsed?.agentId ?? expectDefined(effectiveAgentId, "specific session owner");
     const keyRest = scopedParsed?.rest ?? specificKey;
 
-    // Prefer the store entry when available, even if the caller provides a discovered key
-    // (`agent:<id>:<sessionId>`) for a session that now has a canonical store key.
     const storeMatch = scopedStore[scopedSpecificKey]
       ? { key: scopedSpecificKey, entry: scopedStore[scopedSpecificKey] }
       : scopedStore[specificKey]
@@ -332,8 +289,6 @@ export async function selectUsageSessions(params: {
     }
     const sessionId = storeEntry?.sessionId ?? keyRest;
 
-    // Stored sessions are canonical SQLite targets. JSONL discovery remains only for
-    // sessions without a store row, so retired locators cannot redirect live state.
     let sessionFile: string;
     if (storeEntry && !storeEntry.incognito) {
       sessionFile = formatSqliteSessionFileMarker({
@@ -375,9 +330,7 @@ export async function selectUsageSessions(params: {
         if (stats.isFile()) {
           updatedAt = storeEntry?.updatedAt ?? stats.mtimeMs;
         }
-      } catch {
-        // File doesn't exist - no results for this key
-      }
+      } catch {}
     }
     if (updatedAt !== undefined) {
       mergedEntries.push(
@@ -420,8 +373,6 @@ export async function selectUsageSessions(params: {
       if (selectedFamilies.has(familyIdentity)) {
         continue;
       }
-      // Rotation can leave the current window empty. A discovered historical
-      // member still selects its recorded owner, once per canonical family row.
       let sessionFile = discoveredByIdentity.get(
         usageSessionIdentity(discovered.agentId, entry.sessionId),
       )?.sessionFile;
@@ -470,7 +421,6 @@ export async function selectUsageSessions(params: {
 
   mergedEntries.sort((a, b) => b.updatedAt - a.updatedAt);
 
-  // Carry physical targets through filtering; only emitted rows will hydrate context.
   for (const row of mergedEntries) {
     const target = targetsBySessionKey.get(row.key);
     if (!target) {
@@ -525,7 +475,6 @@ export async function loadUsageSessionContext(
         );
         for (const { row, storedKey } of rows) {
           const entry = entries.get(storedKey);
-          // Summary loading can yield across a reset or sharing change; never expose its successor's report.
           if (
             entry?.sessionId === row.sessionId &&
             (!visibilityFilter ||
@@ -539,7 +488,10 @@ export async function loadUsageSessionContext(
                 },
               ))
           ) {
-            row.contextWeight = entry.systemPromptReport;
+            const report = entry.systemPromptReport;
+            row.contextWeight = report
+              ? { ...report, modelProfile: readModelProfileReport(report) }
+              : undefined;
           }
         }
       }
