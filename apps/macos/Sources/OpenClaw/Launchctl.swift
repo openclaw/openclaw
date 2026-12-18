@@ -11,6 +11,7 @@ struct LaunchAgentPlistSnapshot: Equatable, Sendable {
     let bind: String?
     let token: String?
     let password: String?
+    var workingDirectory: String?
 }
 
 enum LaunchAgentPlist {
@@ -61,7 +62,8 @@ enum LaunchAgentPlist {
             port: port,
             bind: bind,
             token: token,
-            password: password)
+            password: password,
+            workingDirectory: root["WorkingDirectory"] as? String)
     }
 
     static func readGeneratedEnvironment(

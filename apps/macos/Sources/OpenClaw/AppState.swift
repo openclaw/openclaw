@@ -1377,7 +1377,7 @@ extension AppState {
             guard !GatewayEnvironment.gatewayPortRequiresRestart else {
                 throw PrimaryGatewayControlError.localHostingRequiresRestart
             }
-            _ = try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: true)
+            try GatewayEndpointStore.validateLocalEndpoint(hostingBesideRemotePrimary: true)
             if repairedLocalPort {
                 let port = GatewayEnvironment.gatewayPort()
                 Self.logger.info("Separated local port settings for hosting; local port=\(port)")

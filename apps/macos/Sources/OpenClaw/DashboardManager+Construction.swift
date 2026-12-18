@@ -358,7 +358,7 @@ extension DashboardManager {
         guard state.connectionMode == .remote, state.hostsLocalGatewayWithRemotePrimary,
               state.gatewayConfigIsCurrentForRouting else { throw CancellationError() }
         let generation = state.gatewayRoutingGeneration
-        let endpoint = try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: true)
+        let endpoint = try await GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: true)
         let resolved = try await dashboardConfiguration(
             endpoint: endpoint, mode: .local, target: .local, token: endpoint.config.token)
         guard state.connectionMode == .remote, state.hostsLocalGatewayWithRemotePrimary,

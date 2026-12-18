@@ -40,10 +40,7 @@ actor GatewayEndpointStore {
     ]
     private static let remoteConnectingDetail = "Connecting to remote gateway…"
     private static let staticLogger = Logger(subsystem: "ai.openclaw", category: "gateway-endpoint")
-    enum Credential: String {
-        case token
-        case password
-    }
+    typealias Credential = GatewayCredentialResolver.Credential
 
     struct LocalPortConflict: LocalizedError {
         let message: String
@@ -144,77 +141,77 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
-        let launchdSnapshot = isRemote ? nil : self.localServiceCredentialSource(launchdSnapshot, environment: env)
-        let serviceEnv = launchdSnapshot?.environment ?? [:]
-        if !isRemote,
-           self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
-        { return nil }
-
-        let gateway = root["gateway"] as? [String: Any]
-        let auth = gateway?["auth"] as? [String: Any]
-        if !isRemote, let configured = auth?[kind.rawValue], !(configured is String) {
-            return self.resolveLocalConfigAuthValue(
-                configured,
-                root: root,
-                env: env,
-                serviceEnv: serviceEnv)
-        }
-
-        let envVar = "OPENCLAW_GATEWAY_\(kind.rawValue.uppercased())"
-        let override = env[envVar]?.nonEmpty
-        let configured: String? = if isRemote {
-            switch kind {
-            case .token: GatewayRemoteConfig.resolveTokenString(root: root)
-            case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
-            }
-        } else {
-            (auth?[kind.rawValue] as? String).flatMap {
-                self.resolveLocalConfigAuthString($0, env: env, serviceEnv: serviceEnv)
-            }
-        }
-        // Local clients must match Gateway startup's config-first credential precedence.
-        // An inherited app environment must not replace the configured local secret.
-        if !isRemote, let configured {
-            return configured
-        }
-        if let override {
-            // Password overrides always warn; token overrides warn only when different.
-            if let configured, kind == .password || configured != override {
-                self.warnEnvOverrideOnce(
-                    kind: kind,
-                    envVar: envVar,
-                    configKey: "gateway.\(isRemote ? "remote" : "auth").\(kind.rawValue)")
-            }
-            return override
-        }
-        if let configured {
-            return configured
-        }
-        guard !isRemote else { return nil }
-        let serviceValue = kind == .token ? launchdSnapshot?.token : launchdSnapshot?.password
-        if let serviceValue = serviceValue?.nonEmpty {
-            return serviceValue
-        }
-        if kind == .password, self.localAuthMode(root: root) == "trusted-proxy" {
-            return nil
-        }
-        return switch kind {
-        case .token: GatewayRemoteConfig.resolveTokenString(root: root)
-        case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
-        }
+        GatewayCredentialResolver.resolveGatewayCredential(
+            kind,
+            isRemote: isRemote,
+            root: root,
+            env: env,
+            launchdSnapshot: isRemote ? nil : self.credentialService(launchdSnapshot, environment: env),
+            warnOverride: { self.warnEnvOverrideOnce(kind: $0, envVar: $1, configKey: $2) })
     }
 
     static func localTokenIsUnreadableSecretRef(
-        root: [String: Any], env: [String: String], launchdSnapshot: LaunchAgentPlistSnapshot?) -> Bool
+        root: [String: Any],
+        env: [String: String],
+        launchdSnapshot: LaunchAgentPlistSnapshot?,
+        tokenResolved: Bool = false) -> Bool
     {
-        guard let gateway = root["gateway"] as? [String: Any],
-              let auth = gateway["auth"] as? [String: Any],
-              let ref = auth["token"] as? [String: Any], ref.count == 3,
-              (ref["provider"] as? String)?.nonEmpty != nil, (ref["id"] as? String)?.nonEmpty != nil,
-              let source = ref["source"] as? String, ["file", "exec", "store"].contains(source)
-        else { return false }
-        let service = self.localServiceCredentialSource(launchdSnapshot, environment: env)
-        return self.localAuthSurface(root: root, env: env, launchdSnapshot: service) == "token"
+        GatewayCredentialResolver.localTokenIsUnreadableSecretRef(
+            root: root,
+            env: env,
+            launchdSnapshot: self.credentialService(launchdSnapshot, environment: env),
+            tokenResolved: tokenResolved)
+    }
+
+    /// Diagnose the already resolved route without reading its credential file again.
+    func hasResolvedLocalToken(for revision: UInt64) -> Bool {
+        guard revision == self.routeRevision,
+              case let .ready(mode, _, token, _, stateRevision) = self.state,
+              mode == .local, stateRevision == revision else { return false }
+        return token != nil
+    }
+
+    static func resolveGatewayCredentialWithFile(
+        _ kind: Credential,
+        isRemote: Bool,
+        root: [String: Any],
+        env: [String: String],
+        launchdSnapshot: LaunchAgentPlistSnapshot? = nil,
+        fileReader: GatewayFileSecret.Reader = { try await GatewayFileSecret.read($0) }) async throws -> String?
+    {
+        try await GatewayCredentialResolver.resolveGatewayCredentialWithFile(
+            kind,
+            isRemote: isRemote,
+            root: root,
+            env: env,
+            launchdSnapshot: isRemote ? nil : self.credentialService(launchdSnapshot, environment: env),
+            fileContext: self.fileContext,
+            warnOverride: { self.warnEnvOverrideOnce(kind: $0, envVar: $1, configKey: $2) },
+            fileReader: fileReader)
+    }
+
+    private static var fileContext: GatewayCredentialResolver.FileContext {
+        .init(
+            osHome: FileManager.default.homeDirectoryForCurrentUser.path,
+            workingDirectory: FileManager.default.currentDirectoryPath)
+    }
+
+    private static func credentialService(
+        _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> GatewayCredentialResolver.Service?
+    {
+        self.localServiceCredentialSource(snapshot, environment: environment).map {
+            .init(
+                environment: $0.environment,
+                token: $0.token,
+                password: $0.password,
+                workingDirectory: $0.workingDirectory)
+        }
+    }
+
+    private static func hasLocalFileCredential(root: [String: Any]) -> Bool {
+        let gateway = root["gateway"] as? [String: Any]
+        let auth = gateway?["auth"] as? [String: Any]
+        return ["token", "password"].contains { (auth?[$0] as? [String: Any])?["source"] as? String == "file" }
     }
 
     private static func localServiceCredentialSource(
@@ -227,126 +224,6 @@ actor GatewayEndpointStore {
         let paths = OpenClawPaths(profile: profile, environment: environment)
         // A saved launchd definition does not establish who serves an alternate config.
         return paths.usesServicePaths(for: profile) ? snapshot : nil
-    }
-
-    private static func localAuthMode(root: [String: Any]) -> String? {
-        let gateway = root["gateway"] as? [String: Any]
-        let auth = gateway?["auth"] as? [String: Any]
-        return auth?["mode"] as? String
-    }
-
-    private static func localAuthSurface(
-        root: [String: Any],
-        env: [String: String],
-        launchdSnapshot: LaunchAgentPlistSnapshot?) -> String?
-    {
-        let mode = self.localAuthMode(root: root)
-        if mode == "token" { return "token" }
-        if mode == "password" || mode == "trusted-proxy" { return "password" }
-        guard mode == nil else { return nil }
-        let gateway = root["gateway"] as? [String: Any]
-        let auth = gateway?["auth"] as? [String: Any]
-        let serviceEnv = launchdSnapshot?.environment ?? [:]
-        let modeEnv = launchdSnapshot == nil ? env : serviceEnv
-        func configuredInput(_ key: String) -> (configured: Bool, isSecretRef: Bool) {
-            guard let value = auth?[key] else { return (false, false) }
-            guard let string = value as? String else { return (true, true) }
-            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (!trimmed.isEmpty, self.envSecretRefName(trimmed) != nil)
-        }
-        func hasAmbientCandidate(_ envKey: String, _ launchdValue: String?) -> Bool {
-            [modeEnv[envKey], launchdValue]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .contains { !$0.isEmpty }
-        }
-        let configuredToken = configuredInput("token")
-        let configuredPassword = configuredInput("password")
-        let remote = gateway?["remote"] as? [String: Any]
-        let hasConfiguredRemoteToken = remote?["token"].map { value in
-            guard let token = value as? String else { return true }
-            return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        } ?? false
-        guard !(configuredToken.configured && configuredPassword.configured) else { return nil }
-
-        let ambientToken = hasAmbientCandidate("OPENCLAW_GATEWAY_TOKEN", launchdSnapshot?.token)
-        let ambientPassword = hasAmbientCandidate("OPENCLAW_GATEWAY_PASSWORD", launchdSnapshot?.password)
-        let passwordRefSuppressed = configuredPassword.isSecretRef && ambientToken
-        let remotePassword = (remote?["password"] as? String)
-            .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        let hasConfiguredRemotePassword = !passwordRefSuppressed && remotePassword
-        let hasToken = ambientToken || hasConfiguredRemoteToken ||
-            (configuredToken.configured && !(configuredToken.isSecretRef && ambientPassword))
-        let hasPassword = !passwordRefSuppressed &&
-            (ambientPassword || hasConfiguredRemotePassword || configuredPassword.configured)
-        if hasPassword { return "password" }
-        return hasToken ? "token" : nil
-    }
-
-    private static func resolveLocalConfigAuthString(
-        _ raw: String,
-        env: [String: String],
-        serviceEnv: [String: String]) -> String?
-    {
-        guard let trimmed = raw.nonEmpty else { return nil }
-        guard let envName = envSecretRefName(trimmed) else {
-            return trimmed
-        }
-        // Finder-launched apps cannot see gateway-service-only env values.
-        return env[envName]?.nonEmpty ?? serviceEnv[envName]?.nonEmpty
-    }
-
-    private static func resolveLocalConfigAuthValue(
-        _ raw: Any,
-        root: [String: Any],
-        env: [String: String],
-        serviceEnv: [String: String]) -> String?
-    {
-        guard let ref = raw as? [String: Any],
-              Set(ref.keys) == Set(["source", "provider", "id"]),
-              ref["source"] as? String == "env",
-              let provider = ref["provider"] as? String,
-              provider.range(of: #"^[a-z][a-z0-9_-]{0,63}$"#, options: .regularExpression) != nil,
-              let envName = ref["id"] as? String,
-              self.isValidEnvSecretRefID(envName)
-        else { return nil }
-
-        let secrets = root["secrets"] as? [String: Any] ?? [:]
-        let providers = secrets["providers"] as? [String: Any] ?? [:]
-        let defaults = secrets["defaults"] as? [String: Any]
-        let defaultEnvProvider = defaults?["env"] as? String ?? "default"
-        let providerConfig = providers[provider] as? [String: Any]
-        let configuredSource = providerConfig?["source"] as? String
-        let usesBuiltInDefault = provider == defaultEnvProvider && configuredSource != "env"
-        if !usesBuiltInDefault {
-            guard configuredSource == "env" else { return nil }
-            if let configuredAllowlist = providerConfig?["allowlist"] {
-                guard let allowlist = configuredAllowlist as? [String], allowlist.contains(envName)
-                else { return nil }
-            }
-        }
-
-        for source in [serviceEnv, env] {
-            let value = source[envName]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let value, !value.isEmpty { return value }
-        }
-        return nil
-    }
-
-    private static func envSecretRefName(_ value: String) -> String? {
-        let name: Substring
-        if value.hasPrefix("${"), value.hasSuffix("}") {
-            name = value.dropFirst(2).dropLast()
-        } else if value.hasPrefix("$") {
-            name = value.dropFirst()
-        } else {
-            return nil
-        }
-        let candidate = String(name)
-        return self.isValidEnvSecretRefID(candidate) ? candidate : nil
-    }
-
-    private static func isValidEnvSecretRefID(_ value: String) -> Bool {
-        value.range(of: #"^[A-Z][A-Z0-9_]{0,127}$"#, options: .regularExpression) != nil
     }
 
     private static func warnEnvOverrideOnce(
@@ -404,12 +281,20 @@ actor GatewayEndpointStore {
                 return
             }
             do {
-                let url = try Self.localConfig(
-                    root: OpenClawConfigFile.loadDict(),
+                let root = OpenClawConfigFile.loadDict()
+                let url = try Self.localURL(
+                    root: root,
                     env: ProcessInfo.processInfo.environment,
-                    launchdSnapshot: nil,
                     tailscaleIP: nil,
-                    port: port).url
+                    port: port)
+                if Self.hasLocalFileCredential(root: root) {
+                    self.state = .connecting(
+                        mode: .local,
+                        detail: String(localized: "Connecting…"),
+                        routeRevision: self.endpointRevision.value)
+                    Task { await self.refresh() }
+                    return
+                }
                 self.state = .ready(
                     mode: .local,
                     url: url,
@@ -1012,9 +897,9 @@ extension GatewayEndpointStore {
             sshRouteIdentity = nil
         }
         let deviceAuthGatewayID = GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root, connectionMode: mode)
-        func credential(_ kind: Credential) -> String? {
+        func credential(_ kind: Credential) async throws -> String? {
             guard mode != .unconfigured else { return nil }
-            return self.resolveGatewayCredential(
+            return try await self.resolveGatewayCredentialWithFile(
                 kind,
                 isRemote: isRemote,
                 root: root,
@@ -1022,7 +907,7 @@ extension GatewayEndpointStore {
                 launchdSnapshot: launchdSnapshot)
         }
 
-        let source = SourceSnapshot(
+        let source = try await SourceSnapshot(
             routingGeneration: app.generation,
             mode: mode,
             token: credential(.token),
@@ -1127,7 +1012,23 @@ extension GatewayEndpointStore {
 extension GatewayEndpointStore {
     static func localEndpoint(
         hostingBesideRemotePrimary: Bool,
-        root: [String: Any] = OpenClawConfigFile.loadDict()) throws -> GatewayConnection.EndpointSnapshot
+        root: [String: Any] = OpenClawConfigFile.loadDict()) async throws -> GatewayConnection.EndpointSnapshot
+    {
+        try self.validateLocalEndpoint(hostingBesideRemotePrimary: hostingBesideRemotePrimary, root: root)
+        return try await self.localEndpoint(
+            config: self.localConfig(
+                root: root,
+                env: ProcessInfo.processInfo.environment,
+                launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot(),
+                tailscaleIP: TailscaleNetwork.detectTailnetIPv4(),
+                port: GatewayEnvironment.gatewayPort(root: root)),
+            deviceAuthGatewayID: GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root, connectionMode: .local))
+    }
+
+    /// Synchronous lifecycle callers validate routing only; authentication requires an awaited snapshot.
+    static func validateLocalEndpoint(
+        hostingBesideRemotePrimary: Bool,
+        root: [String: Any] = OpenClawConfigFile.loadDict()) throws
     {
         let port = GatewayEnvironment.gatewayPort(root: root)
         var conflict = GatewayEnvironment.profileGatewayPortConflict()
@@ -1143,14 +1044,11 @@ extension GatewayEndpointStore {
         if let conflict {
             throw LocalPortConflict(message: conflict)
         }
-        return try self.localEndpoint(
-            config: self.localConfig(
-                root: root,
-                env: ProcessInfo.processInfo.environment,
-                launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot(),
-                tailscaleIP: TailscaleNetwork.detectTailnetIPv4(),
-                port: port),
-            deviceAuthGatewayID: GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root, connectionMode: .local))
+        _ = try self.localURL(
+            root: root,
+            env: ProcessInfo.processInfo.environment,
+            tailscaleIP: TailscaleNetwork.detectTailnetIPv4(),
+            port: port)
     }
 
     private static func localEndpoint(
@@ -1174,7 +1072,22 @@ extension GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot?,
         tailscaleIP: String?,
-        port: Int) throws -> GatewayConnection.Config
+        port: Int) async throws -> GatewayConnection.Config
+    {
+        let url = try self.localURL(root: root, env: env, tailscaleIP: tailscaleIP, port: port)
+        let credentials = try await GatewayCredentialResolver.localCredentials(
+            root: root,
+            env: env,
+            service: self.credentialService(launchdSnapshot, environment: env),
+            fileContext: self.fileContext)
+        return (url, credentials.token, credentials.password)
+    }
+
+    private static func localURL(
+        root: [String: Any],
+        env: [String: String],
+        tailscaleIP: String?,
+        port: Int) throws -> URL
     {
         let bind = self.resolveGatewayBindMode(root: root, env: env)
         let customBindHost = self.resolveGatewayCustomBindHost(root: root)
@@ -1183,20 +1096,7 @@ extension GatewayEndpointStore {
             bindMode: bind,
             customBindHost: customBindHost,
             tailscaleIP: tailscaleIP)
-        func credential(_ kind: Credential) -> String? {
-            self.resolveGatewayCredential(
-                kind,
-                isRemote: false,
-                root: root,
-                env: env,
-                launchdSnapshot: launchdSnapshot)
-        }
-        let token = credential(.token)
-        let password = credential(.password)
-        return try (
-            url: self.localGatewayURL(scheme: scheme, host: host, port: port, bindMode: bind),
-            token: token,
-            password: password)
+        return try self.localGatewayURL(scheme: scheme, host: host, port: port, bindMode: bind)
     }
 
     private static func localGatewayURL(scheme: String, host: String, port: Int, bindMode: String?) throws -> URL {
@@ -1335,14 +1235,15 @@ extension GatewayEndpointStore {
         root: [String: Any],
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil,
-        tailscaleIP: String? = nil) throws -> GatewayConnection.Config
+        tailscaleIP: String? = nil,
+        port: Int = 18789) async throws -> GatewayConnection.Config
     {
-        try self.localConfig(
+        try await self.localConfig(
             root: root,
             env: env,
             launchdSnapshot: launchdSnapshot,
             tailscaleIP: tailscaleIP,
-            port: GatewayEnvironment.gatewayPort())
+            port: port)
     }
 }
 #endif
