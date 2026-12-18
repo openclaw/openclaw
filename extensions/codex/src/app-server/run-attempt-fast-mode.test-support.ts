@@ -39,13 +39,16 @@ type ModeCase = {
   name: string;
   options: {
     supported?: boolean;
+    localFast?: boolean;
+    managedFast?: boolean;
+    disableTools?: boolean;
     fastMode?: true | "ultrafast";
     enableUltrafast?: boolean;
     nativeLimit?: number;
     fresh?: boolean;
     nativeOwned?: "metadata" | "omitted";
   };
-  tier: "priority" | "ultrafast";
+  tier: "priority" | "ultrafast" | null;
   limit: number | undefined;
 };
 
@@ -78,6 +81,36 @@ export function registerCodexFastModeTests({
     });
   });
   it.each<ModeCase>([
+    {
+      name: "new thread with native Fast disabled",
+      options: { fresh: true, fastMode: true, localFast: false },
+      tier: null,
+      limit: undefined,
+    },
+    {
+      name: "resumed thread with managed Fast disabled",
+      options: { fastMode: true, managedFast: false },
+      tier: null,
+      limit: undefined,
+    },
+    {
+      name: "managed Fast disabled without native tools",
+      options: { fresh: true, fastMode: true, managedFast: false, disableTools: true },
+      tier: null,
+      limit: undefined,
+    },
+    {
+      name: "managed Fast enabled over a local opt-out",
+      options: { fastMode: true, localFast: false, managedFast: true },
+      tier: "priority",
+      limit: undefined,
+    },
+    {
+      name: "unavailable Ultrafast with native Fast disabled",
+      options: { supported: false, localFast: false },
+      tier: null,
+      limit: undefined,
+    },
     {
       name: "disabled switch",
       options: { enableUltrafast: false },
@@ -119,7 +152,7 @@ export function registerCodexFastModeTests({
       limit: undefined,
     },
   ])(
-    "requires explicit Ultrafast for $name at the actual turn boundary",
+    "selects the service tier for $name at the actual turn boundary",
     async ({ options, tier, limit }) => {
       const { supported, fastMode, enableUltrafast, nativeLimit, fresh, nativeOwned } = {
         supported: true,
@@ -144,9 +177,15 @@ export function registerCodexFastModeTests({
             model: nativeOwned === "metadata" ? "gpt-5.4-codex" : "previous-native-model",
           };
         }
+        if (method === "configRequirements/read" && options.managedFast !== undefined) {
+          return { requirements: { featureRequirements: { fast_mode: options.managedFast } } };
+        }
         if (method === "config/read") {
           return {
             config: {
+              ...(options.localFast !== undefined && {
+                features: { fast_mode: options.localFast },
+              }),
               model_auto_compact_token_limit: nativeLimit,
               model_auto_compact_token_limit_scope: "body_after_prefix",
             },
@@ -177,6 +216,9 @@ export function registerCodexFastModeTests({
           );
       const params = createParams(sessionFile, workspaceDir);
       params.fastMode = fastMode;
+      if (options.disableTools) {
+        params.disableTools = true;
+      }
       const onAgentEvent = vi.fn();
       params.onAgentEvent = onAgentEvent;
       const run = runCodexAppServerAttempt(params, {
@@ -207,10 +249,10 @@ export function registerCodexFastModeTests({
         serviceTier: tier,
       });
       if (fastMode === true) {
-        expect(threadRequest).toMatchObject({ serviceTier: "priority" });
+        expect(threadRequest).toMatchObject({ serviceTier: tier });
         expect(onAgentEvent).toHaveBeenCalledWith({
           stream: "codex_app_server.lifecycle",
-          data: expect.objectContaining({ phase: "turn_starting", serviceTier: "priority" }),
+          data: expect.objectContaining({ phase: "turn_starting", serviceTier: tier }),
         });
       }
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
