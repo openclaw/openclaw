@@ -281,7 +281,7 @@ openclaw automations run <job-id>
 openclaw automations runs <job-id> --run-id <run-id>
 ```
 
-A forced run skips the job's `trigger.script` condition gate and executes the payload directly. An `agentTurn` payload therefore wakes the model even if the gate would return `fire: false`. The `automations` tool also skips the gate when called with `action: "run", runMode: "force"`; its default `runMode` is `"due"`.
+A forced run can start before the job is due. It still checks `trigger.script` before running the payload. If the script returns `fire: false`, run history shows `skipped` with `trigger condition not met`, and an `agentTurn` does not wake the model. To check the condition early with the `automations` tool, use `action: "run", runMode: "force"`. The tool defaults to `"due"`.
 
 Add `--wait` when a script should block until that exact queued run records a terminal status:
 
@@ -294,7 +294,7 @@ With `--wait`, the CLI calls `cron.run`, then polls `cron.runs` for the returned
 If a one-shot is outside its active hours, `--wait` reports `skipped` and exits non-zero; the scheduled one-shot stays pending. Interrupting the CLI stops waiting; the run continues in the Gateway.
 
 <Note>
-Use `--due` to test the condition gate when the job is currently due, or wait for its scheduled evaluation. Unlike a forced run, `--due` honors `trigger.script`; it does not make a job due early. If `--due --wait` does not enqueue a run, the command returns the normal non-run response instead of polling. An enqueued run skipped by the gate exits non-zero with `--wait`.
+Use `--due` to run only if the job is already due. If `--due --wait` does not enqueue a run, the command returns the normal non-run response instead of polling. In either mode, `--wait` exits non-zero if the condition skips an enqueued run.
 </Note>
 
 ## Models
