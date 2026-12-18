@@ -2427,8 +2427,6 @@
                       "tools/elevated",
                       "tools/exec",
                       "tools/exec-approvals",
-                      "tools/exec-approvals-safe-bins",
-                      "tools/exec-approvals-chat",
                       "tools/permission-modes",
                       "tools/secrets"
                     ]
