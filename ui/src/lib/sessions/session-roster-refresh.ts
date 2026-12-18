@@ -423,8 +423,16 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     subscribeList(scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) {
       return primaryWindows.subscribe(managedList(scope), listener, pageActive);
     },
-    observeList: (scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) => {
+    observeList: (
+      scope: SessionListScope,
+      listener: (snapshot: SessionListSnapshot) => void,
+      prefix?: SessionListSnapshot,
+    ) => {
       const entry = managedList(scope);
+      if (prefix?.result && !entry.snapshot.result && !entry.pending) {
+        entry.snapshot = prefix;
+        entry.receivedKeys = new Set(prefix.result.sessions.map(({ key }) => key));
+      }
       return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
         refreshManagedList(
           entry,
