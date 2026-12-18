@@ -40,7 +40,10 @@ function assertReleaseBody(section, version) {
     .slice(1)
     .join("\n")
     .replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
-    .replace(/^ {0,3}\[(?:\\.|[^[\]\\])+\]:\s*\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?/gmu, " ")
+    .replace(
+      /^ {0,3}\[(?:\\.|[^[\]\\])+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^>\n]*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$/gmu,
+      " ",
+    )
     .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, " ");
   const hasBody = splitLines(body).some((line) => {
     const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
