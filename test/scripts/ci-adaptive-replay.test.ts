@@ -9,10 +9,12 @@ import { decodeTestObservations } from "../../scripts/lib/ci-test-observations.m
 import { createRuntimeImportGraph } from "../../scripts/lib/runtime-import-closure.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const owner = "src/logging/logger.browser-import.test.ts";
 const changed = "src/shared/detached-async-context.ts";
 const sibling = "src/ci-replay-unaffected.test.ts";
+type DependencyFile = { file: string; dependencies: string[] | null };
 
 it("replays a historical import regression through full and selected executions", async ({
   signal,
@@ -22,6 +24,7 @@ it("replays a historical import regression through full and selected executions"
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
     const root = lifetime.createTempDir("ci-adaptive-replay-");
+    const nestedEnv = createNestedGitEnv();
     const sourceRoot = process.cwd();
     const reporter = "scripts/lib/vitest-resource-reporter.mts";
     const importFresh = "src/plugin-sdk/test-helpers/import-fresh.ts";
@@ -104,7 +107,7 @@ it("replays a historical import regression through full and selected executions"
       })};`,
     );
     const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      execFileSync("git", args, { cwd: root, env: nestedEnv, encoding: "utf8" }).trim();
     const commit = () => {
       git("add", ".");
       git(
@@ -121,7 +124,10 @@ it("replays a historical import regression through full and selected executions"
     };
     git("init", "-q");
     commit();
-    const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("vitest/package.json"))), "vitest.mjs");
+    const cli = path.join(
+      path.dirname(fileURLToPath(import.meta.resolve("vitest/package.json"))),
+      "vitest.mjs",
+    );
     const run = async (name: string, expected: number, selected: string[] = []) => {
       const directory = path.join(root, ".artifacts", name);
       fs.mkdirSync(directory, { recursive: true });
@@ -140,13 +146,17 @@ it("replays a historical import regression through full and selected executions"
             ...selected,
           ],
           {
-            ...process.env,
+            ...nestedEnv,
             CI: "1",
             GITHUB_ACTIONS: "",
             GITHUB_REPOSITORY: "example/project",
             GITHUB_RUN_ID: name === "baseline" ? "100" : "200",
             GITHUB_RUN_ATTEMPT: "1",
             OPENCLAW_VITEST_OBSERVATION_DIR: directory,
+            OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
+            OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
+            OPENCLAW_VITEST_INCLUDE_FILE: "",
+            OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
             NODE_OPTIONS: "",
           },
           undefined,
@@ -155,7 +165,9 @@ it("replays a historical import regression through full and selected executions"
       );
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr + result.stdout).toBe(expected);
-      const capture = JSON.parse(fs.readFileSync(path.join(directory, "observations.json"), "utf8"));
+      const capture = JSON.parse(
+        fs.readFileSync(path.join(directory, "observations.json"), "utf8"),
+      );
       return {
         capture,
         evaluation: evaluateAdaptiveCapture(capture),
@@ -165,9 +177,8 @@ it("replays a historical import regression through full and selected executions"
     const baseline = await run("baseline", 0);
     expect(baseline.evaluation.outcomes).toEqual({ passed: 2, failed: 0, unknown: 0 });
     const baselineObservations = decodeTestObservations(baseline.capture.observations);
-    const ownerGraph = baselineObservations.invocations[0]!.files.find(
-      (file) => file.file === owner,
-    );
+    const baselineFiles: DependencyFile[] = baselineObservations.invocations[0]!.files;
+    const ownerGraph = baselineFiles.find((file) => file.file === owner);
     expect(ownerGraph?.dependencies).toContain(changed);
     const original = fs.readFileSync(path.join(root, changed), "utf8");
     const fault = original.replace("process.getBuiltinModule?.(", "process.getBuiltinModule(");
@@ -177,7 +188,8 @@ it("replays a historical import regression through full and selected executions"
     const bundle = (miss: boolean) => {
       const observations = structuredClone(baselineObservations);
       if (miss) {
-        for (const file of observations.invocations[0]!.files) {
+        const files: DependencyFile[] = observations.invocations[0]!.files;
+        for (const file of files) {
           if (file.file === owner) {
             file.dependencies = file.dependencies!.filter((dependency) => dependency !== changed);
           } else {
@@ -240,8 +252,11 @@ it("replays a historical import regression through full and selected executions"
     const replay = await run("fault-selected", 1, selected);
     expect(replay.evaluation.outcomes).toEqual({ passed: 0, failed: 1, unknown: 0 });
     const failureNames = (results: typeof full.results) =>
-      results.testResults.flatMap((file: { assertionResults: { status: string; fullName: string }[] }) =>
-        file.assertionResults.filter((test) => test.status === "failed").map((test) => test.fullName),
+      results.testResults.flatMap(
+        (file: { assertionResults: { status: string; fullName: string }[] }) =>
+          file.assertionResults
+            .filter((test) => test.status === "failed")
+            .map((test) => test.fullName),
       );
     expect(failureNames(full.results)).toEqual([
       "logging/logger import disables file logging when imported in a browser-like environment",
@@ -250,8 +265,13 @@ it("replays a historical import regression through full and selected executions"
 
     bundle(true);
     const missed = await run("miss-full", 1);
+    expect(missed.evaluation.fallbackReasons).toEqual([]);
     expect(missed.evaluation.selection).toMatchObject({ failedSelected: 0, failedOmitted: 1 });
-    const wrong = await run("miss-selected", 0, [sibling]);
+    const wrongSelection = missed.capture.preExecution.decision.graph.candidateFiles.map(
+      (file: { file: string }) => file.file,
+    );
+    expect(wrongSelection).toEqual([sibling]);
+    const wrong = await run("miss-selected", 0, wrongSelection);
     expect(wrong.evaluation.outcomes).toEqual({ passed: 1, failed: 0, unknown: 0 });
     write(changed, original);
     commit();
