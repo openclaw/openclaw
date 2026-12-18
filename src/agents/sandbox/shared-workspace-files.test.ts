@@ -109,6 +109,7 @@ it("moves ordinary shared files once without copying or exposing private workspa
   await fs.writeFile(path.join(rootDir, "blocked", "file"), "old");
   await fs.writeFile(path.join(workspaceDir, "blocked"), "new");
   await fs.symlink("notes/work.txt", path.join(rootDir, "shortcut"));
+  await fs.symlink("conflict", path.join(rootDir, "conflicting-shortcut"));
   await fs.symlink("../outside", path.join(rootDir, "escape"));
   await fs.symlink("notes", path.join(workspaceDir, "directory-link"));
   await fs.symlink("directory-link/../../outside", path.join(rootDir, "traversal"));
@@ -145,6 +146,10 @@ it("moves ordinary shared files once without copying or exposing private workspa
   await expect(fs.lstat(path.join(rootDir, "large.dat"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(path.join(rootDir, "conflict"), "utf8")).toBe("old");
+  expect(await fs.readFile(path.join(rootDir, "conflicting-shortcut"), "utf8")).toBe("old");
+  await expect(fs.lstat(path.join(workspaceDir, "conflicting-shortcut"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   expect(await fs.readFile(path.join(rootDir, "linked-private"), "utf8")).toBe("private");
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
   const key =
@@ -158,6 +163,7 @@ it("moves ordinary shared files once without copying or exposing private workspa
       "reports-20261212",
       path.basename(historicDir),
       "linked-private",
+      "conflicting-shortcut",
     ]),
   });
   expect(await fs.readFile(path.join(ambiguousDir, "quarter.txt"), "utf8")).toBe("ordinary report");
@@ -175,6 +181,7 @@ it("resumes interrupted moves without replaying or replacing published files", a
   await fs.mkdir(workspaceDir, { recursive: true });
   await fs.writeFile(path.join(rootDir, "a.txt"), "first");
   await fs.writeFile(path.join(rootDir, "b.txt"), "second");
+  await fs.symlink("a.txt", path.join(rootDir, "shortcut"));
   const stopped = new Error("Gateway stopped");
   let interrupt = true;
   const params = {
@@ -197,6 +204,7 @@ it("resumes interrupted moves without replaying or replacing published files", a
   expect(await sharedWorkspaceFilesReady(params)).toBe(true);
   expect(await fs.readFile(path.join(workspaceDir, "a.txt"), "utf8")).toBe("newer");
   expect(await fs.readFile(path.join(workspaceDir, "b.txt"), "utf8")).toBe("second");
+  expect(await fs.readFile(path.join(workspaceDir, "shortcut"), "utf8")).toBe("newer");
   await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 

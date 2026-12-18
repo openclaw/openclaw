@@ -87,7 +87,7 @@ OpenClaw moves ordinary files from the old shared root into the new directory
 without overwriting existing files or copying their contents. Their paths inside
 the sandbox remain unchanged; host-side scripts using the old paths need to use
 the new directory. Private workspace directories, setup metadata, conflicting
-destination paths, and links whose confinement cannot be established remain in
+destination paths, and links whose original file target cannot be preserved remain in
 the old root. The migration receipt lists skipped paths for selective recovery.
 The migration does not inspect file contents for historical compromise, and a
 completed migration is not replayed.
@@ -111,7 +111,7 @@ owner.
 
 Retained runtimes are excluded from normal use. Once the replacement workspace is
 ready, the configured sandbox pruning policy governs their eventual removal.
-Ordinary private runtimes resume that pruning policy after workspace preparation
+Ordinary private and intentionally shared runtimes resume that pruning policy after workspace preparation
 establishes separation; an unfinished recovery keeps its original generation protected.
 Recover any container-only files you need before that cleanup; external Docker or
 Podman pruning can also remove stopped containers. Interrupted preparation resumes

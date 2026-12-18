@@ -142,6 +142,64 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
 });
 
+it("protects every private exclusion in bounded passes before retiring runtimes", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const roots = ["a", "b", "c"].map((name) => path.join(state.root, name));
+  const names = ["private-a", "private-b", "private-c"];
+  for (const [index, rootDir] of roots.entries()) {
+    const workspaceDir = path.join(rootDir, "custom-private");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "secret"), "private");
+    await fs.writeFile(path.join(rootDir, "report"), rootDir);
+    await updateRegistry({
+      containerName: names[index]!,
+      sessionKey: `agent:${names[index]}:main`,
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "test",
+      workspaceDir,
+    });
+  }
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: { sandbox: shared(roots[0]!) },
+      entries: {
+        main: {},
+        second: { sandbox: shared(roots[1]!) },
+        third: { sandbox: shared(roots[2]!) },
+      },
+    },
+  };
+  const cursor = {};
+  const run = () =>
+    runSharedSandboxWorkspaceRepair({
+      config,
+      assertCurrent: owner.assertCurrent,
+      cursor,
+      limit: 1,
+    });
+  mocks.retire.mockImplementation(async (params, inventory) => {
+    for (const name of names) {
+      await removeRegistryEntry(name);
+    }
+    inventory.retire(DOCKER_SANDBOX_ENGINE, "a".repeat(64), params.rootDir);
+  });
+  expect(await run()).toMatchObject({ pending: true, repaired: 0, registryMayHaveChanged: false });
+  expect(await run()).toMatchObject({ pending: true, repaired: 0, registryMayHaveChanged: false });
+  expect(mocks.retire).not.toHaveBeenCalled();
+  expect(await run()).toMatchObject({ pending: true, repaired: 1 });
+  expect(await run()).toMatchObject({ pending: true, repaired: 1 });
+  expect(await run()).toMatchObject({ pending: false, repaired: 1 });
+  for (const rootDir of roots) {
+    expect(await fs.readFile(path.join(rootDir, "custom-private", "secret"), "utf8")).toBe(
+      "private",
+    );
+    expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "report"), "utf8")).toBe(
+      rootDir,
+    );
+  }
+});
+
 it("revisits a completed shared root when an overlapping retirement is pending", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");

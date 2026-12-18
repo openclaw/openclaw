@@ -27,7 +27,7 @@ import {
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   migrateSharedWorkspaceFiles,
-  protectSharedWorkspaceFiles,
+  prepareSharedWorkspaceFilesProtection,
   sharedWorkspaceFilesReady,
   sharedWorkspaceFilesRecoveryWarning,
 } from "./shared-workspace-files.js";
@@ -78,19 +78,51 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
 };
 
 async function protectSandboxWorkspaceRoots(
-  params: Omit<Parameters<typeof protectSharedWorkspaceFiles>[0], "rootDir" | "workspaceDir"> & {
+  params: Omit<
+    Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
+    "rootDir" | "workspaceDir" | "canonicalProtectedPaths"
+  > & {
     configurations: SandboxConfig[];
+    config?: OpenClawConfig;
+    protectedPaths: string[];
+    limit?: number;
   },
 ) {
+  const canonicalProtectedPaths = [
+    ...new Set(
+      [
+        ...params.protectedPaths,
+        ...(params.config
+          ? listAgentIds(params.config).flatMap((agentId) => [
+              resolveAgentWorkspaceDir(params.config!, agentId),
+              sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
+            ])
+          : []),
+      ].map(resolveSandboxHostPathViaExistingAncestor),
+    ),
+  ];
   const roots = new Map(
     params.configurations.map((cfg) => {
       const repair = sharedWorkspaceRepair(cfg);
       return [resolveSandboxHostPathViaExistingAncestor(repair.rootDir), repair] as const;
     }),
   );
+  let protectedCount = 0;
   for (const repair of roots.values()) {
     try {
-      await protectSharedWorkspaceFiles({ ...params, ...repair });
+      const protect = await prepareSharedWorkspaceFilesProtection({
+        ...params,
+        ...repair,
+        canonicalProtectedPaths,
+      });
+      if (!protect) {
+        continue;
+      }
+      if (protectedCount === params.limit) {
+        return false;
+      }
+      await protect();
+      protectedCount++;
     } catch (cause) {
       throw new Error(
         `Cannot preserve private workspace exclusions for ${repair.rootDir}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -98,6 +130,7 @@ async function protectSandboxWorkspaceRoots(
       );
     }
   }
+  return true;
 }
 
 async function settleSandboxWorkspaceReplacement(
@@ -271,8 +304,14 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   registryMayHaveChanged: boolean;
 }> {
   const context = captureOpenClawStateWorkerContext();
+  const deadline = params.cursor ? AbortSignal.timeout(30_000) : undefined;
+  const signal = deadline
+    ? params.signal
+      ? AbortSignal.any([params.signal, deadline])
+      : deadline
+    : params.signal;
   const assertCurrent = () => {
-    params.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     params.assertCurrent();
     params.guard?.assertHost?.();
     context.admission.assertCurrent();
@@ -291,13 +330,18 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     params.config,
     params.containerEntries,
   );
-  await protectSandboxWorkspaceRoots({
+  const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
+  const protectedRoots = await protectSandboxWorkspaceRoots({
     configurations: repairs.map(({ cfg }) => cfg),
     config: params.config,
     protectedPaths,
     guard,
     assertCurrent,
+    limit: params.cursor ? limit : undefined,
   });
+  if (!protectedRoots) {
+    return { pending: true, repaired: 0, warnings: [], registryMayHaveChanged: false };
+  }
   const after = params.cursor?.afterSharedWorkspaceRoot;
   const first = after
     ? Math.max(
@@ -305,14 +349,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         repairs.findIndex(({ rootDir }) => rootDir.localeCompare(after) > 0),
       )
     : 0;
-  const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
   const inventory = createSharedWorkspaceMigrationInventory();
-  const deadline = params.cursor ? AbortSignal.timeout(30_000) : undefined;
-  const signal = deadline
-    ? params.signal
-      ? AbortSignal.any([params.signal, deadline])
-      : deadline
-    : params.signal;
   const warnings: string[] = [];
   let repaired = 0;
   let registryMayHaveChanged = false;

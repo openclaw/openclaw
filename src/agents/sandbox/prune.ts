@@ -41,13 +41,8 @@ function isLegacyContainerRuntime(entry: SandboxRegistryEntry): boolean {
   return entry.workspaceLayoutVersion !== 1 && (backend === "docker" || backend === "podman");
 }
 
-function needsLegacyWorkspaceRecovery(entry: SandboxRegistryEntry): boolean {
-  return entry.sessionKey === "shared" && isLegacyContainerRuntime(entry);
-}
-
 function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): boolean {
   return (
-    !needsLegacyWorkspaceRecovery(entry) &&
     (entry.backendId === undefined ||
       entry.backendId === "docker" ||
       entry.backendId === "podman") &&
@@ -87,10 +82,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     : 0;
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
-    if (
-      needsLegacyWorkspaceRecovery(entry) ||
-      (!params.legacyPruningReady && isLegacyContainerRuntime(entry))
-    ) {
+    if (!params.legacyPruningReady && isLegacyContainerRuntime(entry)) {
       continue;
     }
     const prune = {
@@ -218,7 +210,7 @@ async function pruneSandboxContainers(
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
-          if (needsLegacyWorkspaceRecovery(current)) {
+          if (!legacyPruningReady && isLegacyContainerRuntime(current)) {
             throw new Error("Legacy sandbox requires named workspace recovery before removal");
           }
           using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.backend_remove");
@@ -290,7 +282,7 @@ async function pruneSandboxBrowsers(
         assertRemovalCurrent();
         if (
           !current ||
-          needsLegacyWorkspaceRecovery(current) ||
+          (!legacyPruningReady && isLegacyContainerRuntime(current)) ||
           !shouldPruneSandboxRegistryEntry(current, prune)
         ) {
           return;

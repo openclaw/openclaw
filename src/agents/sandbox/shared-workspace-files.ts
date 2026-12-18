@@ -30,6 +30,12 @@ import {
 const log = createSubsystemLogger("sandbox");
 const managedLeaf = /^(?:workspace-[a-f0-9]{32}|[a-z0-9._-]{1,32}-[a-f0-9]{8})$/iu;
 
+function isRetainedEntryError(error: unknown): boolean {
+  return ["already-exists", "EEXIST", "hardlink", "EXDEV", "EBUSY"].some((code) =>
+    hasErrnoCode(error, code),
+  );
+}
+
 function migrationKey(rootDir: string, workspaceDir: string): string {
   return (
     "sandbox-shared-files-v1:" +
@@ -70,40 +76,35 @@ export async function sharedWorkspaceFilesRecoveryWarning(params: {
     : undefined;
 }
 
-export async function protectSharedWorkspaceFiles(params: {
+export async function prepareSharedWorkspaceFilesProtection(params: {
   rootDir: string;
   workspaceDir: string;
-  protectedPaths: string[];
-  config?: OpenClawConfig;
+  canonicalProtectedPaths: string[];
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
-}): Promise<void> {
+}): Promise<(() => Promise<void>) | undefined> {
+  params.assertCurrent?.();
   const rootDir = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const workspaceDir = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
   const key = migrationKey(rootDir, workspaceDir);
   const prior = await readSharedWorkspaceFilesMigration(key);
+  params.assertCurrent?.();
   if (prior && prior.phase !== "pending") {
     return;
   }
-  const protectedPaths = [
-    ...params.protectedPaths,
-    ...(params.config
-      ? listAgentIds(params.config).flatMap((agentId) => [
-          resolveAgentWorkspaceDir(params.config!, agentId),
-          resolveUserPath(resolveSandboxConfigForAgent(params.config, agentId).workspaceRoot),
-        ])
-      : []),
-  ]
-    .map(resolveSandboxHostPathViaExistingAncestor)
-    .filter((value) => value !== rootDir && isPathInside(rootDir, value));
+  const protectedPaths = params.canonicalProtectedPaths.filter(
+    (value) => value !== rootDir && isPathInside(rootDir, value),
+  );
   if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {
     return;
   }
-  params.assertCurrent?.();
-  await writeSharedWorkspaceFilesMigration(
-    { key, phase: "pending", rootDir, workspaceDir, protectedPaths, skipped: [] },
-    params.guard,
-  );
+  return async () => {
+    params.assertCurrent?.();
+    await writeSharedWorkspaceFilesMigration(
+      { key, phase: "pending", rootDir, workspaceDir, protectedPaths, skipped: [] },
+      params.guard,
+    );
+  };
 }
 
 export async function migrateSharedWorkspaceFiles(params: {
@@ -211,6 +212,7 @@ export async function migrateSharedWorkspaceFiles(params: {
       const excluded = (relative: string) => protectedEntry(relative) || managedName(relative);
       const skipped: string[] = [];
       const blocked: string[] = [];
+      const links: Array<{ relative: string; target: string; relativeTarget: string }> = [];
       let linkDirectory: string | undefined;
       try {
         for await (const entry of source.walk(".", {
@@ -281,34 +283,57 @@ export async function migrateSharedWorkspaceFiles(params: {
                 skipped.push(relative);
                 continue;
               }
-              linkDirectory ??= await fs.mkdtemp(
-                path.join(os.tmpdir(), "openclaw-workspace-link-"),
-              );
-              const link = path.join(linkDirectory, "source");
-              await fs.symlink(target, link);
-              try {
-                await destination.copyIn(relative, link, {
-                  overwrite: false,
-                  sourceSymlinks: "copy-link",
-                  signal: params.signal,
-                });
-                await source.remove(relative, { signal: params.signal });
-              } finally {
-                await fs.unlink(link);
-              }
+              links.push({ relative, target, relativeTarget });
             }
           } catch (error) {
-            if (
-              hasErrnoCode(error, "already-exists") ||
-              hasErrnoCode(error, "EEXIST") ||
-              hasErrnoCode(error, "hardlink") ||
-              hasErrnoCode(error, "EXDEV") ||
-              hasErrnoCode(error, "EBUSY")
-            ) {
+            if (isRetainedEntryError(error)) {
               skipped.push(relative);
               continue;
             }
             throw error;
+          }
+        }
+        for (const { relative, target, relativeTarget } of links) {
+          assertCurrent();
+          const originalTarget = await fs
+            .lstat(path.join(source.rootReal, relativeTarget))
+            .catch((error: unknown) => {
+              if (hasErrnoCode(error, "ENOENT")) {
+                return undefined;
+              }
+              throw error;
+            });
+          const publishedTarget = originalTarget
+            ? undefined
+            : await fs
+                .lstat(path.join(destination.rootReal, relativeTarget))
+                .catch((error: unknown) => {
+                  if (hasErrnoCode(error, "ENOENT")) {
+                    return undefined;
+                  }
+                  throw error;
+                });
+          if (originalTarget || !publishedTarget?.isFile()) {
+            skipped.push(relative);
+            continue;
+          }
+          linkDirectory ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-workspace-link-"));
+          const link = path.join(linkDirectory, "source");
+          await fs.symlink(target, link);
+          try {
+            await destination.copyIn(relative, link, {
+              overwrite: false,
+              sourceSymlinks: "copy-link",
+              signal: params.signal,
+            });
+            await source.remove(relative, { signal: params.signal });
+          } catch (error) {
+            if (!isRetainedEntryError(error)) {
+              throw error;
+            }
+            skipped.push(relative);
+          } finally {
+            await fs.unlink(link);
           }
         }
         assertCurrent();
