@@ -212,6 +212,9 @@ export function trackWorkerRequest(
           threadId: workerLoop.threadId,
           deliveryMs: Math.round(timing.received - timing.posted),
           executeMs: Math.round(executeMs),
+          ...(timing.walCheckpointOverlapMs !== undefined
+            ? { walCheckpointOverlapMs: timing.walCheckpointOverlapMs }
+            : {}),
           workerActiveMs: Math.round(loop.active),
           workerIdleMs: Math.round(loop.idle),
           workerActiveOutsideExecuteMs: Math.round(Math.max(0, loop.active - executeMs)),

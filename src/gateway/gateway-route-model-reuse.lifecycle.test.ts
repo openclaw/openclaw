@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { expect, test, vi, type TestContext } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClientRequestOptions } from "./client.js";
 
@@ -26,10 +27,8 @@ test("cancellation during agent.wait joins the registered route body before tear
       const rpcFailure = new Error("gateway client stopped");
       const pendingRpc = createDeferred<never>();
       const rpcEntered = createDeferred();
-      const clientClosing = createDeferred();
-      const releaseClient = createDeferred();
-      const instanceClosing = createDeferred();
-      const releaseInstance = createDeferred();
+      const clientGate = createEnteredGate();
+      const instanceGate = createEnteredGate();
       void pendingRpc.promise.catch(() => {});
       const sourceHooks: Array<Parameters<TestContext["onTestFinished"]>[0]> = [];
       const rescueHooks: Array<() => Promise<void>> = [];
@@ -58,12 +57,10 @@ test("cancellation during agent.wait joins the registered route body before tear
       });
       const stopAndWait = vi.fn(async () => {
         stop();
-        clientClosing.resolve();
-        await releaseClient.promise;
+        await clientGate.hold();
       });
       const cleanupInstance = vi.fn(async () => {
-        instanceClosing.resolve();
-        await releaseInstance.promise;
+        await instanceGate.hold();
         await fs.rm(stateDir, { recursive: true, force: true });
       });
       const request = vi.fn(
@@ -204,16 +201,16 @@ test("cancellation during agent.wait joins the registered route body before tear
           teardownSettled = true;
         });
         void teardown.catch(() => {});
-        await reached(clientClosing.promise);
+        await reached(clientGate.entered);
         await expectHeld();
         expect(cleanupInstance).not.toHaveBeenCalled();
         expect(existsSync(stateDir)).toBe(true);
 
-        releaseClient.resolve();
-        await reached(instanceClosing.promise);
+        clientGate.release();
+        await reached(instanceGate.entered);
         await expectHeld();
         expect(provider?.listening).toBe(true);
-        releaseInstance.resolve();
+        instanceGate.release();
 
         await expect(outcome).rejects.toBe(rpcFailure);
         await teardown;
@@ -231,8 +228,8 @@ test("cancellation during agent.wait joins the registered route body before tear
         if (!complete) {
           cancel.abort(cancellation);
           stop();
-          releaseClient.resolve();
-          releaseInstance.resolve();
+          clientGate.release();
+          instanceGate.release();
         }
         teardown ??= verifyCleanup(drain);
         const rescue = !complete ? drain(rescueHooks) : undefined;

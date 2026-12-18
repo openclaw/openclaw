@@ -947,6 +947,9 @@ describe("worktree Git maintenance", () => {
       }
       expect(attempts).toBe(1);
       expect(await logs.findText("Git pack maintenance deferred")).toBeDefined();
+      // Exercise retry sizing without yielding midway through pack retirement on slow hosts.
+      using retirementClock = vi.spyOn(performance, "now");
+      retirementClock.mockReturnValue(0);
       clock.mockReturnValue(now + 30 * 60_000);
       const retried = await maintenancePass(maintain, { checkBacklog: true });
       expect(retried.gitMaintenance?.stage).toBe("completed");
