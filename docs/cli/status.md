@@ -332,7 +332,9 @@ While the Gateway replaces plugins, status shows a **Plugin reload** overview
 row naming the plugins, phase, and waiting or failure reason. JSON includes the
 owner's `pluginReload` record: `phase` (`reloading`, `recovering`, or `failed`),
 `pluginIds`, and optional `deadlineAtMs` and `reason`. New agent runs wait during
-replacement. Ordinary drains have a shared 60-second budget;
+replacement. Agent and session lists keep reading the replaced harness's
+declared cloud placement until the new plugin is published. Ordinary drains
+have a shared 60-second budget;
 [`plugins reload --wait`](/cli/plugins/uninstall-and-update) extends it to ten
 minutes and can be cancelled with Ctrl+C. A successful rollback, including after
 a drain timeout, clears the pending reload record. Unresolved activation or
