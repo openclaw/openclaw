@@ -264,9 +264,9 @@ function* readSessionTranscriptSearch(
       ...substringPositions.map((position) => expression(position, ">", 0)),
     ]);
     const recent = params.order === "recent";
-    const timestamp = expression.ref("session_transcript_fts.timestamp");
+    const timestampColumn = expression.ref("session_transcript_fts.timestamp");
     const orderedTimestamp = expression.fn.coalesce(
-      postgres ? timestamp : expression.cast<number>(timestamp, "real"),
+      postgres ? timestampColumn : expression.cast<number>(timestampColumn, "real"),
       expression.lit(0),
     );
     const order = recent
@@ -395,9 +395,8 @@ function* readSessionTranscriptSearch(
     ] as const;
     const deferSnippets = filtered && !postgres && useFts && substringTerms.length === 0;
     const stream = ordered.$if(!deferSnippets, (builder) => builder.select(snippets));
-    const decode = (
-      row: Omit<InferResult<typeof stream>[number], "fts_rowid">,
-    ): SessionTranscriptSearchResult["hits"][number] | undefined => {
+    type Candidate = InferResult<typeof stream>[number];
+    const decode = (row: Candidate): SessionTranscriptSearchResult["hits"][number] | undefined => {
       if (
         typeof row.session_key !== "string" ||
         typeof row.session_id !== "string" ||
@@ -466,7 +465,6 @@ function* readSessionTranscriptSearch(
       };
     };
     if (filtered) {
-      type Candidate = InferResult<typeof stream>[number];
       hits = [];
       let batch: Candidate[] = [];
       let batchSize = limit + 1;
@@ -511,7 +509,7 @@ function* readSessionTranscriptSearch(
       }
       function* retainBatch(pending: Candidate[]): Generator<string[], void, boolean[]> {
         const allowed = yield pending.map((row) => row.session_key);
-        const visible = pending.filter((_, index) => allowed[index]);
+        const visible = pending.filter((_candidate, index) => allowed[index]);
         if (deferSnippets && !visible.length) {
           batchSize = Math.min(SESSION_SEARCH_COLD_FILTER_BATCH_SIZE, batchSize * 2);
           return;
@@ -598,6 +596,7 @@ function* readSessionTranscriptSearch(
           .$if(!postgres, (builder) => builder.where(match))
           .select([
             "hits.session_key",
+            "hits.fts_rowid",
             "session_transcript_fts.session_id",
             "message_id",
             "role",
