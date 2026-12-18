@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import {
   enrichAssistantTranscriptMediaForRun,
   publishAssistantTranscriptRewrite,
 } from "../../gateway/server-methods/chat-transcript-persistence.js";
+import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
@@ -95,7 +97,8 @@ function fixture(agentId = "main", storePath?: string) {
   };
 }
 
-it("refreshes a locked append snapshot without rereading its unchanged prefix", async () => {
+const lockedAppend = it.each(["none", "begin", "persistent", "commit"] as const);
+lockedAppend("refreshes a locked append without rereading its prefix (%s)", async (busyAt) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = fixture();
     const scope = resolveSqliteTranscriptScope(f.scope);
@@ -144,23 +147,49 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       },
       preparedMessageJson: JSON.stringify(message),
     };
-    const sql = trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(f.database.db),
-      ["payload"],
-      (query) =>
-        query.startsWith(
-          'select "event_json", "event_zstd", "event_utf8_bytes", "seq" from "transcript_events"',
-        )
-          ? "payload"
-          : null,
+    const db = requireNativeSqliteDatabase(f.database.db);
+    const sql = trackSqliteStatementExecutions(db, ["payload"], (query) =>
+      query.startsWith(
+        'select "event_json", "event_zstd", "event_utf8_bytes", "seq" from "transcript_events"',
+      )
+        ? "payload"
+        : null,
     );
+    using blocker = new DatabaseSync(f.database.path, { timeout: 0 });
+    if (busyAt === "begin" || busyAt === "persistent") {
+      blocker.exec("BEGIN IMMEDIATE");
+    }
+    const exec = db.exec.bind(db);
+    using execution = vi.spyOn(db, "exec").mockImplementation((query) => {
+      if (query === "COMMIT" && busyAt === "commit") {
+        blocker.exec("BEGIN IMMEDIATE");
+      }
+      if (query === "BEGIN IMMEDIATE" && blocker.isTransaction) {
+        try {
+          return runWithSqliteBusyTimeout(db, 0, () => exec(query));
+        } finally {
+          if (busyAt === "begin") {
+            blocker.exec("ROLLBACK");
+          }
+        }
+      }
+      exec(query);
+    });
+    const attempts = () =>
+      execution.mock.calls.filter(([query]) => query === "BEGIN IMMEDIATE").length;
     try {
-      withSqliteWorkerOperationAdmission({ port: port1 }, () =>
-        backend.execute({
-          type: "session.transcript.lock.commit",
-          input,
-        }),
-      );
+      const commit = () =>
+        withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+          backend.execute({ type: "session.transcript.lock.commit", input }),
+        );
+      if (busyAt === "commit" || busyAt === "persistent") {
+        expect(commit).toThrow(expect.objectContaining({ errcode: 5 }));
+        expect(attempts()).toBe(busyAt === "commit" ? 1 : 2);
+        expect(f.rows()).toEqual(before);
+        return;
+      }
+      commit();
+      expect(attempts()).toBe(busyAt === "begin" ? 2 : 1);
       expect(sql.rowCounts.payload).toBe(before.length + 1);
       expect(committed?.snapshot).toEqual({
         kind: "current",
@@ -182,6 +211,9 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       expect(committed?.result?.appended).toBe(false);
       expect(committed?.snapshot).toEqual(snapshot);
     } finally {
+      if (blocker.isTransaction) {
+        blocker.exec("ROLLBACK");
+      }
       sql.restore();
       await backend.close();
       port1.close();
