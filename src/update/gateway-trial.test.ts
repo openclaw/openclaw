@@ -715,6 +715,45 @@ it("leaves an unmeasured restart start unknown", async () => {
   expect(restarting?.startedAtMs).toBeUndefined();
 });
 
+it("uses the launcher measurement when the older Gateway recorded an inverted wait", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now();
+  const downtimeMs = 62_969;
+  const activationEndedAtMs = at - 65_000;
+  await writes.recordUpdateRunPhaseAsync(run.runId, "restarting", {
+    step: {
+      step: "waiting-for-active-work",
+      status: "in_progress",
+      startedAtMs: at - 68_498,
+    },
+  });
+  await writes.recordUpdateRunStepAsync(run.runId, {
+    step: "activating",
+    status: "completed",
+    endedAtMs: activationEndedAtMs,
+  });
+  await recordUpdateRestartFence(run.runId, at - 70_685);
+
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", downtimeMs, at },
+  });
+  expect(settled).toMatchObject({ status: "succeeded", downtimeMs });
+  expect(
+    settled?.steps.find((step) => step.step === "waiting-for-active-work")?.endedAtMs,
+  ).toBeUndefined();
+  expect(settled?.steps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ step: "activating", endedAtMs: activationEndedAtMs }),
+      expect.objectContaining({ step: "waiting-for-active-work", status: "skipped" }),
+      expect.objectContaining({ step: "restarting", startedAtMs: at - downtimeMs, endedAtMs: at }),
+    ]),
+  );
+});
+
 it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
   await useState("openclaw-trial-");
   const options = { env: process.env };

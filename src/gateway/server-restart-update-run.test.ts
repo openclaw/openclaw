@@ -332,6 +332,26 @@ describe("update restart verification ownership", () => {
     expect(finished?.downtimeMs).toBeLessThan(60_000);
   });
 
+  it("leaves downtime unmeasured when the older Gateway recorded an inverted wait", async () => {
+    prepareRestartState("update-restart-inverted-wait-");
+    const version = resolveRuntimeServiceVersion();
+    const run = createUpdateRun({ trigger: "api", target: { version } });
+    recordUpdateRunPhase(run.runId, "restarting", { after: { version } });
+    const fenceAtMs = Date.now() - 4_000;
+    recordUpdateRunStep(run.runId, {
+      step: "waiting-for-active-work",
+      status: "completed",
+      startedAtMs: fenceAtMs + 2_187,
+      endedAtMs: fenceAtMs,
+    });
+    const payload = buildUpdateRestartSentinelPayload({
+      result: { status: "ok", mode: "npm", after: { version }, steps: [], durationMs: 1 },
+      meta: { runId: run.runId },
+    });
+    const finished = await finalizeRestartUpdateRun(payload);
+    expect(finished).toMatchObject({ status: "succeeded", downtimeMs: null });
+  });
+
   it("fails an expired unmanaged pending restart", async () => {
     prepareRestartState("update-unmanaged-expiry-");
     const run = createUpdateRun({ trigger: "api" });

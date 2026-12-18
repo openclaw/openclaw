@@ -182,6 +182,14 @@ export function isAcknowledgedAbandonedUpdateRun(
 // Spans update restart scheduling to the old Gateway's admission fence.
 export const UPDATE_RESTART_WAIT_STEP = "waiting-for-active-work";
 
+export function isInvertedUpdateRestartWait(step: UpdateRunStep | undefined): boolean {
+  return (
+    step?.startedAtMs !== undefined &&
+    step.endedAtMs !== undefined &&
+    step.endedAtMs < step.startedAtMs
+  );
+}
+
 export type FinishUpdateRunResult = {
   status: Exclude<UpdateRunRecord["status"], "running">;
   reason?: string;
@@ -205,6 +213,10 @@ export function finishUpdateRunRecord(
   const now = Date.now();
   // Read the fence before unfinished steps are closed, so only a recorded fence counts.
   const fence = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP);
+  if (fence && isInvertedUpdateRestartWait(fence)) {
+    fence.status = "skipped";
+    delete fence.endedAtMs;
+  }
   const fenceAtMs = fence?.status === "completed" ? fence.endedAtMs : undefined;
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
