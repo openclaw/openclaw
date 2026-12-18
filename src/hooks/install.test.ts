@@ -73,6 +73,17 @@ function expectFailure(result: Awaited<ReturnType<InstallHooksFromPath>>, snippe
   expect(result.error).toContain(snippet);
 }
 
+it("preserves install input for hook archives", async () => {
+  const hooksDir = makeTempDir();
+  const target = path.join(hooksDir, "zip-hooks");
+  fs.mkdirSync(target);
+  const input = path.join(target, "input.zip");
+  fs.writeFileSync(input, zipHooksBuffer);
+  const result = await installHooksFromPath({ path: input, hooksDir, mode: "update" });
+  expectFailure(result, "inside the install directory");
+  expect(fs.readFileSync(input)).toEqual(zipHooksBuffer);
+});
+
 function pathFixture(pkgDir = makeTempDir()) {
   const hooksDir = path.join(makeTempDir(), "hooks");
   return {

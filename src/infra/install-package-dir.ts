@@ -15,6 +15,8 @@ import { withInstallActivity, type InstallActivityObserver } from "./install-pro
 import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
+  assertInstallInputsPreserved,
+  assertInstallStagingOutsideSource,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
@@ -159,6 +161,8 @@ export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
+  /** Original input before extraction or directory link resolution. */
+  sourceInputPath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -210,6 +214,11 @@ export async function installPackageDir<
   const installBaseDir = path.dirname(params.targetDir);
   let initialInstallBaseRealPath: string;
   try {
+    assertInstallStagingOutsideSource(
+      params.sourceDir,
+      params.publishDependenciesOnly ? path.dirname(installBaseDir) : installBaseDir,
+    );
+    assertInstallInputsPreserved(params);
     if (!params.publishDependenciesOnly) {
       await fs.mkdir(installBaseDir, { recursive: true });
     }

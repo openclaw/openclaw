@@ -61,6 +61,7 @@ const defaultLogger: HookInstallLogger = {};
 
 type HookInstallForwardParams = InstallSafetyOverrides & {
   hooksDir?: string;
+  sourceInputPath?: string;
   timeoutMs?: number;
   workTimeoutMs?: number | null;
   logger?: HookInstallLogger;
@@ -87,6 +88,7 @@ function buildHookInstallForwardParams(params: HookInstallForwardParams): HookIn
     onInstallPolicyWarning: params.onInstallPolicyWarning,
     trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
     hooksDir: params.hooksDir,
+    sourceInputPath: params.sourceInputPath,
     timeoutMs: params.timeoutMs,
     workTimeoutMs: params.workTimeoutMs,
     logger: params.logger,
@@ -273,6 +275,7 @@ async function installValidatedHookDirectory(
 
   const target = await runtime.resolveCanonicalInstallTarget({
     ...targetParams,
+    sourceDir: source.directory,
     boundaryLabel: "hooks directory",
   });
   if (!target.ok) {
@@ -315,6 +318,7 @@ async function installValidatedHookDirectory(
   const installRes = await runtime.installPackageDir(
     copyPackageDirInstallTransactionRequest(params, {
       sourceDir: source.directory,
+      sourceInputPath: params.sourceInputPath,
       targetDir,
       mode: effectiveMode,
       timeoutMs,
@@ -520,6 +524,7 @@ async function installHooksFromArchive(
         rootDir,
         buildHookInstallForwardParams({
           ...params,
+          sourceInputPath: archivePath,
           timeoutMs,
           workTimeoutMs,
           logger,

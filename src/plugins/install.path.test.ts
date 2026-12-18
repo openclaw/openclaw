@@ -51,6 +51,32 @@ function exists(root: string, ...parts: string[]) {
   return fs.existsSync(path.join(root, ...parts));
 }
 
+it("preserves install input before plugin target creation", async () => {
+  const { pluginDir } = setupNativePluginInstallFixture();
+  const extensionsDir = path.join(pluginDir, "state", "extensions");
+  const result = await installPluginFromPath({ path: pluginDir, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({ ok: false, error: expect.stringContaining("staging") });
+  expect(exists(pluginDir, "state")).toBe(false);
+});
+
+it.each(["native", "bundle"])("preserves install input for %s archives", async (kind) => {
+  const { pluginDir, extensionsDir } =
+    kind === "native"
+      ? setupNativePluginInstallFixture()
+      : setupBundleInstallFixture({ bundleFormat: "claude", name: "Guarded Bundle" });
+  const target = path.join(extensionsDir, kind === "native" ? "symlink-plugin" : "guarded-bundle");
+  fs.mkdirSync(target, { recursive: true });
+  const input = path.join(target, "local.tgz");
+  const bytes = fs.readFileSync(await archive(pluginDir));
+  fs.writeFileSync(input, bytes);
+  const result = await installPluginFromPath({ path: input, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("inside the install directory"),
+  });
+  expect(fs.readFileSync(input)).toEqual(bytes);
+});
+
 it.each(["directory", "archive"] as const)(
   "retains caller-owned rollback and staged artifact review for a %s",
   async (source) => {

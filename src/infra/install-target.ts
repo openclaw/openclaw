@@ -1,15 +1,27 @@
 import fs from "node:fs/promises";
 import { formatErrorMessage } from "./errors.js";
 import { pathExists } from "./fs-safe.js";
-import { assertCanonicalPathWithinBase, resolveSafeInstallDir } from "./install-safe-path.js";
+import {
+  assertCanonicalPathWithinBase,
+  assertInstallStagingOutsideSource,
+  resolveSafeInstallDir,
+} from "./install-safe-path.js";
 
 export async function resolveCanonicalInstallTarget(params: {
   baseDir: string;
+  sourceDir?: string;
   id: string;
   invalidNameMessage: string;
   boundaryLabel: string;
   nameEncoder?: (id: string) => string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+  try {
+    if (params.sourceDir) {
+      assertInstallStagingOutsideSource(params.sourceDir, params.baseDir);
+    }
+  } catch (err) {
+    return { ok: false, error: formatErrorMessage(err) };
+  }
   await fs.mkdir(params.baseDir, { recursive: true });
   const targetDirResult = resolveSafeInstallDir({
     baseDir: params.baseDir,
