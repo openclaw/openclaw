@@ -462,6 +462,7 @@ async function listOmlxModels(params: {
       kind: "success" as const,
       provider,
       rows: result.rows,
+      modelIds: result.modelIds,
       chatModels,
       setupModels:
         params.config.models?.mode === "replace"
@@ -512,9 +513,7 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
             status: "ready" as const,
             modelIdCatalog: {
               baseUrl: listing.provider.baseUrl,
-              modelIds: listing.rows.flatMap(({ model }) =>
-                typeof model.id === "string" ? [model.id] : [],
-              ),
+              modelIds: listing.modelIds,
             },
           },
         ],
