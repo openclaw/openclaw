@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import {
@@ -23,6 +24,7 @@ import {
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { createGatewayRetryOwner } from "../../lib/gateway-retry.ts";
 import {
   loadPluginCatalog,
   runPluginConfigMutation,
@@ -184,6 +186,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       : notice;
   });
   const [switching, setSwitching] = createSignal(false);
+  const switchRetry = createGatewayRetryOwner();
   let upgrade: AbortController | undefined;
   let switchRead: CatalogConnection | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
@@ -222,6 +225,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const { client } = snapshot;
     if (!readGatewayOperatorAccess(snapshot).canAdmin) {
       retireMutationPresentation();
+      switchRetry.reset();
     }
     const connected = snapshot.phase === "connected";
     const readable = connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null);
@@ -245,6 +249,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       bootId,
     };
     retireMutationPresentation();
+    switchRetry.reset();
     pageConnection = connection;
     upgrade?.abort();
     upgrade = undefined;
@@ -311,6 +316,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
     if (nextCatalog.kind === "ready" && !nextCatalog.mutationAllowed) {
       retireMutationPresentation();
+      switchRetry.reset();
     }
     catalogState.value = nextCatalog;
     catalogState.read = read;
@@ -537,6 +543,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     syncGateway(gateway.read().snapshot);
     return () => {
       retireMutationPresentation();
+      switchRetry.reset();
       upgrade?.abort();
       upgrade = undefined;
       active = false;
@@ -598,14 +605,20 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
 
   async function resumeMemorySwitch(connection: CatalogConnection) {
+    if (!active || pageConnection !== connection) {
+      return;
+    }
+    if (!application.runtimeConfig.canPatch || !canDispatchPluginMutation(connection)) {
+      switchRetry.reset();
+      return;
+    }
     if (
       !connection.client ||
       catalogState.value.kind !== "ready" ||
-      !application.runtimeConfig.canPatch ||
       !application.runtimeConfig.state.configSnapshot?.hash ||
       switchRead === connection ||
       upgrade ||
-      !canDispatchPluginMutation(connection)
+      switchRetry.resume()
     ) {
       return;
     }
@@ -619,6 +632,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         if (intent) {
           await switchToKnowledge(intent);
         } else if (!upgrade) {
+          switchRetry.reset();
           setSwitching(false);
         }
       }
@@ -822,6 +836,16 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (intent && !isDefinitiveConfigMutationRejection(error)) {
         pending = true;
         switchRead = undefined;
+        if (
+          error instanceof GatewayProtocolRequestError &&
+          error.retryable &&
+          typeof error.retryAfterMs === "number" &&
+          Number.isFinite(error.retryAfterMs) &&
+          active &&
+          canDispatchPluginMutation(connection)
+        ) {
+          switchRetry.schedule(() => void resumeMemorySwitch(connection), error.retryAfterMs);
+        }
       } else {
         failure ??= t("memoryPage.upgrade.failed");
       }
@@ -832,6 +856,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       operation.abort();
       if (upgrade === operation) {
         upgrade = undefined;
+        if (!pending) {
+          switchRetry.reset();
+        }
         setSwitching(pending);
       }
     }

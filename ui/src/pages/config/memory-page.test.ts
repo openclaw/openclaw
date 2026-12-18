@@ -357,6 +357,186 @@ it.each([
   },
 );
 
+async function pendingMemorySwitch(error: Error) {
+  const firstApply = deferred<Error>();
+  const intent = { id: "switch-rate-limit", agentId: "ember", baseHash: "before", restore: null };
+  const operations: string[] = [];
+  let attempts = 0;
+  let applied = false;
+  let finished = false;
+  const run = vi.fn(async () => {});
+  const page = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method !== "memory.knowledgeImport.state") {
+        throw new Error(method);
+      }
+      const p = params as { operation: string; id?: string };
+      operations.push(p.operation);
+      if (p.operation === "apply") {
+        expect(p.id).toBe("switch-rate-limit");
+        if (++attempts === 1) {
+          throw await firstApply.promise;
+        }
+        applied = true;
+        page.context.runtimeConfig.state.configSnapshot = {
+          ...configSnapshot({ plugins: { slots: { memory: "knowledge" } } }, "switched"),
+          configRevisionHash: "revision:switched",
+          appliedConfigHash: "revision:switched",
+        };
+      } else if (p.operation === "finish") {
+        finished = true;
+      } else if (p.operation !== "read") {
+        throw new Error(p.operation);
+      }
+      return { intent: finished ? null : { ...intent, ...(applied ? { hash: "switched" } : {}) } };
+    },
+  });
+  Object.assign(page.context.runtimeConfig, { canPatch: true });
+  page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "before");
+  const signal = new AbortController().signal;
+  Object.assign(page.context.plugins, {
+    refresh: async () => {},
+    registrations: () => [
+      {
+        key: "knowledge/import-memory",
+        signal,
+        host: createInertViewHost(signal),
+        value: { placement: "memory", run },
+      },
+    ],
+  });
+  onTestFinished(() => {
+    page.element.remove();
+    vi.useRealTimers();
+  });
+  mountMemoryPage(page.element);
+  await waitForSolid(() => expect(operations).toEqual(["read", "apply"]));
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  firstApply.resolve(error);
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  return { ...page, operations, run };
+}
+
+it.each([{ ErrorType: GatewayRequestError, retryAfterMs: 45_000, delayMs: 45_000 }])(
+  "resumes a rate-limited memory switch once while idle after $delayMs ms",
+  async ({ ErrorType, retryAfterMs, delayMs }) => {
+    const page = await pendingMemorySwitch(
+      new ErrorType({
+        code: "UNAVAILABLE",
+        message: "Write budget exhausted",
+        retryable: true,
+        retryAfterMs,
+      }),
+    );
+    expect(page.element.textContent).toContain("Switching to Knowledge");
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+    expect(page.operations).toEqual(["read", "apply"]);
+    expect(page.run).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    flush();
+    expect(page.operations).toEqual(["read", "apply", "read", "apply", "finish"]);
+    expect(page.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+    expect(page.element.textContent).not.toContain("Switching to Knowledge");
+    expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+    expect(page.context.navigate).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(page.operations).toEqual(["read", "apply", "read", "apply", "finish"]);
+    expect(page.run).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  {
+    name: "unknown outcome",
+    error: Object.assign(new Error("Connection lost"), { retryable: true, retryAfterMs: 1 }),
+  },
+  {
+    name: "nonretryable error",
+    error: new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "Stopped",
+      retryable: false,
+      retryAfterMs: 1,
+    }),
+  },
+  {
+    name: "missing hint",
+    error: new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "Unavailable",
+      retryable: true,
+    }),
+  },
+  {
+    name: "nonfinite hint",
+    error: new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "Unavailable",
+      retryable: true,
+      retryAfterMs: Infinity,
+    }),
+  },
+  {
+    name: "definitive rejection",
+    error: new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Write rejected",
+      retryable: true,
+      retryAfterMs: 1,
+    }),
+  },
+])("does not schedule a memory switch replay for $name", async ({ name, error }) => {
+  const page = await pendingMemorySwitch(error);
+  await vi.advanceTimersByTimeAsync(300_000);
+  flush();
+  expect(page.operations).toEqual(["read", "apply"]);
+  expect(page.run).not.toHaveBeenCalled();
+  expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+  expect(page.element.textContent?.includes("Switching to Knowledge")).toBe(
+    name !== "definitive rejection",
+  );
+});
+
+it.each(["disconnect", "replacement", "access loss", "unmount"] as const)(
+  "cancels the pending memory switch retry on %s",
+  async (retire) => {
+    const page = await pendingMemorySwitch(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Write budget exhausted",
+        retryable: true,
+        retryAfterMs: 45_000,
+      }),
+    );
+    if (retire === "disconnect") {
+      page.setPhase("disconnected");
+    } else if (retire === "replacement") {
+      page.replaceClient();
+    } else if (retire === "access loss") {
+      page.setScopes(["operator.read"]);
+      page.setScopes(["operator.read", "operator.admin"]);
+    } else {
+      page.element.remove();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const expected =
+      retire === "replacement" ? ["read", "apply", "read", "apply", "finish"] : ["read", "apply"];
+    expect(page.operations).toEqual(expected);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(page.operations).toEqual(expected);
+    expect(page.run).toHaveBeenCalledTimes(retire === "replacement" ? 1 : 0);
+    expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+  },
+);
+
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
   const { element } = createPage({
