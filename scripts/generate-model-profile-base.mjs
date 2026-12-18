@@ -26,6 +26,12 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
 
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
+const sparkStandardModels = /** @type {const} */ ([
+  "muse-spark-1.3-contributor",
+  "muse-spark-1.2",
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.1",
+]);
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
@@ -716,13 +722,18 @@ const profileSources = /** @type {const} */ ([
     "extensions/meta/model-profiles/muse-spark-standard.yml",
     {
       ...museDefault,
-      canonicalModelId: [
-        "muse-spark-1.3-contributor",
-        "muse-spark-1.2",
-        "muse-spark-1.2-contributor",
-        "muse-spark-1.1",
-      ],
+      canonicalModelId: sparkStandardModels,
       defaultThinkingLevels: museLevels,
+    },
+  ],
+  [
+    "META_EMBEDDED_SPARK_STANDARD",
+    "extensions/meta/model-profiles/embedded-spark-standard.yml",
+    {
+      provider: "meta",
+      canonicalModelId: sparkStandardModels,
+      defaultThinkingLevels: ["off", ...museLevels],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [
