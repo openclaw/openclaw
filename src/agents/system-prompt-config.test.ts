@@ -10,7 +10,8 @@ import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import * as ttsSettings from "../tts/tts-settings.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
-import { configFor } from "./model-auth.fixtures.test-support.js";
+import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
@@ -531,6 +532,29 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       expect(owner.configuredModelAliases).toEqual([{ provider, model, alias }]);
     },
   );
+
+  it("prepares each alias with its own literal catalog model", async () => {
+    const ids = ["vision", "fixture/vision"];
+    const config = modelConfig(
+      { "fixture/vision": "Plain", "fixture/fixture/vision": "Literal" },
+      { model: "fixture/vision" },
+      {
+        plugins: { enabled: false },
+        ...configFor("fixture", "https://models.example.test/v1", {
+          api: "openai-responses",
+          models: ids.map((id) => modelDefinition(id)),
+        }),
+      },
+    );
+    const resolve = vi.spyOn(resolution, "resolveExplicitModelWithRegistry");
+    const owner = preparedOwner(config, ids);
+    expect(
+      resolve.mock.calls.map(([params]) => [params.modelId, params.preparedCatalogModel?.id]),
+    ).toEqual(expect.arrayContaining(ids.map((id) => [id, id])));
+    const prompt = await buildPrompt({ config, agentId: "main", preparedModelRuntime: owner });
+    expect(prompt).toContain("- Plain: fixture/vision");
+    expect(prompt).toContain("- Literal: fixture/fixture/vision");
+  });
 
   it("keeps admitted aliases when their borrowed snapshot retires without rediscovery", async () => {
     const config = modelConfig(

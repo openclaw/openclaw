@@ -5,11 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { serialize } from "node:v8";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
@@ -60,6 +56,7 @@ import {
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
+import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
 import {
   sessionManagerOpenTranscriptCohort,
   sessionManagerReloadTranscriptCohort,
@@ -442,30 +439,24 @@ it("replays a durable current turn and rejects it after a rewrite", () =>
 it("retains the full-context read owner until an awaited consumer settles", () =>
   withTranscriptState("full-context-close", async ({ scope: target }) => {
     await seedUser(target);
-    const consuming = createDeferred();
-    const release = createDeferred();
+    const consumingGate = createEnteredGate();
     const disclose = vi.fn();
     let retained: Iterable<unknown> | undefined;
     const pending = SessionManager.readSessionContextAsync(target, async (messages) => {
       retained = messages;
-      consuming.resolve();
-      await release.promise;
+      await consumingGate.hold();
       return Array.from(messages, disclose);
     });
     let closing: ReturnType<typeof closeOpenClawAgentDatabaseByPathAsync> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        consuming.promise,
-        pending,
-        "Context consumer was not reached",
-      );
+      await consumingGate.waitForEntry(pending, "Context consumer was not reached");
       closing = closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-      release.resolve();
+      consumingGate.release();
       await expect(pending).rejects.toThrow(/revoked|closed|current|admission/i);
       expect(disclose).not.toHaveBeenCalled();
       expect([...retained!]).toEqual([]);
     } finally {
-      release.resolve();
+      consumingGate.release();
       await Promise.allSettled([pending, closing]);
     }
   }));
@@ -939,31 +930,21 @@ it("allows a queued writer to finish during an unbounded admitted context read",
   withSessionState("unbounded-context", async ({ scope }) => {
     const { source } = await seedUser(scope);
     await withSelectedTranscriptReader(scope, async () => {
-      const scanned = createDeferred();
-      const release = createDeferred();
-      const spy = afterModelRead(async () => {
-        scanned.resolve();
-        await release.promise;
-      });
+      const scannedGate = createEnteredGate();
+      const spy = afterModelRead(scannedGate.wait);
       const pending = SessionManager.openModelContextAsync(scope);
       let writer: ReturnType<SessionManager["appendMessageAsync"]> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(scanned.promise, pending, "Context scan was not reached"),
-          signal,
-        );
+        await scannedGate.waitForEntry(pending, "Context scan was not reached", signal);
         writer = source.appendMessageAsync(userMessage("concurrent input", 2));
         expect(
-          await withinTest(
-            awaitGateBeforeSettlement(writer, pending, "Context returned before its worker reply"),
-            signal,
-          ),
+          await waitForGate(writer, pending, "Context returned before its worker reply", signal),
         ).toBeTruthy();
-        release.resolve();
+        scannedGate.release();
         const accepted = await pending;
         expect(accepted.buildSessionContext().messages).toMatchObject([{ content: "original" }]);
       } finally {
-        release.resolve();
+        scannedGate.release();
         await Promise.allSettled([pending, writer]);
         spy.mockRestore();
       }

@@ -160,7 +160,12 @@ export function createDiscordPluginBase(params: {
     },
     reload: {
       configPrefixes: ["channels.discord"],
-      noopPrefixes: [...livePolicyConfigPrefixes, "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        ...livePolicyConfigPrefixes,
+        "messages.inbound",
+        "messages.ackReactionScope",
+        "channels.modelByChannel",
+      ],
     },
     configSchema: DiscordChannelConfigSchema,
     config: {
