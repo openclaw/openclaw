@@ -25,6 +25,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
+import { getActiveSkillEnvOverlay } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
@@ -133,7 +134,7 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
     defaults?.notifySessionKey ?? defaults?.runSessionKey ?? defaults?.sessionKey,
   );
   const notifyAgentSession = parseAgentSessionKey(notifySessionKey);
-  let subagentSession: Promise<boolean> | undefined;
+  let subagentSession: Promise<boolean | undefined> | undefined;
   const resolveSubagentSession = () =>
     (subagentSession ??= (async () => {
       if (
@@ -160,7 +161,7 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
       );
     })().catch(() => {
       subagentSession = undefined;
-      return isSubagentEnvelopeSession(notifySessionKey);
+      return undefined;
     }));
   const notifyDeliveryContext = normalizeDeliveryContext({
     channel: defaults?.messageProvider,
@@ -399,6 +400,7 @@ export function resolvePreparedExecEnvironment(params: {
   warnings: string[];
 }): {
   env: Record<string, string>;
+  shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
@@ -407,7 +409,8 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(process.env));
+  const hostEnv = mergeProcessEnv([getActiveSkillEnvOverlay(), process.env]);
+  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
     chatId: normalizeOptionalString(params.channelContext?.chat?.id),
@@ -515,12 +518,14 @@ export function resolvePreparedExecEnvironment(params: {
         })
       : (hostEnvResult?.env ?? inheritedBaseEnv);
 
+  let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });
     applyShellPath(env, shellPath);
+    shellPathBaseline = env.PATH;
   }
 
   if (params.host === "node") {
@@ -533,7 +538,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
-      const value = process.env[name];
+      const value = resolveEnvironmentValue(hostEnv, name);
       if (typeof value === "string") {
         env[name] = value;
       }
@@ -575,6 +580,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"
         ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(

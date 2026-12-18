@@ -1,4 +1,4 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 
 const HOOK_CONTEXT_MAX_CHARS = 10_000;
 export const PROMPT_CONTEXT_HOOK_IDS = Array.from({ length: 128 }, (_, slot) =>
@@ -10,7 +10,7 @@ export function promptContextHookSlot(callbackId: unknown): number {
 }
 
 export function promptContextHookValue(
-  promptContext: CliBackendExecuteContext["promptContext"],
+  promptContext: CliBackendExecuteContextV2["promptContext"],
   slot: number,
 ): string {
   const context = [promptContext?.prependContext, promptContext?.appendContext]

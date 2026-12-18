@@ -157,6 +157,7 @@ export async function processCompletionsStream(
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
         mode: "direct";
@@ -457,6 +458,7 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        cacheWriteTtl: options?.cacheWriteTtl,
       });
       if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
         options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
@@ -535,7 +537,7 @@ export async function processCompletionsStream(
           if (!block && toolCall.id) {
             block = toolCallBlocksById.get(toolCall.id);
           }
-          const deltaSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
+          const deltaSig = extractToolCallThoughtSignature(toolCall);
           if (!block) {
             finishToolCallContent();
             options?.beforeContentBlock?.("toolCall");
@@ -570,7 +572,7 @@ export async function processCompletionsStream(
           if (toolCall.function?.name && !conflictingId) {
             block.name = toolCall.function.name;
           }
-          if (deltaSig) {
+          if (deltaSig && !conflictingId) {
             block.thoughtSignature = deltaSig;
           }
           const toolArgumentsDelta = toolCall.function?.arguments;

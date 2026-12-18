@@ -2,8 +2,10 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
-import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import {
+  awaitGateBeforeSettlement,
+  drainStoreWriterQueuesForTest,
+} from "../../../test/helpers/promise.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { onAgentRuntimeEvent } from "../../infra/agent-events.js";
 import {
@@ -13,21 +15,13 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
+import * as logs from "../../trajectory/runtime-log.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync as readRows } from "../../trajectory/runtime-store.sqlite.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { dispatchWorkerRequest } from "../server/ws-connection/worker-connection-dispatch.js";
 import { createWorkerLiveEventReceiver } from "./live-events.js";
-import { holdWorkerTranscriptWriter } from "./live-events.test-support.js";
+import { holdWorkerTrajectoryWriter } from "./live-events.test-support.js";
 import * as support from "./service.test-support.js";
-
-const fault = useSqliteWorkerFault([
-  {
-    name: "reject_live_trajectory_append",
-    match: /^insert into trajectory_runtime_events\b/u,
-    sql: `CREATE TEMP TRIGGER reject_live_trajectory_append BEFORE INSERT ON main.trajectory_runtime_events
-      BEGIN SELECT RAISE(ABORT, 'synthetic trajectory persistence failure'); END;`,
-  },
-]);
 
 support.setupWorkerEnvironmentServiceSuite();
 
@@ -68,12 +62,14 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
         await createTrajectoryRuntimeRecorder({ sessionId, sessionTarget: target }),
         "worker fault probe",
       );
-      fault.enable();
+      vi.spyOn(logs, "publishTrajectoryLog").mockRejectedValue(
+        new Error("synthetic trajectory persistence failure"),
+      );
       probe.recordEvent("worker.trigger-probe");
       await expect(probe.flush()).rejects.toThrow("synthetic trajectory persistence failure");
     }
 
-    const writer = holdWorkerTranscriptWriter(storePath);
+    const writer = holdWorkerTrajectoryWriter(storePath, sessionId);
     const emitted = createDeferredCore();
     const phases: unknown[] = [];
     const unsubscribe = onAgentRuntimeEvent((event) => {
@@ -91,6 +87,15 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
     let stopped: Promise<void> | undefined;
     try {
       await writer.entered;
+      const queued = createDeferredCore();
+      const enqueue = logs.trajectoryLogQueue.enqueue.bind(logs.trajectoryLogQueue);
+      vi.spyOn(logs.trajectoryLogQueue, "enqueue").mockImplementation((key, task, hooks) => {
+        const result = enqueue(key, task, hooks);
+        if (key === writer.key) {
+          queued.resolve();
+        }
+        return result;
+      });
       request = dispatchWorkerRequest({
         request: {
           type: "req",
@@ -111,6 +116,11 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
       });
       await emitted.promise;
       expect(phases).toEqual(["start", "end"]);
+      await awaitGateBeforeSettlement(
+        queued.promise,
+        request,
+        "Live event request settled before its trajectory write was queued",
+      );
       let replaySettled = false;
       replay = receiver
         .apply({ identity, request: terminal, source, readAckedSeq: () => 0 })
@@ -172,7 +182,7 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
       await workerService.stop();
       releaseSource();
       unsubscribe();
-      fault.disable();
+      vi.restoreAllMocks();
       await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "live event test cleanup");
       closeOpenClawAgentDatabasesForTest();
     }

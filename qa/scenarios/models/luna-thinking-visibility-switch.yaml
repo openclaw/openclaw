@@ -17,7 +17,7 @@ scenario:
     - Transports with a visible reasoning lane expose a separate Reasoning-prefixed message; qa-channel validates provider behavior because generic delivery suppresses reasoning payloads by design.
   docsRefs:
     - docs/tools/thinking.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/auto-reply/reply/directives.ts

@@ -101,7 +101,9 @@ export async function runClaudeCliNodeCommand(params: {
       promptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-prompt-"));
       const promptPath = path.join(promptDir, "system-prompt.md");
       await fs.writeFile(promptPath, systemPrompt, { mode: 0o600 });
-      argv = [...argv, "--system-prompt-file", promptPath];
+      // Claude otherwise reuses the first prompt until compaction, even with a
+      // new file on resume. Match the local runtime's systemPromptSnapshot: false.
+      argv = [...argv, "--system-prompt-file", promptPath, "--system-prompt-snapshot", "off"];
     }
     if (params.signal?.aborted) {
       return cancelledResult();

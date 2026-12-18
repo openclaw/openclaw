@@ -77,7 +77,7 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
             return recovery;
           },
         );
-        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname)).rejects.toThrow(
+        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname, true)).rejects.toThrow(
           /EEXIST/,
         );
         expect(row()).toEqual(before);
@@ -90,7 +90,7 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
         expectSnapshotsReleased();
         return;
       }
-      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname);
+      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname, true);
       expect(database.isTransaction).toBe(false);
       expect(row()).toEqual(before);
       const recoveries = fs

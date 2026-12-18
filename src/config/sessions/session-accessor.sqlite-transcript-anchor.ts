@@ -1,7 +1,9 @@
-import { sql } from "kysely";
+import { sql, type InferResult, type RawBuilder } from "kysely";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
@@ -193,12 +195,32 @@ function readActiveTranscriptEntryFacts(
     : undefined;
 }
 
+const appendReceiptQuery = createSqliteQueryCache((db) =>
+  prepareSqliteQuerySync<
+    TranscriptEntryRead,
+    InferResult<ReturnType<typeof selectActiveTranscriptEntryAnchor>>[number]
+  >(db, (parameter) =>
+    selectActiveTranscriptEntryAnchor(
+      {
+        database: { db },
+        resolved: { sessionId: parameter((input) => input.resolved.sessionId) },
+        entryId: parameter((input) => input.entryId),
+      },
+      undefined,
+      true,
+    ),
+  ),
+);
+
 function readActiveTranscriptEntryRows(
   params: TranscriptEntryRead,
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],
 ) {
+  if (includeVersion && !projection && !entryIds) {
+    return appendReceiptQuery(params.database.db)(params).rows;
+  }
   return executeSqliteQuerySync(
     params.database.db,
     selectActiveTranscriptEntryAnchor(params, projection, includeVersion, entryIds),
@@ -206,7 +228,11 @@ function readActiveTranscriptEntryRows(
 }
 
 function selectActiveTranscriptEntryAnchor(
-  params: TranscriptEntryRead,
+  params: {
+    database: Pick<OpenClawAgentDatabase, "db">;
+    resolved: { sessionId: string | RawBuilder<string> };
+    entryId: string | RawBuilder<string>;
+  },
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],

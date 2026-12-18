@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { pluginFixtureConfig } from "./loader-fixture-builders.test-support.js";
 import {
@@ -10,6 +12,7 @@ import {
   resetPluginLoaderTestStateForTest,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import { resolveRetainedPluginResources } from "./manifest-backup-resources.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import {
@@ -61,6 +64,58 @@ it.each([false, true])("binds the supplied inventory to scoped facts (empty scop
       ).not.toBe(registry);
     }
   }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps ordinary artifact-snapshot repair and supplied activation after retained inspection",
+  () =>
+    fixture(async (root, env) => {
+      const id = "permission-owner";
+      const bundle = path.join(root, "bundle");
+      const plugin = writePlugin({
+        id,
+        dir: path.join(bundle, id),
+        registration: `api.registerProvider({ id: "${id}", label: "${id}", auth: [] });`,
+      });
+      const manifestPath = path.join(plugin.dir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          ...manifest,
+          backupResources: [{ scope: "state", relativePath: "owner/data", disposition: "include" }],
+        }),
+      );
+      const config = pluginFixtureConfig(plugin, { enabled: true });
+      const pluginEnv = {
+        ...env,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: bundle,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+        OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      };
+      fs.chmodSync(plugin.dir, 0o777);
+      const before = fs.readFileSync(manifestPath);
+      expect(() => resolveRetainedPluginResources({ config, env: pluginEnv })).toThrow(
+        "Cannot verify retained plugin resources",
+      );
+      expect(fs.statSync(plugin.dir).mode & 0o777).toBe(0o777);
+      expect(fs.readFileSync(manifestPath)).toEqual(before);
+      const metadataSnapshot = withArtifactPreservingStateReads(() =>
+        loadPluginMetadataSnapshot({ config, env: pluginEnv, allowCurrent: false }),
+      );
+      expect(fs.statSync(plugin.dir).mode & 0o777).toBe(0o755);
+      expect(metadataSnapshot.plugins).toContainEqual(expect.objectContaining({ id }));
+      const registry = loadOpenClawPlugins({
+        config,
+        env: pluginEnv,
+        metadataSnapshot,
+        onlyPluginIds: [id],
+        activate: false,
+        throwOnLoadError: true,
+      });
+      expect(registry.providers.map(({ provider }) => provider.id)).toContain(id);
+      expect(getPluginRuntimeLoadContext(registry)?.metadataSnapshot).toBe(metadataSnapshot);
+    }),
 );
 
 it("pins supplied inventory without relabeling a conflicting explicit source", () =>

@@ -238,6 +238,45 @@ describe("executeAgentTurn: primary probe routing", () => {
     });
   });
 
+  it.each(["custom/model", "custom/team/model"])(
+    "preserves a resolved model named %s when replacing a queued probe",
+    async (model) => {
+      const provider = "custom";
+      const sessionEntry = createSessionEntry({
+        providerOverride: provider,
+        modelOverride: model,
+        modelOverrideSource: "user",
+        modelOverrideRouteResolution: "resolved",
+      });
+      const fixture = storedProbe(sessionEntry);
+      state.runWithModelFallbackMock.mockImplementationOnce(runFallbackCandidate);
+      state.runEmbeddedAgentMock.mockResolvedValueOnce(routeResult("ok", provider, model));
+      await fixture.execute();
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+      expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({ provider, model });
+      expect(fixture.followupRun.run).toMatchObject({
+        provider,
+        model,
+        requestedRouteResolution: "resolved",
+        modelOverrideSource: "user",
+      });
+      expect(fixture.followupRun.run.autoFallbackPrimaryProbe).toBeUndefined();
+    },
+  );
+
+  it("normalizes a raw repeated prefix on probe recheck", () => {
+    const entry = createSessionEntry({
+      providerOverride: "custom",
+      modelOverride: "custom/team/model",
+      modelOverrideSource: "user",
+    });
+    expect(recheck(createProbeRun().run, entry)).toMatchObject({
+      provider: "custom",
+      model: "team/model",
+      requestedRouteResolution: "raw",
+    });
+  });
+
   it("drops stale queued probe metadata after the auto fallback pin is cleared", () => {
     const probe = createProbe();
     const sessionEntry = createSessionEntry({

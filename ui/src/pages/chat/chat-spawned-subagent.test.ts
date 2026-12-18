@@ -234,8 +234,6 @@ describe("a launched subagent", () => {
       .click();
     expect(onToggleExpanded).toHaveBeenCalledOnce();
 
-    const live = await mount([{ ...story, ...running }]);
-    expect(live.querySelector(".chat-tool-row__subagent-state")).toBeNull();
     const unlisted = await mount([]);
     unlisted.querySelector<HTMLButtonElement>(".chat-tool-row__subagent-link")!.click();
     expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(story.key);

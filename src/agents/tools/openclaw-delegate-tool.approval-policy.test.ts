@@ -34,7 +34,9 @@ it.each(["inferred", "full", "standing"] as const)(
           file: { version: 1, defaults: { security: "full", ask: "off" } },
         },
       });
-      const [tool] = await withPreparedToolConstruction(config, {}, (prepared) =>
+      const {
+        tools: [tool],
+      } = await withPreparedToolConstruction(config, {}, (prepared) =>
         createOpenClawDelegateToolsForRunAsync(
           {
             sessionAgentId: "main",

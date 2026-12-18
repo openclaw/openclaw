@@ -128,14 +128,14 @@ export function resolveOutboundPayloadMirrorText(payload: ReplyPayload): string 
 
 function normalizeRawOutboundPayload(
   payload: ReplyPayload,
-  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg"> = {},
+  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg" | "surface"> = {},
   admittedReasoning?: true,
 ): ReplyPayload | null {
   if (!admittedReasoning && shouldSuppressReasoningPayload(payload)) {
     return null;
   }
   if (payload.failure) {
-    return prepareProviderFailurePayload(payload, { cfg: context.cfg });
+    return prepareProviderFailurePayload(payload, { cfg: context.cfg, channel: context.surface });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
     extractMarkdownImages: context.extractMarkdownImages,

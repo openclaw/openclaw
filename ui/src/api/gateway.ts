@@ -80,7 +80,8 @@ export class GatewayBrowserClient {
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
-  private unconfirmedSend: { id: string; sinceMs: number } | null = null;
+  private unconfirmedSend: { id: string; sinceMs: number; probe: SilenceProbe | null } | null =
+    null;
   private lastProbeRoundTripMs = 0;
   private maxInboundSilenceMs: number | null = null;
   private inboundSilenceTimer: ReturnType<typeof setInterval> | null = null;
@@ -239,7 +240,11 @@ export class GatewayBrowserClient {
         const now = Date.now();
         this.lastInboundActivityAtMs = now;
         if (responseId !== undefined && responseId === this.unconfirmedSend?.id) {
+          const probe = this.unconfirmedSend.probe;
           this.unconfirmedSend = null;
+          if (probe && probe === this.inboundSilenceProbe) {
+            this.clearInboundSilenceProbe();
+          }
         }
       },
       onRequestTiming: (timing) => {
@@ -737,6 +742,7 @@ export class GatewayBrowserClient {
         this.unconfirmedSend = {
           id: requestId,
           sinceMs: this.unconfirmedSend?.sinceMs ?? Date.now(),
+          probe: this.inboundSilenceProbe,
         };
         options?.onSent?.(requestId);
       },

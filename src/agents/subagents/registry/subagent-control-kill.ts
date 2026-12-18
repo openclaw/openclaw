@@ -39,13 +39,14 @@ import type {
   SubagentAdminKillResult,
   SubagentRunKillResult,
 } from "./subagent-control.types.js";
+import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
   assertCapturedSubagentExecutionCurrent,
   captureSubagentExecution,
 } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { withSubagentKillOwner } from "./subagent-registry.js";
+import { retireSubagentObligations, withSubagentKillOwner } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
@@ -271,6 +272,24 @@ async function killSubagentRunTree(
       if (!result) {
         result = { descendants: false, suppressCompletedWakes, execAborted: false };
         visits.set(tree, result);
+        if (tree.detachRequester) {
+          const entry = tree.entry;
+          if (suppressCompletedWakes && tree.isCurrent(entry)) {
+            await retireSubagentObligations(
+              entry,
+              () => {
+                params.scope.cancellationControl.assertCurrent();
+                if (!tree.isCurrent(entry)) {
+                  throw new Error("Subagent ownership changed during cancellation; retry.");
+                }
+              },
+              { detachRequester: true },
+            );
+            continuationRetired = true;
+            params.onCancelled?.(entry);
+          }
+          return;
+        }
         const commands = params.stopRequestCommands
           ? captureSubagentCommands(tree.entry, tree.session)
           : undefined;
@@ -281,7 +300,7 @@ async function killSubagentRunTree(
           tree.entry.pauseReason === "sessions_yield" ||
           (params.suppressTaskDelivery &&
             suppressCompletedWakes &&
-            tree.entry.requesterSettleWake) ||
+            (tree.entry.requesterSettleWake || pendingLateExecRunId(tree.entry))) ||
           commands?.owners.length
         ) {
           let stopped: Awaited<ReturnType<typeof killLatestSubagentRun>> | undefined;
@@ -419,6 +438,7 @@ export async function killAllControlledSubagentRuns(params: {
   controller: ResolvedSubagentController;
   runs: SubagentRunRecord[];
   requestSelection?: ReturnType<typeof captureExecRequestSubagentSelection>;
+  includeInteractive?: "all";
   assertCurrent?: () => void;
   suppressTaskDelivery?: boolean;
   deferInertRoots?: boolean;
@@ -505,6 +525,7 @@ export async function killSessionSubagentRuns(params: {
 }) {
   return killSelectedSubagentRuns({
     ...(await prepareSessionSubagentKillSelection(params)),
+    includeInteractive: "all",
     beforeKill: params.beforeKill,
   });
 }
@@ -614,6 +635,7 @@ export async function killSubagentRunAdmin(
     {
       cfg: params.cfg,
       runs: [entry],
+      includeInteractive: "root",
       exactRunSelection,
       assertCurrent: control?.assertCurrent,
       prepareRead: control?.prepareRead,

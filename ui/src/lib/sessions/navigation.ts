@@ -6,6 +6,7 @@ import {
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import {
   isCronSessionDisplayKey,
+  isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
@@ -27,6 +28,14 @@ import {
   uiSessionRowMatchesSelectedChat,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
+
+export function rosterReply(row: GatewaySessionRow) {
+  return row.lastAssistantMessage &&
+    !isSubagentSessionRow(row.key, row) &&
+    !isSystemCreatedSessionRow(row)
+    ? row.lastAssistantMessage
+    : undefined;
+}
 
 type SessionNavigationInput = {
   result: SessionsListResult | null;

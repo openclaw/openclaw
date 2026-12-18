@@ -4,8 +4,10 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -43,10 +45,11 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
-import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
+import { isRecord } from "./lib/record-shared.mjs";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
-import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
+import { resolveChangedCiTsgoInputs, TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
 import type { createChangedCoreTestCheck } from "./run-tsgo-core-test-shards.mts";
 import {
@@ -134,7 +137,7 @@ const DOCTOR_CONTRACT_OWNER_TEST_PATH_RE =
 const SQLITE_SESSION_SCHEMA_BASELINE_PATH_RE =
   /^(?:src\/state\/openclaw-agent-schema\.sql|scripts\/(?:generate-sqlite-session-schema-baseline\.ts|lib\/sqlite-session-schema-baseline\.ts)|test\/scripts\/sqlite-session-schema-baseline\.test\.ts|docs\/\.generated\/sqlite-session-transcript-schema-baseline\.sha256)$/u;
 const PLUGIN_SDK_SURFACE_PATH_RE =
-  /^(?:package\.json$|src\/plugin-sdk\/|packages\/plugin-sdk\/|extensions\/(?:tsconfig\.package-boundary\.paths\.json|xai\/tsconfig\.json)$|scripts\/(?:plugin-sdk-surface-report\.mts|sync-plugin-sdk-exports\.mts|lib\/plugin-sdk-(?:declaration-budget\.mts|deprecated-barrel-subpaths\.json|deprecated-public-subpaths\.json|entries\.mts|entrypoints\.json|private-local-only-subpaths\.json)))/u;
+  /^(?:package\.json$|src\/plugin-sdk\/|packages\/plugin-sdk\/|extensions\/(?:tsconfig\.package-boundary\.paths\.json|xai\/tsconfig\.json)$|scripts\/(?:plugin-sdk-surface-report\.mts|sync-plugin-sdk-exports\.mts|lib\/plugin-sdk-(?:deprecated-barrel-subpaths\.json|deprecated-public-subpaths\.json|entries\.mts|entrypoints\.json|private-local-only-subpaths\.json)))/u;
 const DEPRECATION_HYGIENE_PATH_RE =
   /^(?:package\.json$|src\/|extensions\/|packages\/|scripts\/(?:check-deprecated-api-usage\.mts$|plugin-boundary-report\.ts$|lib\/plugin-sdk))/u;
 const WRAPPER_SHADOWING_PATH_RE =
@@ -144,10 +147,11 @@ const EXTENSION_TEST_CORE_IMPORT_PATH_RE =
 const CONTROL_UI_I18N_VERIFY_PATH_RE =
   /^(?:package\.json$|ui\/(?:src\/|config\/control-ui-locales\.ts$)|scripts\/(?:control-ui-i18n(?:-(?:report|verify))?\.ts|lib\/(?:control-ui-i18n-[^/]+\.ts|control-ui-i18n-config\.json))$|test\/scripts\/control-ui-i18n[^/]*\.test\.ts$)/u;
 const CONTROL_UI_CONTROLLERS_PATH_RE =
-  /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|config\/(?:control|plugin)-ui-\w+-baseline\.txt$|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/shrink-ratchet\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
+  /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/check-sources\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
 const CONTROL_UI_SETTING_IDS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|src\/shared\/control-ui-settings\/|src\/plugins\/manifest-control-ui\.ts$|extensions\/[^/]+\/(?:browser\/|openclaw\.plugin\.json$)|config\/control-ui-setting-ids[^/]*\.txt$|scripts\/check-control-ui-setting-ids\.mts$)/u;
-const SHRINK_RATCHET_OWNER_PATH = "scripts/lib/shrink-ratchet.mts";
+const CONTROL_UI_TEST_SELECTORS_PATH_RE =
+  /^(?:ui\/src\/|scripts\/(?:check-control-ui-test-selectors|control-ui-solid-inventory)\.mts$)/u;
 const CORE_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const EXTENSIONS_OXLINT_TS_CONFIG = "extensions/tsconfig.json";
 const SCRIPTS_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.scripts.json";
@@ -158,8 +162,7 @@ const LINTABLE_CORE_PATH_RE = /^(?:src|ui|packages)\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_EXTENSION_PATH_RE = /^extensions\/[^/]+\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.css|public\/themes\/[^/]+\.css)$/u;
-const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
-  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
+const LINT_OPTIMIZATION_NEUTRAL_PATH_RE = /^(?:docs\/|README\.md$|.*\.mdx?$)/u;
 const CORE_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:scripts|test\/scripts)\/|^\.github\/workflows\/ci\.yml$|^ui\/(?:src\/.+|public\/themes\/[^/]+)\.css$/u;
 const TOOLING_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
@@ -484,11 +487,6 @@ export function createChangedCheckPlan(
   const controllerGuardArgs = [
     "check:control-ui-controllers",
     ...(options.staged ? ["--staged"] : []),
-    ...(!options.staged && baseEnv.CHECKOUT_BASE_SHA
-      ? ["--base", baseEnv.CHECKOUT_BASE_SHA, "--no-merge-base"]
-      : options.base
-        ? ["--base", options.base]
-        : []),
   ];
   const cwd = process.cwd();
   const lanes = result.lanes;
@@ -634,6 +632,11 @@ export function createChangedCheckPlan(
                   name: "Control UI setting IDs",
                   args: ["check:control-ui-setting-ids"],
                 },
+                {
+                  ...command,
+                  name: "Control UI test selectors",
+                  args: ["check:control-ui-test-selectors"],
+                },
                 { ...command, name: "Control UI i18n catalog", args: ["lint:ui:i18n"] },
                 {
                   ...command,
@@ -762,76 +765,12 @@ export function createChangedCheckPlan(
   }
   add("conflict markers", ["check:no-conflict-markers"]);
   if (hasSourcePolicyInput(result.paths)) {
-    add("environment variable count ratchet", [
-      "check:env-var-count",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
     add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        /^(?:src\/|ui\/src\/|packages\/|extensions\/|config\/assertion-safety-baseline\.txt$|scripts\/check-assertion-safety-ratchet\.mts$|scripts\/lib\/type-assertion-guard-scope\.mjs$|scripts\/oxlint-boundary-guards\.mjs$)/u.test(
-          filePath,
-        ),
-    )
-  ) {
-    add("assertion SAFETY comment ratchet", [
-      "check:assertion-safety",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
   if (result.paths.some((file) => /^(?:src|extensions|packages|scripts)\//u.test(file))) {
-    add("SQLite worker ratchet", [
-      "check:database-worker-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-    add("SQLite dialect ratchet", [
-      "check:database-dialect-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
-    add("test timeout race ratchet", [
-      "check:test-timeout-race-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
-  if (
-    result.paths.some(
-      (file) =>
-        file === SHRINK_RATCHET_OWNER_PATH ||
-        file === "config/test-mock-exports-baseline.txt" ||
-        file === "package.json" ||
-        file === "tsconfig.json" ||
-        /^(?:packages|extensions)\/[^/]+\/package\.json$/u.test(file) ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file)),
-    )
-  ) {
-    add("first-party mock export ratchet", [
-      "check:test-mock-exports",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
+    const scope = options.staged ? ["--staged"] : [];
+    add("database worker checks", ["check:database-workers", ...scope]);
+    add("SQL portability", ["check:sql-portability", ...scope]);
   }
   add("changelog attributions", ["check:changelog-attributions"]);
   add("doctor deprecation registry", ["check:doctor-deprecation-registry"]);
@@ -912,7 +851,7 @@ export function createChangedCheckPlan(
   }
   if (!result.lanes.releaseMetadata && shouldRunPluginSdkSurfaceChecks(result.paths)) {
     add("Plugin SDK package exports", ["plugin-sdk:check-exports"]);
-    add("Plugin SDK surface budget", ["plugin-sdk:surface:check"]);
+    add("Plugin SDK surface check", ["plugin-sdk:surface:check"]);
   }
   if (result.lanes.all || shouldRunDeprecationHygieneChecks(result.paths)) {
     broadAudits.add(add("deprecated API usage", ["check:deprecated-api-usage"]));
@@ -1020,6 +959,9 @@ export function createChangedCheckPlan(
   if (!runAll && result.paths.some((file) => CONTROL_UI_SETTING_IDS_PATH_RE.test(file))) {
     addLint("Control UI setting IDs", ["check:control-ui-setting-ids"]);
   }
+  if (!runAll && result.paths.some((file) => CONTROL_UI_TEST_SELECTORS_PATH_RE.test(file))) {
+    addLint("Control UI test selectors", ["check:control-ui-test-selectors"]);
+  }
 
   if (typeLanes.all) {
     addTypecheck("typecheck all", ["tsgo:all"], []);
@@ -1055,11 +997,7 @@ export function createChangedCheckPlan(
   }
 
   if (runAll) {
-    addLint("lint", [
-      "lint",
-      ...(options.staged ? ["--staged"] : []),
-      ...(options.base ? ["--base", options.base] : []),
-    ]);
+    addLint("lint", ["lint", ...(options.staged ? ["--staged"] : [])]);
     add("runtime import cycles", ["check:import-cycles"]);
     return finishPlan("all");
   }
@@ -1287,12 +1225,16 @@ function createCiLintCommands(
         `--core-stripe=${stripe}/5`,
       ]),
     ),
-    ...fullExtensionStripes.map((stripe) =>
-      command(`lint full extension stripe ${stripe}`, [
-        "--only=extensions",
-        `--extension-stripe=${stripe}/${extensionStripeCount}`,
-      ]),
-    ),
+    ...(fullExtensionStripes.length
+      ? [
+          command(`lint full extension stripe ${fullExtensionStripes.join(", ")}`, [
+            "--only=extensions",
+            ...fullExtensionStripes.map(
+              (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+            ),
+          ]),
+        ]
+      : []),
     ...(fullGroups.length
       ? [
           command(
@@ -1310,14 +1252,19 @@ function createCiLintCommands(
           ),
         )
       : []),
-    ...(extensionRoots || files.length
-      ? selection.extensionStripes.map((stripe) =>
+    ...((extensionRoots || files.length) && selection.extensionStripes.length
+      ? [
           command(
-            `lint extension ${extensionRoots ? "package" : "file"} stripe ${stripe}`,
-            ["--only=extensions", `--extension-stripe=${stripe}/${extensionStripeCount}`],
+            `lint extension ${extensionRoots ? "package" : "file"} stripe ${selection.extensionStripes.join(", ")}`,
+            [
+              "--only=extensions",
+              ...selection.extensionStripes.map(
+                (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+              ),
+            ],
             extensionRoots ? ["--extension-roots-json", JSON.stringify(extensionRoots)] : fileScope,
           ),
-        )
+        ]
       : []),
     ...(files.length && groups.length
       ? [
@@ -1385,7 +1332,7 @@ export async function resolveChangedOxlintFileScope(
 
 export async function createChangedCiLintPlan(
   result: ChangedLaneResult,
-  { runnerProfile }: { runnerProfile: string },
+  { runnerProfile, baseRef }: { runnerProfile: string; baseRef?: string },
 ) {
   const commands = createChangedCheckPlan(result, { lintOnly: true }).commands;
   if (
@@ -1401,10 +1348,14 @@ export async function createChangedCiLintPlan(
   if (!fileScope) {
     return null;
   }
+  const hashOnlyJson = findHashOnlyJsonChanges(result.paths, baseRef);
   const fullScripts =
     commands.some(({ args }) => args[0] === "lint:scripts") &&
     result.paths.some(
-      (file) => !changedFiles.includes(file) && !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
+      (file) =>
+        !changedFiles.includes(file) &&
+        !hashOnlyJson.has(file) &&
+        !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
     );
   const shards = createOxlintShards({ splitCore: true, splitExtensions: true, platform: "linux" });
   const selected = fileScope.selectShards(shards);
@@ -1508,6 +1459,83 @@ export async function createChangedCiLintPlan(
     return null;
   }
   return { core, extensions, central };
+}
+
+function findHashOnlyJsonChanges(paths: readonly string[], baseRef: string | undefined) {
+  const inert = new Set<string>();
+  if (!baseRef || !/^[0-9a-f]{40}$/u.test(baseRef)) {
+    return inert;
+  }
+  const cwd = process.cwd();
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (const file of paths.filter((candidate) => candidate.endsWith(".json"))) {
+    if (!resolveChangedCiTsgoInputs([file])) {
+      continue;
+    }
+    try {
+      const absolute = path.resolve(cwd, file);
+      if (!lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute) {
+        continue;
+      }
+      const git = (args: string[]) =>
+        execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+      if (
+        !/^100(?:644|755) blob [0-9a-f]+\t/u.test(
+          utf8.decode(git(["ls-tree", baseRef, "--", `:(literal)${file}`])),
+        )
+      ) {
+        continue;
+      }
+      const before = utf8.decode(git(["show", `${baseRef}:${file}`]));
+      const after = utf8.decode(readFileSync(absolute));
+      if (isHashOnlyJsonChange(before, after)) {
+        inert.add(file);
+      }
+    } catch {
+      // Unavailable base or data keeps the existing full scripts lint.
+    }
+  }
+  return inert;
+}
+
+function isHashOnlyJsonChange(before: string, after: string) {
+  if (before === after) {
+    return false;
+  }
+  try {
+    const left: unknown = JSON.parse(before);
+    const right: unknown = JSON.parse(after);
+    if (
+      !isRecord(left) ||
+      !isRecord(right) ||
+      `${JSON.stringify(left, null, 2)}\n` !== before ||
+      `${JSON.stringify(right, null, 2)}\n` !== after
+    ) {
+      return false;
+    }
+    // Imported JSON widens string values. Hash refreshes preserve consumer types;
+    // keys, other values, noncanonical JSON and structural changes retain lint.
+    const sameTypes = (a: unknown, b: unknown): boolean => {
+      if (a === b) {
+        return true;
+      }
+      if (typeof a === "string" && typeof b === "string") {
+        return /^[0-9a-f]{64}$/u.test(a) && /^[0-9a-f]{64}$/u.test(b);
+      }
+      if (!isRecord(a) || !isRecord(b)) {
+        return false;
+      }
+      const keys = Object.keys(a);
+      const otherKeys = Object.keys(b);
+      return (
+        keys.length === otherKeys.length &&
+        keys.every((key, index) => key === otherKeys[index] && sameTypes(a[key], b[key]))
+      );
+    };
+    return sameTypes(left, right);
+  } catch {
+    return false;
+  }
 }
 
 export function createTargetedCoreLintCommands(
@@ -1828,6 +1856,9 @@ async function runCommand(
           env: command.env ?? resolveLocalCheckEnv(),
         });
   } catch (error) {
+    if (hasUnjoinedWork(error)) {
+      throw error;
+    }
     console.error(error);
   }
 

@@ -18,6 +18,8 @@ import {
 import * as restartResume from "./session-restart-resume.js";
 
 const tools = ["exec", "read", "sessions_spawn", "sessions_yield"];
+const descendantTools = [...tools, "skills_read"].toSorted();
+const sessionTools = [...descendantTools, "apply_patch", "write"].toSorted();
 const rootPrompt = "NATIVE_DESCENDANT_ROOT_SPAWN";
 const activePrompt = "NATIVE_DESCENDANT_ROOT_INTERRUPTED";
 const childTask = "NATIVE_DESCENDANT_CHILD_TASK";
@@ -284,7 +286,9 @@ for (const gate of ["approval", "restart"] as const) {
           expect(calls.some((call) => call.role === "root" && call.restarted)).toBe(true);
         }
         for (const call of calls) {
-          expect(call.tools, JSON.stringify(call)).toEqual([...tools, "skills_read"].toSorted());
+          expect(call.tools, JSON.stringify(call)).toEqual(
+            call.role === "root" ? sessionTools : descendantTools,
+          );
         }
       },
       {

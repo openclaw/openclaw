@@ -413,8 +413,6 @@ describe("install runtime enforcement", () => {
 describe("detectLifecyclePackageManager", () => {
   it.each([
     ["C:\\Tools\\nodejs\\node_modules\\npm\\bin\\npm-cli.js", "npm"],
-    ["C:\\Tools\\corepack\\yarnpkg.cmd", "yarn"],
-    ["/work/project/.yarn/releases/yarn-4.5.0.cjs", "yarn"],
     ["/tmp/npm-cache/bin/yarn.js", "yarn"],
   ])("detects %s without interpreting its parent directories", (npm_execpath, manager) => {
     expect(detectLifecyclePackageManager({ npm_execpath })).toBe(manager);

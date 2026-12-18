@@ -4,6 +4,7 @@ import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { expect, it } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { buildCliSessionDriftNote } from "../../agents/cli-session-drift.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
@@ -18,6 +19,7 @@ import { readLoggingConfig } from "../../logging/config.js";
 import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
@@ -305,6 +307,37 @@ async function messageReader(sessionKey: string) {
   const read = await rpcReader(sessionKey, "chat.message.get");
   return (messageId: string) => read({ messageId });
 }
+
+it("keeps measured hits and misses separate from missing cache data after Claude resume", () =>
+  withCliHistory(async ({ scope, timestamp: t, native, write }) => {
+    const note = buildCliSessionDriftNote(["system-prompt"]);
+    const rows = [
+      { id: "hit", usage: { input_tokens: 10, cache_read_input_tokens: 90 }, rate: 0.9 },
+      { id: "missing", usage: { input_tokens: 100 }, rate: null },
+      { id: "write", usage: { cache_creation_input_tokens: 100 }, rate: null },
+      { id: "miss", usage: { input_tokens: 100, cache_read_input_tokens: 0 }, rate: 0 },
+    ];
+    await write([
+      { type: "system", subtype: "compact_boundary" },
+      { ...native("summary", "user", "Prior context", t), isCompactSummary: true },
+      native("question", "user", note + "\n\nContinue", t + 1, "summary"),
+      ...rows.map(({ id, usage }, i) => {
+        const entry = native(id, "assistant", id, t + 2 + i, rows[i - 1]?.id ?? "question");
+        return { ...entry, message: { ...entry.message, usage: { ...usage, output_tokens: 5 } } };
+      }),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    const get = await messageReader(scope.sessionKey);
+    for (const { id, rate } of rows) {
+      const result = await get(id);
+      expect(result.ok).toBe(true);
+      for (const message of [messageWithId(page, id), result.message]) {
+        expect(message).toMatchObject({ usage: { output: 5 } });
+        expect(latestRunCacheHitRate([message])).toBe(rate);
+      }
+    }
+    expect(latestRunCacheHitRate(page.messages)).toBe(0.45);
+  }));
 
 async function withImportedHistory(
   importedCount: number,

@@ -201,6 +201,7 @@ beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("does not start dispatch work when the caller already aborted", async () => {
     const abort = new AbortController();
@@ -216,7 +217,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers plan status when verbose overrides preview suppression", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       verboseLevel: "on",
     };
@@ -263,7 +263,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose tool summaries despite message-tool-only source suppression", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -287,7 +286,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps verbose tool summaries suppressed for room events", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -312,7 +310,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose tool summaries for Discord channel message-tool-only turns", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -337,7 +334,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("still delivers media-only tool payloads when preview tool-progress suppression is enabled", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -414,7 +410,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("fast-resolves /approve before acquiring the active session operation", async () => {
-    setNoAbort();
     const reply = { text: "✅ Approval allow-once submitted." };
     mocks.tryFastApproveFromMessage.mockResolvedValue({ handled: true, reply });
     const dispatcher = createDispatcher();
@@ -578,7 +573,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("routes ACP sessions through the runtime branch and streams block replies", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "hello " },
       { type: "text_delta", text: "world" },
@@ -636,7 +630,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits lifecycle end for ACP turns using the current run id", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([{ type: "text_delta", text: "done" }, { type: "done" }]);
     mockPersistentAcpRuntime(runtime);
 
@@ -675,7 +668,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits lifecycle error for ACP turn failures using the current run id", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([]);
     runtime.runTurn.mockImplementation(async function* () {
       yield { type: "status", tag: "usage_update", text: "warming up" };
@@ -729,7 +721,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("audits aborted ACP turns as skipped", async () => {
-    setNoAbort();
     const abortController = new AbortController();
     const runtime = createAcpRuntime([]);
     runtime.runTurn.mockImplementation(async function* () {
@@ -792,7 +783,6 @@ describe("dispatchReplyFromConfig", () => {
       expectsResumeHint: false,
     },
   ])("$name", async ({ bound, messageThreadId, expectsResumeHint }) => {
-    setNoAbort();
     const { cfg, dispatcher, ctx } = setupResolvedAcpSessionNotice({
       bound,
       messageThreadId,
@@ -812,7 +802,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("honors the configured default account when resolving plugin-owned binding fallbacks", async () => {
-    setNoAbort();
     sessionBindingMocks.resolveByConversation.mockImplementation(
       (ref: {
         channel: string;
@@ -867,7 +856,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("retargets reply_dispatch to a bound generic ACP session before model fallback", async () => {
-    setNoAbort();
     const sourceSessionKey = "agent:main:discord:C123";
     const boundSessionKey = "agent:opencode:acp:bound-session";
     const sourceStorePath = sessionStoreMocks.resolveSessionStorePathCore();
@@ -1031,7 +1019,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("coalesces tiny ACP token deltas into normal Discord text spacing", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "What" },
       { type: "text_delta", text: " do" },
@@ -1063,7 +1050,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("generates final-mode TTS audio after ACP block streaming completes", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "Hello from ACP streaming." },
@@ -1084,7 +1070,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("normalizes accumulated block TTS-only media before final delivery", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     replyMediaPathMocks.createReplyMediaPathNormalizer.mockReturnValue(
       async (payload: ReplyPayload) => ({
@@ -1121,7 +1106,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("closes oneshot ACP sessions after the turn completes", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([{ type: "done" }]);
     acpMocks.readAcpSessionEntry.mockReturnValue({
       sessionKey: "agent:codex-acp:oneshot-1",
@@ -1166,7 +1150,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("deduplicates inbound messages by MessageSid and origin", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const ctx = buildTestCtx({
       OriginatingChannel: "whatsapp",
@@ -1186,7 +1169,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "before_dispatch") as () => boolean,
     );
@@ -1244,7 +1226,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("retains inbound dedupe when durable ingress aborts after adoption", async () => {
-    setNoAbort();
     const ctx = buildTestCtx({
       Provider: "telegram",
       Surface: "telegram",
@@ -1290,7 +1271,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("attributes the processed outcome on completed and duplicate returns", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const ctx = buildTestCtx({
       OriginatingChannel: "whatsapp",
@@ -1313,7 +1293,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps message-tool-only delivery mode on duplicate inbound returns", async () => {
-    setNoAbort();
     const cfg = {
       messages: {
         groupChat: { visibleReplies: "message_tool" },
@@ -1341,7 +1320,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not mark duplicate inbound returns as tool-only when message is unavailable", async () => {
-    setNoAbort();
     const cfg = {
       messages: {
         groupChat: { visibleReplies: "message_tool" },
@@ -1391,7 +1369,6 @@ describe("dispatchReplyFromConfig", () => {
       nativeActive: true,
     },
   ])("$name", async ({ channel, nativeActive }) => {
-    setNoAbort();
     const reporter = nativeActive
       ? createApprovalNativeRouteReporter({
           handledKinds: new Set(["exec"]),
@@ -1430,7 +1407,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps local signal exec approval tool prompts when top-level exec approvals are disabled", async () => {
-    setNoAbort();
     const cfg = {
       channels: {
         signal: {
@@ -1487,7 +1463,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("deduplicates same-agent inbound replies across main and direct session keys", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockReturnValue(false);
     const cfg = emptyConfig;
     const replyResolver = vi.fn(async () => ({ text: "hi" }) as ReplyPayload);
@@ -1520,7 +1495,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits message_received hook with originating channel metadata", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockReturnValue(true);
     installThreadingTestPlugin({ id: "telegram" });
     const cfg = emptyConfig;
@@ -1579,7 +1553,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not emit shared message_received hooks when the channel emitted them itself", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "message_received") as () => boolean,
     );

@@ -51,7 +51,7 @@ export type McpServerSummary = {
   tls: "verify-off" | "mtls" | null;
 };
 
-export type McpServersPatchBuildResult =
+type McpServersPatchBuildResult =
   | { patch: Record<string, unknown>; replacePaths?: string[] }
   | { error: string };
 

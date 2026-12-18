@@ -617,7 +617,11 @@ it("preserves orphan history before admitting a group of scoped version migratio
       expect(database.prepare("PRAGMA foreign_key_check").all()).toHaveLength(1);
     }
     await withMaintenance(async () => {
-      const result = await prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
+      // Only an explicit Doctor check may preserve and remove orphan history.
+      const result = await prepareDoctorDatabaseMigrations({
+        ...migrationParams(state.env, migrations),
+        check: "quick",
+      });
       expect(result.warnings).toEqual([]);
       expect(result.changes).toContain(
         `Removed 1 orphan session window(s) from ${damagedPath}; their dependent history remains in the backup.`,

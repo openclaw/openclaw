@@ -225,6 +225,31 @@ describe("qa coverage report", () => {
     ).toContain("session-memory.memory-recall");
   });
 
+  it("attributes product boundaries without treating mock discovery as hosted execution", () => {
+    const scenarios = readQaScenarioPack().scenarios;
+    const owners = (id: string) =>
+      scenarios.filter((s) => s.coverage?.primary?.includes(id)).map((s) => s.id);
+    expect(owners("agent-runtime.tool-search-discovery")).toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.hosted-tool-use")).not.toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.cross-agent-denial")).toEqual(
+      expect.arrayContaining([
+        "a2a-disabled-cross-agent-send",
+        "a2a-allowlist-denied-cross-agent-send",
+      ]),
+    );
+    expect(owners("agent-runtime.cross-agent-dispatch")).not.toContain(
+      "a2a-disabled-cross-agent-send",
+    );
+    const custody = scenarios.find((s) => s.id === "mattermost-message-action-delivery-custody");
+    expect(custody?.coverage?.primary).toEqual([
+      "community-channels.mattermost-delivery-custody",
+      "channels.message-actions",
+    ]);
+    expect(custody?.coverage?.secondary ?? []).toEqual([]);
+    expect(owners("session-memory.wake-session-isolation")).toContain("heartbeat-session-routing");
+    expect(owners("agent-runtime.node-local-inference")).toContain("ollama-paired-node-inference");
+  });
+
   it("inventories runnable multi-actor turn ordering as primary runtime evidence", () => {
     const coverageId = "agent-runtime.session-turn-ordering";
     const sourcePath = "qa/scenarios/channels/channel-multi-actor-ordering.yaml";
@@ -514,6 +539,32 @@ describe("qa coverage report", () => {
       "--scenario instruction-profile-artifact-followthrough-live --scenario instruction-followthrough-repo-contract",
     );
     expect(report).not.toContain("--provider-mode live-frontier");
+  });
+
+  it("groups matching model pins while keeping partial requirements separate", () => {
+    const scenarios = [
+      { requiredProvider: "test-provider" },
+      { requiredModel: "test-model" },
+      {},
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+    ].map((config, index) => {
+      const scenario = scenarioWithCoverage({ primary: [TEST_EXECUTABLE_COVERAGE_ID] });
+      scenario.id = `model-lane-${index}`;
+      scenario.execution.config = config;
+      return scenario;
+    });
+    const report = renderQaScenarioMatchesMarkdownReport({
+      query: "model-lane",
+      matches: findQaScenarioMatches(scenarios, "model-lane"),
+    });
+
+    for (const scenario of scenarios.slice(0, 3)) {
+      expect(report).toContain(`\`pnpm openclaw qa suite --scenario ${scenario.id}\``);
+    }
+    expect(report).toContain(
+      "`pnpm openclaw qa suite --model 'test-provider/test-model' --scenario model-lane-3 --scenario model-lane-4`",
+    );
   });
 
   it("splits flow commands across channel lanes", () => {

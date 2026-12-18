@@ -78,3 +78,30 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");
 });
+
+it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator replaces it", () => {
+  const dir = hostPath({ "vibe-acp": agyBody, custom: agyBody });
+  expect(createAcpxAgentRegistry({}).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "vibe-acp")],
+  });
+  const config = { agents: { vibe: { command: "custom", args: ["--acp"] } } };
+  expect(createAcpxAgentRegistry(config).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "custom"), "--acp"],
+  });
+});
+
+it("disables only the native agents explicitly turned off", () => {
+  const agents = [
+    { id: "vibe", name: "Mistral Vibe", runtimeId: "acp-vibe" },
+    { id: "opencode", name: "OpenCode", runtimeId: "acp-opencode" },
+  ] as const;
+  expect(listAcpxNativeAgents(undefined, agents).map(({ enabled }) => enabled)).toEqual([
+    true,
+    true,
+  ]);
+  expect(
+    listAcpxNativeAgents({ nativeAgents: { vibe: false } }, agents).map(({ enabled }) => enabled),
+  ).toEqual([false, true]);
+});

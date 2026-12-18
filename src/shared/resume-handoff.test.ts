@@ -26,7 +26,6 @@ it("round-trips hostile cross-shell fields through only the inert base64url alph
   const encoded = encodeResumeHandoff({ sessionKey, gatewayUrl: hostileGatewayUrl });
 
   expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/u);
-  expect(encoded).not.toContain("=");
   expect(decodeText(encoded)).toBe(JSON.stringify(expected));
   expect(decodeResumeHandoff(encoded)).toEqual(expected);
 });

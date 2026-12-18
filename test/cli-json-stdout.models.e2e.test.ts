@@ -261,7 +261,6 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     const stateDir = path.join(tempHome, "isolated-state");
     const configPath = path.join(tempHome, "openclaw.json");
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-    const migrationDiagnostic = "state database schema migration pending";
     const generatedAt = Date.now() + 60_000;
     const bundle = {
       schemaVersion: 1,
@@ -313,8 +312,7 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     expect(human.stdout).toBe(
       `Remote catalog refresh: updated (1 providers, 1 models; generated ${new Date(bundle.generatedAt).toISOString()})\n`,
     );
-    expect(human.stdout).not.toContain(migrationDiagnostic);
-    expect(human.stderr).toContain(migrationDiagnostic);
+    expect(human.stderr).toBe("");
 
     const refreshed = { generatedAt: updatedBundle.generatedAt, providers: 1, models: 1 };
     const updated = runRefresh(["refresh", "--json"], "updated");

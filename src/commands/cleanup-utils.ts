@@ -1,4 +1,4 @@
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -50,6 +50,7 @@ import {
   type CleanupUnlistedLink,
 } from "./cleanup-path-dependencies.js";
 import { removeAgentSessionStores } from "./cleanup-session-stores.js";
+import { prepareWorkspaceRemoval, type RetainedWorkspaceState } from "./cleanup-workspace-plan.js";
 
 type RemovalResult = {
   ok: boolean;
@@ -73,6 +74,7 @@ type StateCleanupPaths = Pick<CleanupResolvedPaths, "configPath" | "stateDir" | 
 type AgentSessionCleanup = StateCleanupPaths & { cfg: OpenClawConfig };
 
 type RemovalOptions = {
+  configFile?: boolean;
   dryRun?: boolean;
   label?: string;
   env?: NodeJS.ProcessEnv;
@@ -186,9 +188,13 @@ function isUnsafeRemovalTarget(target: string, env: NodeJS.ProcessEnv = process.
     return true;
   }
   const home = resolveEffectiveHomeDir(env, os.homedir);
+  // Resolve the protected home, not the deletion target: other home spellings
+  // must be refused while an unrelated symlink can still be unlinked safely.
+  const homes = home ? [home, resolveIdentityPathViaExistingAncestorSync(home)] : [];
   return (
-    Boolean(home && resolved === path.resolve(home)) ||
-    isPathInside(resolved, path.resolve(process.cwd()))
+    homes.some(
+      (candidate) => isPathInside(candidate, resolved) && isPathInside(resolved, candidate),
+    ) || isPathInside(resolved, path.resolve(process.cwd()))
   );
 }
 
@@ -265,6 +271,14 @@ async function withStateCleanupOwnership<T>(
   }
 }
 
+function assertConfigFile(stat: Stats) {
+  if (!stat.isFile() && !stat.isSymbolicLink()) {
+    throw new Error(
+      "Cannot remove the selected config because it is not a file or symlink. Check OPENCLAW_CONFIG_PATH and retry with the config file path.",
+    );
+  }
+}
+
 async function removePathPreserving(
   target: string,
   preservePaths: readonly string[],
@@ -289,14 +303,27 @@ async function removePathPreserving(
   const nestedPreservedPaths = [...new Set([...preservePaths, ...preserveEntries])].filter(
     (preservePath) => isCleanupEntryInside(resolved, preservePath),
   );
-  if (opts?.dryRun) {
-    const suffix = nestedPreservedPaths.length
-      ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
-      : "";
-    runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
-    return { ok: true };
-  }
   try {
+    if (opts?.configFile) {
+      const stat = await lstatIfExists(resolved, "ENOENT");
+      if (stat) {
+        assertConfigFile(stat);
+      }
+      if (!opts.dryRun) {
+        if (stat) {
+          await fs.unlink(resolved);
+        }
+        runtime.log(stat ? `Removed ${displayLabel}` : `Not found: ${displayLabel}`);
+        return { ok: true };
+      }
+    }
+    if (opts?.dryRun) {
+      const suffix = nestedPreservedPaths.length
+        ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
+        : "";
+      runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
+      return { ok: true };
+    }
     if (
       (keepEntry || nestedPreservedPaths.length > 0) &&
       (await fs.lstat(resolved)).isDirectory()
@@ -320,6 +347,10 @@ async function removePathPreserving(
     }
     return { ok: true };
   } catch (err) {
+    if (opts?.configFile && hasNodeErrorCode(err, "ENOENT")) {
+      runtime.log(`Not found: ${displayLabel}`);
+      return { ok: true };
+    }
     runtime.error(`Failed to remove ${displayLabel}: ${String(err)}`);
     return { ok: false };
   }
@@ -483,10 +514,7 @@ async function resolveSelectedStateEntries(
   const configEntry = await resolveLinkedCleanupEntry(cleanup.configPath, lockPaths);
   const config = configEntry?.entry;
   if (config) {
-    const stat = await fs.lstat(config);
-    if (!stat.isFile() && !stat.isSymbolicLink()) {
-      throw new Error("Cannot remove the selected config because it is not a file or symlink.");
-    }
+    assertConfigFile(await fs.lstat(config));
     if ([...dependencyEntries, ...workspaceEntries].includes(config)) {
       throw new Error(
         "Cannot remove the selected config because a preserved workspace needs that path. Select a separate config file and retry.",
@@ -1137,7 +1165,7 @@ type WorkspaceRemovalOptions = {
   preserveWorkspace?: boolean;
   removeStateRows?: boolean;
   removeWorkspace?: (workspace: string) => Promise<boolean>;
-  retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
+  retainedState?: RetainedWorkspaceState;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -1151,7 +1179,7 @@ export async function removeWorkspaceDirs(
   }
   const lock = await acquireStateCleanupOwnership(opts.retainedState);
   try {
-    return await lock.run(() => removeWorkspaceEntries(workspaceDirs, runtime, opts));
+    return await lock.run(() => removeWorkspaceEntries(workspaceDirs, runtime, opts, lock));
   } finally {
     await lock.release();
   }
@@ -1161,12 +1189,33 @@ async function removeWorkspaceEntries(
   workspaceDirs: readonly string[],
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
+  lock?: GatewayLockHandle,
   legacyContext?: {
     stateDir: string;
     stateDirOnly: ReadonlySet<string>;
     assertCurrent?: () => void;
   },
 ): Promise<string[]> {
+  const plan =
+    opts?.retainedState && !opts.preserveWorkspace
+      ? await prepareWorkspaceRemoval(
+          workspaceDirs,
+          opts.retainedState,
+          lock ? await resolveStateCleanupLockPaths(lock) : [],
+        )
+      : undefined;
+  if (
+    plan &&
+    (workspaceDirs.some((workspace) => isUnsafeRemovalTarget(workspace, opts?.env)) ||
+      plan.workspaces.some(({ entry }) => isUnsafeRemovalTarget(entry, opts?.env)))
+  ) {
+    throw new Error(
+      "Cannot remove an unsafe workspace path. Choose a dedicated workspace directory.",
+    );
+  }
+  for (const warning of plan?.warnings ?? []) {
+    runtime.log(`Resource inventory: ${warning}`);
+  }
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
     try {
@@ -1177,29 +1226,77 @@ async function removeWorkspaceEntries(
       return undefined;
     }
   };
-  for (const workspace of workspaceDirs) {
+  const prepareMetadata = async (
+    workspace: string,
+    removalEntries: string[],
+    scope: "workspace" | "alias" = "workspace",
+    retainedWorkspaceEntry?: string,
+    stateDirOnly = legacyContext?.stateDirOnly.has(workspace) ?? false,
+  ) => {
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
-    const legacyPlan = await attempt(legacyLabel, () =>
-      prepareLegacyWorkspaceStateReset(
-        workspace,
-        legacyContext || opts?.env
-          ? {
-              stateDir: legacyContext?.stateDir ?? resolveStateDir(opts?.env),
-              stateDirOnly: legacyContext?.stateDirOnly.has(workspace),
-              env: opts?.env,
-            }
-          : undefined,
+    return {
+      removalEntries,
+      legacyLabel,
+      stateLabel,
+      legacyPlan: await attempt(legacyLabel, () =>
+        prepareLegacyWorkspaceStateReset(workspace, {
+          stateDir:
+            legacyContext?.stateDir ?? opts?.retainedState?.stateDir ?? resolveStateDir(opts?.env),
+          stateDirOnly,
+          env: opts?.env,
+          scope,
+          ...(scope === "alias" && retainedWorkspaceEntry
+            ? {
+                retainedEntry: {
+                  workspaceEntry: retainedWorkspaceEntry,
+                  capture: captureCleanupPath,
+                },
+              }
+            : {}),
+        }),
       ),
-    );
-    const statePlan = opts?.removeStateRows
-      ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace))
-      : undefined;
+      statePlan: opts?.removeStateRows
+        ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
+        : undefined,
+    };
+  };
+  const plannedMetadata: Awaited<ReturnType<typeof prepareMetadata>>[] | undefined = plan
+    ? []
+    : undefined;
+  if (plan && plannedMetadata) {
+    for (const workspace of plan.metadata) {
+      plannedMetadata.push(
+        await prepareMetadata(
+          workspace.requested,
+          workspace.removalEntries,
+          workspace.scope,
+          workspace.scope === "alias" ? workspace.retainedWorkspaceEntry : undefined,
+          workspace.stateDirOnly,
+        ),
+      );
+    }
+    await plan.assertMetadataCurrent();
+    await plan.assertCurrent();
+  }
+  const workspaces = plan ? plan.workspaces.map(({ requested }) => requested) : workspaceDirs;
+  const successfulRemovals = new Set<string>();
+  for (const [index, workspace] of workspaces.entries()) {
+    const prepared = plan?.workspaces[index];
+    const entry = prepared?.entry ?? workspace;
+    const metadata = plannedMetadata?.filter(
+      (candidate) =>
+        candidate.removalEntries.includes(entry) &&
+        !candidate.removalEntries.some((owner) => successfulRemovals.has(owner)),
+    ) ?? [await prepareMetadata(workspace, [entry])];
+    if (index > 0) {
+      await plan?.assertCurrent(prepared, opts?.dryRun ? undefined : successfulRemovals);
+    }
     const result = opts?.preserveWorkspace
       ? { ok: true }
       : opts?.removeWorkspace
-        ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(workspace))) === true }
-        : await removePath(workspace, runtime, {
+        ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(entry))) === true }
+        : await removePath(entry, runtime, {
             dryRun: opts?.dryRun,
             label: workspace,
             env: opts?.env,
@@ -1208,27 +1305,32 @@ async function removeWorkspaceEntries(
       failures.add(workspace);
       continue;
     }
-    if (legacyPlan) {
-      const legacyCleanup = await attempt(legacyLabel, () =>
-        removeLegacyWorkspaceStateForReset(legacyPlan, {
-          dryRun: opts?.dryRun,
-          assertCurrent: legacyContext?.assertCurrent,
-        }),
-      );
-      if (legacyCleanup) {
-        if (opts?.dryRun) {
-          for (const removedPath of legacyCleanup.removedPaths) {
-            runtime.log(`[dry-run] remove ${shortenHomeInString(removedPath)}`);
+    // A registration can depend on several selected links. Retire it after the
+    // first successful removal, without looking up its now-invalid spelling again.
+    successfulRemovals.add(entry);
+    for (const { legacyLabel, stateLabel, legacyPlan, statePlan } of metadata) {
+      if (legacyPlan) {
+        const legacyCleanup = await attempt(legacyLabel, () =>
+          removeLegacyWorkspaceStateForReset(legacyPlan, {
+            dryRun: opts?.dryRun,
+            assertCurrent: legacyContext?.assertCurrent ?? lock?.assertCurrent,
+          }),
+        );
+        if (legacyCleanup) {
+          if (opts?.dryRun) {
+            for (const removedPath of legacyCleanup.removedPaths) {
+              runtime.log(`[dry-run] remove ${shortenHomeInString(removedPath)}`);
+            }
+          }
+          for (const warning of legacyCleanup.warnings) {
+            (opts?.removeWorkspace ? runtime.log : runtime.error)(warning);
+            failures.add(warning);
           }
         }
-        for (const warning of legacyCleanup.warnings) {
-          (opts?.removeWorkspace ? runtime.log : runtime.error)(warning);
-          failures.add(warning);
-        }
       }
-    }
-    if (!opts?.dryRun && statePlan) {
-      await attempt(stateLabel, () => deleteWorkspaceState(statePlan));
+      if (!opts?.dryRun && statePlan) {
+        await attempt(stateLabel, () => deleteWorkspaceState(statePlan));
+      }
     }
   }
   return [...failures];
@@ -1245,6 +1347,7 @@ async function removePreservedWorkspaceState(
     workspaceTargets.map(({ path: workspacePath }) => workspacePath),
     runtime,
     { dryRun, preserveWorkspace: true, env: options?.env },
+    undefined,
     {
       stateDir,
       stateDirOnly: new Set(
@@ -1302,7 +1405,12 @@ export async function removeConfigCredentialsAndSessions(
         }
         lock.assertCurrent();
       }
-      const result = await removePath(entry, runtime, { dryRun, label: target, env: cleanup.env });
+      const result = await removePath(entry, runtime, {
+        dryRun,
+        label: target,
+        env: cleanup.env,
+        configFile: target === cleanup.configPath,
+      });
       removed &&= result.ok;
     }
     return removed;

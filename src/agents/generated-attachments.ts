@@ -6,7 +6,9 @@ import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 
 export type AgentGeneratedAttachment = Omit<ReplyMediaAttachment, "trustedLocalMedia">;
 
-function generatedAttachmentReference(attachment: AgentGeneratedAttachment): string | undefined {
+export function generatedAttachmentReference(
+  attachment: AgentGeneratedAttachment,
+): string | undefined {
   return normalizeOptionalString(
     attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath,
   );

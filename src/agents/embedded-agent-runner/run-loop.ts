@@ -178,6 +178,10 @@ export async function runPreparedEmbeddedLoop(
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
+    terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
+      observation,
+      terminalToolPresentation.allocatedCount(),
+    );
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
@@ -201,6 +205,7 @@ export async function runPreparedEmbeddedLoop(
     params.sessionPersistence !== "detached" &&
     !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
+    retryState: refresh.providerRetries,
     runInput: admittedRunInput,
     preparedRuntime,
     getSessionId: () => sessionPromptState.sessionId,

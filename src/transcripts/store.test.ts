@@ -6,7 +6,10 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import * as admissions from "../infra/sqlite-database-admission.js";
+import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -17,9 +20,11 @@ import {
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { createTranscriptCaptureAppends } from "./capture-appends.js";
 import { appendMeetingTranscriptUtterance, meetingTranscriptDb } from "./store-sqlite.js";
+import { transcriptWriteOperations } from "./store-worker-write.js";
 import { transcriptSessionSelector, TranscriptsStore } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -475,6 +480,86 @@ it("retains admitted ID origins across updates, reopen, and Doctor restoration",
     );
     await expectTexts(target, ["Saved history"], restored);
   }
+});
+
+it("retries a busy begin in order, with the original speech and no utterance ID", async () => {
+  const target = await admit(session("busy"));
+  const database = openOpenClawStateDatabase(databaseOptions());
+  const { db } = database;
+  if (isPostgresSqlConnection(db)) {
+    throw new Error("Expected a SQLite test database");
+  }
+  const context = {
+    open: () => database,
+    stateOptions: () => ({ ...databaseOptions(), path: database.path }),
+  };
+  const speech = { text: "First" };
+  const input = { session: target, utterance: speech, metadataJson: null, now: Date.now() };
+  using writer = new DatabaseSync(database.path);
+  writer.exec("BEGIN IMMEDIATE");
+  const busy = runWithSqliteBusyTimeout(db, 0, () =>
+    transcriptWriteOperations["transcripts.append"](input, context),
+  );
+  expect(busy).toBe("busy");
+  expect(() =>
+    transcriptWriteOperations["transcripts.append"]({ ...input, retry: true }, context),
+  ).toThrow(expect.objectContaining({ errcode: 5 }));
+  writer.exec("ROLLBACK");
+  const appends = createTranscriptCaptureAppends(vi.fn());
+  using calls = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockResolvedValueOnce(busy);
+  const queue = (utterance: typeof speech) =>
+    appends.run((schedule) => store.appendUtteranceForSession(target, utterance, schedule));
+  const first = queue(speech);
+  speech.text = "Edited";
+  await Promise.all([first, queue({ text: "Second" }), appends.drain()]);
+  expect(calls).toHaveBeenCalledTimes(3);
+  await expectTexts(target, ["First", "Second"]);
+});
+
+it("propagates a busy commit admission after the write without a retry", async () => {
+  const target = await admit(session("commit"));
+  const database = openOpenClawStateDatabase(databaseOptions());
+  const error = Object.assign(new Error("busy at commit"), { errcode: 5 });
+  using gates = vi
+    .spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission")
+    .mockImplementation(({ stage }) => {
+      if (stage === "commit") {
+        throw error;
+      }
+    });
+  expect(() =>
+    transcriptWriteOperations["transcripts.append"](
+      {
+        session: target,
+        utterance: { text: "Do not replay" },
+        metadataJson: null,
+        now: Date.now(),
+      },
+      { open: () => database, stateOptions: () => ({ ...databaseOptions(), path: database.path }) },
+    ),
+  ).toThrow(error);
+  expect(gates).toHaveBeenCalledTimes(2);
+  await expectTexts(target, []);
+});
+
+it("honors a revoked capture when dispatching the retry", async () => {
+  const target = await admit(session("revoked"));
+  using calls = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockResolvedValueOnce("busy");
+  await expect(
+    store.appendUtteranceForSession(target, { text: "No write" }, (write) =>
+      write(() => {
+        if (calls.mock.calls.length > 1) {
+          throw new Error("Capture revoked");
+        }
+      }),
+    ),
+  ).rejects.toThrow("Capture revoked");
+  expect(calls).toHaveBeenCalledTimes(2);
+  await expectTexts(target, []);
 });
 
 it("deduplicates exact retries but preserves same-id revisions", async () => {

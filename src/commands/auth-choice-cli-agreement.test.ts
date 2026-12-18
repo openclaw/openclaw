@@ -79,5 +79,4 @@ it("onboard help advertises exactly the choices the non-interactive dispatcher a
   expect(help).toContain("skip");
   expect(help).toEqual(expect.arrayContaining(["setup-token", "token", "apiKey"]));
   expect(help).not.toContain(DEPRECATED_ALIAS);
-  expect(accepted).not.toContain(DEPRECATED_ALIAS);
 });

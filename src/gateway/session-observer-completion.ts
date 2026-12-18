@@ -1,14 +1,6 @@
-import { isFailoverError, readDirectErrorCode } from "../agents/failover/error.js";
-import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
-import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
-import { getAgentRunContextOwnership } from "../infra/agent-run-registry.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
@@ -22,71 +14,8 @@ import {
   type SessionObserverState,
 } from "./session-observer-model.js";
 
-const observerLog = createSubsystemLogger("gateway/session-observer");
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
-
-export function reportSessionObserverDegradation(
-  state: SessionObserverState,
-  error: unknown,
-  cfg: OpenClawConfig,
-) {
-  const selection = resolveSimpleCompletionSelectionForAgent({
-    cfg,
-    agentId: state.agentId,
-    modelRef: state.utilityModelRef,
-    useUtilityModel: "required",
-  });
-  const modelLabel = selection ? ` "${selection.provider}/${selection.modelId}"` : "";
-  const failure = isFailoverError(error) ? error : undefined;
-  const attempts =
-    failure?.attempts ??
-    (selection && (failure?.reason ?? readDirectErrorCode(error)) === "model_not_found"
-      ? [{ provider: selection.provider, model: selection.modelId, reason: "model_not_found" }]
-      : []);
-  const missing = attempts
-    ?.filter((attempt) => attempt.reason === "model_not_found")
-    .map((attempt) => attempt.provider + "/" + attempt.model);
-  const details = [
-    ...(missing?.length
-      ? ["Unavailable model IDs: " + [...new Set(missing)].join(", ") + "."]
-      : []),
-    ...(attempts.length > 1
-      ? [
-          "Utility fallbacks exhausted (" +
-            attempts
-              .map((attempt) => attempt.provider + "/" + attempt.model + ": " + attempt.reason)
-              .join("; ") +
-            ").",
-        ]
-      : []),
-  ].join(" ");
-  const notice = {
-    runId: state.runId,
-    sessionKey: state.sessionKey,
-    agentId: state.agentId,
-    stream: "notice",
-    data: {
-      phase: "warning",
-      message: `Session observer assessments stopped for this run after utility model${modelLabel} failed repeatedly.${details ? ` ${details}` : ""} To restore assessments, choose a capable utility model or add capable utilityModel.fallbacks.`,
-    },
-  };
-  const utility = readUtilityModelSetting(cfg, state.agentId);
-  if (utility.kind === "explicit" || (utility.kind === "auto" && utility.fallbacks.length > 0)) {
-    const owner = getAgentRunContextOwnership(state.runId)?.exclusiveClaimId;
-    if (owner) {
-      emitAgentEventForOwner(notice, owner);
-    } else {
-      emitAgentEvent(notice);
-    }
-  }
-  observerLog.warn("session observer disabled after consecutive failures", {
-    sessionKey: state.sessionKey,
-    runId: state.runId,
-    consecutiveFailures: state.consecutiveFailures,
-    error: formatErrorMessage(error),
-  });
-}
 
 export class SessionObserverOwnerRefusal extends Error {
   constructor(readonly reason: "agent-denied" | "role-policy") {

@@ -202,6 +202,7 @@ type RunCliAgentWithLifecycleParams = {
   runParams: RunCliAgentInternalParams;
   startedAt?: number;
   onAgentRunStart?: () => void;
+  onCliLaunch?: () => void;
   deferLifecycleStartUntilExecution?: true;
   suppressAssistantBridge?: boolean;
   onActivity?: () => void;
@@ -471,11 +472,16 @@ async function runCliAgentWithLifecycleInternal(
                 startLifecycle();
               }
             },
-            onExecutionStarted: async () => {
-              await params.runParams.onExecutionStarted?.();
-              params.runParams.abortSignal?.throwIfAborted();
-              params.runParams.assertCurrent?.();
-              startLifecycle();
+            onExecutionPhase: (info) => {
+              if (!lifecycleStarted && info.phase === "process_spawned") {
+                params.onCliLaunch?.();
+                startLifecycle();
+              } else if (info.phase === "before_agent_reply") {
+                startLifecycle();
+              }
+              if (lifecycleStarted) {
+                params.runParams.onExecutionPhase?.(info);
+              }
             },
           }
         : {}),

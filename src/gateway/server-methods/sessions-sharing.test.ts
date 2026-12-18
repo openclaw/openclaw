@@ -56,7 +56,7 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js
 async function listSessions(
   client: GatewayClient,
   params: Record<string, unknown>,
-  overrides: Partial<GatewayRequestContext> = {},
+  overrides: Partial<GatewayRequestContext>,
 ) {
   const requestContext = { ...context(vi.fn()), ...overrides };
   await initializeSessionReadContext(requestContext);
@@ -605,4 +605,26 @@ it("requires sharing/group management authority and filters aliased visibility e
         }),
       ).toBe(visibility === "shared");
     }
+  }));
+
+it("offers making a session tool grant permanent only to role administrators", () =>
+  withState(async () => {
+    const sessionKey = "agent:main:sharing-tool-grant-actions";
+    const sessionId = "session-sharing-tool-grant-actions";
+    await seed(sessionKey, sessionId, {
+      participantToolGrants: {
+        sessionId,
+        grants: [{ profileId: "profile-carol", tool: "write", grantedBy: "owner", grantedAt: 1 }],
+      },
+    });
+    addMember(sessionKey, "profile-carol");
+    const actions = async (client: GatewayClient) =>
+      sessionMembersListEvidenceResult(
+        await call("session.members.listEvidence", { sessionKey }, context(vi.fn()), client),
+      ).toolGrants?.map((grant) => [grant.tool, grant.actions]);
+
+    expect(await actions(soloClient())).toEqual([["write", ["revoke"]]]);
+    const admin = soloClient();
+    admin.connect.scopes = ["operator.admin"];
+    expect(await actions(admin)).toEqual([["write", ["revoke", "makePermanent"]]]);
   }));

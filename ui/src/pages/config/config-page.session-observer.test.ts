@@ -487,7 +487,7 @@ describe("ConfigPage model catalog lifecycle", () => {
     await expectModels(view, currentMainModels);
     expect(request.mock.calls).toContainEqual([
       "models.list",
-      { agentId: "writer", preparedOnly: true, view: "configured" },
+      { agentId: "writer", view: "configured" },
     ]);
 
     selection.selectedId = null;

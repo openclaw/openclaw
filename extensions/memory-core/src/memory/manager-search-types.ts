@@ -37,7 +37,11 @@ export type MemoryVectorWorkerQuery = {
 
 export type ExactPathSpecificity = 0 | 1 | 2 | 3;
 
-export type BodyKeywordSearchResult = SearchRowResult & { textScore: number; hasBodyMatch: true };
+export type BodyKeywordSearchResult = SearchRowResult & {
+  textScore: number;
+  hasBodyMatch: true;
+  displaySnippet?: string;
+};
 
 export type PathKeywordSearchResult = SearchRowResult & {
   textScore: 0;

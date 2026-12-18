@@ -129,7 +129,9 @@ All exploration branches share the model/search/fetch counters. Defaults are
 8 model calls, 6 searches, 12 fetches, 2 parallel fetches, and a 180-second global
 deadline starting when an execution slot is admitted. Maximums are 30, 20, 40, 4, and 900 seconds. Each model response requests
 at most 4,096 output tokens. Token totals are observed, not a hard token or dollar
-cap. Search and fetch use the originating session's normal tool policy.
+cap. Model calls, including the evidence audit, can use the job's remaining time
+and stop at the same global deadline. Search and fetch use the originating
+session's normal tool policy.
 
 Use `sources.allowDomains` / `denyDomains` to select accepted evidence.
 Denied domains take precedence. These are evidence filters, not a network

@@ -32,7 +32,7 @@ full behavior and rationale of each numbered check, follow the links under
     - Talk config migration from legacy flat `talk.*` fields into `talk.provider` + `talk.providers.<provider>`.
     - Browser migration checks for legacy Chrome extension configs and Chrome MCP readiness, with explicit commands for native-bootstrap inspection and repair.
     - OpenCode provider override warnings (`models.providers.opencode` / `opencode-zen` / `opencode-go`).
-    - Deprecated model warnings: a configured model ref whose catalog row is `deprecated` with a `statusReason` gets one warning with the reason and the config paths. Doctor never rewrites the ref.
+    - Doctor lists each deprecated model you use and the config paths that select it. It shows the catalog reason when available. Otherwise, it suggests the catalog replacement or asks you to choose one. Doctor leaves your model choices unchanged.
     - Legacy OpenAI Codex provider/profile migration (`openai-codex` → `openai`) and shadowing warnings for stale `models.providers.openai-codex`.
     - OAuth TLS prerequisites check for OpenAI Codex OAuth profiles.
     - Plugin/tool allowlist warnings when `plugins.allow` is restrictive but tool policy still asks for wildcard or plugin-owned tools.
@@ -83,7 +83,6 @@ full behavior and rationale of each numbered check, follow the links under
     - Shallow registry-owned project clone warnings; `--fix` fetches full history while retaining blob filtering, skips busy clones, and reports per-clone outcomes without repacking or pruning.
     - systemd linger check on Linux.
     - Workspace bootstrap file size check (truncation/near-limit warnings for context files).
-    - Memory provenance check: root `MEMORY.md`, `USER.md`, or personal `users/<profile-id>/USER.md` recorded as `untrusted` and therefore excluded from automatic context, with the last recorded tracked write.
     - Skills readiness checks for every configured agent; missing local binaries produce warnings and leave skills enabled because paired nodes may provide them. `--fix` can still disable skills with other missing requirements when no configured agent can use them. Updates leave optional skills enabled.
     - Shell completion status check and auto-install/upgrade.
     - Memory search embedding provider readiness check (local model or remote API key).

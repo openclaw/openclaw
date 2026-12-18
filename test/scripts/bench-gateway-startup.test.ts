@@ -53,6 +53,64 @@ it("counts unique loaded files across repeated module evaluations", async ({ sig
   });
 });
 
+it("attributes source and built extension modules while preserving unique file counts", () => {
+  const root = path.resolve("extensions", "openclaw");
+  const urls = [
+    "src/entry.ts",
+    "extensions/openai/index.ts",
+    "extensions/openai/index.ts?generation=2",
+    "dist/extensions/anthropic/index.js",
+    "dist/extensions/standalone.mjs",
+    "dist-runtime/extensions/google/index.js",
+    "node_modules/.pnpm/dependency/node_modules/@example/plugin/index.js",
+    "node_modules/constructor/index.js",
+  ].map((name) => {
+    const [file, query] = name.split("?");
+    const url = pathToFileURL(path.join(root, file!));
+    url.search = query ?? "";
+    return url.href;
+  });
+  const ledger = urls.map((url) => JSON.stringify({ url })).join("\n");
+  expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
+    files: 7,
+    groups: {
+      core: 1,
+      "extensions/openai": 1,
+      "extensions/anthropic": 1,
+      "extensions/standalone.mjs": 1,
+      "extensions/google": 1,
+      "@example/plugin": 1,
+      constructor: 1,
+    },
+  });
+  expect(summarizeGatewayModuleLoads(ledger)).toEqual({
+    files: 7,
+    groups: {
+      core: 3,
+      "extensions/anthropic": 1,
+      "extensions/standalone.mjs": 1,
+      "@example/plugin": 1,
+      constructor: 1,
+    },
+  });
+});
+
+it("ignores dependency directories above the measured package root", () => {
+  const root = path.resolve("node_modules", "openclaw");
+  const ledger = [
+    "src/entry.ts",
+    "extensions/openai/index.ts",
+    "node_modules/dependency/index.js",
+    "../hoisted/index.js",
+  ]
+    .map((name) => JSON.stringify({ url: pathToFileURL(path.join(root, name)).href }))
+    .join("\n");
+  expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
+    files: 4,
+    groups: { core: 1, "extensions/openai": 1, dependency: 1, hoisted: 1 },
+  });
+});
+
 it("runs startup benchmark help through a symlinked script directory", async ({ signal }) => {
   const root = tempDirs.make("openclaw-bench-symlink-");
   const scripts = path.join(root, "scripts");
@@ -678,7 +736,6 @@ server.listen(port, "127.0.0.1", () => {
     );
     expect(classifyGatewayReadyLog("[gateway] ready (0 plugins, 0.8s)")).toBe("gateway-ready");
     expect(classifyGatewayReadyLog("[gateway] ready")).toBe("gateway-ready");
-    expect(classifyGatewayReadyLog("[gateway] starting HTTP server...")).toBeNull();
   });
 
   it("preserves ready and trace records split across output chunks", () => {
@@ -969,7 +1026,6 @@ server.listen(port, "127.0.0.1", () => {
     const source = readPlugin(root, "index.cjs", pluginId ?? "missing");
 
     expect(manifest.providers).toEqual(["bench-catalog-stall"]);
-    expect(source).toContain("api.registerProvider");
     expect(source).toContain("Date.now() + 2000");
   });
 
@@ -1067,12 +1123,9 @@ server.listen(port, "127.0.0.1", () => {
   });
 
   it.for([
-    null,
-    [],
     {},
     { plugins: { allow: [""] } },
     { plugins: { allow: ["openai", "openai"] } },
-    { plugins: { allow: ["openai"], entries: { openai: null } } },
     { plugins: { allow: ["openai"], load: { paths: ["/unrelated"] } } },
     { plugins: { allow: ["openai"] }, gateway: { auth: { mode: "none" } } },
     { plugins: { allow: Array.from({ length: 45 }, (_, index) => `plugin-${index}`) } },

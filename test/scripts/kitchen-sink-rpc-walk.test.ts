@@ -2279,8 +2279,8 @@ describe("kitchen-sink RPC process sampling", () => {
     });
   });
 
-  it.each(["", "true"])("rejects missing and invalid RSS in Actions mode %s", (actions) => {
-    vi.stubEnv("GITHUB_ACTIONS", actions);
+  it("rejects missing and invalid RSS before advisory policy", () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
     expect(() => assertResourceCeiling(null)).toThrow("gateway RSS sample was not captured");
     expect(() => assertCommandResourceCeiling(null)).toThrow("command RSS sample was not captured");
     expect(() => assertResourceCeiling({ rssMiB: 0 })).toThrow(

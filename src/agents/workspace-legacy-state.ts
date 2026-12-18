@@ -73,6 +73,7 @@ function createLegacyWorkspaceSourcePaths(
     stateDir?: string;
     stateDirOnly?: boolean;
   },
+  scope: "workspace" | "alias" = "workspace",
 ): LegacyWorkspaceSourcePaths {
   const workspacePath = path.resolve(resolveUserPath(workspaceDir, options?.env));
   const canonicalIdentity = createWorkspaceStateIdentity(
@@ -80,9 +81,10 @@ function createLegacyWorkspaceSourcePaths(
   );
   const workspaceKeys = [
     createHash("sha256").update(workspacePath).digest("hex"),
-    canonicalIdentity.workspaceKey,
+    ...(scope === "workspace" ? [canonicalIdentity.workspaceKey] : []),
   ];
-  const workspacePaths = [workspacePath, canonicalDirectoryPath];
+  const workspacePaths =
+    scope === "workspace" ? [workspacePath, canonicalDirectoryPath] : [workspacePath];
   const env = options?.env ?? process.env;
   // Known workspaces retain historical-root cleanup; discovered names only
   // authorize claims inside the state root selected for this operation.
@@ -94,7 +96,10 @@ function createLegacyWorkspaceSourcePaths(
   ];
   return {
     workspacePath,
-    setupStatePaths: [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)],
+    setupStatePaths:
+      scope === "workspace"
+        ? [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)]
+        : [],
     stateDirAttestationPaths: [...new Set(stateDirs)].flatMap((stateDir) =>
       [...new Set(workspaceKeys)].map((workspaceKey) =>
         path.join(
@@ -323,15 +328,48 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
     { resetLegacyWorkspaceStateCheckForTest };
 }
 
+type SiblingAttestationEntry = {
+  parent: string;
+  entry: string;
+  stat?: { dev: bigint; ino: bigint; mode: bigint };
+};
+
+function sameSiblingAttestationEntry(
+  left: SiblingAttestationEntry,
+  right: SiblingAttestationEntry,
+) {
+  return (
+    left.parent === right.parent &&
+    left.entry === right.entry &&
+    left.stat?.dev === right.stat?.dev &&
+    left.stat?.ino === right.stat?.ino &&
+    left.stat?.mode === right.stat?.mode
+  );
+}
+
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
-  options?: { stateDir: string; stateDirOnly?: boolean; env?: NodeJS.ProcessEnv },
+  options?: {
+    stateDir?: string;
+    stateDirOnly?: boolean;
+    env?: NodeJS.ProcessEnv;
+    scope?: "workspace" | "alias";
+    retainedEntry?: {
+      workspaceEntry: string;
+      capture: (pathname: string) => Promise<SiblingAttestationEntry>;
+    };
+  },
 ): Promise<LegacyWorkspaceResetPlan> {
+  // Unlinking an alias retires its lexical claims, not the surviving target's
+  // setup state or canonical claims. It must also work for unresolved targets.
   const workspacePath = resolveUserPath(workspaceDir, options?.env);
   const sources = createLegacyWorkspaceSourcePaths(
     workspacePath,
-    await resolveCanonicalWorkspacePathAsync(workspacePath),
+    options?.scope === "alias"
+      ? path.resolve(workspacePath)
+      : await resolveCanonicalWorkspacePathAsync(workspacePath),
     options,
+    options?.scope,
   );
   if (options?.stateDirOnly) {
     sources.setupStatePaths = [];
@@ -370,13 +408,61 @@ export async function prepareLegacyWorkspaceStateReset(
         requireAttestationHeader: candidate.requireAttestationHeader,
       },
     ]);
+  const retained = options?.scope === "alias" ? options.retainedEntry : undefined;
+  const retainedSibling = retained
+    ? `${retained.workspaceEntry}${LEGACY_WORKSPACE_ATTESTATION_SUFFIX}`
+    : undefined;
+  const retainedEntries =
+    retained && retainedSibling
+      ? await Promise.all(
+          [retainedSibling, `${retainedSibling}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`].map(
+            async (candidate) => {
+              try {
+                return { entry: await retained.capture(candidate) };
+              } catch (error) {
+                return { error: String(error) };
+              }
+            },
+          ),
+        )
+      : [];
+  const selected: ((typeof candidates)[number] & { observationError?: string })[] = [];
+  for (const candidate of candidates) {
+    // Claims beside a surviving workspace entry still belong to that entry,
+    // including a terminal symlink. Observe claim entries without following them.
+    if (candidate.requireAttestationHeader && retained) {
+      try {
+        const entry = await retained.capture(candidate.sourcePath);
+        if (
+          retainedEntries.some(
+            (observed) => observed.entry && sameSiblingAttestationEntry(observed.entry, entry),
+          )
+        ) {
+          continue;
+        }
+        const failure = retainedEntries.find((observed) => "error" in observed);
+        if (failure && "error" in failure) {
+          selected.push({ ...candidate, observationError: failure.error });
+          continue;
+        }
+      } catch (error) {
+        selected.push({ ...candidate, observationError: String(error) });
+        continue;
+      }
+    }
+    selected.push(candidate);
+  }
   const roots = new Map(
     await Promise.all(
-      [...new Set(candidates.map(({ rootDir }) => rootDir))].map(
+      [...new Set(selected.map(({ rootDir }) => rootDir))].map(
         async (rootDir) =>
           [
             rootDir,
-            await captureWorkspaceFilesystemEvidence(rootDir).catch((error: unknown) => ({
+            // Keep the declared boundary (including nested-link rejection), but
+            // pin its real directory before callers remove configured aliases.
+            await captureWorkspaceFilesystemEvidence(
+              await resolveCanonicalWorkspacePathAsync(rootDir),
+            ).catch((error: unknown) => ({
               workspaceDir: rootDir,
               error: String(error),
             })),
@@ -385,11 +471,21 @@ export async function prepareLegacyWorkspaceStateReset(
     ),
   );
   return {
-    candidates: candidates.map(({ rootDir, sourcePath, requireAttestationHeader }) => ({
-      sourcePath,
-      requireAttestationHeader,
-      root: roots.get(rootDir)!,
-    })),
+    candidates: selected.map(
+      ({ rootDir, sourcePath, requireAttestationHeader, observationError }) => {
+        const root = observationError
+          ? { workspaceDir: rootDir, error: observationError }
+          : roots.get(rootDir)!;
+        return {
+          sourcePath:
+            "error" in root
+              ? sourcePath
+              : path.join(root.workspaceDir, path.relative(rootDir, sourcePath)),
+          requireAttestationHeader,
+          root,
+        };
+      },
+    ),
   };
 }
 
