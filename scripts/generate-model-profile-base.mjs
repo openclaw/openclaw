@@ -671,7 +671,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    {
+      provider: "qwen",
+      canonicalModelId: "qwen4-max",
+      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
