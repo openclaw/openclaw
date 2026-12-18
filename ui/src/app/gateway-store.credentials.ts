@@ -4,10 +4,10 @@ import type {
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "../api/gateway.ts";
-import { readCredentialBootRecord } from "./boot-record.credentials.ts";
 import {
   bootRecordOwner,
   clearBootRecords,
+  readCredentialBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
   type BootRecordOwner,

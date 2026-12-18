@@ -12,6 +12,7 @@ export async function inlineControlUiDocumentTheme(
     bundle: true,
     write: false,
     format: "iife",
+    globalName: "bootTheme",
     platform: "browser",
     target: "es2022",
     minify: true,

@@ -2,7 +2,6 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import { readConfirmedPrefs, publishConfirmedPrefs } from "./server-prefs-confirmation.ts";
-import { reconcilePreference, retainedPreferenceSuperseded } from "./server-prefs-decision.ts";
 import {
   rememberProfileAppearanceIdentity,
   resolveProfileAppearancePrefs,
@@ -343,7 +342,8 @@ export function applyServerUiPrefs(
       backgroundReady &&
       isAppearancePref(key) &&
       ready(key) &&
-      retainedPreferenceSuperseded(retainedLocalKeys.get(key)?.state, prefs[key], lastSeen[key]),
+      retainedLocalKeys.get(key)?.state === "confirmed" &&
+      !prefValuesEqual(prefs[key], lastSeen[key]),
   );
   if (supersededLocalAppearance.length) {
     sync.updateRetainedLocalKeys(scope, supersededLocalAppearance, false);
@@ -418,28 +418,45 @@ export function applyServerUiPrefs(
   const firstSnapshot = lastSeenSnapshot === null;
   const changed: ServerUiPrefs = {};
   for (const prefKey of SYNCED_PREF_KEYS) {
-    const value = reconcilePreference({
-      ready: ready(prefKey),
-      appearance: isAppearancePref(prefKey),
-      restore: restoreAppearanceKeys.has(prefKey),
-      scopeChanged,
-      firstSnapshot,
-      pending: Boolean(shadowPrefs && Object.hasOwn(shadowPrefs, prefKey)),
-      pendingValue: shadowPrefs?.[prefKey],
-      retained: retainedLocalKeys.get(prefKey),
-      configValue: configPrefs[prefKey],
-      value: prefs[prefKey],
-      hasValue: Object.hasOwn(prefs, prefKey),
-      previous: lastSeen[prefKey],
-      hadPrevious: Object.hasOwn(lastSeen, prefKey),
-      canReset: Boolean(SYNCED_PREFS[prefKey].write),
-      extract: SYNCED_PREFS[prefKey].extract,
-    });
-    if (value !== undefined) {
-      Object.assign(changed, { [prefKey]: value });
+    const fieldReady = ready(prefKey);
+    const pending = shadowPrefs && Object.hasOwn(shadowPrefs, prefKey);
+    const retained = retainedLocalKeys.get(prefKey);
+    if (pending || retained) {
+      if (
+        fieldReady &&
+        isAppearancePref(prefKey) &&
+        (scopeChanged || restoreAppearanceKeys.has(prefKey))
+      ) {
+        const localValue = pending
+          ? (shadowPrefs[prefKey] ?? configPrefs[prefKey] ?? null)
+          : retained?.value;
+        const value = localValue === null ? null : SYNCED_PREFS[prefKey].extract(localValue);
+        if (value !== undefined) {
+          Object.assign(changed, { [prefKey]: value });
+        }
+      }
+      continue;
+    }
+    if (Object.hasOwn(prefs, prefKey)) {
+      if (
+        fieldReady &&
+        (scopeChanged ||
+          firstSnapshot ||
+          restoreAppearanceKeys.has(prefKey) ||
+          !prefValuesEqual(prefs[prefKey], lastSeen[prefKey]))
+      ) {
+        Object.assign(changed, { [prefKey]: prefs[prefKey] });
+      }
+    } else if (
+      !(prefKey in prefs) &&
+      SYNCED_PREFS[prefKey].write &&
+      fieldReady &&
+      (Object.hasOwn(lastSeen, prefKey) ||
+        ((scopeChanged || restoreAppearanceKeys.has(prefKey)) && isAppearancePref(prefKey)))
+    ) {
+      changed[prefKey] = null;
     }
   }
-
   if (!backgroundReady) {
     delete changed.background;
   }

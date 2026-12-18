@@ -1,6 +1,5 @@
 import type { CanvasDocumentViewResult } from "../../packages/gateway-protocol/src/schema/canvas.js";
 import type { PluginControlUiModule } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import type { ThemesGetResult } from "../../packages/gateway-protocol/src/schema/themes.js";
 
 export const CONTROL_UI_BOOTSTRAP_CONFIG_PATH = "/control-ui-config.json";
 
@@ -59,7 +58,6 @@ export type ControlUiPluginFrameGrantAck = {
 
 export type ControlUiBootstrapConfig = {
   preferences?: {
-    theme?: ThemesGetResult;
     profileId?: string;
     config?: Record<string, unknown>;
     entries?: Record<string, unknown>;

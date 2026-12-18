@@ -12,8 +12,7 @@ import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { finishBootFrame } from "./boot-composer.ts";
-import { readCredentialBootRecord } from "./boot-record.credentials.ts";
-import type { BootRecord } from "./boot-record.ts";
+import { readCredentialBootRecord, type BootRecord } from "./boot-record.ts";
 import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
 import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {

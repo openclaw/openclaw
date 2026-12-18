@@ -37,11 +37,7 @@ export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
   return resolvedMode === "light" ? `${family}-light` : family;
 }
 
-export function syncThemePaletteStylesheet(
-  theme: ThemeName,
-  ready: () => void,
-  documentStart = false,
-): void {
+export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void): void {
   const nativeIOS =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("openclaw-native-ios");
@@ -72,9 +68,6 @@ export function syncThemePaletteStylesheet(
   if (!existing) {
     link.id = id;
     link.rel = "stylesheet";
-    if (documentStart) {
-      link.setAttribute("blocking", "render");
-    }
     link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
     document.head.append(link);
   }

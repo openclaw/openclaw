@@ -4,12 +4,15 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/themes.ts";
 import {
   isBuiltinThemeId,
+  resolveThemeBranding,
+  type ThemeBranding,
+  type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { ThemeValidationError } from "./custom-theme.ts";
+import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { normalizeCatalogTheme, type CatalogTheme } from "./theme-definition.ts";
+import { normalizeThemePalette } from "./theme-palette.ts";
 import type { ThemeName } from "./theme.ts";
 
 export type ThemeCatalogSnapshot = {
@@ -23,7 +26,12 @@ export type ThemeCatalogSnapshot = {
   };
 };
 
-export type { CatalogTheme } from "./theme-definition.ts";
+export type CatalogTheme = {
+  branding: ThemeBranding;
+  mode?: ThemeColorMode;
+  palette: Pick<ImportedCustomTheme, "light" | "dark">;
+};
+
 export function createThemeCatalog(
   gateway: ApplicationGateway,
   onChange: () => void,
@@ -72,10 +80,20 @@ export function createThemeCatalog(
     gateway.snapshot.selfUser?.id === profile;
 
   const rememberDefinition = (result: ThemesGetResult) => {
-    const theme = normalizeCatalogTheme(result);
-    if (theme) {
+    const definition = result.definition;
+    const artwork = result.theme.source === "plugin" ? result.theme.artwork : undefined;
+    const light = definition?.light ?? definition?.dark;
+    const dark = definition?.dark ?? definition?.light;
+    if (definition && light && dark) {
       definitionErrors.delete(result.theme.id);
-      definitions.set(result.theme.id, theme);
+      definitions.set(result.theme.id, {
+        branding: { ...resolveThemeBranding(definition), ...(artwork ? { artwork } : {}) },
+        mode: !definition.light ? "dark" : !definition.dark ? "light" : undefined,
+        palette: {
+          light: normalizeThemePalette("light", light, undefined),
+          dark: normalizeThemePalette("dark", dark, undefined),
+        },
+      });
       requested.add(result.theme.id);
       reads.clear();
     }
@@ -83,7 +101,6 @@ export function createThemeCatalog(
 
   if (initialTheme) {
     definitions.set(initialTheme.id, initialTheme.value);
-    requested.add(initialTheme.id);
   }
 
   const refresh = () => {

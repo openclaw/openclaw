@@ -19,6 +19,7 @@ import type { NewSessionDraftHandoff } from "../pages/new-session/draft-persiste
 import type { ControlUiPluginCapability } from "../plugins/control-ui-capability.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { AssistantDock } from "./assistant-dock.ts";
+import type { ThemePaletteSnapshot } from "./boot-record.ts";
 import type { ApplicationChatSubmissions } from "./chat-submissions.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -35,7 +36,6 @@ import type { ApplicationPlacementStartup } from "./session-placement-startup.ts
 import type { UiPreferences } from "./settings.ts";
 import type { SidebarAttentionStore } from "./sidebar-attention-store.ts";
 import type { ThemeCatalogSnapshot } from "./theme-catalog.ts";
-import type { ThemePaletteSnapshot } from "./theme-definition.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
 import type { WebPushCapability } from "./web-push.ts";
 

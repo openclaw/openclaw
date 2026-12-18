@@ -1,5 +1,5 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import "./boot-capabilities.ts";
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -58,7 +58,6 @@ import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts"
 import type { MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
-import { documentPreferencesForConnection } from "./document-preferences.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
@@ -202,14 +201,7 @@ export function bootstrapApplication(
     resourceBasePath,
     getAuth: getGatewayAuth,
   });
-  const documentPreferences = documentPreferencesForConnection({
-    preferences: config.preferences,
-    gatewayUrl: gateway.connection.gatewayUrl,
-    resourceBasePath,
-    token: gateway.connection.token,
-    password: gateway.connection.password,
-    native: Boolean(startup.nativeClient),
-  });
+  const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
   if (documentPreferences) {
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;
@@ -238,7 +230,7 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
-  const theme = createApplicationTheme(settings, gateway, documentPreferences, bootRecord);
+  const theme = createApplicationTheme(settings, gateway, bootRecord);
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,

@@ -27,7 +27,7 @@ import {
 } from "./gateway-store.test-support.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
-import { normalizeCatalogTheme } from "./theme-definition.ts";
+import { normalizeThemePalette } from "./theme-palette.ts";
 
 const descriptor: ThemeDescriptor = {
   id: "space-pack/xenovessel",
@@ -641,54 +641,49 @@ it("preserves startup palette validation errors until Settings can localize them
   }
 });
 
-it.each(["document", "paired-boot", "document-over-old-boot"])(
-  "retains the %s palette until the authoritative catalog settles, then drops an unavailable theme",
-  async (source) => {
-    const { gateway, current } = createGatewayStoreTestStore();
-    const pending = createDeferred<ThemesListResult>();
-    const profile = createDeferred<UsersSelfResult>();
-    const palette = expectDefined(normalizeCatalogTheme(catalog()), "normalized fixture palette");
-    const applicationTheme = createApplicationTheme(
-      loadSettings(),
-      gateway,
-      source !== "paired-boot" ? { theme: catalog(), profileId: "viewer" } : undefined,
-      source !== "document"
-        ? makeBootRecord(gateway.connection.gatewayUrl, {
-            profileId: source === "paired-boot" ? "viewer" : "previous-viewer",
-            recoveryScope: source === "paired-boot" ? "account-a" : "previous-account",
-            theme: { id: descriptor.id, mode: palette.mode, palette: palette.palette },
-          })
-        : undefined,
-    );
+it("retains the saved palette through runtime handoff, then drops an unavailable theme", async () => {
+  const { gateway, current } = createGatewayStoreTestStore();
+  const pending = createDeferred<ThemesListResult>();
+  const profile = createDeferred<UsersSelfResult>();
+  const palette = normalizeThemePalette(
+    "dark",
+    expectDefined(definition.dark, "fixture dark palette"),
+  );
+  const applicationTheme = createApplicationTheme(
+    loadSettings(),
+    gateway,
+    makeBootRecord(gateway.connection.gatewayUrl, {
+      profileId: "viewer",
+      recoveryScope: "account-a",
+      theme: { id: descriptor.id, mode: "dark", palette: { light: palette, dark: palette } },
+    }),
+  );
+  expect(document.documentElement.dataset.theme).toBe("custom");
+  expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain("--bg: #111122;");
+  gateway.start();
+  current().request.mockImplementation((method) =>
+    method === "users.self" ? profile.promise : pending.promise,
+  );
+  current().testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-a" },
+    features: { methods: ["users.self"], events: [] },
+  });
+  try {
+    const self = gateway.loadSelfProfile();
+    await vi.dynamicImportSettled();
+    expect(gateway.snapshot.selfUser).toBeUndefined();
     expect(document.documentElement.dataset.theme).toBe("custom");
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #111122;",
-    );
-    gateway.start();
-    current().request.mockImplementation((method) =>
-      method === "users.self" ? profile.promise : pending.promise,
-    );
-    current().testOptions.onHello?.({
-      ...GATEWAY_STORE_TEST_HELLO,
-      auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-a" },
-      features: { methods: ["users.self"], events: [] },
-    });
-    try {
-      const self = gateway.loadSelfProfile();
-      await vi.dynamicImportSettled();
-      expect(gateway.snapshot.selfUser).toBeUndefined();
-      expect(document.documentElement.dataset.theme).toBe("custom");
-      expect(current().request).not.toHaveBeenCalledWith("themes.list", {});
-      profile.resolve(selfProfile("viewer"));
-      await self;
-      await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
-      expect(document.documentElement.dataset.theme).toBe("custom");
-      pending.resolve(builtinCatalog([]));
-      await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
-      expect(applicationTheme.settings.theme).toBe(descriptor.id);
-    } finally {
-      applicationTheme.dispose();
-      gateway.stop();
-    }
-  },
-);
+    expect(current().request).not.toHaveBeenCalledWith("themes.list", {});
+    profile.resolve(selfProfile("viewer"));
+    await self;
+    await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
+    expect(document.documentElement.dataset.theme).toBe("custom");
+    pending.resolve(builtinCatalog([]));
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
+    expect(applicationTheme.settings.theme).toBe(descriptor.id);
+  } finally {
+    applicationTheme.dispose();
+    gateway.stop();
+  }
+});

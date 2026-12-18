@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { listDirectoryTreeStrictSync } from "../src/infra/directory-walk.ts";
 
 /**
  * @param {string} source
@@ -80,11 +79,11 @@ export function compileViteConfigConsumers(source, filePath) {
   // deleting a loader stays detectable and a new loader needs no registration.
   const lazyLoaderPattern =
     /\blazy\(\s*\(\) => import\("([^"\r\n]+)"\),\s*\{\s*export:\s*"(\w+)"/gu;
-  for (const { dirent: entry, relativePath } of listDirectoryTreeStrictSync("ui/src")) {
+  for (const entry of fs.readdirSync("ui/src", { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.tsx?$/u.test(entry.name) || /\.test\.tsx?$/u.test(entry.name)) {
       continue;
     }
-    const lazyPath = path.resolve("ui/src", relativePath);
+    const lazyPath = path.resolve(entry.parentPath, entry.name);
     const lazySource = fs.readFileSync(lazyPath, "utf8");
     if (!lazySource.includes("export:")) {
       continue;

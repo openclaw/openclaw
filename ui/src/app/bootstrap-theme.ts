@@ -3,7 +3,6 @@ import {
   resolveThemeBranding,
 } from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
 import { isThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
-import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -11,6 +10,7 @@ import type { BootRecord } from "./boot-record.ts";
 import { subscribeWarmBootConnection } from "./bootstrap-warm-boot.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
+import { syncCustomThemeStyleTag } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
@@ -24,8 +24,6 @@ import {
 import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
-import { resolveStartupCatalogTheme } from "./theme-definition.ts";
-import { applyThemePalette } from "./theme-presentation.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
 import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
 
@@ -44,7 +42,14 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
     return;
   }
   const root = document.documentElement;
-  const { effectiveTheme, resolvedMode } = applyThemePalette(settings, catalogTheme);
+  const dynamic = settings.theme.includes("/");
+  const effectiveTheme = dynamic && !catalogTheme ? "claw" : settings.theme;
+  const mode = catalogTheme?.mode ?? settings.themeMode;
+  const resolvedTheme = resolveTheme(effectiveTheme, mode);
+  const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
+  root.dataset.themeId = effectiveTheme;
+  root.dataset.theme = resolvedTheme;
+  root.dataset.themeMode = resolvedMode;
   const branding = themeBranding(settings, catalogTheme);
   syncThemeBackgroundArtwork(root, branding, resolvedMode, settings.background?.visibility);
   root.dataset.themeMascot = branding.mascot;
@@ -53,10 +58,13 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   } else {
     delete root.dataset.themeAvatarHat;
   }
+  root.dataset.themeResolved = root.dataset.themeMode;
+  root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
   const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
+  syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
   applyControlUiAccent(settings.accent);
   syncControlUiSystemChrome(true);
 }
@@ -87,7 +95,6 @@ function appearanceKey(settings: UiPreferences): string {
 export function createApplicationTheme(
   initialSettings: UiSettings,
   gateway: ApplicationGateway,
-  bootstrap?: ControlUiBootstrapConfig["preferences"],
   bootRecord?: BootRecord | null,
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
@@ -105,12 +112,20 @@ export function createApplicationTheme(
           customTheme: undefined,
         }
       : settings;
-  const bootstrapScope = initialSettings.gatewayUrl;
-  let bootstrapTheme = resolveStartupCatalogTheme(settings.theme, bootstrap, bootRecord);
-  const restoresBootPalette = bootstrapTheme && bootstrapTheme.id !== bootstrap?.theme?.theme.id;
-  const bootstrapProfile = bootstrap?.profileId ?? bootRecord?.profileId ?? undefined;
+  const saved = nativeIOS ? undefined : bootRecord?.theme;
+  let bootTheme =
+    saved?.id === settings.theme
+      ? {
+          id: saved.id,
+          value: {
+            palette: saved.palette,
+            mode: saved.mode,
+            branding: resolveThemeBranding(undefined),
+          },
+        }
+      : undefined;
   const selectedTheme = (id: UiPreferences["theme"]) =>
-    catalog ? catalog.theme(id) : bootstrapTheme?.id === id ? bootstrapTheme.value : undefined;
+    catalog ? catalog.theme(id) : bootTheme?.id === id ? bootTheme.value : undefined;
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
@@ -171,7 +186,7 @@ export function createApplicationTheme(
       catalog ||
       catalogLoading ||
       gateway.snapshot.phase !== "connected" ||
-      (bootstrapTheme && gateway.snapshot.selfUser === undefined) ||
+      (bootTheme && gateway.snapshot.selfUser === undefined) ||
       (!catalogRequested && !presentationPreferences().theme.includes("/"))
     ) {
       return;
@@ -190,9 +205,9 @@ export function createApplicationTheme(
             }
           },
           listeners.publish,
-          bootstrapTheme,
+          bootTheme,
         );
-        bootstrapTheme = undefined;
+        bootTheme = undefined;
         catalogLoadError = undefined;
       }
     } catch (error) {
@@ -263,25 +278,15 @@ export function createApplicationTheme(
       ? listen(globalThis, "storage", onStorage)
       : undefined;
   const stopGateway = gateway.subscribe(() => {
-    if (
-      bootstrapTheme &&
-      (gateway.connection.gatewayUrl !== bootstrapScope ||
-        (gateway.snapshot.phase === "connected" &&
-          gateway.snapshot.selfUser !== undefined &&
-          gateway.snapshot.selfUser?.id !== bootstrapProfile))
-    ) {
-      bootstrapTheme = undefined;
-      publish();
-    }
     void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
       refresh();
     }
   });
   const stopWarmBoot =
-    bootRecord && restoresBootPalette
+    bootRecord && bootTheme
       ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-          bootstrapTheme = undefined;
+          bootTheme = undefined;
           catalog?.dispose();
           catalog = undefined;
           publish();

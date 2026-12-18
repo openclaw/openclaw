@@ -5,11 +5,6 @@ import { projectPublicConfig } from "./config-public-projection.js";
 import type { ControlUiBootstrapConfig } from "./control-ui-bootstrap-contract.js";
 import type { AuthorizedControlUiReadRequest } from "./http-auth-utils.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
-import {
-  DEFINITION_PREFIX,
-  selectedThemeForPreferences,
-  selectedThemeId,
-} from "./theme-catalog.js";
 
 export async function prepareControlUiBootstrapPreferences(
   config: OpenClawConfig | undefined,
@@ -27,19 +22,7 @@ export async function prepareControlUiBootstrapPreferences(
       ? projectPublicConfig(config)
       : undefined;
   const preferences = await preferencesRead;
-  const entries = preferences?.entries ?? {};
-  const themeConfig = display ? (config ?? {}) : {};
-  const id = selectedThemeId(entries, themeConfig);
-  const definitionKey = id.startsWith("user/") ? `${DEFINITION_PREFIX}${id.slice(5)}` : undefined;
-  const definition =
-    profileId && definitionKey
-      ? await getCanonicalUserPreferences(profileId, [definitionKey]).catch(() => undefined)
-      : undefined;
-  const theme = id.includes("/")
-    ? selectedThemeForPreferences({ ...entries, ...definition?.entries }, themeConfig, profileId)
-    : undefined;
   return {
-    ...(theme ? { theme } : {}),
     ...(profileId ? { profileId } : {}),
     ...(display ? { config: display } : {}),
     ...(preferences ? { entries: preferences.entries } : {}),

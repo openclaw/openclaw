@@ -2,20 +2,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import type { ThemesListResult } from "../../../packages/gateway-protocol/src/schema/themes.ts";
-import {
-  createThemeDefinitionFixture,
-  createThemePaletteFixture,
-} from "../../../test/helpers/theme-fixture.ts";
-import { normalizeThemePalette } from "../app/theme-palette.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  controlUiBundledGatewayUrl,
-  createControlUiMockBootstrapConfig,
-  installControlUiMockBootstrapDocument,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
+import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -267,103 +256,6 @@ async function checkStartup({
 }
 
 suite.define(() => {
-  it.each(["local", "user", "plugin"] as const)(
-    "keeps every painted frame on the %s dynamic palette through runtime catalog handoff",
-    async (source) => {
-      await suite.withPage(
-        { ...browserOptions, colorScheme: "light", viewport: { width: 1280, height: 900 } },
-        async ({ page }) => {
-          const palette = createThemePaletteFixture({
-            background: "#f2eafb",
-            foreground: "#241533",
-          });
-          const definition = createThemeDefinitionFixture({ light: palette, dark: palette });
-          const id =
-            source === "local" ? "custom" : source === "user" ? "user/violet" : "space-pack/violet";
-          const descriptor = {
-            id: source === "user" ? "user/violet" : "space-pack/violet",
-            name: "Violet",
-            description: "Synthetic violet",
-            source: source === "user" ? "user" : "plugin",
-            modes: ["light", "dark"],
-          } as const;
-          const theme: ThemesListResult = {
-            theme: { ...descriptor, modes: [...descriptor.modes] },
-            definition,
-            current: {
-              id: descriptor.id,
-              mode: "light",
-              scope: "profile",
-              overrides: { id: descriptor.id },
-            },
-            themes: [{ ...descriptor, modes: [...descriptor.modes] }],
-          };
-          const mockScenario = {
-            ...scenario,
-            awaitInitialRoster: false,
-            ...(source !== "local"
-              ? {
-                  bootstrapPreferences: {
-                    profileId,
-                    config: {},
-                    entries: { "ui.theme": id, "ui.themeMode": "light" },
-                    theme,
-                  },
-                  heldMethods: ["themes.list"],
-                  methodResponses: { "themes.list": theme },
-                }
-              : { presenceUsers: [] }),
-          };
-          const gateway = await installMockGateway(page, mockScenario);
-          if (source !== "local") {
-            await installControlUiMockBootstrapDocument(
-              page,
-              createControlUiMockBootstrapConfig(mockScenario),
-            );
-          }
-          if (source === "local") {
-            const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
-            await page.addInitScript(
-              ({ key, customTheme }) =>
-                localStorage.setItem(
-                  key,
-                  JSON.stringify({ theme: "custom", themeMode: "light", customTheme }),
-                ),
-              {
-                key: `openclaw.control.settings.v1:${gatewayUrl}`,
-                customTheme: {
-                  themeId: "violet",
-                  label: "Violet",
-                  sourceUrl: "https://example.test/violet",
-                  importedAt: "2026-01-01",
-                  light: normalizeThemePalette("light", palette, undefined),
-                  dark: normalizeThemePalette("dark", palette, undefined),
-                },
-              },
-            );
-          }
-          await page.addInitScript({ content: themeFrameObserver });
-          for (const reload of [false, true]) {
-            if (reload) {
-              await page.reload({ waitUntil: "commit" });
-            } else {
-              await page.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
-            }
-            await page.waitForFunction(() => window.themeBootFrames.length >= 2);
-            await assertThemeFrames(page, { theme: "custom-light", mode: "light" });
-            if (source !== "local") {
-              await gateway.waitForRequest("themes.list");
-              await assertThemeFrames(page, { theme: "custom-light", mode: "light" });
-              await gateway.resolveDeferred("themes.list", theme);
-            }
-            await ready(page);
-            await assertThemeFrames(page, { theme: "custom-light", mode: "light" });
-          }
-        },
-      );
-    },
-  );
-
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(
       { colorScheme: "light", viewport: { width: 1280, height: 900 } },
