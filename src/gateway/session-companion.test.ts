@@ -201,10 +201,9 @@ it("times out after the Side chat limit as a retryable error", async () => {
   await expect(pending).rejects.toMatchObject({ reason: "timeout" });
 });
 
-it("starts a fresh thread when the session is replaced and hides the old one", async () => {
+it("starts a fresh thread when the session is replaced", async () => {
   const { ask, state } = createHarness();
   await ask("Old session?");
-  expect(state("session-2").exchanges).toEqual([]);
 
   await ask("New session?", { entry: entry("session-2") });
 

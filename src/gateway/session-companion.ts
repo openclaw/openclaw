@@ -100,7 +100,8 @@ export function createSessionCompanion(deps: {
       );
       const model = resolveSessionModelRef(deps.getConfig(), target.entry, agentId);
       const defaults = model ? { defaultModel: `${model.provider}/${model.model}` } : {};
-      if (!thread || thread.sessionId !== target.entry?.sessionId) {
+      // Reset and delete clear the thread; the next ask restarts it if the session was replaced.
+      if (!thread) {
         return { exchanges: [], ...defaults };
       }
       thread.lastUsedAt = scheduler.now();

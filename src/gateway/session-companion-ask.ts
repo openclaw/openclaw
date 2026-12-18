@@ -29,7 +29,7 @@ type SessionCompanionCancellation = "explicit-reset" | "stopped" | "revoked" | "
  * system prompt, tools and history, so the parent's prompt cache serves them. Earlier exchanges of
  * this person's side thread and any selected text ride in the appended question.
  */
-export function formatSessionCompanionQuestion(params: {
+function formatSessionCompanionQuestion(params: {
   question: string;
   exchanges: readonly SessionCompanionExchange[];
   selectionContext?: string;
