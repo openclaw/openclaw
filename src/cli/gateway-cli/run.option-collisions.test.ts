@@ -708,8 +708,8 @@ describe("gateway run option collisions", () => {
     );
   });
 
-  it("forwards parent options and admits the sessions-as-user agent before gateway start", async () => {
-    const fleet = databaseFixture(tempDirs.make("gateway-sessions-as-user-"));
+  it("forwards parent options and admits the worker-messages-as-user agent before gateway start", async () => {
+    const fleet = databaseFixture(tempDirs.make("gateway-worker-messages-as-user-"));
     const config = agentConfig(["research", "sibling"], "research");
     let binding: Awaited<ReturnType<typeof captureAgentLifecycleBinding>>;
     try {
@@ -730,7 +730,7 @@ describe("gateway run option collisions", () => {
         await runGatewayCli([
           "gateway",
           "--ambient-channels",
-          "--dangerously-allow-sessions-as-user",
+          "--dangerously-allow-worker-messages-as-user",
           "research",
           "run",
           "--token",
@@ -750,7 +750,7 @@ describe("gateway run option collisions", () => {
         expect(gatewayStartOptions()).toMatchObject({
           auth: { token: "tok_run" },
           bind: "lan",
-          dangerouslyAllowSessionsAsUser: "research",
+          dangerouslyAllowWorkerMessagesAsUser: "research",
           ambientEnvTriggers: "allow",
         });
         expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);

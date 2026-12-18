@@ -76,6 +76,7 @@ export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
   sessionCreateParameters?: unknown;
+  modelInput: string;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -289,6 +290,7 @@ async function startProviderAndSink() {
         const reply = await script.respond({
           ...modelRequest,
           sessionCreateParameters,
+          modelInput: lastUserText(body, true),
           prompt,
           result: toolResult(body),
         });
@@ -378,6 +380,28 @@ let sessionOrchestrator: string | undefined;
 
 export function enableProofSessionOrchestrator(agentId: string) {
   sessionOrchestrator = agentId;
+}
+
+export async function startProofTurn(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  await expectProofIdle();
+}
+
+export async function visibleAnswers(sessionKey: string) {
+  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+    limit: 80,
+  });
+  return messages
+    .filter(isRecord)
+    .filter((message) => message.role === "assistant" && message.display !== false)
+    .map((message) => JSON.stringify(message.content));
 }
 
 beforeAll(async () => {
@@ -490,7 +514,7 @@ beforeAll(async () => {
   try {
     gateway = await startGatewayWithClient({
       cfg,
-      dangerouslyAllowSessionsAsUser: sessionOrchestrator,
+      dangerouslyAllowWorkerMessagesAsUser: sessionOrchestrator,
       configPath: path.join(stateDir, "openclaw.json"),
       token,
       portClaim: await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] }),

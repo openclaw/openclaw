@@ -68,7 +68,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-  const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
+  const orchestrator = runtime.opts.dangerouslyAllowWorkerMessagesAsUser;
   if (orchestrator !== undefined) {
     const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
       await import("../agents/agent-lifecycle-binding.js");
@@ -79,11 +79,11 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       (binding.provenance && binding.provenance.createdVia !== "operator")
     ) {
       throw new Error(
-        "Choose an existing agent for --dangerously-allow-sessions-as-user. Agents recorded as created by another agent or a template are ineligible.",
+        "Choose an existing agent for --dangerously-allow-worker-messages-as-user. Agents recorded as created by another agent or a template are ineligible.",
       );
     }
     log.warn(
-      `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
+      `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
     );
     const matches = bindAgentLifecycleMatcher(binding);
     gatewayRequestContext.isSessionOrchestrator = (agentId) =>
