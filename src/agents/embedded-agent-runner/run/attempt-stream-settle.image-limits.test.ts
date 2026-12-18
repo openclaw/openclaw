@@ -7,6 +7,7 @@ import {
   type ProviderContext,
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
+import type { AudioContent } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { bindStreamLlmRuntime } from "../../../llm/model-runtime-binding.js";
@@ -116,12 +117,18 @@ describe("embedded provider image handoff", () => {
       ).rejects.toThrow(/accepts audio input/);
       expect(provider).toBeUndefined();
       await prepareEmbeddedAttemptTransport(transport);
+      const videoPath = path.join(testState.workspaceDir, "previous.mp4");
+      await fs.writeFile(
+        videoPath,
+        Buffer.from("0000001c6674797069736f6d0000000069736f6d0000000000000000", "hex"),
+      );
       const message = {
         role: "user" as const,
         content: "describe the attachment",
         timestamp: 1,
         __openclaw: {
           media: [
+            { path: videoPath, contentType: "video/mp4" },
             { path: imagePath, contentType: "image/png" },
             { path: audioPath, contentType: "audio/wav", nativeAudio: true },
           ],
@@ -131,10 +138,14 @@ describe("embedded provider image handoff", () => {
 
       expect(providerOptions?.[PROVIDER_MODEL_INPUT]).toEqual(["text", "image", "audio"]);
       expect(provider?.messages[0]?.content).toContainEqual({
+        type: "text",
+        text: "(video omitted: provider does not support native video)",
+      });
+      expect(provider?.messages[0]?.content).toContainEqual({
         type: "audio",
         data: audio.toString("base64"),
         mimeType: "audio/wav",
-      });
+      } satisfies AudioContent);
       expect(provider?.messages[0]?.content).toContainEqual({
         type: "image",
         data: image.toString("base64"),
