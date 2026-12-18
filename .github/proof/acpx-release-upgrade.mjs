@@ -291,7 +291,7 @@ try {
     JSON.stringify(
       {
         gateway: { mode: "local", bind: "loopback", port, auth: { mode: "token", token } },
-        agents: { defaults: { workspace }, entries: { upgrade: { default: true, workspace } } },
+        agents: { defaults: { workspace }, entries: { upgrade: { workspace } } },
       },
       null,
       2,
