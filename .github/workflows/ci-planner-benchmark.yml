@@ -814,14 +814,12 @@ jobs:
           test -n "$NATIVE_KEY"
           echo "key=ci-sdk-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WORKLOAD_SHA-$RUNNER_OS-$RUNNER_ARCH-$NATIVE_KEY" >> "$GITHUB_OUTPUT"
 
-      - &sdkc_12
-        name: Prepare isolated consumer SDK producer
+      - name: Prepare isolated consumer SDK producer
         id: producer
         if: env.SDK_CONSUMER == 'producer'
         run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-phase prepare 1 "$SDK_SAMPLE"
 
-      - &sdkc_13
-        name: Pack isolated consumer SDK producer
+      - name: Pack isolated consumer SDK producer
         id: pack
         if: env.SDK_CONSUMER == 'producer'
         run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-phase pack 1 "$SDK_SAMPLE"
@@ -839,8 +837,7 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `minutes=${minutes}\n`);
           NODE
 
-      - &sdkc_14
-        name: Publish exact consumer SDK archive
+      - name: Publish exact consumer SDK archive
         if: env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success' && steps.cache_budget.outcome == 'success'
         timeout-minutes: ${{ fromJSON(steps.cache_budget.outputs.minutes) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
