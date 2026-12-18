@@ -542,7 +542,7 @@ branch protections still apply. GitHub rejects a stale head or conflicts; this
 action does not upload local changes or merge the PR. A requested rebase is not
 proof of completion: read back the PR before reporting the new head.
 
-To refresh an existing PR with local changes, preserve its published history and apply the intended edits on top of the published head. For an imported original PR, preserve local work until its updated source has been explicitly accepted; never create a replacement PR or redirect its publication to another branch. For ordinary session-created PRs, if rewritten history is intentional, use a new session branch and a replacement PR instead. Do not merge the old published history back merely to make a rebased branch pushable.
+Apply PR updates on top of the published head. Named updates keep the recorded branch, including publisher-fork heads with upstream `origin`. Base-branch conflicts do not block fast-forward head updates; unresolved local merges still block publication. Preserve imported PR work until accepting its updated source; never redirect it to a replacement PR or branch. For intentionally rewritten session-created PR history, use a new session branch and replacement PR, not a merge of the old published history.
 
 When a clean worktree's HEAD has an SSH signature and already includes all required contributor trailers, publication pushes that exact commit, even on the first request. It recognizes GitHub's `Co-authored-by:` footers regardless of the local `trailer.separators` setting. It does not add an empty marker commit. Preserving the signature does not verify the signer or grant permission to publish.
 

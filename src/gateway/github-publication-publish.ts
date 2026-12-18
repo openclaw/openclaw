@@ -154,7 +154,6 @@ export async function publishGitHubWorktree(params: {
     );
     return JSON.parse(stdout) as unknown;
   };
-  const pushRemote = githubRepositoryUrl(target.pushRepository, target.githubHost);
   const baseRemote = githubRepositoryUrl(target.repository, target.githubHost);
   const remoteHead = async (remote: string, branch: string) =>
     (
@@ -165,18 +164,56 @@ export async function publishGitHubWorktree(params: {
       )
     ).stdout.split(/\s/u, 1)[0] ?? "";
 
-  const findOpenPullRequest = async () => {
-    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
+  const findOpenPullRequest = async (owner = target.pushOwner) => {
+    const head = encodeURIComponent(`${owner}:${target.branch}`);
     const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
     const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
-    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+    return isRecord(first) && typeof first.html_url === "string"
+      ? { url: first.html_url, pullRequest: first }
+      : undefined;
   };
   let existing = target.pullRequestUrl;
   if (params.updateTargetDigest !== undefined) {
     if (!existing) {
-      existing = await findOpenPullRequest();
-      if (existing) {
-        await params.assertPullRequestReuse?.(existing);
+      existing = (await findOpenPullRequest())?.url;
+      if (
+        !gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing) &&
+        target.pushOwner.toLowerCase() !== identity.account.login.toLowerCase()
+      ) {
+        const candidate = await findOpenPullRequest(identity.account.login);
+        const pr = candidate?.pullRequest;
+        const head = isRecord(pr?.head) ? pr.head : undefined;
+        const base = isRecord(pr?.base) ? pr.base : undefined;
+        const headRepository = isRecord(head?.repo) ? head.repo : undefined;
+        const baseRepository = isRecord(base?.repo) ? base.repo : undefined;
+        const owner = isRecord(headRepository?.owner) ? headRepository.owner : undefined;
+        const repository = headRepository?.full_name;
+        const [repositoryOwner, repositoryName, extra] =
+          typeof repository === "string" ? repository.split("/") : [];
+        if (
+          candidate &&
+          gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, candidate.url) &&
+          pr?.state === "open" &&
+          head?.ref === target.branch &&
+          owner?.id === identity.account.accountId &&
+          typeof owner.login === "string" &&
+          owner.login.toLowerCase() === identity.account.login.toLowerCase() &&
+          repositoryOwner?.toLowerCase() === identity.account.login.toLowerCase() &&
+          repositoryName &&
+          /^[A-Za-z0-9_.-]+$/u.test(repositoryName) &&
+          repositoryName !== "." &&
+          repositoryName !== ".." &&
+          extra === undefined &&
+          typeof baseRepository?.full_name === "string" &&
+          baseRepository.full_name.toLowerCase() === target.repository.toLowerCase() &&
+          typeof base?.ref === "string" &&
+          base.ref
+        ) {
+          target.pushRepository = `${repositoryOwner}/${repositoryName}`;
+          target.pushOwner = owner.login;
+          target.baseBranch = base.ref;
+          existing = candidate.url;
+        }
       }
     }
     if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
@@ -189,7 +226,11 @@ export async function publishGitHubWorktree(params: {
         },
       );
     }
+    if (existing && !target.pullRequestUrl) {
+      await params.assertPullRequestReuse?.(existing);
+    }
   }
+  const pushRemote = githubRepositoryUrl(target.pushRepository, target.githubHost);
 
   const snapshot =
     params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
@@ -379,7 +420,7 @@ export async function publishGitHubWorktree(params: {
   }
 
   if (!existing) {
-    existing = await findOpenPullRequest();
+    existing = (await findOpenPullRequest())?.url;
     if (existing) {
       await params.assertPullRequestReuse?.(existing);
     }
@@ -430,7 +471,7 @@ export async function publishGitHubWorktree(params: {
   }).catch(async (error: unknown) => {
     const found = await findOpenPullRequest().catch(() => undefined);
     if (found) {
-      return { html_url: found };
+      return { html_url: found.url };
     }
     throw error;
   });
