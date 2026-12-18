@@ -385,7 +385,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions): Promise<void> {
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-  chatOutboxOwner(host).admissions.cancelRequests(host, scope);
+  chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
   setChatQueuePaused(host, true, scope);
   const disconnectedIntent =
     !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;

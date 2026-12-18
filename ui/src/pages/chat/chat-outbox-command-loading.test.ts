@@ -5,6 +5,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -19,6 +20,7 @@ import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit } from "./queued-message-edit.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 afterEach(() => {
@@ -44,6 +46,72 @@ function holdCommandRuntime(fail = false) {
 
 const first = "agent:main:main:thread:$Ab";
 const second = "agent:main:main:thread:$ab";
+
+it.each(
+  [first, second].flatMap((destination) =>
+    (["steer", "redirect"] as const).flatMap((command) =>
+      [false, true].map((sameRoute) => ({ destination, command, sameRoute })),
+    ),
+  ),
+)(
+  "Stop during /$command loading cancels only its live route ($destination, same: $sameRoute)",
+  async ({ destination, command, sameRoute }) => {
+    const loading = holdCommandRuntime();
+    const host = makeChatHost({
+      sessionKey: destination,
+      requestHandlers: { "chat.send": { status: "ok" } },
+    });
+    const peer = makeChatHost({
+      client: host.client,
+      sessionKey: sameRoute ? destination : destination === first ? second : first,
+    });
+    const sending = dispatchChatSlashCommand(host, command, "Keep this correction");
+    await loading.started.promise;
+    await handleAbortChat(peer, { scope: "session" });
+    loading.ready.resolve();
+    expect(await sending).toBe(sameRoute ? "cancelled" : "completed");
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends).toHaveLength(sameRoute ? 0 : 1);
+    if (!sameRoute) {
+      expect(sends[0]?.[1]).toMatchObject({
+        sessionKey: destination,
+        message: "Keep this correction",
+        queueMode: command === "steer" ? "steer" : "interrupt",
+      });
+    }
+  },
+);
+
+it.each([undefined, "target-run"])(
+  "discard cancels only the row's exact live request (run: %s)",
+  (sendRunId) => {
+    const host = makeChatHost({
+      sessionKey: first,
+      requestHandlers: {},
+      chatQueue: [
+        queued("discarded", "Discard this input", 1, "waiting-reconnect", {
+          routingSessionKey: first,
+          sendRunId,
+        }),
+      ],
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const requests = [
+      owner.admissions.beginRequest(host, { sessionKey: first }, "target-run"),
+      owner.admissions.beginRequest(host, { sessionKey: second }, "target-run"),
+      owner.admissions.beginRequest(host, { sessionKey: first }, "another-run"),
+    ];
+    onTestFinished(() => requests.forEach((request) => request.release()));
+    expect(chatQueue.removeQueuedMessage(host, "discarded", { discard: true })).toBe("removed");
+    expect(requests.map((request) => request.signal.aborted)).toEqual([
+      sendRunId !== undefined,
+      false,
+      false,
+    ]);
+  },
+);
 
 it.each(
   [

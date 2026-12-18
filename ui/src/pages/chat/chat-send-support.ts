@@ -56,6 +56,10 @@ export function chatQueueCleanupError(): string {
   return t("chat.queue.cleanupFailed");
 }
 
+export function chatQueueVerificationError(): string {
+  return t("chat.queue.verificationFailed");
+}
+
 export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
   editing: boolean,

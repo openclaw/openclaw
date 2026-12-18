@@ -582,7 +582,7 @@ describe("terminal retirement commit", () => {
     },
   );
 
-  it.each(["none", "command", "read", "read-once", "write"])(
+  it.each(["none", "command", "read", "read-once", "write", "foreign"])(
     "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
     async (failure) => {
       pendingImport.release();
@@ -594,7 +594,6 @@ describe("terminal retirement commit", () => {
         { handleChatLiveEvent },
         actions,
         { storageTargetForComposer },
-        { chatQueueCleanupError },
       ] = await Promise.all([
         import("./chat-host.test-support.ts"),
         import("./chat-outbox-recovery.test-support.ts"),
@@ -603,12 +602,11 @@ describe("terminal retirement commit", () => {
         import("./chat-live-events.runtime.ts"),
         import("./chat-send-actions.ts"),
         import("../../lib/chat/outbox-store.ts"),
-        import("./chat-send-support.ts"),
       ]);
       const host = makeChatHost({
         sessionKey: "agent:main:main",
         currentSessionId: "selected-session",
-        chatRunId: "terminal-run",
+        chatRunId: failure === "foreign" ? "foreign-run" : "terminal-run",
         chatQueue: [
           queued(
             "terminal-input",
@@ -658,14 +656,16 @@ describe("terminal retirement commit", () => {
       const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
         if (
           target === key &&
-          (failure === "read" || (failure === "read-once" && (!terminalStarted || !readFailed)))
+          (failure === "read" ||
+            failure === "foreign" ||
+            (failure === "read-once" && (!terminalStarted || !readFailed)))
         ) {
           readFailed = true;
           throw new Error("Storage unavailable");
         }
         return originalGet(target);
       });
-      if (failure === "read" || failure === "read-once") {
+      if (failure === "read" || failure === "read-once" || failure === "foreign") {
         const event = new StorageEvent("storage", { key });
         Object.defineProperty(event, "storageArea", { value: sessionStorage });
         window.dispatchEvent(event);
@@ -678,7 +678,7 @@ describe("terminal retirement commit", () => {
           event: "chat",
           payload: {
             sessionKey: host.sessionKey,
-            runId: "terminal-run",
+            runId: failure === "foreign" ? "foreign-run" : "terminal-run",
             state: "final",
             message: { role: "assistant", content: "Terminal reply" },
           },
@@ -688,13 +688,15 @@ describe("terminal retirement commit", () => {
         const succeeded = failure === "none" || failure === "command";
         expect(resume).toHaveBeenCalledTimes(succeeded ? 1 : 0);
         if (!succeeded) {
-          expect(state.chatError).toBe(chatQueueCleanupError());
-          expect(state.chatError).toContain("The Gateway accepted this message");
+          expect(state.chatError).toBe(
+            "Couldn’t check saved messages in this browser. Reload and review them before sending again.",
+          );
+          expect(state.chatError).not.toContain("accepted");
         }
         if (failure === "write") {
           expect(refused).toBe(true);
         }
-        if (failure === "read" || failure === "read-once") {
+        if (failure === "read" || failure === "read-once" || failure === "foreign") {
           expect(readFailed).toBe(true);
         }
         reader.mockRestore();

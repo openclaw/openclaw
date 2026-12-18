@@ -784,7 +784,16 @@ class ChatOutboxGatewayOwner {
     }
     this.publish(undefined, true);
     if (located && options?.discard) {
-      this.admissions.cancelRequests(host, located.scope, located.item.sendRunId);
+      if (located.item.sendRunId) {
+        this.admissions.cancelRequests(
+          host,
+          {
+            sessionKey: located.item.routingSessionKey ?? located.scope.sessionKey,
+            agentId: located.scope.agentId,
+          },
+          located.item.sendRunId,
+        );
+      }
       for (const pane of this.panes) {
         subscriptions.get(pane)?.onDiscard?.(located.item);
       }

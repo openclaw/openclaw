@@ -12,7 +12,6 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
-  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
@@ -78,7 +77,7 @@ export async function requestChatSend(
   );
   const request = chatOutboxOwner(state).admissions.beginRequest(
     state,
-    resolveStoredUiConversationIdentity(state, sessionKey, selectedAgentId),
+    { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
   let payload: unknown;
