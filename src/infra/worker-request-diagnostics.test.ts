@@ -25,11 +25,12 @@ function workerLoop() {
 }
 
 it.each([
-  { deliveryMs: 4_944, reported: true },
-  { deliveryMs: 999, reported: false },
+  { deliveryMs: 4_944, reported: true, overlap: undefined },
+  { deliveryMs: 4_944, reported: true, overlap: 3_150 },
+  { deliveryMs: 999, reported: false, overlap: 900 },
 ])(
-  "names the worker loop state behind a $deliveryMs ms delivery",
-  async ({ deliveryMs, reported }) => {
+  "names the worker loop state behind a $deliveryMs ms delivery with $overlap ms of checkpoint overlap",
+  async ({ deliveryMs, reported, overlap }) => {
     const stop = onWorkerRequestMetrics(() => {});
     try {
       const loop = workerLoop();
@@ -41,6 +42,7 @@ it.each([
       observation.started(14, loop.performance);
       Object.assign(observation.timing!, {
         posted: 1_000,
+        walCheckpointOverlapMs: overlap,
         received: 1_000 + deliveryMs,
         executeStarted: 1_001 + deliveryMs,
         executeFinished: 1_360 + deliveryMs,
@@ -61,6 +63,7 @@ it.each([
         workerActiveMs: 5_303,
         workerIdleMs: 5,
         workerActiveOutsideExecuteMs: 4_944,
+        ...(overlap !== undefined ? { walCheckpointOverlapMs: overlap } : {}),
       });
     } finally {
       stop();

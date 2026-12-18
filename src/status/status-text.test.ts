@@ -300,6 +300,8 @@ describe("prepared status", () => {
     ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
     ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
     ["meta", "muse-spark-1.3", "muse", "high", 1],
+    ["meta", "muse-spark-1.2", "openclaw", "high", 1],
+    ["meta", "muse-spark-1.2-preview", "openclaw", "low", 1],
   ] as const)(
     "prepares automatic reasoning only for applicable %s/%s profiles on %s",
     async (provider, model, runtime, expected, preparations) => {

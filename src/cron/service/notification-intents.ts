@@ -137,6 +137,7 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
+  skipRepairAfterPost?: true;
   plainOnly?: true;
   hadPotentialSideEffects?: true;
   job: CronNotificationJob;

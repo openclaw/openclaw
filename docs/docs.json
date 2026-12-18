@@ -2875,6 +2875,7 @@
                         ]
                       },
                       "gateway/prometheus",
+                      "gateway/prometheus-metrics",
                       "gateway/logging",
                       "gateway/diagnostics",
                       "gateway/troubleshooting",

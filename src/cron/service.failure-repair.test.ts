@@ -3,6 +3,7 @@ import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
 import {
+  alertCallArg,
   createTelegramDelivery,
   expectAlertTextContaining,
   setupFailureAlertSuite,
@@ -293,6 +294,14 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       await vi.waitFor(() => expectNotifications(f, 1, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "orphaned sync" failed');
+      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+      });
+      expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.stringContaining("orphaned sync"),
+        expect.objectContaining({ skipRepairAfterPost: true }),
+      );
     }),
   );
 

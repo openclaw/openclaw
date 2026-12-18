@@ -182,6 +182,13 @@ precedence. A missing profile or one incompatible with the selected route fails
 selection with the canonical profile error; OpenClaw does not silently fall back
 to a different profile. Changing this key applies when the next run is prepared.
 
+For embedded chat, an automatic selection can choose `openclaw/small` when
+the selected model reports at most 20 billion total parameters and no
+stronger binding applies. A model name or the number of active experts
+alone does not establish the size. Select `openclaw/small` explicitly to try
+the [compact presentation](/gateway/local-models#small-model-profile)
+on an embedded route without a reported total.
+
 Run `/context detail` or `/context json` to check the profile OpenClaw selected
 for the recorded run. The report shows how OpenClaw chose the profile and
 which profile supplied each recorded default. The request can still override

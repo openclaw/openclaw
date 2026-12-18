@@ -222,9 +222,11 @@ own state selectors. An inspecting CLI's `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`,
 `OPENCLAW_PROFILE`, and `OPENCLAW_CONFIG_PATH` do not fill in selectors omitted
 from the service definition.
 
-Plugin-version drift checks read committed install records without staging a copy
-of the shared state database. SQLite may update WAL/SHM coordination files; the
-check does not write plugin records or change the schema.
+Deep status uses the reachable local Gateway's published crash history. When the
+Gateway cannot answer, status reads crash history and checks the local database
+version in place. Local reads, including shutdown history and plugin-version
+drift checks, use read-only SQLite connections without copying or checkpointing
+the database. SQLite may update WAL/SHM coordination files.
 
 ```bash
 openclaw gateway status
@@ -271,9 +273,7 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <a id="param-deep"></a>
 
 <ParamField path="--deep" type="boolean">
-  Scan system-level services too. For local checks, the CLI can read the shared
-  SQLite schema from an active write-ahead log without copying the database.
-  If the read needs a private snapshot, the CLI still stages one.
+  Scan system-level services too.
 </ParamField>
 <a id="param-runtime-intent-only"></a>
 
