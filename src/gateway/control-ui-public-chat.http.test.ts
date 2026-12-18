@@ -135,7 +135,13 @@ describe("canonical anonymous HTTP entry", () => {
       createThemePaletteFixture({ background: "#ffeecc" }),
     );
     const scope = "wss://example.test/control";
-    for (const condition of ["valid", "missing", "wrong-credential", "native-ios"] as const) {
+    for (const condition of [
+      "valid",
+      "builtin",
+      "missing",
+      "wrong-credential",
+      "native-ios",
+    ] as const) {
       const probe = vi.fn().mockReturnValue(new Promise(() => {}));
       const page = new JSDOM(html, {
         url: "https://example.test" + route,
@@ -159,7 +165,10 @@ describe("canonical anonymous HTTP entry", () => {
           );
           window.localStorage.setItem(
             `openclaw.control.settings.v1:${scope}`,
-            JSON.stringify({ theme: "user/saved", themeMode: "light" }),
+            JSON.stringify({
+              theme: condition === "builtin" ? "rose" : "user/saved",
+              themeMode: "light",
+            }),
           );
           window.localStorage.setItem(
             `openclaw.control.bootRecord.v1:${scope}`,
@@ -178,8 +187,17 @@ describe("canonical anonymous HTTP entry", () => {
           true,
         );
         expect(page.window.document.documentElement.dataset.theme).toBe(
-          condition === "valid" ? "custom-light" : undefined,
+          condition === "valid"
+            ? "custom-light"
+            : condition === "builtin"
+              ? "rose-light"
+              : undefined,
         );
+        if (condition === "builtin") {
+          const link = page.window.document.getElementById("openclaw-theme-palette-rose");
+          expect(link?.getAttribute("href")).toBe("/control/themes/rose.css");
+          expect(link?.getAttribute("blocking")).toBe("render");
+        }
         const style = page.window.document.getElementById("openclaw-custom-theme");
         if (condition === "valid") {
           expect(style?.textContent).toContain("--bg: #ffeecc;");

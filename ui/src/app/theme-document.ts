@@ -1,13 +1,14 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isBuiltinThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
-import { readCredentialBootRecord } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { projectApplicationStartup } from "./startup-location.ts";
-import { parseThemeSelection, resolveTheme } from "./theme.ts";
+import { parseThemeSelection, resolveTheme, syncThemePaletteStylesheet } from "./theme.ts";
 
 export function readSettings(pageUrl: string) {
   const target = configuredUiDevGateway()?.gatewayUrl;
@@ -51,7 +52,8 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
     return;
   }
   const { theme, mode } = parseThemeSelection(settings?.theme, settings?.themeMode);
-  if (theme !== "custom" && !theme.includes("/")) {
+  const builtin = isBuiltinThemeId(settings?.theme);
+  if (!builtin && theme !== "custom" && !theme.includes("/")) {
     return;
   }
   const token =
@@ -59,7 +61,7 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
     sessionStorage.getItem(CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + gatewayOriginScope(gatewayUrl)) ??
     "";
   const saved =
-    theme === "custom"
+    builtin || theme === "custom"
       ? undefined
       : readCredentialBootRecord({
           gatewayUrl,
@@ -73,10 +75,13 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
       : saved?.id === theme
         ? saved.palette
         : undefined;
-  if (!palette) {
+  if (builtin) {
+    syncThemePaletteStylesheet(theme, () => {});
+  } else if (palette) {
+    syncCustomThemeStyleTag(palette);
+  } else {
     return;
   }
-  syncCustomThemeStyleTag(palette);
   const root = document.documentElement;
   root.dataset.themeId = theme;
   root.dataset.theme = resolveTheme(theme, saved?.mode ?? mode);

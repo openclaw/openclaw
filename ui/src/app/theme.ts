@@ -68,6 +68,7 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
   if (!existing) {
     link.id = id;
     link.rel = "stylesheet";
+    link.setAttribute("blocking", "render");
     link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
     document.head.append(link);
   }
