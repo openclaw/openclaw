@@ -107,15 +107,12 @@ async function publishIndex(
   }
   return dbPath;
 }
-it.each([false, true])(
-  "rebuilds only an exact predecessor on ordinary search (changed endpoint %s)",
-  async (changedEndpoint) => {
+it.each(["unchanged", "endpoint", "sources", "scope"])(
+  "rebuilds only an exact predecessor on ordinary search (settings %s)",
+  async (change) => {
     const requested = "embedding@desk";
-    const cfg = fixture.createConfig({
-      model: requested,
-      cacheEnabled: true,
-      vectorEnabled: false,
-    });
+    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const cfg = fixture.createConfig(settings);
     const create = embeddings.createEmbeddingProvider;
     let upgraded = false;
     const factory = vi
@@ -129,7 +126,7 @@ it.each([false, true])(
         const model = upgraded ? "embedding-owner" : requested;
         const key = (name: string) => ({
           provider: backend.id,
-          baseUrl: upgraded && changedEndpoint ? "endpoint-b" : "endpoint-a",
+          baseUrl: upgraded && change === "endpoint" ? "endpoint-b" : "endpoint-a",
           model: name,
         });
         return {
@@ -158,9 +155,20 @@ it.each([false, true])(
       expect(old.model).toBe(requested);
       const batches = provider.embedBatchCalls;
       upgraded = true;
-      const manager = await fixture.getFreshManager(cfg, "default");
+      const currentConfig = fixture.createConfig({
+        ...settings,
+        sources: change === "sources" ? ["memory", "sessions"] : undefined,
+        sessionMemory: change === "sources",
+        ...(change === "scope" ? { extraPaths: [fixture.paths.memory] } : {}),
+      });
+      const manager = await fixture.getFreshManager(currentConfig, "default");
       const hits = await manager.search("alpha");
-      if (changedEndpoint) {
+      if (change !== "unchanged") {
+        expect(manager.status().custom?.indexIdentity).toMatchObject({
+          status: "mismatched",
+          owner: "configuration",
+          code: "model",
+        });
         expect(hits).toEqual([]);
         expect(provider.embedBatchCalls).toBe(batches);
         expect(withDatabase(dbPath, readMeta)).toEqual(old);

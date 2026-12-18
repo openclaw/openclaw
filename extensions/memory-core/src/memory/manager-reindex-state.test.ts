@@ -83,14 +83,20 @@ describe("memory reindex state", () => {
       versionOrder: "older",
       lexicalCompatible: true,
     });
-    expect(check({ configuredScopeHash: "different" })).toMatchObject({ lexicalCompatible: false });
     for (const change of [
+      { configuredSources: ["memory", "sessions"] as MemorySource[] },
+      { configuredScopeHash: "different" },
+      { chunkTokens: params.chunkTokens + 1 },
+      { chunkOverlap: params.chunkOverlap + 1 },
+      { ftsTokenizer: "trigram" },
       { documentPrefix: "" },
       { providerKeyKnown: false },
       { provider: { id: "other", model: "mock-embed-v1" } },
       { providerRebuildFrom: undefined },
     ]) {
-      expect(check(change)).toMatchObject({ status: "mismatched", code: "model" });
+      const state = check(change);
+      expect(state).toMatchObject({ status: "mismatched", owner: "configuration", code: "model" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(false);
     }
   });
 

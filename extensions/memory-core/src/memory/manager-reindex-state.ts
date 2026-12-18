@@ -244,11 +244,14 @@ function resolveConfigurationIndexIdentityState(
         provider: { id: params.provider.id, model: previous.model },
         cacheKeyData: previous.cacheKeyData,
         documentPrefix: params.documentPrefix,
-      })[0]?.providerKey === meta.providerKey
+      })[0]?.providerKey === meta.providerKey &&
+      // A scope mismatch alone can permit automatic repair. Keep the model
+      // mismatch below when the operator also changed the indexed content.
+      resolveContentScopeIdentityState(params, meta).status === "valid"
     ) {
       return {
         ...openClawIndexMismatch("embedding_weights", "embedding model identity changed", "older"),
-        lexicalCompatible: resolveContentScopeIdentityState(params, meta).status === "valid",
+        lexicalCompatible: true,
       };
     }
     return configuredIndexMismatch(
