@@ -156,8 +156,9 @@ export async function previewUpdateCommand(params: {
     }
     const env = opts.run?.env ?? process.env;
     const owned = await hasReleaseUpdateOwner(env);
+    const gitRelease = prepared.installKind === "git" && target.updateInstallKind === "git";
     const pin =
-      target.previewFrontend && !target.packageAlreadyCurrent
+      (target.previewFrontend && !target.packageAlreadyCurrent) || gitRelease
         ? await checkGatewayReleasePin(resolvePrefix(env), env)
         : undefined;
     if (pin) {
@@ -196,12 +197,18 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
-    } else if (target.updateInstallKind === "git") {
+    } else if (gitRelease) {
+      const location = owned ? "beside the serving release" : "under the state directory";
       actions.push(
         preflight.gitPin
-          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
-          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin} and prepare a separate release ${location} (leaving the source checkout unchanged)`
+          : `Prepare Git release on channel ${target.channel} ${location} (leaving the source checkout unchanged)`,
       );
+      if (!owned) {
+        actions.push(
+          "Make the openclaw command and Gateway forward to the managed release launcher",
+        );
+      }
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
@@ -234,7 +241,7 @@ export async function previewUpdateCommand(params: {
     }
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
-      : target.previewFrontend || firstRelease
+      : target.previewFrontend || firstRelease || gitRelease
         ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
         : "Restart gateway service and run doctor checks";
     actions.push(
@@ -264,7 +271,7 @@ export async function previewUpdateCommand(params: {
     }
     if (target.updateInstallKind === "git") {
       notes.push(
-        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update.",
+        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update. When the serving build already matches the target, it normally prepares no release, updates plugins and restarts the Gateway only if plugins change.",
       );
     }
 
