@@ -24,13 +24,13 @@ import {
   GitHubToolIdentitySchema,
 } from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
+import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
   SandboxPruneSchema,
 } from "./zod-schema.sandbox.js";
 import { sensitive } from "./zod-schema.sensitive.js";
-import { ExecMachineNameSchema } from "./zod-schema.ssh.js";
 
 const AgentTtsConfigSchema = TtsConfigSchema.unwrap()
   .extend({ prefsPath: z.string().optional() })

@@ -138,7 +138,7 @@ export async function resolveNodeExecutionTarget(
   });
   if (nodes.length === 0) {
     throw new Error(
-      "exec host=node requires a paired node (none available) or an SSH node this agent can use. Ask the user to connect a device.",
+      "exec host=node requires a paired node (none available). This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available.",
     );
   }
   const resolvedBoundNodeId = params.boundNode

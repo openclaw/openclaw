@@ -11,6 +11,7 @@ import {
   GatewayOperatorRoleDefinitionSchema,
   OperatorScopeSchema,
 } from "./zod-schema.gateway-roles.js";
+import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
 import {
   GatewayRemoteConfigSchema,
   ResponsesEndpointUrlFetchShape,
@@ -18,7 +19,6 @@ import {
 } from "./zod-schema.root-support.js";
 import { SecretInputSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
-import { ExecMachineNameSchema } from "./zod-schema.ssh.js";
 
 const GatewayGitHubEndpointSchema = z
   .strictObject({
