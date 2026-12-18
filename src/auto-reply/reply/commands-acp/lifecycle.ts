@@ -22,6 +22,7 @@ import {
 } from "../../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../../agents/agent-roster.js";
 import { resolveConversationCapabilityPolicy } from "../../../agents/conversation-capability-profile.js";
+import { resolveConversationToolPolicies } from "../../../agents/conversation-tool-policy-pipeline.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -65,7 +66,10 @@ import {
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
-import { inboundRequesterRestrictsTools } from "../reply-tool-authority-inbound.js";
+import {
+  captureInboundRequesterOrigin,
+  inboundRequesterRestrictsTools,
+} from "../reply-tool-authority-inbound.js";
 import {
   bindSpawnedAcpSession,
   resolveBoundReplyPayload,
@@ -132,13 +136,14 @@ async function resolveCommandSpawnRestriction(
       preparedSessionEntry: entry ? { sessionKey: params.sessionKey, entry } : undefined,
       modelProvider: params.provider,
       modelId: params.model,
+      requesterOrigin: captureInboundRequesterOrigin(
+        params.ctx,
+        params.sessionKey,
+        params.command.senderId,
+      ),
+      conversationToolPolicy: params.ctx.ConversationToolPolicy,
       messageProvider: params.ctx.Provider,
-      agentAccountId: params.ctx.AccountId,
       senderIsOwner: params.command.senderIsOwner,
-      senderId: params.command.senderId,
-      groupId: entry?.groupId,
-      groupChannel: entry?.groupChannel,
-      groupSpace: entry?.space,
     }),
   );
   const denied = findAcpUnsupportedInheritedToolDeny([
@@ -148,7 +153,12 @@ async function resolveCommandSpawnRestriction(
   if (denied) {
     return formatAcpInheritedToolDenyError(denied);
   }
-  for (const restriction of [...policy.inheritancePolicies, { allow: entry?.inheritedToolAllow }]) {
+  const effective = resolveConversationToolPolicies({ capabilityProfile: { policy } });
+  for (const restriction of [
+    ...Object.values(effective),
+    policy.inheritedToolPolicyForSpawn,
+    { allow: entry?.inheritedToolAllow },
+  ]) {
     const missing = findAcpUnsupportedInheritedToolAllow(restriction?.allow);
     if (missing) {
       return formatAcpInheritedToolAllowError(missing);

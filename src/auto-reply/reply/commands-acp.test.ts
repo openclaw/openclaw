@@ -638,6 +638,50 @@ describe("/acp command", () => {
     expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
   });
 
+  it("honors the inbound room policy when the requester uses the global session", async () => {
+    const params = createParams("/acp spawn codex --thread off", baseCfg, {
+      ChatType: "group",
+      From: "discord:channel:parent-1",
+      ConversationToolPolicy: { deny: ["exec"] },
+    });
+    params.sessionKey = "global";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("looks up the originating room's tools independently of the global session key", async () => {
+    const params = createParams(
+      "/acp spawn codex --thread off",
+      {
+        ...baseCfg,
+        session: { scope: "global" },
+        channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      },
+      {
+        Provider: "telegram",
+        ChatType: "group",
+        From: "telegram:group:dev",
+        OriginatingTo: "telegram:group:dev",
+      },
+    );
+    params.sessionKey = "global";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a profile extended with the required ACP tools", async () => {
+    const params = createParams("/acp spawn codex --thread off", {
+      ...baseCfg,
+      tools: { profile: "minimal", alsoAllow: ["group:fs", "group:runtime", "sessions_spawn"] },
+    });
+    params.sessionEntry = { sessionId: "parent", updatedAt: 1, permissionMode: "full" };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("Spawned ACP session");
+    expect(hoisted.initializeSessionMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["off", "all"] as const)(
     "uses the global requester sandbox mode %s for ACP commands",
     async (sandboxMode) => {
