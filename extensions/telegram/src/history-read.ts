@@ -150,12 +150,9 @@ export async function openTelegramHistoryRead(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  const assertSenderAllowed = async () => {
-    if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-      throw new Error("Telegram history read is not permitted by the current group policy.");
-    }
-  };
-  await assertSenderAllowed();
+  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
+    throw new Error("Telegram history read is not permitted by the current group policy.");
+  }
   const cache = createTelegramMessageCache({
     scope: resolveTelegramMessageCacheScope(
       resolveStorePath(currentConfig.session?.store, {
@@ -166,7 +163,7 @@ export async function openTelegramHistoryRead(
       }),
     ),
   });
-  return { scope, policy, cache, assertCurrent, assertSenderAllowed };
+  return { scope, policy, cache, assertCurrent };
 }
 
 export async function readTelegramHistoryAction(
@@ -174,8 +171,11 @@ export async function readTelegramHistoryAction(
   cfg: OpenClawConfig,
   context?: TelegramHistoryReadContext,
 ) {
-  const { scope, policy, cache, assertCurrent, assertSenderAllowed } =
-    await openTelegramHistoryRead(params, cfg, context);
+  const { scope, policy, cache, assertCurrent } = await openTelegramHistoryRead(
+    params,
+    cfg,
+    context,
+  );
   const messageId = readPositiveIntegerParam(params, "messageId");
   const before = readPositiveIntegerParam(params, "before");
   const after = readPositiveIntegerParam(params, "after");
@@ -204,8 +204,6 @@ export async function readTelegramHistoryAction(
       limit,
     });
   }
-  await assertSenderAllowed();
-  assertCurrent();
   return jsonResult({
     ok: true,
     chatId: scope.chatId,

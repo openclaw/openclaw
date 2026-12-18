@@ -195,26 +195,46 @@ describe("downloadTelegramHistoryFileAction", () => {
     expect(JSON.stringify(result)).not.toContain("synthetic-test-token");
   });
 
-  it("does not retain a download whose read authority ended mid-download", async () => {
-    await recordPhoto(22, "revoked-id");
-    telegramMedia.resolveMedia.mockImplementation(async () => {
-      authorityCurrent = false;
-      return resolvedImage("revoked-id", PNG.byteLength);
-    });
+  it.each([
+    ["session", /revoked/],
+    ["group policy", /not permitted/],
+  ] as const)(
+    "finishes a download started before %s authority ended and refuses the next one",
+    async (owner, refusal) => {
+      await recordPhoto(22, "revoked-id");
+      telegramMedia.resolveMedia.mockImplementation(async () => {
+        if (owner === "session") {
+          authorityCurrent = false;
+        } else {
+          const denied = structuredClone(cfg);
+          denied.channels!.telegram!.groups![CHAT] = { enabled: false };
+          setRuntimeConfigSnapshot(denied, cfg);
+        }
+        return resolvedImage("revoked-id", PNG.byteLength);
+      });
 
-    await expect(
-      downloadTelegramHistoryFileAction({ fileId: "revoked-id" }, cfg, context),
-    ).rejects.toThrow(/revoked/);
-    expect(
-      (
-        await createTelegramMessageCache().get({
-          accountId: "default",
-          chatId: CHAT,
-          messageId: "22",
-        })
-      )?.resolvedMedia,
-    ).toBeUndefined();
-  });
+      const result = await downloadTelegramHistoryFileAction(
+        { fileId: "revoked-id" },
+        cfg,
+        context,
+      );
+
+      expect(result.details).toMatchObject({ ok: true, messageId: "22", path: imagePath });
+      expect(
+        (
+          await createTelegramMessageCache().get({
+            accountId: "default",
+            chatId: CHAT,
+            messageId: "22",
+          })
+        )?.resolvedMedia,
+      ).toMatchObject({ id: "revoked-id.png" });
+      await expect(
+        downloadTelegramHistoryFileAction({ fileId: "revoked-id" }, cfg, context),
+      ).rejects.toThrow(refusal);
+      expect(telegramMedia.resolveMedia).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("does not contact Telegram for a file id outside readable history", async () => {
     await recordPhoto(20, "readable-id");

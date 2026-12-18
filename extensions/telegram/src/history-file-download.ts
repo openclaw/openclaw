@@ -85,9 +85,8 @@ export async function downloadTelegramHistoryFileAction(
   const mediaRef = readTelegramFileRef(params);
   const messageId = readPositiveIntegerParam(params, "messageId");
   const read = await openTelegramHistoryRead(params, cfg, context);
-  const { scope, policy, cache, assertCurrent, assertSenderAllowed } = read;
+  const { scope, policy, cache } = read;
   const node = await findReadableMediaMessage(read, mediaRef, messageId);
-  assertCurrent();
   if (!node) {
     return jsonResult({
       ok: false,
@@ -115,11 +114,7 @@ export async function downloadTelegramHistoryFileAction(
     let media: Awaited<ReturnType<typeof resolveMedia>>;
     try {
       media = await withTelegramApiContext(
-        {
-          cfg: policy.cfg,
-          accountId: scope.accountId,
-          assertPlatformSendAuthorized: assertCurrent,
-        },
+        { cfg: policy.cfg, accountId: scope.accountId },
         async ({ api, account, transport }) =>
           await resolveMedia({
             ctx: {
@@ -137,7 +132,6 @@ export async function downloadTelegramHistoryFileAction(
           }),
       );
     } catch (err) {
-      assertCurrent();
       mediaLog.warn(`history media download failed: ${String(err)}`, { chatId: scope.chatId });
       return jsonResult({
         ok: false,
@@ -160,8 +154,6 @@ export async function downloadTelegramHistoryFileAction(
     contentType = media.contentType;
     size = media.size;
   }
-  await assertSenderAllowed();
-  assertCurrent();
   if (downloaded) {
     try {
       await cache.recordResolvedMedia({
