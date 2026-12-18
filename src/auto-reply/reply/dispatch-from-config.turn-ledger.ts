@@ -98,7 +98,12 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       if (terminalDelivery !== "delivered") {
         terminalDelivery = delivery;
       }
-      if (!getReplyPayloadMetadata(payload)?.runFailureReply && answerDelivery !== "delivered") {
+      const metadata = getReplyPayloadMetadata(payload);
+      if (
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError &&
+        answerDelivery !== "delivered"
+      ) {
         answerDelivery = delivery;
       }
     }
@@ -128,7 +133,8 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       kind !== "tool" &&
       (isReplyPayloadTerminalContent(payload) ||
         (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
-    const answer = terminal && !getReplyPayloadMetadata(payload)?.runFailureReply;
+    const metadata = getReplyPayloadMetadata(payload);
+    const answer = terminal && !metadata?.runFailureReply && !metadata?.terminalProviderError;
     queuedTerminalDeliveries += Number(terminal);
     queuedAnswerDeliveries += Number(answer);
     const outcome = capture.promise.then((settled) => {
