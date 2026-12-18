@@ -382,6 +382,37 @@ test("keeps cache observations inside their resource window", () => {
   }
 });
 
+test("requires same-runner prerequisites before cache clients and miss work", () => {
+  const { entries, identity } = fixture("candidate");
+  const producer = requiredEntry(entries, 0);
+  const key = requiredPhase(producer, "key");
+  const originalKey = { ...key };
+  key.startedAt = at(185);
+  key.finishedAt = at(195);
+  assert.throws(() => summarizeSdkRun(entries, identity), /key before prepare/);
+  Object.assign(key, originalKey);
+
+  const consumer = requiredEntry(entries, 1);
+  const consumerKey = requiredPhase(consumer, "key");
+  const originalConsumerKey = { ...consumerKey };
+  consumerKey.startedAt = at(310);
+  consumerKey.finishedAt = at(320);
+  assert.throws(() => summarizeSdkRun(entries, identity), /key before extensions/);
+  Object.assign(consumerKey, originalConsumerKey);
+
+  for (const [operation, firstSeenAt, lastSeenAt] of [
+    ["save", at(150), at(180)],
+    ["restore", at(95), at(102)],
+  ] as const) {
+    const client = producer.window.cacheProcesses.find((value) => value.operation === operation);
+    assert.ok(client);
+    const original = { ...client };
+    Object.assign(client, { firstSeenAt, lastSeenAt });
+    assert.throws(() => summarizeSdkRun(entries, identity), /before its prerequisite/);
+    Object.assign(client, original);
+  }
+});
+
 test("rejects extra cache observations instead of accepting one valid observation", () => {
   const { entries, identity } = fixture();
   const cold = requiredEntry(entries, 0);

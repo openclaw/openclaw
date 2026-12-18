@@ -309,6 +309,8 @@ export function summarizeSdkRun(entries, expected) {
     if (s.cacheHit) {
       before("key", "restore");
       before("restore", s.variant === "candidate" ? "extensions" : "core");
+    } else {
+      before("key", expectedPhases.has("prepare") ? "prepare" : "extensions");
     }
     if (expectedPhases.has("prepare")) {
       before("prepare", "pack");
@@ -337,6 +339,10 @@ export function summarizeSdkRun(entries, expected) {
       requireFact(
         seen.start >= windowInterval.start && seen.end <= windowInterval.end,
         `Cache ${operation} observation escapes resource window in ${id}`,
+      );
+      requireFact(
+        seen.start >= phaseIntervals[operation === "restore" ? "key" : "pack"].end,
+        `Cache ${operation} observed before its prerequisite in ${id}`,
       );
     }
     const orderedIntervals = Object.values(phaseIntervals).toSorted((a, b) => a.start - b.start);
