@@ -657,3 +657,22 @@ export function resolveAgentHarnessTtsProvenanceTransferCapability(params: {
   const capability = ttsProvenanceTransferCapabilities.get(params.hostCapabilities);
   return capability?.ownerPluginId === params.ownerPluginId ? capability.transfer : undefined;
 }
+
+const bootstrapConnections = resolveGlobalSingleton(
+  Symbol.for("openclaw.harness.bootstrapConnections"),
+  () => new WeakMap<object, () => { source: string; id: string } | undefined>(),
+);
+
+/** Keep bootstrap source facts behind the issuing harness capability's lifetime. */
+export function bindHarnessBootstrapConnection(
+  capabilities: AgentHarnessHostCapabilities,
+  read: () => { source: string; id: string } | undefined,
+): void {
+  bootstrapConnections.set(capabilities, read);
+}
+
+export function readHarnessBootstrapConnection(
+  capabilities: AgentHarnessHostCapabilities | undefined,
+): { source: string; id: string } | undefined {
+  return capabilities && bootstrapConnections.get(capabilities)?.();
+}

@@ -116,6 +116,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       });
     const prepared = await prepareAgentWorkspaceContext({
       scope: "full",
+      hostCapabilities: params.params.hostCapabilities,
       workspaceDir: params.resolvedWorkspace,
       config: params.params.config,
       sessionKey: params.sessionKey,

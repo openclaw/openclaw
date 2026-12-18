@@ -10,6 +10,7 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { resolveUserPath } from "../utils.js";
+import { readRunOperatorAuthority } from "./admitted-run-context.js";
 import {
   resolveAgentConfig,
   resolveAgentWorkspaceDir,
@@ -22,6 +23,8 @@ import {
   type BootstrapProfileBudget,
 } from "./embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
+import type { AgentHarnessHostCapabilities } from "./harness/host-capability-types.js";
+import { readHarnessBootstrapConnection } from "./harness/host-private-capabilities.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import {
@@ -140,7 +143,8 @@ async function isWorkspaceSetupCompletedForContext(
   }
 }
 
-type BootstrapFileResolutionParams = {
+type BootstrapFileResolutionParams = Parameters<typeof readRunOperatorAuthority>[0] & {
+  hostCapabilities?: AgentHarnessHostCapabilities;
   profileBudget?: BootstrapProfileBudget;
   bootstrapUserProfileId?: string;
   workspaceDir: string;
@@ -288,7 +292,14 @@ async function resolveBootstrapFiles(
   let hooked = bootstrapFiles;
   if (hooks === "registered") {
     const hookSessionKey = params.sessionKey ?? params.sessionId ?? "unknown";
+    const ingress = readRunOperatorAuthority(params)?.ingress;
+    const connection = params.hostCapabilities
+      ? readHarnessBootstrapConnection(params.hostCapabilities)
+      : ingress
+        ? { source: ingress.pluginId, id: ingress.audienceId }
+        : undefined;
     const context: AgentBootstrapHookContext = {
+      ...(connection ? { connection } : {}),
       workspaceDir: params.workspaceDir,
       bootstrapFiles,
       cfg: params.config,

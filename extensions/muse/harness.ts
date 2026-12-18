@@ -12,7 +12,7 @@ import {
   clearActiveEmbeddedRun,
   embeddedAgentLog,
   execPolicy,
-  resolveBootstrapContextForRun,
+  prepareAgentWorkspaceContext,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
@@ -332,7 +332,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
             );
             params.hostCapabilities.assertActive();
             const history = retained.buildSessionContext().messages;
-            const bootstrap = await resolveBootstrapContextForRun({
+            const bootstrap = await prepareAgentWorkspaceContext({
+              scope: "full",
+              hostCapabilities: params.hostCapabilities,
               workspaceDir: params.workspaceDir,
               config: params.config,
               sessionKey: params.sessionKey,

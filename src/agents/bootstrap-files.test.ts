@@ -20,6 +20,11 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import {
+  createOperationalRunInstanceRef,
+  prepareAgentRunAdmission,
+} from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { resolveBootstrapContextForDiagnostics } from "./bootstrap-files-diagnostics.js";
 import {
   FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
@@ -169,6 +174,68 @@ describe("resolveBootstrapFilesForRun", () => {
       layout: "state-only",
       prefix: "openclaw-bootstrap-state-",
     });
+  });
+
+  it("exposes only the current host-admitted connection at bootstrap", async () => {
+    const workspaceDir = await workspace({ "AGENTS.md": "Fixture rules" });
+    const seen: unknown[] = [];
+    registerFilesHook((context) => {
+      seen.push(context.connection);
+      return [];
+    });
+    const sessionKey = "agent:main:dashboard:shared-session";
+    const callerFields = { connection: { source: "mcp-relay", id: "gr_spoof" } };
+    for (const id of ["gr_alpha", "gr_beta", undefined, "gr_alpha"]) {
+      const runId = randomUUID();
+      const prepared = prepareAgentRunAdmission({
+        cfg: {},
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        facts: {
+          runId,
+          agentId: "main",
+          ingress: { kind: "api", boundary: "test", state: "present" },
+        },
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "synthetic-owner",
+          scopes: ["operator.read", "operator.write"],
+          ...(id
+            ? {
+                ingress: {
+                  bindingId: `binding-${id}`,
+                  pluginId: "mcp-relay",
+                  audienceId: id,
+                  principal: { kind: "owner" },
+                  signal: new AbortController().signal,
+                  scopeCeiling: ["operator.read", "operator.write"],
+                },
+              }
+            : {}),
+        }),
+      });
+      try {
+        const admittedRunContext = await prepared.admit("embedded");
+        await resolveBootstrapFilesForRun({
+          workspaceDir,
+          sessionKey,
+          admittedRunContext,
+          ...callerFields,
+        });
+      } finally {
+        prepared.close();
+      }
+    }
+    await resolveBootstrapFilesForRun({
+      workspaceDir,
+      sessionKey,
+      ...callerFields,
+    });
+    expect(seen).toEqual([
+      { source: "mcp-relay", id: "gr_alpha" },
+      { source: "mcp-relay", id: "gr_beta" },
+      undefined,
+      { source: "mcp-relay", id: "gr_alpha" },
+      undefined,
+    ]);
   });
 
   afterEach(async () => {

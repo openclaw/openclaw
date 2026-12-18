@@ -697,6 +697,8 @@ async function prepareCliRunContextWithinReadFence(
   const { bootstrapFiles, contextFiles: resolvedContextFiles } = skipsTurnPrefix
     ? { bootstrapFiles: [], contextFiles: [] }
     : await resolveBootstrapContextForRunImpl({
+        admittedRunContext: params.admittedRunContext,
+        preparedRunAdmission: params.preparedRunAdmission,
         workspaceDir: bootstrapWorkspaceDir,
         executionWorkspaceDir: params.sessionEntry?.sessionRoot ?? workspaceDir,
         config: params.config,
