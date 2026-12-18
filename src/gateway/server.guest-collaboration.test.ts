@@ -1,12 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
 import { addSession, appendOutput, deleteSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { QuestionManager } from "./question-manager.js";
 import * as authorization from "./session-sharing-authorization-async.js";
@@ -55,7 +51,7 @@ it("rechecks invited question, process and companion access at their final respo
         gateway.client.request("question.get", { id: questionId }, { signal }),
       ).rejects.toThrow();
 
-      const waiterEntered = createDeferred();
+      const waiterEntered = createTestCheckpoint();
       // oxlint-disable-next-line typescript/unbound-method -- apply preserves the intercepted question owner.
       const waitAnswer = QuestionManager.prototype.waitAnswer;
       using cleanup = new DisposableStack();
@@ -77,12 +73,9 @@ it("rechecks invited question, process and companion access at their final respo
         { signal },
       );
       void waiting.catch(() => {});
-      await withinTest(
-        awaitGateBeforeSettlement(
-          waiterEntered.promise,
-          waiting,
-          "question did not register its retained waiter",
-        ),
+      await waiterEntered.waitBefore(
+        waiting,
+        "question did not register its retained waiter",
         signal,
       );
       await membership("remove");
@@ -126,8 +119,7 @@ it("rechecks invited question, process and companion access at their final respo
       await expect(processes()).rejects.toThrow();
       await membership("add");
       expect((await processes()).processes.map(({ processId }) => processId)).toContain(process.id);
-      const processEntered = createDeferred();
-      const processRelease = createDeferred();
+      const processGate = createEnteredGate();
       const authorize = authorization.resolveSessionMutationAuthorizationAsync;
       let armed = true;
       cleanup.use(
@@ -137,8 +129,7 @@ it("rechecks invited question, process and companion access at their final respo
             const result = await authorize(params);
             if (armed && params.method === "sessions.processes.stop") {
               armed = false;
-              processEntered.resolve();
-              await processRelease.promise;
+              await processGate.hold();
             }
             return result;
           }),
@@ -146,19 +137,16 @@ it("rechecks invited question, process and companion access at their final respo
       const pendingProcesses = processes();
       void pendingProcesses.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            processEntered.promise,
-            pendingProcesses,
-            "process output did not reach final control preparation",
-          ),
+        await processGate.waitForEntry(
+          pendingProcesses,
+          "process output did not reach final control preparation",
           signal,
         );
         await membership("remove");
-        processRelease.resolve();
+        processGate.release();
         await expect(pendingProcesses).rejects.toThrow();
       } finally {
-        processRelease.resolve();
+        processGate.release();
         await Promise.allSettled([pendingProcesses]);
       }
 
@@ -182,29 +170,22 @@ it("rechecks invited question, process and companion access at their final respo
       expect((await companionState()).exchanges).toContainEqual(
         expect.objectContaining({ question: "Allowed question", answer: "Acknowledged." }),
       );
-      const providerEntered = createDeferred();
-      const providerRelease = createDeferred();
-      providerReplies.beforeReply = async () => {
-        providerEntered.resolve();
-        await providerRelease.promise;
-      };
+      const providerGate = createEnteredGate();
+      providerReplies.beforeReply = providerGate.wait;
       const pendingAnswer = ask("Revoked question");
       void pendingAnswer.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            providerEntered.promise,
-            pendingAnswer,
-            "companion did not reach the real provider",
-          ),
+        await providerGate.waitForEntry(
+          pendingAnswer,
+          "companion did not reach the real provider",
           signal,
         );
         await membership("remove");
-        providerRelease.resolve();
+        providerGate.release();
         await expect(pendingAnswer).rejects.toThrow();
       } finally {
         providerReplies.beforeReply = undefined;
-        providerRelease.resolve();
+        providerGate.release();
         await Promise.allSettled([pendingAnswer]);
       }
       await expect(companionState()).rejects.toThrow(/not found/i);

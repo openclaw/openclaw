@@ -226,15 +226,18 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const rows: GatewaySessionRow[] = batch.flatMap((candidate) => {
+          const row = latestRows.get(summaryRowKey(candidate));
+          return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
+        });
         if (rows.length === 0) {
           continue;
         }

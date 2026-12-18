@@ -571,7 +571,12 @@ export function createWorktreeGcRemoval(context: {
           }
           const expiresWhenIdle =
             record.ownerKind === "workboard" || record.ownerKind === "session";
-          if (record.removedAt !== undefined || !expiresWhenIdle) {
+          if (record.removedAt !== undefined) {
+            continue;
+          }
+          const idleSkips = (progress.result.idleSkips ??= { notIdle: 0, ownerKind: 0 });
+          if (!expiresWhenIdle) {
+            idleSkips.ownerKind += 1;
             continue;
           }
           const ownerState =
@@ -594,7 +599,9 @@ export function createWorktreeGcRemoval(context: {
             Number.isFinite(ownerActivityAt) ? (ownerActivityAt ?? 0) : 0,
           );
           const idle = lastActiveAt + idleJitterMs < context.expiresBefore;
-          if (retiredOwner || idle) {
+          if (!retiredOwner && !idle) {
+            idleSkips.notIdle += 1;
+          } else {
             if (!progress.start(record.id)) {
               continue;
             }
