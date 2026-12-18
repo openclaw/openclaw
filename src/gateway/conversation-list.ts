@@ -93,7 +93,9 @@ async function planThreadImport(
       return undefined;
     }
     const entry = listing.resolve(row);
-    return entry && wanted.get(entry.target)?.threadId === entry.threadId ? entry.target : undefined;
+    return entry && wanted.get(entry.target)?.threadId === entry.threadId
+      ? entry.target
+      : undefined;
   };
   // Only the channel can match a qualified alias to its parent. Hydrate routes
   // for those refs and recheck the addresses after the worker read.
@@ -109,7 +111,10 @@ async function planThreadImport(
     : [];
   if (
     saved.length !== matches.size ||
-    saved.some((row) => !matches.has(row.conversationRef) || matches.get(row.conversationRef) !== matchTarget(row))
+    saved.some(
+      (row) =>
+        !matches.has(row.conversationRef) || matches.get(row.conversationRef) !== matchTarget(row),
+    )
   ) {
     throw new Error("The directory changed during import. Preview the import again.");
   }

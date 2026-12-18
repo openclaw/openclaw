@@ -102,20 +102,22 @@ function directoryFixture(
       discovered = identities.filter((_, index) => eligible[index]);
     },
   );
-  vi.spyOn(conversationRegistry, "listConversations").mockImplementation(async (_scope, options) => {
-    const rows = registration === "project" ? discovered : [];
-    return selectByConversationRef(rows, options?.conversationRefs).map((identity) => ({
-      conversationRef: identity.conversationRef,
-      channel: identity.channel,
-      accountId: identity.accountId,
-      kind: identity.kind,
-      peerId: identity.peerId,
-      target: identity.deliveryTarget,
-      label: identity.label,
-      firstSeenAt: 100,
-      lastSeenAt: 100,
-    }));
-  });
+  vi.spyOn(conversationRegistry, "listConversations").mockImplementation(
+    async (_scope, options) => {
+      const rows = registration === "project" ? discovered : [];
+      return selectByConversationRef(rows, options?.conversationRefs).map((identity) => ({
+        conversationRef: identity.conversationRef,
+        channel: identity.channel,
+        accountId: identity.accountId,
+        kind: identity.kind,
+        peerId: identity.peerId,
+        target: identity.deliveryTarget,
+        label: identity.label,
+        firstSeenAt: 100,
+        lastSeenAt: 100,
+      }));
+    },
+  );
   return {
     resolveRoute,
     get discovered() {

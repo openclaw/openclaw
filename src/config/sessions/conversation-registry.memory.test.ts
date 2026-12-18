@@ -250,7 +250,11 @@ describe("memory conversation registry", () => {
     expect(firstRoute?.displayName).toBeTruthy();
     await updateSessionLastRouteInScope(session, route);
     const saved = await read(identity.conversationRef);
-    expect(saved).toMatchObject({ sessionKey: key, label: firstRoute?.displayName, threadId: "82" });
+    expect(saved).toMatchObject({
+      sessionKey: key,
+      label: firstRoute?.displayName,
+      threadId: "82",
+    });
     expect(saved).not.toHaveProperty("importedThread");
     expect(saved).not.toHaveProperty("fallbackLabel");
   });

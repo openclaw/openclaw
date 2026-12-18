@@ -182,9 +182,7 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   };
 }
 
-export function prepareConversationIdentities(
-  identities: readonly ConversationIdentity[],
-) {
+export function prepareConversationIdentities(identities: readonly ConversationIdentity[]) {
   if (!identities.length) {
     return undefined;
   }

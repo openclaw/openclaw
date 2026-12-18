@@ -75,9 +75,7 @@ export function selectConversationRowsFromDatabase(
       kind: row.kind,
       peerId: row.peer_id,
       target: row.delivery_target,
-      ...(row.parent_conversation_id
-        ? { parentConversationRef: row.parent_conversation_id }
-        : {}),
+      ...(row.parent_conversation_id ? { parentConversationRef: row.parent_conversation_id } : {}),
       ...(row.thread_id ? { threadId: row.thread_id } : {}),
       ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
       ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
