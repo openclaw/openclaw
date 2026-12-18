@@ -310,7 +310,9 @@ it("matches all sigma forms in the gallery and its author picker", async () => {
     expect(cardTitles(container)).toEqual(["Board 0"]);
   }
   changeValue(search, "");
-  container.querySelector<HTMLButtonElement>('button[aria-label="Filter by author"]')!.click();
+  container
+    .querySelector<HTMLButtonElement>('button[aria-label="Filter by session attribution"]')!
+    .click();
   const picker = await waitForSolid(() => {
     const input = document.querySelector<HTMLInputElement>(".dashboards-authors__search input");
     expect(input).not.toBeNull();
@@ -327,28 +329,49 @@ it("matches all sigma forms in the gallery and its author picker", async () => {
 it("filters dashboard cards, sorts them by title, and groups them by last update", async () => {
   const today = new Date(2025, 1, 8).getTime();
   vi.spyOn(Date, "now").mockReturnValue(today);
-  const authoredRow = (key: string, name: string, updatedAt: number, id: string, label: string) =>
-    row(`agent:main:dashboard:${key}`, name, {
-      updatedAt,
-      createdActor: { type: "human", id, label },
-    });
   const data = routeData(
-    authoredRow("zulu", "Zulu monitor", today, "peter", "Peter"),
-    authoredRow("alpha", "Alpha signals", 10, "mira", "Mira"),
+    row("agent:main:dashboard:zulu", "Zulu monitor", {
+      updatedAt: today,
+      createdActor: { type: "human", id: "peter", label: "Peter" },
+      owner: { actor: { type: "agent", id: "writer", label: "Writer" } },
+    }),
+    row("agent:main:dashboard:alpha", "Alpha signals", {
+      updatedAt: 10,
+      owner: { actor: { type: "human", id: "mira", label: "Mira" } },
+    }),
+    row("agent:writer:dashboard:beta", "Beta metrics", {
+      updatedAt: 20,
+      createdActor: { type: "agent", id: "writer" },
+    }),
+    row("agent:main:dashboard:gamma", "Gamma metrics", { updatedAt: 15 }),
   );
+  data.agents = [{ id: "writer", name: "Writer" }];
   const { container } = await mountDashboard(undefined, data);
   flush();
 
   const element = container.querySelector<HTMLElement>("openclaw-dashboards-page")!;
-  expect(cardTitles(element)).toEqual(["Zulu monitor", "Alpha signals"]);
+  expect(cardTitles(element)).toEqual([
+    "Zulu monitor",
+    "Beta metrics",
+    "Gamma metrics",
+    "Alpha signals",
+  ]);
   expect(element.querySelector(".dashboard-preview")?.hasAttribute("inert")).toBe(true);
+  expect(
+    Array.from(
+      element.querySelectorAll(".dashboard-card__author-name"),
+      (label) => label.textContent,
+    ),
+  ).toEqual(["Session: Peter", "Session: Writer", "Session: main", "Session: Mira"]);
 
   const search = openSearch(element);
   changeValue(search, "signals");
   expect(cardTitles(element)).toEqual(["Alpha signals"]);
 
   changeValue(search, "");
-  element.querySelector<HTMLButtonElement>('button[aria-label="Filter by author"]')!.click();
+  element
+    .querySelector<HTMLButtonElement>('button[aria-label="Filter by session attribution"]')!
+    .click();
   await waitForSolid(() =>
     expect(document.querySelector(".dashboards-authors__row")).not.toBeNull(),
   );
@@ -358,9 +381,11 @@ it("filters dashboard cards, sorts them by title, and groups them by last update
   mira.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
   flush();
   expect(cardTitles(element)).toEqual(["Alpha signals"]);
-  expect(element.querySelector(".dashboard-card__author")?.textContent).toContain("Mira");
+  expect(element.querySelector(".dashboard-card__author")?.textContent).toContain("Session: Mira");
 
-  element.querySelector<HTMLButtonElement>('button[aria-label="Remove author filter"]')!.click();
+  element
+    .querySelector<HTMLButtonElement>('button[aria-label="Remove session attribution filter"]')!
+    .click();
   flush();
   element.querySelector<HTMLButtonElement>('button[aria-label="Display"]')!.click();
   await waitForSolid(() =>
@@ -370,7 +395,12 @@ it("filters dashboard cards, sorts them by title, and groups them by last update
     "#dashboards-display select",
   );
   changeValue(ordering!, "title");
-  expect(cardTitles(element)).toEqual(["Alpha signals", "Zulu monitor"]);
+  expect(cardTitles(element)).toEqual([
+    "Alpha signals",
+    "Beta metrics",
+    "Gamma metrics",
+    "Zulu monitor",
+  ]);
   changeValue(grouping!, "updated");
   expect(
     Array.from(element.querySelectorAll<HTMLElement>(".dashboards-group"), (section) => [
@@ -379,7 +409,7 @@ it("filters dashboard cards, sorts them by title, and groups them by last update
     ]),
   ).toEqual([
     ["Today", ["Zulu monitor"]],
-    ["Earlier", ["Alpha signals"]],
+    ["Earlier", ["Alpha signals", "Beta metrics", "Gamma metrics"]],
   ]);
 });
 

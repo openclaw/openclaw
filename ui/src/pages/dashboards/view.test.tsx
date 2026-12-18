@@ -135,14 +135,16 @@ it.each([
     filters: { ...filters, ...selected, ownerIds: [...selected.ownerIds] },
   });
 
-  const trigger = container.querySelector('button[aria-label="Filter by author"]');
+  const trigger = container.querySelector('button[aria-label="Filter by session attribution"]');
   expect(trigger?.classList.contains("active")).toBe(active);
 });
 
 it("names an agent-authored dashboard by its agent", () => {
   const container = mountGallery();
 
-  expect(container.querySelector(".dashboard-card__author-name")?.textContent).toBe("Molty");
+  expect(container.querySelector(".dashboard-card__author-name")?.textContent).toBe(
+    "Session: Molty",
+  );
 });
 
 it.each(["", "/openclaw"])("navigates dashboard links with base path %s", (basePath) => {

@@ -161,21 +161,23 @@ suite.define(() => {
       }),
     );
     await suite.withPage(
-      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      { locale: "en-US", viewport: { width: 390, height: 844 }, hasTouch: true },
       async ({ page }) => {
         await installMockGateway(page, { sessions: rows });
         await page.goto(suite.server.baseUrl + "dashboards");
         const gallery = page.locator("openclaw-dashboards-page");
         const cards = gallery.locator("[data-dashboard-session]");
         await expect.poll(() => cards.count()).toBe(2);
-        await gallery.getByRole("button", { name: "Filter by author", exact: true }).tap();
+        await gallery
+          .getByRole("button", { name: "Filter by session attribution", exact: true })
+          .tap();
         await page
           .locator("#dashboards-author-filter")
           .getByRole("checkbox", { name: new RegExp(author) })
           .check();
         await page.keyboard.press("Escape");
         await expect.poll(() => cards.count()).toBe(1);
-        const remove = gallery.getByRole("button", { name: "Remove author filter" });
+        const remove = gallery.getByRole("button", { name: "Remove session attribution filter" });
         expect(
           await remove.evaluate((button) => {
             const box = button.getBoundingClientRect();
@@ -205,7 +207,8 @@ suite.define(() => {
         label: `Author ${Math.floor(index / 2)}`,
       },
     }));
-    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+    const viewport = { width: 1440, height: 900 };
+    await suite.withPage({ locale: "en-US", viewport }, async ({ page }) => {
       await installMockGateway(page, { sessions: rows });
       await page.goto(`${suite.server.baseUrl}dashboards`);
       const gallery = page.locator("openclaw-dashboards-page");
@@ -303,7 +306,12 @@ suite.define(() => {
 
   it("opens a responsive gallery card without restarting its retained dashboard widgets", async () => {
     await suite.withPage(
-      { colorScheme: "dark", viewport: { width: 1440, height: 900 }, hasTouch: true },
+      {
+        colorScheme: "dark",
+        locale: "en-US",
+        viewport: { width: 1440, height: 900 },
+        hasTouch: true,
+      },
       async ({ page }) => {
         await page.route("**/dashboard-gallery-widget.html", (route) =>
           route.fulfill({
@@ -360,7 +368,7 @@ suite.define(() => {
         expect(
           await gallery
             .locator(".dashboard-card__author")
-            .getByText("Mira", { exact: true })
+            .getByText("Session: Mira", { exact: true })
             .count(),
         ).toBe(6);
         await waitForPreview(releaseCard);
@@ -437,7 +445,10 @@ suite.define(() => {
           .toEqual({ documentWidth: 390, viewportWidth: 390, columns: 1 });
 
         const cards = gallery.locator("[data-dashboard-session]");
-        const filter = gallery.getByRole("button", { name: "Filter by author", exact: true });
+        const filter = gallery.getByRole("button", {
+          name: "Filter by session attribution",
+          exact: true,
+        });
         expect(await filter.getAttribute("class")).not.toContain("active");
         await filter.click();
         const popover = page.locator("#dashboards-author-filter");
@@ -462,6 +473,9 @@ suite.define(() => {
         await displayMenu.getByLabel("Grouping").selectOption("author");
         await expect.poll(() => gallery.locator(".dashboard-row").count()).toBe(12);
         await expect.poll(() => gallery.locator(".dashboards-group__heading").count()).toBe(2);
+        expect(await gallery.locator(".dashboard-row__author").first().textContent()).toContain(
+          "Session: Riley",
+        );
         await page.keyboard.press("Escape");
         expect(
           await display.evaluate((button) => {
