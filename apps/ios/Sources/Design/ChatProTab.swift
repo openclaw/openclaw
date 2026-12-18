@@ -465,7 +465,11 @@ struct ChatProTab: View {
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
                 startQuotedNewChat: { excerpt in
-                    self.appModel.startNewChatDraft(in: viewModel, quoting: excerpt)
+                    owner.startQuotedNewChat(
+                        in: viewModel,
+                        quoting: excerpt,
+                        appModel: self.appModel,
+                        focusReplacementComposer: UIDevice.current.userInterfaceIdiom == .phone)
                 },
                 canStartQuotedNewChat: self.appModel.canStartNewChat,
                 loadsOnAppear: false,

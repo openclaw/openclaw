@@ -383,6 +383,31 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatDeliveryAgentId == nil)
     }
 
+    @Test @MainActor func `same-agent quote keeps the sheet dismissal focus path`() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.gatewayDefaultAgentId = "main"
+        app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        app.openChat(sessionKey: "agent:main:quote-source")
+        let owner = app.chatPresentation
+        owner.sync(appModel: app)
+        let source = try #require(owner.viewModel)
+        defer {
+            owner.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+        }
+        let presentation = owner.presentationID
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Same agent excerpt", senderLabel: "Main")
+
+        try #require(owner.startQuotedNewChat(
+            in: source, quoting: excerpt, appModel: app, focusReplacementComposer: true))
+
+        #expect(owner.presentationID == presentation)
+        #expect(owner.viewModel === source)
+        #expect(source.replyTarget == excerpt)
+        #expect(source.newChatDraft?.requestsComposerFocus == false)
+    }
+
     @Test(arguments: [(true, true), (false, true), (false, false)])
     @MainActor func `changing agents keeps the new chat composer`(withFiles: Bool, configured: Bool) async throws {
         let fixture = try RoutingRestoreFixture()

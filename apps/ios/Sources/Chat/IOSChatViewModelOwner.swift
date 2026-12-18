@@ -222,6 +222,27 @@ final class IOSChatViewModelOwner {
         }
     }
 
+    func startQuotedNewChat(
+        in model: OpenClawChatViewModel,
+        quoting excerpt: OpenClawChatReplyTarget,
+        appModel: NodeAppModel,
+        focusReplacementComposer: Bool) -> Bool
+    {
+        guard self.viewModel === model,
+              self.isCurrent(appModel: appModel),
+              model.sessionKey == appModel.chatSessionKey,
+              appModel.canStartNewChat
+        else { return false }
+        let changesAgent = Self.transportAgentID(appModel.activeAgentID) != self.transportAgentID
+        guard appModel.startNewChatDraft(
+            in: model,
+            focusComposer: changesAgent && focusReplacementComposer,
+            quoting: excerpt)
+        else { return false }
+        if changesAgent { self.sync(appModel: appModel) }
+        return true
+    }
+
     func composerModelResolver() -> @MainActor () -> OpenClawChatViewModel? {
         guard let viewModel else { return { nil } }
         let presentationID = self.presentationID
