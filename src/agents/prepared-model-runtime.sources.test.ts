@@ -209,6 +209,7 @@ describe("prepared catalog source composition", () => {
       vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
         store: facts.authStore,
         credentials,
+        selectedProfileIds: new Map(),
         authStorage: facts.templateAuthStorage,
       });
       vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});

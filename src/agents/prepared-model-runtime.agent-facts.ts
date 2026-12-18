@@ -47,6 +47,7 @@ export async function prepareAgentFacts(
     authStore: authFacts.store,
     templateAuthStorage: authFacts.authStorage,
     credentials: authFacts.credentials,
+    selectedProfileIds: authFacts.selectedProfileIds,
     // Keep order and case-distinct refs: registry lookup remains exact-case even
     // where static/dynamic completion deduplicates case-insensitive merge keys.
     configuredModelRefs: configuredScope.configuredModelRefs.flatMap(({ value }) => {

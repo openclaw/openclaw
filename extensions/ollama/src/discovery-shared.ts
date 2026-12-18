@@ -18,7 +18,7 @@ import {
 } from "./defaults.js";
 import { findAvailableOllamaModelName, normalizeOllamaWireModelId } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
-import { resolveOllamaApiBase } from "./provider-models.js";
+import { type OllamaListing, resolveOllamaApiBase } from "./provider-models.js";
 
 export const OLLAMA_PROVIDER_ID = "ollama";
 export { OLLAMA_DEFAULT_API_KEY } from "./defaults.js";
@@ -211,7 +211,7 @@ export async function resolveOllamaDiscoveryResult(params: {
       apiKey?: string;
       headers?: Record<string, string>;
       discoveryMode?: "strict";
-      onListedModels?: (names: string[]) => void;
+      onListedModels?: (listing: OllamaListing) => void;
     },
   ) => Promise<ModelProviderConfig>;
 }): Promise<ProviderCatalogResult> {
@@ -304,10 +304,10 @@ export async function resolveOllamaDiscoveryResult(params: {
     providerId: OLLAMA_PROVIDER_ID,
     profileId: resolvedOllamaAuth.profileId,
     run: async () => {
-      let modelIds: string[] | undefined;
+      let modelIdCatalog: OllamaListing | undefined;
       const provider = await params.buildProvider(configuredBaseUrl, {
-        onListedModels: (names) => {
-          modelIds = names;
+        onListedModels: (listing) => {
+          modelIdCatalog = listing;
         },
         discoveryMode: "strict",
         ...(explicit?.headers
@@ -329,14 +329,14 @@ export async function resolveOllamaDiscoveryResult(params: {
       // Keep configured settings while filling provider-owned model size and native thinking metadata.
       const configuredModels = new Map(explicit?.models?.map((model) => [model.id, model]));
       return {
-        ...(modelIds
+        ...(modelIdCatalog
           ? {
               outcomes: [
                 {
                   provider: OLLAMA_PROVIDER_ID,
                   profileId: resolvedOllamaAuth.profileId,
                   status: "ready" as const,
-                  modelIdCatalog: { baseUrl: resolveOllamaApiBase(configuredBaseUrl), modelIds },
+                  modelIdCatalog,
                 },
               ],
             }

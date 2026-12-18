@@ -184,6 +184,12 @@ function buildOllamaModelRequestHeaders(
   );
 }
 
+export function ollamaRequestScope(apiBase: string, opts?: OllamaModelRequestOptions) {
+  return createHash("sha256")
+    .update(JSON.stringify([...new Headers(buildOllamaModelRequestHeaders(apiBase, opts))]))
+    .digest("hex");
+}
+
 function buildOllamaModelShowCacheKey(
   apiBase: string,
   model: Pick<OllamaTagModel, "name" | "digest" | "modified_at">,
@@ -193,9 +199,7 @@ function buildOllamaModelShowCacheKey(
   if (!version) {
     return undefined;
   }
-  const authScope = createHash("sha256")
-    .update(JSON.stringify([...new Headers(buildOllamaModelRequestHeaders(apiBase, opts))]))
-    .digest("hex");
+  const authScope = ollamaRequestScope(apiBase, opts);
   return `${resolveOllamaApiBase(apiBase)}|${model.name}|${version}|${authScope}`;
 }
 
@@ -395,7 +399,10 @@ export async function enrichOllamaModelsWithContext(
 export async function enrichOllamaCompletionModels(
   apiBase: string,
   models: OllamaTagModel[],
-  opts?: OllamaModelRequestOptions & { requireCompletionCapability?: boolean },
+  opts?: OllamaModelRequestOptions & {
+    requireCompletionCapability?: boolean;
+    onChatEligibility?: (name: string, eligible: boolean) => void;
+  },
 ): Promise<OllamaModelWithContext[]> {
   const completionModels: OllamaModelWithContext[] = [];
   const probeLimit = Math.min(models.length, MAX_OLLAMA_DISCOVERY_PROBES);
@@ -412,12 +419,14 @@ export async function enrichOllamaCompletionModels(
     );
     for (const model of batch) {
       const canComplete = model.capabilities?.includes("completion");
-      if (
+      const eligible = !(
         isOllamaNonChatModel(model) ||
         (!canComplete &&
           (opts?.requireCompletionCapability ||
             (model.capabilities && !model.capabilitiesFromList)))
-      ) {
+      );
+      opts?.onChatEligibility?.(model.name, eligible);
+      if (!eligible) {
         continue;
       }
       completionModels.push(model);
@@ -674,6 +683,12 @@ export async function fetchLoadedOllamaModelNames(
   };
 }
 
+export type OllamaListing = {
+  baseUrl: string;
+  modelIds: readonly string[];
+  chatExclusions?: { requestScope: string; modelIds: readonly string[] };
+};
+
 export async function buildOllamaProvider(
   configuredBaseUrl?: string,
   opts?: {
@@ -681,7 +696,7 @@ export async function buildOllamaProvider(
     headers?: Record<string, string>;
     quiet?: boolean;
     discoveryMode?: "strict";
-    onListedModels?: (names: string[]) => void;
+    onListedModels?: (listing: OllamaListing) => void;
     selectModel?: (models: readonly OllamaTagModel[]) => OllamaTagModel | undefined;
   },
 ): Promise<ModelProviderConfig> {
@@ -691,12 +706,37 @@ export async function buildOllamaProvider(
   if (!reachable && !opts?.quiet) {
     console.warn(`Ollama could not be reached at ${apiBase}.`);
   }
-  if (reachable) {
-    opts?.onListedModels?.(models.map((model) => model.name));
-  }
+  // The probe cap can leave tags unseen. Keep explicit non-chat tags beyond
+  // that cap, and let a model's own /show response supersede its tag.
+  const excluded = opts?.onListedModels
+    ? new Set(models.filter(isOllamaNonChatModel).map((model) => model.name))
+    : undefined;
   const match = opts?.selectModel?.(models);
   const candidates = opts?.selectModel ? (match ? [match] : []) : models;
-  const discovered = await enrichOllamaCompletionModels(apiBase, candidates, auth);
+  const discovered = await enrichOllamaCompletionModels(apiBase, candidates, {
+    ...auth,
+    onChatEligibility(name, eligible) {
+      if (eligible) {
+        excluded?.delete(name);
+      } else {
+        excluded?.add(name);
+      }
+    },
+  });
+  if (reachable && opts?.onListedModels) {
+    opts.onListedModels({
+      baseUrl: apiBase,
+      modelIds: models.map((model) => model.name),
+      ...(excluded?.size
+        ? {
+            chatExclusions: {
+              requestScope: ollamaRequestScope(apiBase, auth),
+              modelIds: [...excluded],
+            },
+          }
+        : {}),
+    });
+  }
   return {
     baseUrl: apiBase,
     api: "ollama",

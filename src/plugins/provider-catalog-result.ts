@@ -1,6 +1,11 @@
 import type { ModelProviderConfig } from "../config/types.js";
 import type { ProviderCatalogOutcome, ProviderCatalogResult } from "./types.js";
 
+// Private evidence for refresh only. Keep it out of the public catalog hook types.
+type ObservedListing = NonNullable<ProviderCatalogOutcome["modelIdCatalog"]> & {
+  chatExclusions?: { requestScope: string; modelIds: readonly string[] };
+};
+
 function copyModelIds(value: readonly string[]): string[] {
   return [...new Set(value.map((id) => id.trim()).filter(Boolean))];
 }
@@ -45,10 +50,18 @@ export function copyProviderCatalogOutcomes(
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
       }
       if (entry.modelIdCatalog) {
-        outcome.modelIdCatalog = {
+        const listing: ObservedListing = entry.modelIdCatalog;
+        const copy: ObservedListing = {
           baseUrl: entry.modelIdCatalog.baseUrl,
           modelIds: copyModelIds(entry.modelIdCatalog.modelIds),
         };
+        if (listing.chatExclusions) {
+          copy.chatExclusions = {
+            requestScope: listing.chatExclusions.requestScope,
+            modelIds: copyModelIds(listing.chatExclusions.modelIds),
+          };
+        }
+        outcome.modelIdCatalog = copy;
         if (entry.modelIdCatalog.aliases) {
           outcome.modelIdCatalog.aliases = copyModelIds(entry.modelIdCatalog.aliases);
         }

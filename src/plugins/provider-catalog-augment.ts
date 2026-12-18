@@ -6,7 +6,11 @@ import { resolveProviderPluginsForHooks } from "./provider-hook-runtime.js";
 import { matchesProviderPluginRef } from "./provider-registry-shared.js";
 import { resolveCatalogHookProviderPluginIds } from "./providers.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "./runtime-state.js";
-import type { ProviderAugmentModelCatalogContext, ProviderPlugin } from "./types.js";
+import type {
+  ProviderAugmentModelCatalogContext,
+  ProviderPlugin,
+  ProviderCatalogOutcome,
+} from "./types.js";
 
 type CatalogHookParams = {
   providerIds?: readonly string[];
@@ -48,13 +52,30 @@ function resolveProviderPluginsForCatalogHooks(params: CatalogHookParams): Provi
 }
 
 export async function augmentModelCatalogWithProviderPlugins(
-  params: CatalogHookParams & { context: ProviderAugmentModelCatalogContext },
+  params: CatalogHookParams & {
+    context: ProviderAugmentModelCatalogContext;
+    providerOutcomes?: readonly ProviderCatalogOutcome[];
+  },
 ) {
   const supplemental: ProviderAugmentModelCatalogContext["entries"] = [];
   for (const plugin of resolveProviderPluginsForCatalogHooks(params)) {
     const entries = await runProviderIsolated(
       { providerIds: [plugin.id], stage: "catalog augment" },
-      async () => await plugin.augmentModelCatalog?.(params.context),
+      async () => {
+        if (!plugin.augmentModelCatalog) {
+          return [];
+        }
+        const { context } = params;
+        const listing = params.providerOutcomes?.find(
+          (entry) =>
+            entry.status === "ready" &&
+            entry.provider === plugin.id &&
+            entry.modelIdCatalog &&
+            entry.profileId === context.resolveProviderApiKey?.(plugin.id).profileId,
+        )?.modelIdCatalog;
+        const scoped = listing ? { ...context, modelIdCatalog: listing } : context;
+        return await plugin.augmentModelCatalog(scoped);
+      },
     );
     supplemental.push(...(entries ?? []));
   }

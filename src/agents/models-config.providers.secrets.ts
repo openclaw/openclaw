@@ -154,6 +154,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
   credentials: Readonly<AuthStorageData>,
   config?: OpenClawConfig,
   workspaceDir?: string,
+  selectedProfileIds?: ReadonlyMap<string, string>,
 ): ProviderApiKeyResolver {
   const resolveConfiguredOrEnvironment = createProviderApiKeyResolver(
     env,
@@ -168,6 +169,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
     // Discovery already collapsed profile and environment precedence into this generation.
     // Rechecking ambient env first would make catalog augmentation describe a different account.
     const credential = credentials[authProvider];
+    const profileId = selectedProfileIds?.get(authProvider);
     if (!credential) {
       return resolveConfiguredOrEnvironment(provider);
     }
@@ -178,6 +180,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
       return {
         apiKey: resolveOAuthApiKeyMarker(authProvider),
         discoveryApiKey: toDiscoveryApiKey(credential.access),
+        ...(profileId ? { profileId } : {}),
         mode: "oauth",
       };
     }
@@ -193,6 +196,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
     return {
       apiKey,
       discoveryApiKey: toDiscoveryApiKey(apiKey),
+      ...(profileId ? { profileId } : {}),
       mode: credential.type,
     };
   };

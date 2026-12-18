@@ -56,6 +56,8 @@ import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-prov
 import { getOllamaLatestDedupeKey } from "./src/model-id.js";
 import {
   ollamaModelRequestOptions,
+  probeConfiguredOllamaModels,
+  type ConfiguredOllamaProbe,
   resolveRequestedDynamicOllamaModel,
 } from "./src/model-request-options.js";
 import {
@@ -73,6 +75,7 @@ import {
   fetchOllamaModels,
   fetchLoadedOllamaModelNames,
   hasOllamaModelShowInfo,
+  type OllamaListing,
   isOllamaCloudModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -132,9 +135,6 @@ function matchesOllamaContextOverflowError(errorMessage: string): boolean {
     /\btruncating input\b.*\btoo long\b/i.test(errorMessage)
   );
 }
-
-const OLLAMA_CONFIGURED_SHOW_CONCURRENCY = 4;
-const OLLAMA_CONFIGURED_SHOW_MAX_MODELS = 8;
 
 async function buildLocalOllamaProvider(
   configuredBaseUrl?: string,
@@ -391,16 +391,10 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   entries: ProviderAugmentModelCatalogContext["entries"];
   resolveProviderApiKey: ProviderAugmentModelCatalogContext["resolveProviderApiKey"];
   capContextTokens?: boolean;
+  modelIdCatalog?: OllamaListing;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
-  const modelsById = new Map<
-    string,
-    {
-      id: string;
-      api?: ProviderAugmentModelCatalogContext["entries"][number]["api"];
-      name?: string;
-    }
-  >();
+  const modelsById = new Map<string, ConfiguredOllamaProbe>();
   const addModelId = (
     modelId: string,
     api?: ProviderAugmentModelCatalogContext["entries"][number]["api"],
@@ -496,43 +490,14 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     baseUrl,
     api: configuredProvider?.api ?? "ollama",
   };
-  const entries: ProviderAugmentModelCatalogContext["entries"] = [];
-  const modelsToProbe = models.slice(0, OLLAMA_CONFIGURED_SHOW_MAX_MODELS);
-  for (let index = 0; index < modelsToProbe.length; index += OLLAMA_CONFIGURED_SHOW_CONCURRENCY) {
-    const batch = modelsToProbe.slice(index, index + OLLAMA_CONFIGURED_SHOW_CONCURRENCY);
-    const rows = await Promise.all(
-      batch.map(async (model) => {
-        const requested = await resolveRequestedDynamicOllamaModel({
-          provider: params.provider,
-          providerConfig,
-          modelId: model.id,
-          showApiKey,
-          capContextTokens: params.capContextTokens,
-        });
-        return requested
-          ? {
-              id: requested.id,
-              name: model.name ?? requested.name,
-              provider: requested.provider,
-              api: model.api ?? providerConfig.api,
-              reasoning: requested.reasoning,
-              input: requested.input,
-              contextWindow: requested.contextWindow,
-              contextTokens: requested.contextTokens,
-              parameterCount: requested.parameterCount,
-              thinkingLevelMap: requested.thinkingLevelMap,
-              compat: requested.compat,
-            }
-          : undefined;
-      }),
-    );
-    for (const row of rows) {
-      if (row) {
-        entries.push(row);
-      }
-    }
-  }
-  return entries;
+  return await probeConfiguredOllamaModels({
+    provider: params.provider,
+    providerConfig,
+    models,
+    showApiKey,
+    modelIdCatalog: params.modelIdCatalog,
+    capContextTokens: params.capContextTokens,
+  });
 }
 
 // Local and cloud own distinct auth/catalog policy but share native transport and replay rules.
@@ -783,8 +748,11 @@ export default definePluginEntry({
         await ensureOllamaModelPulled({ config, model, prompter });
       },
       ...providerHooks,
-      augmentModelCatalog: async (ctx) =>
+      augmentModelCatalog: async (
+        ctx: ProviderAugmentModelCatalogContext & { modelIdCatalog?: OllamaListing },
+      ) =>
         await augmentConfiguredOllamaCatalogModels({
+          modelIdCatalog: ctx.modelIdCatalog,
           config: ctx.config,
           defaultBaseUrl: OLLAMA_DEFAULT_BASE_URL,
           env: ctx.env,

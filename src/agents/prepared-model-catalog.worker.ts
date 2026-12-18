@@ -37,11 +37,11 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { captureAuthProfileCredentialCommits } from "../state/user-model-account-authority.js";
 import { withTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
+import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
 import {
-  resolveAgentCredentialMapFromStore,
-  resolveUsableAgentCredentialModes,
-} from "./agent-auth-credentials.js";
-import { resolveAmbientAgentCredentialsForDiscovery } from "./agent-auth-discovery.js";
+  resolveAgentDiscoveryAuthFacts,
+  resolveAmbientAgentCredentialsForDiscovery,
+} from "./agent-auth-discovery.js";
 import {
   registerResolvedAgentDir,
   resolveRegisteredAgentIdForDir,
@@ -296,14 +296,13 @@ async function runCatalogRequest(
       }),
     );
     if (request.kind === "catalog") {
-      await replaceRuntimeAuthProfileStoreSnapshotsAsync([
-        { agentDir: value.input.agentDir, store: authStore },
-      ]);
+      await replaceRuntimeAuthProfileStoreSnapshotsAsync([{ agentDir, store: authStore }]);
     }
-    const credentials = {
-      ...resolveSyntheticCredentials(request.providerIds ?? value.providerIds),
-      ...resolveAgentCredentialMapFromStore(authStore, { config: value.input.config }),
-    };
+    const { credentials, selectedProfileIds } = await resolveAgentDiscoveryAuthFacts(agentDir, {
+      config,
+      preparedStore: authStore,
+      ambientCredentials: resolveSyntheticCredentials(request.providerIds ?? value.providerIds),
+    });
     if (request.kind === "auth-refresh") {
       return {
         status: "ok",
@@ -322,6 +321,7 @@ async function runCatalogRequest(
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
+      selectedProfileIds,
       credentials,
       providerIds: [
         ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
