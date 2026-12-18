@@ -230,7 +230,7 @@ function forbiddenSolidPatterns(root: string, sources: ReadonlyMap<string, strin
     .filter(
       ([file, text]) =>
         !isTest(file) &&
-        /createRenderEffect|addEventListener|querySelector|solid-js|@solidjs\/signals|classList/u.test(
+        /\\|createRenderEffect|addEventListener|querySelector|solid-js|@solidjs\/signals|classList/u.test(
           text,
         ),
     )

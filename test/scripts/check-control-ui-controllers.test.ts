@@ -162,6 +162,7 @@ describe("Control UI controller guard", () => {
     'element["addEventListener"]("click", handler);',
     'element?.querySelector<HTMLElement>("button");',
     'element[`querySelectorAll`]("button");',
+    String.raw`import { root } from "./root"; root["query\u0053elector"]("button");`,
     'import { createComponent as render } from "solid-js"; render(View, {});',
     'import * as solid from "solid-js"; solid["createComponent"]?.(View, {});',
     "const view = <div classList={{ active: true }} />;",
@@ -177,6 +178,7 @@ describe("Control UI controller guard", () => {
 
   it("excludes test helpers, comments, and strings; permits primitive render effects", () => {
     const root = fixture('// createEffect(() => {});\nconst example = "element.querySelector()";');
+    write(root, "ui/src/text.ts", String.raw`const example = "query\u0053elector";`);
     write(root, "ui/src/lib/reactive/binding.ts", "createRenderEffect(read, write);");
     for (const name of [
       "view.test.tsx",
