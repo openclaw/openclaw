@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -10,6 +12,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import {
   openOpenClawAgentDatabase,
@@ -19,8 +22,19 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { hasInterruptedCommittedRequesterSettleInput } from "./session-restart-resume-custody.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
+
+function pendingYieldWake(requesterRunId: string, childRunId: string) {
+  return {
+    status: "pending" as const,
+    attemptCount: 0,
+    requesterYieldBatch: true as const,
+    requesterRunId,
+    batchRunIds: [childRunId],
+  };
+}
 
 const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
@@ -199,13 +213,14 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
     }
   }));
 
-it.for(["archived", "done", "killed", "failed", "unset"] as const)(
-  "settles a cold %s restart marker once without restoring its transcript",
+it.for(["archived", "done", "killed", "failed", "unset", "child-wake"] as const)(
+  "handles a cold %s restart twice without restoring the transcript",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot(cfg);
       const target = { agentId: "main", sessionKey: "agent:main:cold-restart" };
       const sessionId = "cold-restart";
+      const runId = "announce:requester-settle:old-child";
       replaceSessionEntrySync(target, {
         sessionId,
         updatedAt: 1,
@@ -213,8 +228,8 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
           ? { archivedAt: 2, status: "done" as const }
           : kind === "unset"
             ? {}
-            : { status: kind }),
-        lastRunId: "announce:requester-settle:old-child",
+            : { status: kind === "child-wake" ? "done" : kind }),
+        lastRunId: runId,
       });
       await appendTranscriptMessage(
         { ...target, sessionId },
@@ -223,21 +238,25 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             role: "user",
             content: "Old child result",
             timestamp: 1,
-            idempotencyKey: "announce:requester-settle:old-child:user",
+            idempotencyKey: `${runId}:user`,
             provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
           },
         },
       );
       const marker =
-        kind === "archived"
-          ? { resumeAfterRestart: {} }
-          : { mainRestartRecovery: { cycleId: "old-cycle" } };
+        kind === "child-wake"
+          ? undefined
+          : kind === "archived"
+            ? { resumeAfterRestart: {} }
+            : { mainRestartRecovery: { cycleId: "old-cycle" } };
       runOpenClawAgentWriteTransaction(
         (database) => {
           const { db } = database;
-          db.prepare(
-            "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
-          ).run(JSON.stringify(marker), target.sessionKey);
+          if (marker) {
+            db.prepare(
+              "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
+            ).run(JSON.stringify(marker), target.sessionKey);
+          }
           db.prepare(`INSERT INTO session_transcript_cold_archives
         (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
          archive_bytes, last_seq, archived_at, storage, archive_blob)
@@ -251,8 +270,32 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
       );
       const warn = vi.fn();
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const childRunId = "cold-restart-child";
       try {
-        expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        if (marker) {
+          expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        } else {
+          subagentRuns.set(
+            childRunId,
+            createSubagentRunRecord({
+              runId: childRunId,
+              childSessionKey: "agent:main:subagent:cold-restart-child",
+              requesterAgentId: target.agentId,
+              requesterSessionKey: target.sessionKey,
+              requesterSettleWake: pendingYieldWake(runId, childRunId),
+            }),
+          );
+          const scope = { ...target, sessionId };
+          await expect(
+            hasInterruptedCommittedRequesterSettleInput(scope, {
+              status: "done",
+              lastRunId: runId,
+            }),
+          ).resolves.toBe(true);
+          await expect(readSessionSubmittedInput(scope, `${runId}:user`)).rejects.toMatchObject({
+            code: "TRANSCRIPT_COLD",
+          });
+        }
         for (let restart = 0; restart < 2; restart++) {
           await resumeMarkedSessions({
             context: createContext([], () => cfg),
@@ -279,6 +322,9 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             .get(sessionId),
         ).toEqual({ archive_name: "unavailable.zst" });
       } finally {
+        if (!marker) {
+          subagentRuns.delete(childRunId);
+        }
         resume.mockRestore();
       }
     }),
