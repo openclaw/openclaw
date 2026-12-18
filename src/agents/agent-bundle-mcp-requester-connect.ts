@@ -32,11 +32,10 @@ async function connectRequesterOAuthServer(params: {
     .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
     .catch(async (error: unknown) => {
       params.assertCurrent?.();
-      const { describeMcpOAuthSignInFailure } = await import("./mcp-oauth-sign-in-failure.js");
-      const failure = await describeMcpOAuthSignInFailure(error);
-      throw new Error(
-        failure?.message ??
-          "MCP sign-in could not be started. Ask the Gateway administrator to check the MCP server settings.",
+      const { createMcpOAuthSignInError } = await import("./mcp-oauth-sign-in-failure.js");
+      throw await createMcpOAuthSignInError(
+        error,
+        "MCP sign-in could not be started. Ask the Gateway administrator to check the MCP server settings.",
       );
     });
   if (result.status === "authorized") {

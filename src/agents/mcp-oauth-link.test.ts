@@ -2,7 +2,10 @@ import { RegistrationRejectedError } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
-import { describeMcpOAuthSignInFailure } from "./mcp-oauth-sign-in-failure.js";
+import {
+  createMcpOAuthSignInError,
+  describeMcpOAuthSignInFailure,
+} from "./mcp-oauth-sign-in-failure.js";
 
 describe("shared MCP sign-in links", () => {
   it.each([
@@ -13,21 +16,30 @@ describe("shared MCP sign-in links", () => {
   ] as const)(
     "explains a registration failure with status %i",
     async (status, body, detail, action) => {
-      const failure = await describeMcpOAuthSignInFailure(
-        new RegistrationRejectedError({
-          status,
-          body,
-          submittedMetadata: { redirect_uris: ["https://private.example/callback"] },
-        }),
-      );
+      const error = new RegistrationRejectedError({
+        status,
+        body,
+        submittedMetadata: { redirect_uris: ["https://private.example/callback"] },
+      });
+      const failure = await describeMcpOAuthSignInFailure(error);
       expect(failure).toMatchObject({
         reason: "registration-rejected",
         detail,
         message: expect.stringContaining(action),
       });
       expect(failure?.message).not.toMatch(/private-detail|private\.example/);
+      const publicError = await createMcpOAuthSignInError(error, "Sign-in failed.");
+      expect(publicError.message).toBe(failure?.message);
+      expect(publicError).not.toHaveProperty("cause");
     },
   );
+
+  it("discards unrecognized errors and their causes at the public link boundary", async () => {
+    const error = new Error("private response", { cause: new Error("private metadata") });
+    const publicError = await createMcpOAuthSignInError(error, "Start a new sign-in.");
+    expect(publicError.message).toBe("Start a new sign-in.");
+    expect(publicError).not.toHaveProperty("cause");
+  });
 
   it.each([
     {},

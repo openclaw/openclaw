@@ -2,6 +2,13 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
 import { McpOAuthCredentialsRetainedError } from "./mcp-oauth-provider.js";
 
+export async function createMcpOAuthSignInError(error: unknown, fallback: string): Promise<Error> {
+  const failure = await describeMcpOAuthSignInFailure(error);
+  // The SDK error can carry raw provider responses and submitted client metadata.
+  // Only the sanitized message may cross the chat or Gateway boundary.
+  return new Error(failure?.message ?? fallback);
+}
+
 export async function describeMcpOAuthSignInFailure(
   error: unknown,
 ): Promise<{ reason: string; message: string; detail?: string } | undefined> {

@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { describeMcpOAuthSignInFailure } from "./mcp-oauth-sign-in-failure.js";
+import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
@@ -88,11 +88,9 @@ export async function startOperatorMcpOAuthLink(
           usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
         };
   } catch (error) {
-    const failure = await describeMcpOAuthSignInFailure(error);
-    // oxlint-disable-next-line preserve-caught-error -- The SDK cause can contain the raw provider response and submitted client metadata.
-    throw new Error(
-      failure?.message ??
-        "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
     );
   }
 }
@@ -138,8 +136,9 @@ export async function completeOperatorMcpOAuthLink(
       ...(iss === null ? {} : { iss }),
     });
   } catch (error) {
-    const failure = await describeMcpOAuthSignInFailure(error);
-    // oxlint-disable-next-line preserve-caught-error -- Keep token exchange details out of errors returned through chat and the Gateway.
-    throw new Error(failure?.message ?? "MCP sign-in could not be completed. Start a new sign-in.");
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be completed. Start a new sign-in.",
+    );
   }
 }
