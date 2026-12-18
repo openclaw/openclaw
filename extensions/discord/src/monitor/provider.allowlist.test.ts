@@ -215,5 +215,5 @@ it("blocks ambiguous guilds ahead of wildcard access without changing authored p
   expect(lookup("145")?.users).toEqual(["333"]);
   expect(lookup("999")?.channels).toBeUndefined();
   expect(lookup("999")?.id).toBe("999");
-  expect(Object.keys(guilds).sort()).toEqual(["*", "145", "ops"]);
+  expect(Object.keys(guilds).toSorted()).toEqual(["*", "145", "ops"]);
 });
