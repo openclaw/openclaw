@@ -348,7 +348,7 @@ const statedVisit = "On 2026-11-09, the courier arrived.";
 const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
 
 it("imports source-relative dates without dating an undated fact", async () => {
-  const today = "Ravi replaced Mei as launch owner today.";
+  const today = "Ravi shipped parcel #204812 and box #2048 today.";
   const month = "Le mois dernier, le studio a ouvert.";
   const deadline = "The report is due later this afternoon.";
   const timed = "The release happened yesterday at noon UTC.";
@@ -361,7 +361,7 @@ it("imports source-relative dates without dating an undated fact", async () => {
   const items = [
     {
       kind: "event",
-      text: "Ravi replaced Mei as launch owner.",
+      text: "Ravi shipped parcel #204812 and box #2048.",
       occurred_at: "2026-11-09",
       sourceRelativeDates: { occurred_at: { quote: today, expression: "today" } },
     },

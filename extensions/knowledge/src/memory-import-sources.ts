@@ -57,7 +57,11 @@ function mentionsCalendarDate(text: string) {
   if (!/\d/u.test(calendarText)) {
     return false;
   }
-  if (/(?:19|20)\d{2}|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(calendarText)) {
+  if (
+    /(?<![\p{L}\p{N}#])(?:19|20)\d{2}(?![\p{L}\p{N}])|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(
+      calendarText,
+    )
+  ) {
     return true;
   }
   const words = new Set(calendarText.toLowerCase().match(/\p{L}+/gu));
