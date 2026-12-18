@@ -143,10 +143,6 @@ function hasFailureRepairOwner(
   );
 }
 
-function hasJobFailureDestination(job: Pick<CronJob, "failureAlert" | "delivery">): boolean {
-  return [job.failureAlert, job.delivery?.failureDestination].some(hasCronFailureDestination);
-}
-
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -930,7 +926,9 @@ function maybeEmitFailureAlert(
     params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasCronDirectFailureAlert(params.job.directFailureAlert) &&
-    !hasJobFailureDestination(params.job) &&
+    ![params.job.failureAlert, params.job.delivery?.failureDestination].some(
+      hasCronFailureDestination,
+    ) &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
