@@ -278,18 +278,23 @@ describe("runMessageAction plugin dispatch", () => {
     return { channel, prepareThreadListing, run };
   }
 
-  it("suggests a Gateway update for an unsupported threads field", async () => {
-    const { run } = setupScopedThreadListing();
-    const message = "invalid conversations.list params: at root: unexpected property 'threads'";
-    const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
-    retainGatewayResponsePayload(error, undefined);
-    mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
-    await expect(run(false)).rejects.toMatchObject({
-      gatewayCode: "INVALID_REQUEST",
-      message: `${message}. Update the Gateway and retry.`,
-    });
-    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
-  });
+  it.each(["threads", "import"])(
+    "suggests a Gateway update for an unsupported %s field",
+    async (field) => {
+      const { run } = setupScopedThreadListing();
+      const batch = field === "import" ? { entries: [{ id: "23" }], apply: true } : undefined;
+      const where = batch ? "/threads" : "root";
+      const message = `invalid conversations.list params: at ${where}: unexpected property '${field}'`;
+      const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
+      retainGatewayResponsePayload(error, undefined);
+      mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
+      await expect(run(false, false, { target: "chat" }, batch)).rejects.toMatchObject({
+        gatewayCode: "INVALID_REQUEST",
+        message: `${message}. Update the Gateway and retry.`,
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves validation and provider failures when listing threads", async () => {
     const { run } = setupScopedThreadListing();
@@ -298,7 +303,7 @@ describe("runMessageAction plugin dispatch", () => {
     const provider = new GatewayProtocolRequestError({ code: "UNAVAILABLE", message });
     const invalid = new GatewayProtocolRequestError({
       code: "INVALID_REQUEST",
-      message: "invalid conversations.list params: at /threads: unexpected property 'notice'",
+      message: "invalid conversations.list params: at /threads: unexpected property 'import'",
     });
     retainGatewayResponsePayload(provider, undefined);
     retainGatewayResponsePayload(invalid, undefined);

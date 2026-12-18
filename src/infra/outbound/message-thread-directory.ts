@@ -60,8 +60,11 @@ export async function listKnownThreads(
       if (
         isGatewayProtocolResponseError(error) &&
         error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
-        error.message ===
-          "invalid conversations.list params: at root: unexpected property 'threads'"
+        (error.message ===
+          "invalid conversations.list params: at root: unexpected property 'threads'" ||
+          (batch &&
+            error.message ===
+              "invalid conversations.list params: at /threads: unexpected property 'import'"))
       ) {
         error.message += ". Update the Gateway and retry.";
       }
