@@ -210,13 +210,19 @@ it.each([
   },
 );
 
-it("resumes accepted imports without duplicates and refuses stopped or incomplete imports", async () => {
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("resumes accepted imports and describes partial failures ($name)", async (scenario) => {
+  const { name, identityName, snapshotName, label } = scenario;
+  const resume = name === "Birch Grove";
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const sessions = new Map<string, { key: string; sessionId: string }>();
   const sends: Record<string, unknown>[] = [];
-  let queued = true;
-  let disconnected = false;
+  let queued = resume;
+  let disconnected = !resume;
   let stopped = false;
   let terminalLost = false;
   const request = async (method: string, params: Record<string, unknown>) => {
@@ -228,7 +234,13 @@ it("resumes accepted imports without duplicates and refuses stopped or incomplet
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, binding: `agent:${id}` })) }
+            ? {
+                agents: ["ember", "birch"].map((id) => ({
+                  id,
+                  name: id === "birch" ? snapshotName : id,
+                  binding: `agent:${id}`,
+                })),
+              }
             : { missing: [] },
       };
     }
@@ -291,12 +303,17 @@ it("resumes accepted imports without duplicates and refuses stopped or incomplet
   const target = Object.assign(Object.create(host), {
     request,
     connection: { ...host.connection, canWrite: true },
-    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
+    agents: {
+      ...host.agents,
+      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
+    },
   });
   const invoke = () =>
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
-  await expect(invoke()).rejects.toThrow("Connection closed");
-  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  if (resume) {
+    await expect(invoke()).rejects.toThrow("Connection closed");
+  }
+  await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sessions.size).toBe(2);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId, index) => ({
@@ -308,11 +325,13 @@ it("resumes accepted imports without duplicates and refuses stopped or incomplet
       },
     })),
   );
-  stopped = true;
-  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
-  stopped = false;
-  terminalLost = true;
-  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  if (resume) {
+    stopped = true;
+    await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
+    stopped = false;
+    terminalLost = true;
+    await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
+  }
   expect(sends).toHaveLength(2);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
 });

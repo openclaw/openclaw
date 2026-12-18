@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -2162,16 +2161,11 @@ func TestTranslateDocBodyChunkedFallsBackForComponentLeafValidationFailure(t *te
 	}
 }
 
-func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
-	t.Parallel()
-
+func translateFlyFrontmatter(t *testing.T, translator docsTranslator) string {
+	t.Helper()
 	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "install")
-	if err := os.MkdirAll(sourcePath, 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	sourceFile := filepath.Join(sourcePath, "fly.md")
-	source := strings.Join([]string{
+	sourceFile := filepath.Join(docsRoot, "install", "fly.md")
+	writeFile(t, sourceFile, strings.Join([]string{
 		"---",
 		"title: Fly.io",
 		"summary: \"Step-by-step Fly.io deployment for OpenClaw with persistent storage and HTTPS\"",
@@ -2180,26 +2174,15 @@ func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
 		"  - Setting up Fly volumes, secrets, and first-run config",
 		"---",
 		"",
-	}, "\n")
-	if err := os.WriteFile(sourceFile, []byte(source), 0o644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
+	}, "\n"))
+	outputPath := processTestDoc(t, docsRoot, sourceFile, translator)
+	return readFixtureText(t, outputPath)
+}
 
-	skipped, outputPath, err := processFileDoc(context.Background(), docFrontmatterTranslator{}, docsRoot, sourceFile, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc returned error: %v", err)
-	}
-	if skipped {
-		t.Fatal("expected file to be processed")
-	}
-	if outputPath == "" {
-		t.Fatal("expected output path")
-	}
-	output, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output failed: %v", err)
-	}
-	text := string(output)
+func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
+	t.Parallel()
+
+	text := translateFlyFrontmatter(t, docFrontmatterTranslator{})
 	if !strings.Contains(text, "在 Fly.io 上逐步部署 OpenClaw，包含持久化存储和 HTTPS") {
 		t.Fatalf("expected translated summary in output:\n%s", text)
 	}
@@ -2214,38 +2197,7 @@ func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
 func TestProcessFileDocRejectsSuspiciousFrontmatterScalarExpansion(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "install")
-	if err := os.MkdirAll(sourcePath, 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	sourceFile := filepath.Join(sourcePath, "fly.md")
-	source := strings.Join([]string{
-		"---",
-		"title: Fly.io",
-		"summary: \"Step-by-step Fly.io deployment for OpenClaw with persistent storage and HTTPS\"",
-		"read_when:",
-		"  - Deploying OpenClaw on Fly.io",
-		"  - Setting up Fly volumes, secrets, and first-run config",
-		"---",
-		"",
-	}, "\n")
-	if err := os.WriteFile(sourceFile, []byte(source), 0o644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
-
-	skipped, outputPath, err := processFileDoc(context.Background(), docFrontmatterFallbackTranslator{}, docsRoot, sourceFile, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc returned error: %v", err)
-	}
-	if skipped {
-		t.Fatal("expected file to be processed")
-	}
-	output, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output failed: %v", err)
-	}
-	text := string(output)
+	text := translateFlyFrontmatter(t, docFrontmatterFallbackTranslator{})
 	if strings.Contains(text, "<frontmatter>") || strings.Contains(text, "<body>") {
 		t.Fatalf("expected suspicious frontmatter expansion to be rejected:\n%s", text)
 	}
