@@ -24,14 +24,17 @@ export function displayAliases(
     return !labelled || !known.has(key(labelled[1]!));
   });
 }
-export function agentDisplayName(
-  id: string | undefined,
-  agents: readonly ControlUiAgent[],
-  fallbackAgents?: readonly ControlUiAgent[],
-) {
+export function agentDisplayName(id: string | undefined, agents: readonly ControlUiAgent[]) {
   if (!id) {
     return undefined;
   }
+  return agentFriendlyName(id, agents) ?? id;
+}
+export function agentFriendlyName(
+  id: string,
+  agents: readonly ControlUiAgent[],
+  fallbackAgents?: readonly ControlUiAgent[],
+) {
   const agent = agents.find((candidate) => candidate.id === id);
   const name = agent?.identity?.name?.trim() || agent?.name?.trim();
   if (name) {

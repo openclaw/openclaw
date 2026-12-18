@@ -1,7 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { agentDisplayName } from "./knowledge-presentation.js";
+import { agentFriendlyName } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -171,7 +171,7 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
   const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
-    const agent = agentDisplayName(id, host.agents.rows, agents);
+    const agent = agentFriendlyName(id, host.agents.rows, agents);
     return new MemoryImportError(
       t(`knowledge.scribes.${reason}${agent ? "" : "Unnamed"}`, { agent: agent ?? "" }),
     );

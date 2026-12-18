@@ -21,7 +21,6 @@ export function storeBar(
   snapshot: Snapshot,
   viewing: string,
   names: Names,
-  labels: Names,
   select: (agent: string) => void,
   openSettings: () => void,
 ) {
@@ -31,7 +30,7 @@ export function storeBar(
   const wrap = el("span", undefined, "knowledge-select"),
     menu = el("select");
   for (const agent of snapshot.agents) {
-    const option = el("option", labels(agent.id));
+    const option = el("option", names(agent.id));
     option.value = agent.id;
     option.selected = agent.id === viewing;
     menu.append(option);
@@ -59,7 +58,7 @@ export function storeNotice(
   entry: StoreEntry | undefined,
   state: string,
   agentName: string,
-  names: (agentId: string) => string | undefined,
+  names: Names,
   openSettings: () => void,
   retry: () => void,
 ) {
@@ -132,7 +131,6 @@ export function storesSection(
   snapshot: Snapshot,
   viewing: string,
   names: Names,
-  labels: Names,
   change: (agent: string, mode: StoreChange["kind"]) => void,
 ) {
   const root = el("div", undefined, "knowledge-stores");
@@ -162,7 +160,7 @@ export function storesSection(
     const row = el("div", undefined, "knowledge-assignment");
     row.setAttribute("role", "row");
     const who = el("span", undefined, "knowledge-assignment-agent");
-    who.append(el("strong", labels(agent.id)));
+    who.append(el("strong", names(agent.id)));
     if (agent.id === viewing) {
       who.append(el("span", t("knowledge.versions.viewing"), "chip knowledge-chip"));
     }
@@ -188,7 +186,7 @@ export function storesSection(
       who,
       store,
       access,
-      changeMenu(snapshot, agent.id, names, labels(agent.id), (mode) => change(agent.id, mode)),
+      changeMenu(snapshot, agent.id, names, (mode) => change(agent.id, mode)),
     ];
     for (const cell of cells) {
       cell.setAttribute("role", "cell");
@@ -229,7 +227,6 @@ function changeMenu(
   snapshot: Snapshot,
   agentId: string,
   names: Names,
-  agentLabel: string,
   pick: (mode: StoreChange["kind"]) => void,
 ) {
   const wrap = el("span", undefined, "knowledge-change");
@@ -238,7 +235,7 @@ function changeMenu(
     () => undefined,
     "knowledge-button knowledge-small",
   );
-  trigger.setAttribute("aria-label", t("knowledge.stores.changeFor", { agent: agentLabel }));
+  trigger.setAttribute("aria-label", t("knowledge.stores.changeFor", { agent: names(agentId) }));
   trigger.setAttribute("aria-haspopup", "menu");
   const entry = storeOf(snapshot, agentId),
     agent = snapshot.agents.find((a) => a.id === agentId)!;

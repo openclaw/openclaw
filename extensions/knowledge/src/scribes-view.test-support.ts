@@ -147,7 +147,7 @@ export function fixture(world: {
     s: { context: { host }, scribe: "", stoppingImports: new Set(), tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
-    agentName: (id: string) => (id === "main" ? "Main" : undefined),
+    displayName: (id: string) => (id === "main" ? "Main" : id),
     announce: vi.fn(),
     errorText: (error: unknown) => String(error),
     load,

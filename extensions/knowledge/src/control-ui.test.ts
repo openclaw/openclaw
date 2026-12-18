@@ -26,7 +26,6 @@ function mount(
     actions: Record<string, unknown>;
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
-    agents?: UI.ControlUiAgent[];
     admin?: boolean;
     jobs?: { id: string; effectiveAgentId: string; declarationKey: string; enabled: boolean }[];
   },
@@ -73,7 +72,6 @@ function mount(
   );
   const registerAction = vi.fn<UI.ControlUiHost["ui"]["registerAction"]>(() => () => {});
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
-  const subscribe = vi.fn<UI.ControlUiHost["subscribe"]>(() => () => {});
   const controller = new AbortController();
   const host = {
     pluginId: "knowledge",
@@ -87,17 +85,13 @@ function mount(
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
-    subscribe,
+    subscribe: () => () => {},
     sessions: {
       get rows() {
         return roster();
       },
     },
-    agents: {
-      rows: fixture?.agents ?? [{ id: "main", name: "Main" }],
-      selectedId: "main",
-      defaultId: "main",
-    },
+    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main", defaultId: "main" },
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
@@ -120,8 +114,7 @@ function mount(
     document.body.replaceChildren();
   });
   const release = (name: string) => gates.get(name)?.resolve();
-  const notify = () => subscribe.mock.calls.forEach(([listener]) => listener());
-  return { calls, release, gates, request, roster, host, registerAction, notify };
+  return { calls, release, gates, request, roster, host, registerAction };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -136,18 +129,16 @@ const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
 
 it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
-  const agents: UI.ControlUiAgent[] = [{ id: "main" }];
-  const { request, calls, notify } = mount(
+  const { request, calls } = mount(
     [],
     [],
     {},
     {
       admin: true,
-      agents,
       actions: {
         stores_snapshot: {
           defaultAgent: "main",
-          agents: [{ id: "main", name: "main", supported: true, binding: "agent:main" }],
+          agents: [{ id: "main", name: "Main", supported: true, binding: "agent:main" }],
           stores: [
             {
               binding: "agent:main",
@@ -164,10 +155,6 @@ it("schedules only weekly consolidation for a new writable store without running
     },
   );
   await vi.waitFor(() => expect(calls).toContain("cron.add"));
-  await shows("Agent’s knowledge doesn’t exist yet");
-  await shows("It’s created the first time your agent uses knowledge.");
-  expect($(".knowledge-store-context")?.textContent).toContain("Agent’s knowledge");
-  expect($(".knowledge-agent-select option")?.textContent).toBe("main");
   expect(request).toHaveBeenCalledWith(
     "cron.add",
     expect.objectContaining({
@@ -181,14 +168,6 @@ it("schedules only weekly consolidation for a new writable store without running
     }),
   );
   expect(calls.filter((name) => name.startsWith("cron."))).toEqual(["cron.add"]);
-  agents.splice(0, 1, { id: "main", name: "Agent" });
-  notify();
-  await vi.waitFor(() =>
-    expect($(".knowledge-agent-select option")).toMatchObject({
-      textContent: "Agent",
-      value: "main",
-    }),
-  );
 });
 
 it.each([
@@ -235,7 +214,7 @@ it.each([
   { name: "Birch Grove", snapshotName: "birch", label: "Birch Grove" },
   { name: " ", snapshotName: "birch", label: "An agent" },
   { name: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("preserves import targets for $label", async (scenario) => {
+])("describes partial import failures ($name)", async (scenario) => {
   const { name, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];

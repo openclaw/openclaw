@@ -155,8 +155,7 @@ export default defineControlUiPlugin({
         toolbar.after(updates);
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
-        const agentName = (id = s.agentId) =>
-          agentDisplayName(id, s.context.host.agents.rows, s.storesSnapshot?.agents);
+        const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
         const askLabel = () =>
           t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
         const searchPlaceholder = () =>
@@ -325,8 +324,10 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        const displayName = (id: string) => agentName(id) ?? t("knowledge.stores.agent");
-        const agentLabel = (id: string) => agentName(id) ?? id;
+        const displayName = (id: string) =>
+          agentDisplayName(id, s.context.host.agents.rows) ??
+          s.storesSnapshot?.agents.find((a) => a.id === id)?.name ??
+          id;
         const viewedAgent = () => s.viewing || s.storesSnapshot?.defaultAgent || s.agentId;
         const announce = (text: string) => {
           announcer.textContent = "";
@@ -377,20 +378,15 @@ export default defineControlUiPlugin({
           const signature = JSON.stringify([
             s.storesSnapshot,
             viewedAgent(),
-            s.storesSnapshot?.agents.map((agent) => agentLabel(agent.id)),
+            s.storesSnapshot?.agents.map((agent) => displayName(agent.id)),
           ]);
           if (signature !== s.storeContextSignature) {
             s.storeContextSignature = signature;
             storeContext.replaceChildren();
             if (s.storesSnapshot?.agents.length) {
               storeContext.append(
-                storeBar(
-                  s.storesSnapshot,
-                  viewedAgent(),
-                  displayName,
-                  agentLabel,
-                  selectAgent,
-                  () => openSettings("stores"),
+                storeBar(s.storesSnapshot, viewedAgent(), displayName, selectAgent, () =>
+                  openSettings("stores"),
                 ),
               );
             }
@@ -421,12 +417,10 @@ export default defineControlUiPlugin({
           announce(
             entry
               ? t("knowledge.page.viewingStore", {
-                  agent: agentName(agent) ?? t("knowledge.common.yourAgent"),
-                  store: storeLabel(entry, agentName),
+                  agent: displayName(agent),
+                  store: storeLabel(entry, displayName),
                 })
-              : t("knowledge.page.viewing", {
-                  agent: agentName(agent) ?? t("knowledge.common.yourAgent"),
-                }),
+              : t("knowledge.page.viewing", { agent: displayName(agent) }),
           );
           renderStoreContext();
           s.tab = s.tab === "settings" || s.tab === "scribes" ? s.tab : "recent";
@@ -530,7 +524,7 @@ export default defineControlUiPlugin({
                       : undefined,
                     s.storeState,
                     agentName() ?? t("knowledge.common.yourAgent"),
-                    agentName,
+                    displayName,
                     () => openSettings("stores"),
                     () => void refresh(),
                   ),
@@ -638,7 +632,7 @@ export default defineControlUiPlugin({
             namesChanged = names !== nextNames;
           names = nextNames;
           if (namesChanged) {
-            renderStoreContext();
+            renderAgentCopy();
           }
           if (namesChanged && s.viewReady && connected) {
             root.querySelector(".knowledge-chat-handoff")?.remove();

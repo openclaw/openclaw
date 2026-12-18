@@ -12,12 +12,10 @@ export const andList = (xs: string[]) =>
     ? xs.join("")
     : t("knowledge.common.andList", { items: xs.slice(0, -1).join(", "), last: xs.at(-1)! });
 
-export const storeLabel = (entry: StoreEntry, names: (agentId: string) => string | undefined) =>
+export const storeLabel = (entry: StoreEntry, names: Names) =>
   entry.kind === "named"
     ? entry.label
-    : t("knowledge.stores.ownStore", {
-        agent: names(entry.owner!) ?? t("knowledge.stores.agent"),
-      });
+    : t("knowledge.stores.ownStore", { agent: names(entry.owner!) });
 export const storeOf = (snapshot: Snapshot, agentId: string) => {
   const binding = snapshot.agents.find((a) => a.id === agentId)?.binding;
   return binding ? snapshot.stores.find((s) => s.binding === binding) : undefined;

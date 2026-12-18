@@ -65,7 +65,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     banner,
     updates,
     recentBack,
-    agentName,
+    displayName,
     announce,
     viewKey,
     load,
@@ -160,8 +160,8 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
             ? "knowledge.page.storeChangedLink"
             : "knowledge.page.storeChanged",
           {
-            agent: agentName(report.agent) ?? t("knowledge.stores.agent"),
-            store: entry ? storeLabel(entry, agentName) : t("knowledge.page.anotherStore"),
+            agent: displayName(report.agent),
+            store: entry ? storeLabel(entry, displayName) : t("knowledge.page.anotherStore"),
           },
         ),
       );
