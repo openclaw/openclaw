@@ -16,7 +16,10 @@ import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJob } from "../types.js";
-import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
+import {
+  abortActiveCronTaskRuns,
+  getSuspensionVisibleCronTaskRunCount,
+} from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
 import { stop } from "./ops-lifecycle.js";
 import { waitForCronJobRun } from "./run-queue.js";
@@ -596,6 +599,42 @@ it.each(["one-shot", "recurring"])(
       runner.result.resolve(done);
       cleanup.resolve();
       await drain(first);
+    }
+  },
+);
+
+it.each([true, false])(
+  "uses the settled restart transcript only for the same run key (same: %s)",
+  async (sameKey) => {
+    const job = dueJob("restart-compaction", { delivery: { mode: "none" } });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const sessionKey = "agent:main:cron:restart-compaction:run:original";
+    const { state, jobState } = await fixture(job, {
+      runIsolatedAgentJob: async ({ onExecutionStarted }) => {
+        onExecutionStarted?.({ jobId: job.id, sessionKey, sessionId: "original" });
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "error",
+          interruptedByRestart: true,
+          sessionKey: sameKey ? sessionKey : "agent:main:cron:other:run:other",
+          sessionId: "compacted",
+        };
+      },
+    });
+    const tick = onTimer(state);
+    try {
+      await entered.promise;
+      expect(abortActiveCronTaskRuns()).toBe(1);
+      await tick;
+      release.resolve();
+      await waitForCronJobRun(state, job.id);
+      expect(jobState().restartResume?.sessionId).toBe(sameKey ? "compacted" : "original");
+    } finally {
+      release.resolve();
+      stop(state);
+      await drain(tick);
     }
   },
 );

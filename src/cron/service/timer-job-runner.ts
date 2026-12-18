@@ -40,6 +40,7 @@ import {
   type CronCoreRunOutcome,
   type CronRunProgress,
   resolveInterruptedRunProgress,
+  settledRestartSessionId,
   withPrimaryWebhookInterruption,
   withPrimaryWebhookTrace,
 } from "./timer-job-runner.interruption.js";
@@ -491,7 +492,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
       (result) => {
         executionPending = false;
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
-        return { hadPotentialSideEffects };
+        return {
+          hadPotentialSideEffects,
+          sessionId: result.sessionId,
+          sessionKey: result.sessionKey,
+        };
       },
       () => {
         executionPending = false;
@@ -501,11 +506,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
+        const cancelled = await createInterruptionOutcome(
+          "cancelled",
+          watchdog?.activeExecution() ?? untimedExecution,
+        );
         return {
-          ...(await createInterruptionOutcome(
-            "cancelled",
-            watchdog?.activeExecution() ?? untimedExecution,
-          )),
+          ...cancelled,
+          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
           ...(executionPending ? { executionSettlement } : {}),
           ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
