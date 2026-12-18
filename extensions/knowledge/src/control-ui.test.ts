@@ -211,11 +211,11 @@ it.each([
 );
 
 it.each([
-  { name: "Birch Grove", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", snapshotName: "birch", label: "An agent" },
-  { name: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
 ])("describes partial import failures ($name)", async (scenario) => {
-  const { name, snapshotName, label } = scenario;
+  const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
@@ -265,7 +265,10 @@ it.each([
   const target = Object.assign({}, host, {
     request,
     connection: { ...host.connection, canWrite: true },
-    agents: { ...host.agents, rows: name === undefined ? [] : [{ id: "birch", name }] },
+    agents: {
+      ...host.agents,
+      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
+    },
     sessions: { ...host.sessions, create },
   });
   await expect(

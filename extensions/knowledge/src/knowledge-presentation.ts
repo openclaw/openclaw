@@ -28,20 +28,8 @@ export function agentDisplayName(id: string | undefined, agents: readonly Contro
   if (!id) {
     return undefined;
   }
-  return agentFriendlyName(id, agents) ?? id;
-}
-export function agentFriendlyName(
-  id: string,
-  agents: readonly ControlUiAgent[],
-  fallbackAgents?: readonly ControlUiAgent[],
-) {
   const agent = agents.find((candidate) => candidate.id === id);
-  const name = agent?.identity?.name?.trim() || agent?.name?.trim();
-  if (name) {
-    return name;
-  }
-  const fallback = fallbackAgents?.find((candidate) => candidate.id === id)?.name?.trim();
-  return fallback && fallback !== id ? fallback : undefined;
+  return agent?.identity?.name?.trim() || agent?.name?.trim() || id;
 }
 export function confidenceView(
   confidence?: Pick<NonNullable<Envelope["attribution_confidence"]>, "level" | "basis">,
