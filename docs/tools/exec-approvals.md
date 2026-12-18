@@ -1,5 +1,5 @@
 ---
-summary: "Host exec approvals: policy knobs, allowlists, and the YOLO/strict workflow"
+summary: "Host exec approvals: policy knobs, allowlists, standing grants, and the approval flow"
 read_when:
   - Configuring exec approvals or allowlists
   - Inspecting or revoking durable MCP tool grants
@@ -44,12 +44,11 @@ readable. This restriction does not apply to creators, administrators, role-wide
 approval scopes and reviewer/device bindings still govern every caller.
 
 The Gateway records the initiating profile from authenticated turn authority,
-not tool arguments or an approval request payload. Older or unattributed
-approvals do not qualify as an invitee's own requests; their visibility to other
-callers is unchanged. The restriction covers exec, plugin, and system-agent
-requests, generic lookup and history, session events and replay, and approval
-notifications. Server-authenticated channel routes retain their separate
-reviewer custody checks; an invitation never lets an agent approve its own action.
+not tool arguments or an approval request payload. Unattributed approvals do not
+qualify as an invitee's own requests. The restriction covers exec, plugin, and
+system-agent requests, generic lookup and history, session events and replay, and
+approval notifications. Server-authenticated channel routes keep their separate
+reviewer checks; an invitation never lets an agent approve its own action.
 
 ## Where it applies
 
@@ -65,7 +64,7 @@ Exec approvals are enforced locally on the execution host:
 - Approvals reduce accidental execution risk, but are **not** a per-user auth boundary or filesystem read-only policy.
 - Once approved, a command can mutate files according to the selected host or sandbox filesystem permissions.
 - Approved node-host runs bind the exact execution context: cwd, exact argv, env binding when present, and pinned executable path when applicable.
-- Gateway approval-backed commands bind every resolved command-segment executable before review and re-check it before launch. Node hosts capture these identities during local policy evaluation and re-check before dispatch. This does not cover inner shell executables across a remote human approval wait. Protected executables use resolved real-path identity only. Writable executables also use a content hash. A changed resolution during the bound window, including a new executable earlier on `PATH`, denies the run. Identity-only binding preserves otherwise eligible `allow-always` decisions. See [Interpreter/runtime commands](/tools/exec-approvals-advanced#interpreter%2Fruntime-commands).
+- Approval-backed commands bind every resolved command-segment executable and re-check it before launch. A changed resolution, including a new executable earlier on `PATH`, denies the run. See [Interpreter/runtime commands](/tools/exec-approvals-safe-bins#interpreter%2Fruntime-commands).
 - For shell scripts and direct interpreter/runtime file invocations, OpenClaw also tries to bind one concrete local file operand. If that file changes after approval but before execution, the run is denied instead of executing drifted content.
 - File binding is best-effort, not a complete model of every interpreter/runtime loader path. If exactly one concrete local file cannot be identified, OpenClaw refuses to mint an approval-backed run rather than pretend full coverage.
 
@@ -97,6 +96,22 @@ headless node checks approvals and runs commands locally by default. See
 [macOS permissions](/platforms/mac/permissions#apple-events-automation) to
 check which app needs Automation access.
 
+### macOS IPC flow
+
+This flow applies to the app's built-in node and to headless nodes started with
+`OPENCLAW_NODE_EXEC_HOST=app`. A headless node runs commands locally by default.
+
+```
+Gateway -> Node Service (WS)
+                 |  IPC (UDS + token + HMAC + TTL)
+                 v
+             Mac App (UI + approvals + system.run)
+```
+
+- Unix socket mode `0600`, token stored in the local client credentials store.
+- Same-UID peer check.
+- Challenge/response (nonce + HMAC token + request hash) + short TTL.
+
 ## Inspecting the effective policy
 
 | Command                                                          | What it shows                                                                                         |
@@ -126,19 +141,6 @@ file as the source of truth.
 If the companion app UI is **not available**, any request that would
 normally prompt is resolved by the **ask fallback** (default: `deny`).
 
-<Tip>
-Native chat approval clients can seed channel-specific affordances on the
-pending approval message. Matrix seeds reaction shortcuts (`✅` allow once,
-`♾️` allow always, `❌` deny) while still leaving `/approve ...` in the
-message as a fallback.
-</Tip>
-
-For native chat approval surfaces, a node exec waits for the decision within
-the originating tool call and returns the command output there. Closing or
-cancelling that turn invalidates its pending authority. A late approval cannot
-restart it. A typed `SYSTEM_RUN_DENIED` result means the node rejected execution,
-not that the command may have run.
-
 ## Settings and storage
 
 Approval policy lives in the selected shared state database on the execution host.
@@ -157,77 +159,53 @@ $OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config
 
 The `#exec_approvals_config` suffix is a display locator for the singleton row,
 not part of the database filename. With PostgreSQL selected, that row lives in
-the selected PostgreSQL database. The local `state/openclaw.sqlite` is only the
-engine anchor and contains no approval policy. The row keeps the JSON document
-shown below as its authoritative value.
+the selected PostgreSQL database. The row keeps the JSON document shown below.
 
-The macOS app reads and edits this policy through bounded operations in the
-local OpenClaw CLI on both engines. Packaged apps use their matching bundled CLI,
-including on remote-only Macs that have never prepared a local Gateway runtime.
-An older CLI on `PATH` does not replace this private approval operation. The
+The macOS app reads and edits this policy through its matching bundled CLI,
+including on remote-only Macs. An older CLI on `PATH` does not replace it. The
 selected profile, state directory, and explicit config path still select the
-local policy owner. The CLI routes to the running shared-state
-owner, or acquires exclusive offline custody when no owner is running. It never
-falls back to opening the shared database from Swift. Saving a policy requires
-the last observed hash; a stale save fails and must be reloaded. Gateway and
-headless execution enforce the same policy through the shared owner.
+local policy. Saving a policy requires the last observed hash; a stale save
+fails and must be reloaded. Policy edits that keep a pending command allowed do
+not deny it.
 
-The native final commit re-authorizes the command against the current effective
-policy inside the locked write transaction. Policy edits that keep the command
-allowed do not deny it; execution does not require an unchanged policy hash.
-
-An unavailable owner or PostgreSQL database denies native execution with an
+An unavailable policy owner or PostgreSQL database denies native execution with an
 `Exec policy unavailable` diagnostic. Inspect `openclaw gateway status` and the
 selected database, or update the app if its bundled operation is missing.
 Unbundled development builds need a matching local CLI. Stopping the Gateway
-permits offline policy operations only when the
-selected database remains reachable. A policy snapshot shown in the UI is for
-display; it cannot authorize execution.
+permits offline policy operations only when the selected database remains
+reachable. A policy snapshot shown in the UI cannot authorize execution.
 
 Socket paths and authentication tokens live separately in the local
-`client/credentials.sqlite` store under the resolved client state root. They never
-enter the shared policy row or its compare-and-swap hash. The default approval
-socket is `$OPENCLAW_STATE_DIR/exec-approvals.sock` when the variable is set.
-Otherwise, `exec-approvals.sock` is in the active profile's state directory
-(`~/.openclaw` or `~/.openclaw-<profile>`).
+`client/credentials.sqlite` store under the resolved client state root. The
+default approval socket is `$OPENCLAW_STATE_DIR/exec-approvals.sock` when the
+variable is set. Otherwise, `exec-approvals.sock` is in the active profile's
+state directory (`~/.openclaw` or `~/.openclaw-<profile>`).
 
-The native policy cutover does not change the shared schema or move policy data.
 Keep the app and local CLI compatible when updating or rolling back. An older
-app that is still admitted on SQLite reads the same shared policy row; it cannot
-read PostgreSQL policy. Existing refusal of retired shared credential access
-still requires updating the app and running the matching Doctor repair. A new
-app with an older CLI or Gateway that lacks the owner operation denies execution
-with a diagnostic. Rollback requires a compatible app, CLI, and policy format;
-restoring an older policy snapshot would rewind permissions and is not a
-rollback step.
+app reads the same SQLite policy row but cannot read PostgreSQL policy. A new
+app with an older CLI or Gateway that lacks the policy operation denies
+execution with a diagnostic. Restoring an older policy snapshot rewinds
+permissions and is not a rollback step.
 
 State directories are independent trust scopes. When `OPENCLAW_STATE_DIR`
 points somewhere else, OpenClaw never imports or archives approvals from the
 default state directory. Configure approvals separately for the custom state
 directory. If the active state directory still contains a legacy
 `exec-approvals.json`, stop the Gateway and run `openclaw doctor --fix` once to
-import it. Doctor also imports legacy
-`plugin-binding-approvals.json` only when it belongs to the active state
-directory.
+import it. Doctor also imports legacy `plugin-binding-approvals.json` only when
+it belongs to the active state directory.
 
-Legacy allowlist entries may contain `null` for `lastUsedAt` or
-`lastUsedCommand`. Doctor treats those two usage fields as absent during
-import, including when the config still needs repair. This does not relax
-validation of the current policy: other malformed fields or conflicting legacy
-policies remain preserved for operator recovery. The Gateway and node host start
-degraded with canonical SQLite approvals still authoritative; they never import
-conflicting policy or socket credentials. Doctor and updates report a retained
-conflict as a warning and continue their other repairs. Without canonical policy, exec approvals
-remain unavailable until migration succeeds. Status and Doctor report the retained
-startup warning, including the possibility that an older node host or external
-writer is still changing the legacy file. Stop those writers and reconcile the
-retained file with the intended policy, preserving SQLite policy, then run
-`openclaw doctor --fix` against the same state directory. Legacy-only valid policy
-still imports automatically at startup, and byte-identical legacy copies are removed
-by the migration owner. After repair, verify with
+Doctor treats `null` `lastUsedAt` or `lastUsedCommand` values in legacy
+allowlist entries as absent. Other malformed fields or conflicting legacy
+policies are preserved for recovery: the Gateway and node host start degraded
+with SQLite approvals still authoritative, and Status and Doctor report the
+retained warning. Without canonical policy, exec approvals remain unavailable
+until migration succeeds. Stop any older node host or external writer still
+changing the legacy file, reconcile it with the intended policy, then run
+`openclaw doctor --fix` against the same state directory. Verify with
 `openclaw approvals get` using the same state directory.
 
-Example shared policy (socket credentials are held by the local client owner):
+Example shared policy (socket credentials are held by the local client):
 
 ```json
 {
@@ -389,10 +367,7 @@ verdict. The reviewer may grant one low- or medium-risk execution, return a deni
 reason to the agent, or ask a human. Gateway commands must pass mutable-file
 binding checks, but do not need a rendered command with pinned paths to receive
 review. POSIX login or interactive shell wrappers skip the reviewer and require
-human approval when binding succeeds because their implicit startup files are outside
-operand binding. Existing binding rejections, including interactive code-loading forms,
-remain denied.
-See [Exec modes](/tools/exec#modes) for binding limits and escalation.
+human approval; see [Interpreter/runtime commands](/tools/exec-approvals-safe-bins#interpreter%2Fruntime-commands).
 `Codex app-server` command approvals that reach the reviewer fallback ask a
 human because their approval requests do not expose an enforceable resolved
 executable.
@@ -443,7 +418,7 @@ explicitly when a no-UI approval prompt should fall back to allow.
 
 - `tools.exec.host=auto` chooses **where** exec runs: sandbox when available, otherwise gateway.
 - YOLO chooses **how** host exec is approved: `security=full` plus `ask=off`.
-- YOLO does **not** add a separate heuristic command-obfuscation approval gate on top of the configured host exec policy. Exec has no script-preflight rejection layer in any mode. Node preparation still reads the target policy and resolves the working directory once. If both sides allow full/off and strict inline eval is disabled, ordinary path aliases and inline scripts do not require approval binding. Restrictive policy and later policy changes remain enforced.
+- YOLO does **not** add a separate heuristic command-obfuscation approval gate on top of the configured host exec policy. Exec has no script-preflight rejection layer in any mode. If both sides allow full/off and strict inline eval is disabled, ordinary path aliases and inline scripts do not require approval binding. Restrictive policy and later policy changes remain enforced.
 - `auto` does not make node or gateway routing a free override from a sandboxed session. Per-call `host=node` and `host=gateway` requests are allowed from `auto` only when no sandbox runtime is active. For a stable non-auto default, set `tools.exec.host` or use `/exec host=...` explicitly.
 
 </Warning>
@@ -491,8 +466,7 @@ openclaw exec-policy preset yolo
 ```
 
 Updates both local `tools.exec.host/security/ask` and the local approvals
-file defaults (including `askFallback: "full"`). It is intentionally
-local-only and requires exclusive offline ownership of the selected state. Stop a
+file defaults (including `askFallback: "full"`). It is local-only: stop a
 running Gateway through its service owner before using `exec-policy set` or
 `preset`; these commands refuse before changing policy while another live Gateway
 owns the state. To change gateway-host or node-host approvals remotely, use
@@ -628,12 +602,11 @@ Generated `allow-always` entries are bound to both the exact argv and the workin
 directory where you approved them. Choosing **Always allow here** authorizes the
 same command only in that directory. Running it elsewhere is an allowlist miss.
 
-Generated entries saved before 2026.8.1 are not directory-bound and are inactive
-after upgrading. `openclaw update` removes them during its automatic Doctor pass,
-or you can run `openclaw doctor --fix` yourself. Rerun an affected workflow and
-choose **Always allow here** to create the replacement. Manual allowlist rules
-are not changed. For a manual path-only rule, omit both `source` and
-`argPattern`.
+Generated entries saved before 2026.8.1 are not directory-bound and are inactive.
+`openclaw update` or `openclaw doctor --fix` removes them. Rerun an affected
+workflow and choose **Always allow here** to create the replacement. Manual
+allowlist rules are not changed. For a manual path-only rule, omit both `source`
+and `argPattern`.
 
 Each allowlist entry supports:
 
@@ -648,6 +621,54 @@ Each allowlist entry supports:
 | `lastUsedCommand`  | Last command that matched; omitted for generated hashed argv entries     |
 | `lastResolvedPath` | Last resolved binary path                                                |
 
+### Shell chaining, wrappers, and multiplexers
+
+Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment
+satisfies the allowlist (including safe bins or skill auto-allow). Redirections
+remain unsupported in allowlist mode. Command substitution (`$()` / backticks) is
+rejected during allowlist parsing, including inside double quotes; use single
+quotes if you need literal `$()` text. Standalone variable assignments whose
+value uses arithmetic (`$((...))`) or braced (`${...}`) expansion, or whose name
+or compound-array value has a subscript, are also rejected because bash can evaluate
+them recursively; plain `x=$HOME` and unkeyed arrays are still allowed. Leading environment assignments
+(`NAME=value cmd` and `NAME+=value cmd`) are never satisfied by the allowlist
+alone.
+
+On macOS companion-app approvals, raw shell text containing shell control or
+expansion syntax (`&&`, `||`, `;`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`) is
+treated as an allowlist miss unless the shell binary itself is allowlisted.
+
+For shell wrappers (`bash|sh|zsh ... -c/-lc`), request-scoped env overrides are
+reduced to a small explicit allowlist (`TERM`, `LANG`, `LC_*`, `COLORTERM`,
+`NO_COLOR`, `FORCE_COLOR`).
+
+For `allow-always` decisions in allowlist mode, transparent dispatch wrappers
+(for example `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`) persist the
+inner executable path instead of the wrapper path. Shell multiplexers
+(`busybox`, `toybox`) are unwrapped for shell applets (`sh`, `ash`, etc.) the
+same way. If a wrapper or multiplexer cannot be safely unwrapped, no allowlist
+entry is persisted automatically.
+
+Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
+`yarn exec|dlx`, `bunx`) resolve commands through the project or registry. Their
+allowlist entries therefore match the package manager itself. "Always allow
+here" binds the manager's complete arguments and working directory, so repeating
+the approved command does not prompt again. An entry for `git` does not cover
+`npx git status`; existing inner-command grants require a fresh approval for
+the package-manager command. A manual path-only entry for `npx` grants broad
+access to that package manager. The existing one-shot restrictions for
+`--package`, `-C`, `--workspace`, and inline shell commands still apply.
+
+If you allowlist interpreters like `python3` or `node`, prefer
+`tools.exec.strictInlineEval=true` so inline eval still requires reviewer or
+explicit approval. In strict mode, `allow-always` can still persist benign
+interpreter/script invocations, but inline-eval carriers are not persisted
+automatically.
+
+## Safe bins and interpreters
+
+See [Safe bins and interpreters](/tools/exec-approvals-safe-bins) for safe bins, interpreter binding, and auto-allowed skill CLIs.
+
 ## MCP tool grants
 
 For Gateway-hosted Codex runs, **Allow Always** can save a durable grant for one
@@ -661,9 +682,9 @@ For an agent literally named `default`, OpenClaw offers only `allow-once` or
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin
 servers, and computer-use servers do not receive OpenClaw MCP tool grants.
-OpenClaw only mints when durable persistence is offered and it can unambiguously
-match the approval to a live Gateway-owned tool call. Missing or ambiguous
-correlation retains Codex's existing native/session behavior instead.
+OpenClaw only mints a grant when durable persistence is offered and it can
+unambiguously match the approval to a live Gateway-owned tool call. Otherwise
+Codex's native/session behavior applies.
 
 Grants apply when the server's `codex.defaultToolsApprovalMode` is `auto` or
 unspecified. Explicit `prompt` wins over a stored grant and keeps asking.
@@ -673,7 +694,6 @@ Explicit `approve` already bypasses per-call approval. See
 The durable grant is read when OpenClaw next prepares the Codex thread
 configuration and hook registration, such as for a new session or after a
 restart. The current session continues using Codex's remembered decision.
-OpenClaw does not reload grants for every tool call.
 
 To inspect grants, run `openclaw approvals get --gateway`. To revoke one,
 export the document, remove its entry from `agents.<agentId>.mcpTools`, and
@@ -702,21 +722,18 @@ surface is connected, the scheduled run waits for the decision like an
 interactive run. Automations are single-flight, so at most one card per job
 is pending at a time. With no approval surface connected, the request is
 denied immediately and the run's error explains the policy fix. Node-host
-automation execs keep the fully headless policy (no cards) until node
-execution gains its own standing-grant path.
+automation execs keep the fully headless policy (no cards).
 
 When an approval originates from an automation's isolated run, resolving it
 with **Always allow** does not write a JSON allowlist entry. Instead the
 Gateway mints a scoped standing grant bound to that exact agent, automation,
 job configuration, and operation (command text, working directory, and
 requested environment). Later occurrences of the same job execute that exact
-operation without prompting while the grant is valid. The approval card says
-so up front: automation approvals carry a scope line describing exactly what
-Always allow will mint.
+operation without prompting while the grant is valid. Automation approval cards
+carry a scope line describing exactly what Always allow will mint.
 
-Card and ledger previews truncate sanitized text without splitting UTF-16 surrogate pairs.
-Discord and Slack pending exec cards keep the beginning and end of long commands
-at whole-grapheme boundaries, with a marker showing how many characters were hidden.
+Discord and Slack pending exec cards keep the beginning and end of long commands,
+with a marker showing how many characters were hidden.
 When `gateway.publicOrigin` is configured and the Control UI is enabled, shortened
 cards also include a **Review in OpenClaw** link to the full command.
 Those display limits do not shorten the command, working directory, or
@@ -729,9 +746,8 @@ substantive definition changes, even if a later edit restores the earlier
 definition. Pausing and re-enabling the unchanged automation preserves the
 grant. The grant also stops matching when the command, working directory, or
 environment differs by even one byte, when it is revoked or expired, or when
-the original approval record is gone. Each use checks the current grant and
-approval rows. Once a use commits, it authorizes that one start; a revocation
-or job edit can race that checked launch. Run liveness and host policy are still
+the original approval record is gone. A revocation or job edit can race a launch
+that already consumed the grant. Run liveness and host policy are still
 checked immediately before the process spawns.
 Mutable file operands and commands that require explicit review (heredocs,
 strict inline eval, audit suppression) keep prompting per occurrence.
@@ -749,7 +765,7 @@ prompt and without the file check. To require a fresh review, revoke the grant
 
 ### Grant lifetime
 
-By default a grant lives **until revoked** — the same meaning Always allow
+By default a grant lives **until revoked**, the same meaning Always allow
 has everywhere else in the product. Terms freeze at mint time and never
 change retroactively:
 
@@ -767,9 +783,9 @@ change retroactively:
 
 Every standing grant is visible and revocable:
 
-- **Control UI**: Settings → Approvals shows the standing-grant ledger —
-  automation, exact command, use count, and state (until revoked, expires in
-  N days, expired, revoked) — with a Revoke action per active row.
+- **Control UI**: Settings → Approvals shows the standing-grant ledger
+  (automation, exact command, use count, and state: until revoked, expires in
+  N days, expired, revoked) with a Revoke action per active row.
 - **CLI**: `openclaw approvals grants list` renders the same ledger.
   `openclaw approvals grants revoke <grant-id>` revokes one grant. Repeating a
   revocation has no additional effect. It blocks subsequent grant consumption,
@@ -777,41 +793,6 @@ Every standing grant is visible and revocable:
 - Deleting or substantively editing the automation, or reversing the minting
   approval, also invalidates the grant without touching the grants surface.
   Pausing and re-enabling the unchanged automation does not.
-
-The minting `operator_approvals` row remains the sole authorization owner: a
-grant is derivative correlation, revalidated against the live approval row,
-automation row, and revocation state on every use.
-
-## Auto-allow skill CLIs
-
-When **Auto-allow skill CLIs** (`autoAllowSkills`) is enabled, executables
-referenced by known skills are treated as allowlisted on nodes (macOS node
-or headless node host). This uses `skills.bins` over the Gateway RPC to
-fetch the skill bin list. Disable this if you want strict manual
-allowlists.
-
-Skill trust belongs to the Gateway that supplied it. Switching Gateways retires
-the previous cache, including the Mac app's trusted-binary list and an approval
-check that is still in progress. A failed refresh can keep the last known trust
-from the same Gateway. It cannot import another Gateway's trust.
-
-The Mac's Exec Approvals pane refreshes its trusted binaries and agent choices
-when the selected Gateway connects. Local policy, the selected scope, and
-unfinished allowlist edits stay on the Mac.
-
-<Warning>
-- This is an **implicit convenience allowlist**, separate from manual path allowlist entries.
-- It is intended for trusted operator environments where Gateway and node are in the same trust boundary.
-- If you require strict explicit trust, keep `autoAllowSkills: false` and use manual path allowlist entries only.
-
-</Warning>
-
-## Safe bins and approval forwarding
-
-For safe bins (the stdin-only fast-path), interpreter binding details, and
-how to forward approval prompts to Slack/Discord/Telegram (or run them as
-native approval clients), see
-[Exec approvals - advanced](/tools/exec-approvals-advanced).
 
 ## Control UI editing
 
@@ -827,18 +808,14 @@ allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless
-node host). These requests continue to route through
-`exec.approvals.node.get/set` to the selected node. If a node does not advertise
-exec approvals yet, use the owner-backed `openclaw approvals` commands locally
-on that host.
+node host). These requests route through `exec.approvals.node.get/set` to the
+selected node. If a node does not advertise exec approvals yet, use the
+`openclaw approvals` commands locally on that host.
 
 Some node hosts, including the Windows companion, own a different approval
 policy format. Control UI shows these host-native policies read-only. Use the
 companion app or `openclaw approvals set --node <id|name|ip>` with the native
 policy shape to edit them. See [Approvals CLI](/cli/approvals).
-
-CLI: `openclaw approvals` supports gateway or node editing - see
-[Approvals CLI](/cli/approvals).
 
 ## Approval flow
 
@@ -853,12 +830,16 @@ Approval binds their exact values.
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch
 does not undo that decision. Closed runs, expired handoff windows, and reused
-**Allow Once** approvals still reject execution.
+**Allow Once** approvals still reject execution. Pending exec approvals expire
+after 30 minutes by default. Policy edits and durable MCP tool grants still apply
+while a request is pending, and the command must pass the current policy
+immediately before launch.
 
-Recording or consuming an **Allow Once** approval and reading it for notifications
-do not change exec policy. These operations do not block an approved command's
-final policy check. Policy edits and durable MCP tool grants still fence execution
-while pending, and the command must pass the current policy immediately before launch.
+For native chat approval surfaces, a node exec waits for the decision within
+the originating tool call and returns the command output there. Closing or
+cancelling that turn invalidates its pending authority. A late approval cannot
+restart it. A typed `SYSTEM_RUN_DENIED` result means the node rejected execution,
+not that the command may have run.
 
 The macOS approval panel keeps ordinary commands compact, with the supplied agent
 and host in one summary. It shows the working directory beneath the full,
@@ -874,13 +855,12 @@ when **Don't Allow** is available. Otherwise it closes without a decision.
 **Always Allow Here** appears only when the request's policy permits durable
 approval.
 
-Before native execution, the shared owner checks the current policy and commits
-the decision together with any allow-always grant and usage update. A policy
-revocation while the prompt is open, an agent-deletion fence, or a failed commit
-denies execution. After the commit returns, the app checks that the original
-socket request is still live and rechecks the bound executable and working
-directory before spawning. Cancelling or disconnecting the request cannot
-revive it through a late approval. No database transaction spans the IPC wait.
+Before native execution, OpenClaw checks the current policy and records the
+decision with any allow-always grant. A policy revocation while the prompt is
+open, an agent deletion, or a failed save denies execution. The app then checks
+that the original request is still live and rechecks the bound executable and
+working directory before spawning. Cancelling or disconnecting the request
+cannot revive it through a late approval.
 
 For `host=node`, approval requests include a prepared `systemRunPlan`
 payload. The gateway uses that plan as the authoritative command/cwd/session
@@ -907,7 +887,7 @@ authorization or changes approval policy.
 For example, an email approval might show `Send to 3 recipients via email
 (external): alice@example.com, bob@example.com, +1 more`. Owners supply these
 facts. Channels never infer them from commands or message text. Without a
-declared scope, approval cards render exactly as before.
+declared scope, approval cards show no scope summary.
 
 ## System events and denials
 
@@ -917,14 +897,17 @@ delivery path, including an inbound A2A task. An operator denial returns a denie
 tool result without running the command.
 
 Diagnostic and export commands that explicitly use asynchronous execution retain
-their separate follow-up delivery. For those workflows:
+their separate follow-up delivery. For those workflows, the exec tool returns
+immediately with an approval id. Approval-gated execs reuse that id to
+correlate the pending request with its completion or denial message
+(`Exec finished (gateway id=...)` / `Exec denied (gateway id=...)`).
 
 Exec lifecycle posts an `Exec finished` system message to the agent's
-session after the node reports completion. OpenClaw can also emit an
-in-progress notice once an approval is granted, after
+session after the host reports completion. OpenClaw can also emit an
+`Exec running` notice once an approval is granted, after
 `tools.exec.approvalRunningNoticeMs` elapses (default `10000`, `0` disables
-it). Denied exec approvals are terminal for the host command: the command
-does not run.
+it). Denied exec approvals, including approval timeouts, are terminal for the
+host command: the command does not run.
 
 - For main-agent async approvals with an originating session, OpenClaw
   posts the denial back into that session as an internal followup so the
@@ -935,10 +918,22 @@ does not run.
 - Denials for subagent and cron sessions are not posted back into that
   session.
 
-Gateway-host exec approvals emit the same completion lifecycle event.
-Approval-gated execs reuse the approval id to correlate the pending
-request with its completion/denial message (`Exec finished (gateway
-id=...)` / `Exec denied (gateway id=...)`).
+### Followup delivery behavior
+
+After an approved async exec finishes, OpenClaw sends a followup `agent` turn to the same session.
+
+- If a valid external delivery target exists (deliverable channel plus target `to`), followup delivery uses that channel.
+- In webchat-only or internal-session flows with no external target, followup delivery stays session-only (`deliver: false`).
+- If a caller explicitly requests strict external delivery with no resolvable external channel, the request fails with `INVALID_REQUEST`.
+- If `bestEffortDeliver` is enabled and no external channel can be resolved, delivery is downgraded to session-only instead of failing.
+
+## Minimal scopes for third-party clients
+
+Gateway approval resolution is guarded by the dedicated `operator.approvals` scope. This applies to both the owner-specific `exec.approval.resolve` method and the kind-agnostic `approval.resolve` method; `operator.write` does not subsume it. Dashboards and integrations should request only the scopes required by the methods they use. Treat approval-resolution access as remote-execution-grade authority and grant `operator.approvals` deliberately, even when the client only presents a small approval UI.
+
+## Approvals in chat
+
+See [Approvals in chat](/tools/exec-approvals-chat) to forward approval prompts to chat channels and approve them with `/approve`.
 
 ## Implications
 
@@ -951,9 +946,6 @@ id=...)` / `Exec denied (gateway id=...)`).
 ## Related
 
 <CardGroup cols={2}>
-  <Card title="Exec approvals - advanced" href="/tools/exec-approvals-advanced" icon="gear">
-    Safe bins, interpreter binding, and approval forwarding to chat.
-  </Card>
   <Card title="Exec tool" href="/tools/exec" icon="terminal">
     Shell command execution tool.
   </Card>

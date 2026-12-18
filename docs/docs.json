@@ -1721,6 +1721,10 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/tools/exec-approvals-advanced",
+      "destination": "/tools/exec-approvals"
     }
   ],
   "navigation": {
@@ -2423,7 +2427,8 @@
                       "tools/elevated",
                       "tools/exec",
                       "tools/exec-approvals",
-                      "tools/exec-approvals-advanced",
+                      "tools/exec-approvals-safe-bins",
+                      "tools/exec-approvals-chat",
                       "tools/permission-modes",
                       "tools/secrets"
                     ]
