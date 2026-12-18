@@ -36,7 +36,11 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
@@ -169,7 +173,7 @@ async function prepareRestartStore(
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:

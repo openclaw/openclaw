@@ -53,7 +53,6 @@ export {
   getMemorySearchManager,
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
-  getAgentWorkspaceAccess,
 };
 
 // mock-isolation: Doctor fixtures use synthetic config, never the operator's config.

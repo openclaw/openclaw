@@ -249,6 +249,61 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
+  const replayKeyReads = async (index = 0) => {
+    const published = controller.result!.sessions[index]!;
+    const key = published.key;
+    const readKey = vi.fn(() => key);
+    Object.defineProperty(published, "key", { get: readKey });
+    await controller.load(client, filters, "query", true);
+    return readKey.mock.calls.length;
+  };
+
+  it("skips recap keys on an unchanged query with no attempts or retries", async () => {
+    const current = row(undefined, {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request.mockResolvedValueOnce(listing([current]));
+    await controller.load(client, filters, "query", true);
+
+    expect(await replayKeyReads()).toBe(0);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops checking visibility after finding every tracked recap", async () => {
+    const source = row();
+    const current = row("agent:main:other", {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request
+      .mockResolvedValueOnce(listing([source, current]))
+      .mockResolvedValueOnce(updating(source));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(0, "updating");
+
+    expect(await replayKeyReads()).toBe(1);
+    expect(await replayKeyReads(1)).toBe(0);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
+    const kept = row();
+    const returning = row("agent:main:returning");
+    request
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(kept, returning))
+      .mockResolvedValueOnce(listing([kept]))
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(returning));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(1, "updating");
+    await controller.load(client, filters, "refresh", true);
+    expect(request).toHaveBeenCalledTimes(3);
+    await controller.load(client, filters, "refresh", true);
+    await waitForSummary(1, "updating");
+    expectEnsure(returning);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
     const sessions = Array.from({ length: 22 }, (_, index) => row(`agent:main:notes-${index}`));
     let currentRows = sessions;
@@ -689,13 +744,24 @@ it("skips membership scans when Running has nothing to add or remove", async () 
 it("marks running rows merged from outside the history window", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const older = { ...active, key: "agent:work:older-run", sessionId: "older-run", updatedAt: 1 };
-  routeRunningReads(client, request, [older]);
-  request.mockResolvedValueOnce(
-    sessionActivityListing([{ ...active, hasActiveRun: false }], { hasMore: true, totalCount: 2 }),
-  );
-  await controller.load(client, filters);
-  expect(controller.result?.sessions).toHaveLength(2);
-  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+  const newer = { ...active, key: "agent:work:newer-run", sessionId: "newer-run", updatedAt: 200 };
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  const recent = { ...active, hasActiveRun: false };
+  request.mockResolvedValueOnce(sessionActivityListing([recent], { hasMore: true, totalCount: 2 }));
+  const entry = controller.load(client, filters);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([recent]);
+
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  running.resolve(sessionActivityListing([older, { ...active }, newer]));
+  await entry;
+  expect(controller.result?.sessions).toEqual([newer, recent, older]);
+  expect([...controller.runningExtras]).toEqual([
+    JSON.stringify(["work", newer.key]),
+    JSON.stringify(["work", older.key]),
+  ]);
+  expect(identity.mock.calls.map(([row]) => row.key)).toEqual([newer.key, older.key]);
 });
 
 it("reads older running work again after a reconnect", async () => {
@@ -958,12 +1024,18 @@ it("keeps an accepted older run through a same-scope reconnect until Running set
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   await controller.load(client, filters, "query", false, false);
   running = createDeferred<SessionsListResult>();
+  const checkRunning = vi.spyOn(sessionActivity, "withActiveSessions");
+  request.mockResolvedValueOnce(sessionActivityListing([other], { ts: 2, hasMore: false }));
   const reconnect = controller.load(client, filters, "reconnect");
-  await vi.waitFor(() => expect(controller.loading).toBe(true));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(controller.result?.ts).toBe(2));
+  expect(controller.loading).toBe(true);
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
-  running.resolve(sessionActivityListing([]));
+  expect(controller.result?.totalCount).toBe(1);
+  expect(checkRunning).not.toHaveBeenCalled();
+  running.resolve(sessionActivityListing([], { ts: 3 }));
   await reconnect;
+  expect(checkRunning).toHaveBeenCalledTimes(1);
+  expect(checkRunning.mock.calls[0]?.[1].ts).toBe(3);
   expect(controller.result?.sessions).toEqual([other]);
   expect(controller.runningExtras.size).toBe(0);
 

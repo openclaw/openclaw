@@ -12,7 +12,6 @@ import {
   indexSessionQuotations,
   readSessionEvidence,
   updateSessionEvidence,
-  SESSION_EVIDENCE_NAMESPACE,
 } from "./src/session-corpus-evidence.js";
 import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
@@ -258,7 +257,9 @@ it("leaves the source and earlier attribution intact when lineage storage is ful
   const open = target.context.openPluginStateKeyedStore;
   target.context.openPluginStateKeyedStore = <T>(options: OpenKeyedStoreOptions) =>
     open<T>(
-      options.namespace === SESSION_EVIDENCE_NAMESPACE ? { ...options, maxEntries: 1 } : options,
+      options.namespace === state.SESSION_EVIDENCE_NAMESPACE
+        ? { ...options, maxEntries: 1 }
+        : options,
     );
   await expect(migration.migrateLegacyState(target)).rejects.toMatchObject({
     code: "PLUGIN_STATE_LIMIT_EXCEEDED",

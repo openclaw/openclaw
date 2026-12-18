@@ -21,7 +21,7 @@ type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
 export function assertGitContentPath(file: string) {
   if (
-    !/^(private|conversations\/[^/]+)\//.test(file) ||
+    !/^(private|conversations\/[^/]+|spaces\/[a-f0-9]{64})\//.test(file) ||
     file
       .split("/")
       .some(
