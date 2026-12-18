@@ -10,6 +10,7 @@ type TelegramBindingTargetKind = "subagent" | "acp" | "session";
 export type TelegramThreadBindingRecord =
   AccountScopedConversationBindingRecord<TelegramBindingTargetKind> & {
     botUserId?: number;
+    topicEndpoint?: string;
     // Process-local visibility follows the live record through touches. The
     // stored row stays account-owned and sanitizeStoredBinding omits this.
     forum?: { key: string; deleted?: true };
@@ -58,7 +59,15 @@ export type TelegramThreadBindingManager = {
 export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
   const { accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey } = record;
   return sha256Hex(
-    JSON.stringify([accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey]),
+    JSON.stringify([
+      accountId,
+      conversationId,
+      record.topicEndpoint,
+      botUserId,
+      boundAt,
+      targetKind,
+      targetSessionKey,
+    ]),
   );
 }
 
@@ -116,6 +125,9 @@ export function sanitizeStoredBinding(
     entry.botUserId > 0
   ) {
     record.botUserId = entry.botUserId;
+  }
+  if (typeof entry?.topicEndpoint === "string") {
+    record.topicEndpoint = entry.topicEndpoint;
   }
   if (typeof entry?.idleTimeoutMs === "number" && Number.isFinite(entry.idleTimeoutMs)) {
     record.idleTimeoutMs = Math.max(0, Math.floor(entry.idleTimeoutMs));

@@ -190,6 +190,7 @@ export function createTelegramInboundPipeline({
           accountId,
           botUserId,
           handlerParams.explicitBotUserId,
+          handlerParams.botApiEndpointId,
         )
       ) {
         return { kind: "ignored" };

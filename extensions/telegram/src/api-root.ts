@@ -1,3 +1,5 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
 
 const TELEGRAM_BOT_ENDPOINT_SEGMENT_RE = /^bot\d+:[^/]+$/u;
@@ -22,6 +24,13 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
     );
   }
   return trimmed.replace(/\/+$/u, "");
+}
+
+// grammY appends /bot… to this prefix. Keep proxy paths distinct, but treat
+// equivalent hosts and default ports alike. Never expose a private URL in a command.
+export function telegramApiEndpointId(apiRoot?: string): string {
+  const prefix = new URL(`${normalizeTelegramApiRoot(apiRoot)}/`).href;
+  return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
 }
 
 export function isTelegramCloudApiRoot(apiRoot?: string): boolean {

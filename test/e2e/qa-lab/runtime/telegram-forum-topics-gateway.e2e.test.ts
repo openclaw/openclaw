@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, test } from "vitest";
@@ -160,8 +161,13 @@ test("a Telegram topic keeps its address through operator actions and a General 
           closed: true,
           hidden: false,
         });
-        await expect(act("thread-delete", topic)).rejects.toThrow(/confirm-delete/);
-        await act("thread-delete", { ...topic, confirmDelete: "proof:-1001:topic:77" });
+        const prefix = new URL(apiRoot.replace(/\/+$/u, "") + "/").href;
+        const endpoint = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
+        const confirmDelete = `proof:-1001:topic:77:api:${endpoint}`;
+        await expect(act("thread-delete", topic)).rejects.toThrow(
+          "--confirm-delete " + confirmDelete,
+        );
+        await act("thread-delete", { ...topic, confirmDelete });
         const remaining = (await list()) as { conversations: { target: string }[] };
         expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
         expect(

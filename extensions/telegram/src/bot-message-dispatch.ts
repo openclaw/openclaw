@@ -340,6 +340,7 @@ export const dispatchTelegramMessage = async (
       dispatchContext.accountId,
       botUserId,
       dispatchContext.explicitBotUserId,
+      dispatchContext.botApiEndpointId,
     );
   let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
