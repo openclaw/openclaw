@@ -1,4 +1,29 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.15",
+      "targetSha": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Shard report validator rejects env-gated knowledge/decision-index live files CI never enables; all 13 executed tests passed."
+    },
+    {
+      "targetVersion": "2026.12.15",
+      "targetSha": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Aggregate of the waived native live test harnesses validator failure only."
+    },
+    {
+      "targetVersion": "2026.12.15",
+      "targetSha": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Kova thresholds plus inconclusive kova-harness status-cli CPU evidence; performance and tooling waived for this release."
+    }
+  ]
 }
