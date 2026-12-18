@@ -387,7 +387,7 @@ it.each([
   },
 );
 
-it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
+it("previews a SHA downgrade against the serving release regardless of restart or channel", async () => {
   await git(fixture.root, "init", "-q", "-b", "operator");
   await git(fixture.root, "add", "package.json");
   await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
@@ -401,12 +401,18 @@ it("previews a local SHA downgrade against the serving release on an untracked b
     root: fixture.root,
     version: "2026.10.1",
   });
-  await updateCommand({ dryRun: true, json: true, restart: false, sha });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-    currentVersion: "2026.10.1",
-    targetVersion: "2026.9.3",
-    downgradeRisk: true,
-  });
+  for (const options of [
+    { restart: false },
+    { restart: true },
+    { restart: true, channel: "dev" },
+  ]) {
+    await updateCommand({ dryRun: true, json: true, sha, ...options });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      currentVersion: "2026.10.1",
+      targetVersion: "2026.9.3",
+      downgradeRisk: true,
+    });
+  }
   const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
   await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
   const tag = await git(fixture.root, "rev-parse", "refs/tags/older");

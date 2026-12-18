@@ -45,6 +45,8 @@ import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -323,25 +325,35 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
+  const needsUpstream = opts.sha && !localGitCommit(opts);
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await installStatus();
-    if (status.installKind === "package" || switchingToPackage) {
+    if (status.installKind === "package" || switchingToPackage || needsUpstream) {
+      const kind = status.installKind === "git" && !switchingToPackage ? "git" : "package";
       const selected = await resolveTarget({
-        kind: "package",
+        kind,
         channel: resolveEffectiveUpdateChannel({
           configChannel: opts.channel ?? opts.storedChannel,
           currentVersion: VERSION,
-          installKind: "package",
+          installKind: kind,
         }).channel,
+        checkout: opts.runningRoot,
+        sha: kind === "git" ? opts.sha : undefined,
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      const owner = kind === "git" ? await readGitPinInstallation(opts.runningRoot) : undefined;
+      const currentVersion = owner ? owner.version : VERSION;
+      const downgradeRisk =
+        kind === "git"
+          ? gitPinDowngradeRisk(currentVersion, selected.version) !== false
+          : (compareSemverStrings(VERSION, selected.version) ?? 0) > 0;
+      if (downgradeRisk) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
-          currentVersion: VERSION,
+          currentVersion: currentVersion ?? "an unknown Gateway version",
           targetVersion: selected.version,
-          tag: opts.tag ?? selected.version,
+          tag: opts.sha ?? opts.tag ?? selected.version,
         });
         if (decision !== "confirmed") {
           const reason = decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required";
@@ -360,7 +372,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const needsUpstream = opts.sha && !localGitCommit(opts);
   const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
   if (needsUpstream && !upstreamRef) {
     throw new Error(

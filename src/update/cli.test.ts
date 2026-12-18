@@ -224,6 +224,8 @@ it("prepares a pinned commit locally from main without a tracking branch", async
 
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
+  packageTarget.version = "2000.1.1";
+  confirmDowngrade.mockResolvedValueOnce("confirmed");
   const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
     runReleaseUpdateCli({
@@ -245,6 +247,9 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(timeoutMs).toBeGreaterThan(0);
   expect(timeoutMs).toBeLessThanOrEqual(5_000);
   expect(validateUpdateRunParams(sent[0])).toBe(true);
+  expect(confirmDowngrade).toHaveBeenCalledWith(
+    expect.objectContaining({ currentVersion: VERSION, targetVersion: "2000.1.1", tag: sha }),
+  );
 });
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
@@ -1089,21 +1094,29 @@ it("restarts the local Gateway after preparing an explicit package tag and follo
 });
 
 it.each([
-  { yes: false, decision: "confirmation-required", code: 1 },
-  { yes: false, decision: "cancelled", code: 0 },
-  { yes: true, decision: "confirmed", code: 0 },
+  { kind: "package", yes: false, decision: "confirmation-required", code: 1 },
+  { kind: "package", yes: false, decision: "cancelled", code: 0 },
+  { kind: "package", yes: true, decision: "confirmed", code: 0 },
+  { kind: "git", yes: false, decision: "confirmation-required", code: 1 },
 ] as const)(
-  "requires downgrade consent before admission (yes=$yes, decision=$decision)",
-  async ({ yes, decision, code }) => {
-    install.kind = "package";
-    packageTarget.version = "2000.1.1";
+  "requires $kind downgrade consent before admission (yes=$yes, decision=$decision)",
+  async ({ kind, yes, decision, code }) => {
+    install.kind = kind;
+    packageTarget.version = kind === "git" ? VERSION : "2000.1.1";
+    if (kind === "git") {
+      vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+        root,
+        version: "2026.12.2",
+      });
+    }
     confirmDowngrade.mockResolvedValueOnce(decision);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     await runReleaseUpdateCli({
       json: true,
-      restart: false,
-      runningRoot: "/tmp/openclaw-package",
-      channel: "beta",
+      restart: kind === "git",
+      runningRoot: root,
+      channel: kind === "git" ? "dev" : "beta",
+      sha: kind === "git" ? "a".repeat(40) : undefined,
       yes,
     });
     expect(process.exitCode).toBe(code);
@@ -1114,6 +1127,7 @@ it.each([
       expect(createRun).not.toHaveBeenCalled();
       expect(mutateConfig).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);
+      expect(sent).toEqual([]);
       expect(json).toHaveBeenCalledWith({
         status: "skipped",
         reason: decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required",
