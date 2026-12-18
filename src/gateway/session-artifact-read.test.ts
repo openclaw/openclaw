@@ -17,6 +17,42 @@ import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readArtifactSummariesFromProjection } from "./session-artifact-read.js";
 
+function readSummariesForKey(
+  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
+  sessionKey: string,
+) {
+  let eventRows = 0;
+  const result = withOpenClawAgentDatabaseReadOnly((database) => {
+    const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+      const counter = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["events"],
+        (sql) =>
+          sql.includes('from "transcript_events"') || sql.includes('join "transcript_events"')
+            ? "events"
+            : null,
+      );
+      try {
+        return readArtifactSummariesFromProjection(projection, {
+          kind: "list",
+          sessionKey,
+        });
+      } finally {
+        eventRows = counter.rowCounts.events;
+        counter.restore();
+      }
+    });
+    if (snapshot.kind !== "value") {
+      throw new Error("Expected current transcript projection");
+    }
+    return snapshot.value;
+  }, toDatabaseOptions(resolved));
+  if (!result.found) {
+    throw new Error("Expected agent database");
+  }
+  return { value: result.value, eventRows };
+}
+
 it("incrementally scans appended messages and invalidates on branch switch or reset", () =>
   withOpenClawTestState(
     { scenario: "minimal", label: "artifact-summary-incremental" },
@@ -60,38 +96,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       await waitForSessionTranscriptProjection(scope);
 
       const resolved = resolveSqliteTranscriptReadScope(scope);
-      const readSummaries = () => {
-        let eventRows = 0;
-        const result = withOpenClawAgentDatabaseReadOnly((database) => {
-          const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-            const counter = trackSqliteStatementExecutions(
-              requireNativeSqliteDatabase(database.db),
-              ["events"],
-              (sql) =>
-                sql.includes('from "transcript_events"') || sql.includes('join "transcript_events"')
-                  ? "events"
-                  : null,
-            );
-            try {
-              return readArtifactSummariesFromProjection(projection, {
-                kind: "list",
-                sessionKey: scope.sessionKey,
-              });
-            } finally {
-              eventRows = counter.rowCounts.events;
-              counter.restore();
-            }
-          });
-          if (snapshot.kind !== "value") {
-            throw new Error("Expected current transcript projection");
-          }
-          return snapshot.value;
-        }, toDatabaseOptions(resolved));
-        if (!result.found) {
-          throw new Error("Expected agent database");
-        }
-        return { value: result.value, eventRows };
-      };
+      const readSummaries = () => readSummariesForKey(resolved, scope.sessionKey);
 
       const first = readSummaries();
       expect(first.value.artifacts.map((artifact) => artifact.title)).toEqual(["image 1"]);
@@ -170,3 +175,40 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       ]);
     },
   ));
+
+it("shares the summary byte budget across keys and skips oversized results", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "artifact-summary-bytes" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "large-artifacts",
+      sessionKey: "agent:main:large-artifacts",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const read = (key = scope.sessionKey) => readSummariesForKey(resolved, key);
+    const title = "a".repeat(480 * 1024);
+    const message = {
+      role: "assistant",
+      content: [{ type: "file", title, data: "b2s=" }],
+    };
+    await appendTranscriptMessage(scope, { eventId: "first", parentId: null, message });
+    await waitForSessionTranscriptProjection(scope);
+    const first = read();
+    expect(first.value.artifacts[0]?.title).toBe(title);
+    expect(first.eventRows).toBeGreaterThan(0);
+    expect(read().eventRows).toBe(0);
+
+    // Eighteen keys exceed 8 MiB but fit under the entry-count limit.
+    for (let i = 1; i < 18; i++) {
+      expect(read(scope.sessionKey + i).eventRows).toBeGreaterThan(0);
+    }
+    expect(read(scope.sessionKey + 17).eventRows).toBe(0);
+    expect(read().eventRows).toBeGreaterThan(0);
+
+    await appendTranscriptMessage(scope, { eventId: "second", parentId: "first", message });
+    await waitForSessionTranscriptProjection(scope);
+    const oversized = read();
+    expect(oversized.value.artifacts).toHaveLength(2);
+    expect(read().eventRows).toBeGreaterThan(0);
+  }));
