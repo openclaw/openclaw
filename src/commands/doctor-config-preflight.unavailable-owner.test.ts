@@ -118,6 +118,54 @@ async function readReceipt(home: string, pluginId: string) {
 }
 
 describe("unavailable plugin migration owners", () => {
+  it("distinguishes missing channel metadata from unavailable packages without admitting either", async () => {
+    await withHome(async (home) => {
+      const enabled = { enabled: true };
+      const entries = { valid: enabled, stale: enabled, broken: enabled, absent: enabled };
+      const config = {
+        plugins: { entries },
+        channels: { valid: {}, stale: {} },
+      };
+      const schema = { type: "object", properties: {}, additionalProperties: false };
+      const records: Record<string, Awaited<ReturnType<typeof installFixture>>> = {};
+      for (const id of ["valid", "stale", "broken"]) {
+        const record = await installFixture(home, id, `@fixture/${id}`, "1.0.0");
+        records[id] = record;
+        if (id === "broken") {
+          await fs.unlink(path.join(record.installPath, "index.cjs"));
+          continue;
+        }
+        await writeJson(path.join(record.installPath, "openclaw.plugin.json"), {
+          id,
+          channels: [id],
+          configSchema: schema,
+          ...(id === "valid" ? { channelConfigs: { [id]: { schema } } } : {}),
+        });
+      }
+      await writeOpenClawConfig(home, config);
+      await seedInstalledPluginIndex(records, { config });
+      const result = trackDoctorPreflightCache(
+        await runDoctorConfigPreflight({ ...options, deferPluginPackageRepair: true }),
+      );
+      expect(readDeferredPluginMigrations()).toMatchObject([
+        { pluginId: "absent", reason: expect.stringContaining("Install or enable") },
+        { pluginId: "broken", reason: expect.stringContaining("entry") },
+        {
+          pluginId: "stale",
+          reason: expect.stringContaining("channelConfigs"),
+          command: "openclaw doctor --fix",
+        },
+      ]);
+      expect(result.stateMigrationStepReceipts).toContainEqual(
+        expect.objectContaining({
+          id: "plugin:stale",
+          outcome: "deferred",
+          warnings: [expect.stringContaining("channelConfigs")],
+        }),
+      );
+    });
+  });
+
   it("recognizes an installed mixed-case owner and settles its earlier canonical obligation", async () => {
     await withHome(async (home) => {
       const pluginId = "MiXeD-upgrade-proof";
