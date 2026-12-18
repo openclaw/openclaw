@@ -1266,7 +1266,9 @@ describe("Telegram registered action authority and input contracts", () => {
     try {
       expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
       available = false;
-      await expect(listCurrentTopic("-1001:topic:77")).rejects.toThrow("Deletion state unavailable");
+      await expect(listCurrentTopic("-1001:topic:77")).rejects.toThrow(
+        "Deletion state unavailable",
+      );
     } finally {
       spy.mockRestore();
     }
