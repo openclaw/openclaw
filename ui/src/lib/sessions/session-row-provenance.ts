@@ -144,12 +144,13 @@ export function createSessionRowProvenance() {
           ? compactFields
           : enrichmentFields;
       for (const field of fields) {
+        const value = olderValues[field];
         if (
+          value !== undefined &&
           !Object.hasOwn(next, field) &&
-          !observation?.cleared?.has(field) &&
-          olderValues[field] !== undefined
+          !observation?.cleared?.has(field)
         ) {
-          Object.assign(next, { [field]: olderValues[field] });
+          Object.assign(next, { [field]: value });
         }
       }
       const scoped = held?.archived !== undefined && incoming?.archived !== undefined;
