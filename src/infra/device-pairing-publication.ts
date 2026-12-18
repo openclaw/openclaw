@@ -18,7 +18,7 @@ import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 type Publication = {
   identity: string;
-  canonicalPath: string;
+  aliases: Set<string>;
   epoch: number;
   revision?: string;
   blocked: boolean;
@@ -30,6 +30,20 @@ type Publication = {
   pending: Set<() => void>;
 };
 
+function deletePublication(state: Map<string, Publication>, publication?: Publication): void {
+  for (const alias of publication?.aliases ?? []) {
+    if (state.get(alias) === publication) {
+      state.delete(alias);
+    }
+  }
+}
+
+function flushPending(publication?: Publication): void {
+  for (const service of publication?.pending ?? []) {
+    service();
+  }
+}
+
 const publications = resolveGlobalSingleton(
   Symbol.for("openclaw.devicePairingPublications"),
   () => {
@@ -37,25 +51,21 @@ const publications = resolveGlobalSingleton(
     registerOpenClawStateDatabaseAsyncResource({
       phase: "after-resources",
       async close(identity) {
-        for (const [path, publication] of state) {
-          if (
-            !identity ||
-            publication.identity === identity.key ||
-            publication.canonicalPath === identity.canonicalPath
-          ) {
-            state.delete(path);
-          }
+        if (!identity) {
+          state.clear();
+          return;
         }
+        deletePublication(state, state.get(identity.key));
+        deletePublication(state, state.get(identity.canonicalPath));
       },
     });
     registerOpenClawStateDatabaseLifecycleListener((event) => {
       if (event.kind === "opened") {
         return;
       }
-      for (const [path, publication] of state) {
-        if (path === event.path || publication.identity === event.identity?.key) {
-          state.delete(path);
-        }
+      deletePublication(state, state.get(event.path));
+      if (event.identity) {
+        deletePublication(state, state.get(event.identity.key));
       }
     });
     return state;
@@ -77,28 +87,23 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   const { identity } = admission;
   let publication = publications.get(identity.key) ?? publications.get(identity.canonicalPath);
   if (publication && publication.identity !== identity.key) {
-    for (const [alias, current] of publications) {
-      if (current === publication) {
-        publications.delete(alias);
-      }
-    }
+    deletePublication(publications, publication);
     publication = undefined;
   }
-  if (!publication) {
-    publication = {
-      identity: identity.key,
-      canonicalPath: identity.canonicalPath,
-      epoch: 0,
-      blocked: false,
-      complete: false,
-      rows: new Map(),
-      devices: Object.create(null),
-      pending: new Set(),
-    };
+  publication ??= {
+    identity: identity.key,
+    aliases: new Set(),
+    epoch: 0,
+    blocked: false,
+    complete: false,
+    rows: new Map(),
+    devices: Object.create(null),
+    pending: new Set(),
+  };
+  for (const alias of [path, identity.canonicalPath, identity.key]) {
+    publication.aliases.add(alias);
+    publications.set(alias, publication);
   }
-  publications.set(path, publication);
-  publications.set(identity.canonicalPath, publication);
-  publications.set(identity.key, publication);
   const captured = publication;
   const epoch = captured.epoch;
   const install = (rows: readonly DevicePairingBindingFact[]) => {
@@ -109,9 +114,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   };
   return {
     readDevice(deviceId: string) {
-      for (const service of captured.pending) {
-        service();
-      }
+      flushPending(captured);
       if (publications.get(path) !== captured || captured.blocked) {
         return undefined;
       }
@@ -125,9 +128,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
     completeRevision: () =>
       !captured.blocked && captured.complete ? captured.revision : undefined,
     readNodes() {
-      for (const service of captured.pending) {
-        service();
-      }
+      flushPending(captured);
       if (publications.get(path) !== captured || captured.blocked || !captured.complete) {
         return undefined;
       }
@@ -222,9 +223,7 @@ function currentDevicePublication(deviceId: string, baseDir?: string): Publicati
     baseDir ? { ...process.env, OPENCLAW_STATE_DIR: baseDir } : process.env,
   );
   const publication = publications.get(path);
-  for (const service of publication?.pending ?? []) {
-    service();
-  }
+  flushPending(publication);
   if (
     !publication ||
     publication.blocked ||

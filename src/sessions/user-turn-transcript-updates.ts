@@ -17,6 +17,31 @@ import type {
   UserTurnTranscriptAdmissionReceipt,
 } from "./user-turn-transcript.types.js";
 
+async function rewriteAndPublishUserTurnMessage(
+  receipt: UserTurnTranscriptAdmissionReceipt,
+  transform: (message: PersistedUserTurnMessage) => PersistedUserTurnMessage | undefined,
+): Promise<
+  | {
+      admission: UserTurnTranscriptAdmissionReceipt;
+      message: PersistedUserTurnMessage;
+    }
+  | undefined
+> {
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(receipt, (message) =>
+    isUserMessage(message) ? transform(message) : undefined,
+  );
+  if (!rewritten) {
+    return undefined;
+  }
+  const admission = { ...receipt, generation: rewritten.generation };
+  await publishTranscriptUpdate(admission, {
+    message: rewritten.message,
+    messageId: admission.entryId,
+    messageSeq: admission.activeMessagePosition + 1,
+  });
+  return { admission, message: rewritten.message };
+}
+
 export async function confirmPersistedSteerTargetRunId(
   receipt: UserTurnTranscriptAdmissionReceipt,
   targetRunId: string,
@@ -28,10 +53,7 @@ export async function confirmPersistedSteerTargetRunId(
     }
   | undefined
 > {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(receipt, (message) => {
-    if (!isUserMessage(message)) {
-      return undefined;
-    }
+  return rewriteAndPublishUserTurnMessage(receipt, (message) => {
     const existing = message["__openclaw"];
     let changed = normalizePersistedSteerTargetRunId(existing?.steerTargetRunId) !== targetRunId;
     for (const [key, value] of Object.entries(nativeInputIdentity ?? {})) {
@@ -52,16 +74,6 @@ export async function confirmPersistedSteerTargetRunId(
         }
       : undefined;
   });
-  if (!rewritten) {
-    return undefined;
-  }
-  const admission = { ...receipt, generation: rewritten.generation };
-  await publishTranscriptUpdate(admission, {
-    message: rewritten.message,
-    messageId: admission.entryId,
-    messageSeq: admission.activeMessagePosition + 1,
-  });
-  return { admission, message: rewritten.message };
 }
 
 type AudioApiKeyFailure = { reference: string; provider: string };
@@ -70,8 +82,8 @@ async function annotateAudioApiKeyFailures(
   admission: UserTurnTranscriptAdmissionReceipt,
   failures: readonly AudioApiKeyFailure[],
 ) {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(admission, (message) => {
-    if (!isUserMessage(message) || message["__openclaw"]?.audioApiKeyRequired) {
+  return rewriteAndPublishUserTurnMessage(admission, (message) => {
+    if (message["__openclaw"]?.audioApiKeyRequired) {
       return undefined;
     }
     const media = readPersistedMediaFacts(message);
@@ -87,16 +99,6 @@ async function annotateAudioApiKeyFailures(
         }
       : undefined;
   });
-  if (!rewritten) {
-    return undefined;
-  }
-  const next = { ...admission, generation: rewritten.generation };
-  await publishTranscriptUpdate(next, {
-    message: rewritten.message,
-    messageId: next.entryId,
-    messageSeq: next.activeMessagePosition + 1,
-  });
-  return { admission: next, message: rewritten.message };
 }
 
 export function createAudioApiKeyFailureCapture(params: {

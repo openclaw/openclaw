@@ -47,64 +47,9 @@ function isProviderCatalogsPath(path: string): boolean {
   return path === ".providers" || path.endsWith(".models.providers");
 }
 
-function scanProviderCatalogModelIds(providers: Record<string, unknown>): boolean {
-  return Object.entries(providers).some(([providerId, providerValue]) => {
-    const models = getRecord(providerValue)?.models;
-    return (
-      Array.isArray(models) &&
-      models.some((model) => {
-        const modelId = getRecord(model)?.id;
-        return (
-          typeof modelId === "string" &&
-          normalizeProviderCatalogModelId(providerId, modelId) !== modelId
-        );
-      })
-    );
-  });
-}
-
 export function scanKnownModelRefs(value: unknown, key?: string, path = ""): boolean {
-  if (typeof value === "string") {
-    return Boolean(
-      key &&
-      (MODEL_REF_STRING_KEYS.has(key) ||
-        isChannelModelOverridePath(path) ||
-        isMediaModelPath(path)) &&
-      normalizeKnownModelRef(value),
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.some((entry, index) =>
-      typeof entry === "string" &&
-      key &&
-      (MODEL_REF_ARRAY_KEYS.has(key) ||
-        path.endsWith(".modelPolicy.allow") ||
-        path.endsWith(".modelPolicy.deny"))
-        ? Boolean(normalizeKnownModelRef(entry))
-        : scanKnownModelRefs(entry, undefined, `${path}.${index}`),
-    );
-  }
-  const record = getRecord(value);
-  if (!record) {
-    return false;
-  }
-  const provider = typeof record.provider === "string" ? record.provider : undefined;
-  const model = typeof record.model === "string" ? record.model : undefined;
-  const providerModelPair = provider !== undefined && model !== undefined;
-  if (providerModelPair && normalizeKnownModelRef(`${provider}/${model}`)) {
-    return true;
-  }
-  if (isProviderCatalogsPath(path) && scanProviderCatalogModelIds(record)) {
-    return true;
-  }
-  if (key && MODEL_REF_MAP_KEYS.has(key)) {
-    return Object.keys(record).some((entryKey) => Boolean(normalizeKnownModelRef(entryKey)));
-  }
-  return Object.entries(record).some(
-    ([childKey, child]) =>
-      !(providerModelPair && childKey === "model") &&
-      scanKnownModelRefs(child, childKey, `${path}.${childKey}`),
-  );
+  const effectivePath = key && pathKey(path) !== key ? `${path}.${key}` : path;
+  return rewriteModelRefs(value, effectivePath, [], normalizeKnownModelRef).changed;
 }
 
 type ModelRefNormalizer = (

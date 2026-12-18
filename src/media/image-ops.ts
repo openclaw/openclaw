@@ -1,6 +1,5 @@
 import {
   isRastermillUnavailableError,
-  RastermillUnavailableError,
   readImageProbeFromHeader,
   type EncodedImage,
   type EncodeOptions,
@@ -24,17 +23,6 @@ export { readImageProbeFromHeader };
 
 export type { ImageMetadata, ImageProbe };
 
-class ImageProcessorUnavailableError extends Error {
-  readonly code = "IMAGE_PROCESSOR_UNAVAILABLE";
-
-  constructor(message: string, causes: unknown[]) {
-    super(message, {
-      cause: causes.find((cause): cause is Error => cause instanceof Error),
-    });
-    this.name = "ImageProcessorUnavailableError";
-  }
-}
-
 type ResizeToJpegParams = {
   buffer: Buffer;
   maxSide: number;
@@ -46,7 +34,7 @@ type ResizeToJpegParams = {
 export const IMAGE_REDUCE_QUALITY_STEPS = [85, 75, 65, 55, 45, 35] as const;
 
 export function isImageProcessorUnavailableError(err: unknown): boolean {
-  return err instanceof ImageProcessorUnavailableError || isRastermillUnavailableError(err);
+  return isRastermillUnavailableError(err);
 }
 
 export function buildImageResizeSideGrid(maxSide: number, sideStart: number): number[] {
@@ -119,14 +107,7 @@ async function encodeImage(
   options: EncodeOptions,
   processor = createImageProcessor(),
 ): Promise<EncodedImage> {
-  try {
-    return await processor.encode(buffer, options);
-  } catch (error) {
-    if (error instanceof RastermillUnavailableError) {
-      throw new ImageProcessorUnavailableError(error.message, error.causes);
-    }
-    throw error;
-  }
+  return await processor.encode(buffer, options);
 }
 
 const WITHIN_BYTES_QUALITY_STEPS = [92, 85, 78, 70, 62, 52, 42] as const;
@@ -155,9 +136,7 @@ export async function convertImageToJpeg(buffer: Buffer): Promise<Buffer> {
   return (await encodeImage(buffer, { format: "jpeg" })).data;
 }
 
-export async function convertHeicToJpeg(buffer: Buffer): Promise<Buffer> {
-  return (await encodeImage(buffer, { format: "jpeg" })).data;
-}
+export const convertHeicToJpeg = convertImageToJpeg;
 
 export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {
   try {

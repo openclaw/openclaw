@@ -14,6 +14,12 @@ import {
   persistBoundedClobberedConfigSnapshotSync,
 } from "./io.clobber-snapshot.js";
 import {
+  resolveConfigIoEffect,
+  runConfigIoAsync,
+  runConfigIoSync,
+  type ConfigIoOperation,
+} from "./io.effects.js";
+import {
   captureConfigHealthStateStore,
   readConfigHealthStateFromStore,
   patchConfigHealthEntryToStore,
@@ -25,7 +31,6 @@ import {
   createConfigBackupReadEffect,
   commitConfigRecoveryFile,
   createConfigRecoverySourceGuard,
-  type ConfigRecoveryEffect,
 } from "./io.observe-recovery-effects.js";
 import {
   createConfigHealthFingerprint,
@@ -77,13 +82,18 @@ type ConfigReadRecoveryParams = {
 };
 
 type ConfigReadRecoveryResult = Pick<ConfigRecoveryCandidate, "raw" | "parsed">;
+type ConfigRecoveryAsyncContext = {
+  health: ReturnType<typeof captureConfigHealthStateStore>;
+  appendAudit: ReturnType<typeof captureConfigAuditAppender>;
+};
 
 function createRecoveryCommitEffect(params: {
   deps: ObserveRecoveryDeps;
   configPath: string;
   raw: string;
   beforeCommit?: () => void;
-}): ConfigRecoveryEffect<void> {
+  health?: ReturnType<typeof captureConfigHealthStateStore>;
+}) {
   const { path: publicationPath, pathProof } = captureConfigRootWriteTarget(
     params.configPath,
     params.deps.fs,
@@ -107,9 +117,9 @@ function createRecoveryCommitEffect(params: {
       params.beforeCommit?.();
       replaceFileAtomicSync(options);
     },
-    async: (health) =>
+    async: () =>
       commitConfigRecoveryFile({
-        health,
+        health: params.health!,
         beforeCommit: params.beforeCommit,
         write: (assertCurrent) =>
           replaceFileAtomic({
@@ -137,71 +147,50 @@ function parseBackupConfigRaw(backupRaw: string): { parsed: unknown } | null {
   }
 }
 
-export async function maybeRecoverSuspiciousConfigRead(
-  params: ConfigReadRecoveryParams,
-): Promise<ConfigReadRecoveryResult> {
-  const health = captureConfigHealthStateStore(
-    params.deps,
-    params.configPath,
-    params.assertCurrent,
-  );
-  return await runConfigRecoveryAsync(
-    recoverSuspiciousConfigRead(params),
-    health,
-    captureConfigAuditAppender(params.deps, params.assertCurrent),
-    params.assertCurrent,
-  );
+function createRecoveryAsyncContext(params: ConfigReadRecoveryParams): ConfigRecoveryAsyncContext {
+  return {
+    health: captureConfigHealthStateStore(params.deps, params.configPath, params.assertCurrent),
+    appendAudit: captureConfigAuditAppender(params.deps, params.assertCurrent),
+  };
 }
 
-async function runConfigRecoveryAsync<T>(
-  recovery: ConfigRecoveryOperation<T>,
-  health: ReturnType<typeof captureConfigHealthStateStore>,
-  appendAudit: ReturnType<typeof captureConfigAuditAppender>,
+function runRecoveryIoAsync<T>(
+  operation: ConfigIoOperation<T>,
+  context: ConfigRecoveryAsyncContext,
   assertCurrent?: () => void,
 ): Promise<T> {
   assertCurrent?.();
-  let step = recovery.next();
-  while (!step.done) {
+  return runConfigIoAsync(operation, assertCurrent, (error) => {
+    assertCurrent?.();
     try {
-      assertCurrent?.();
-      const value = await step.value.async(health, appendAudit);
-      assertCurrent?.();
-      step = recovery.next(value);
-    } catch (error) {
-      assertCurrent?.();
-      try {
-        health.assertCurrent();
-      } catch {
-        throw error;
-      }
-      step = recovery.throw(error);
+      context.health.assertCurrent();
+    } catch {
+      throw error;
     }
-  }
-  return step.value;
+  });
+}
+
+export async function maybeRecoverSuspiciousConfigRead(
+  params: ConfigReadRecoveryParams,
+): Promise<ConfigReadRecoveryResult> {
+  const context = createRecoveryAsyncContext(params);
+  return await runRecoveryIoAsync(
+    recoverSuspiciousConfigRead(params, context),
+    context,
+    params.assertCurrent,
+  );
 }
 
 export function maybeRecoverSuspiciousConfigReadSync(
   params: ConfigReadRecoveryParams,
 ): ConfigReadRecoveryResult {
-  const recovery = recoverSuspiciousConfigRead(params);
-  let step = recovery.next();
-  while (!step.done) {
-    try {
-      step = recovery.next(step.value.sync());
-    } catch (error) {
-      step = recovery.throw(error);
-    }
-  }
-  return step.value;
+  return runConfigIoSync(recoverSuspiciousConfigRead(params));
 }
 
-type ConfigRecoveryOperation<T> = Generator<ConfigRecoveryEffect<unknown>, T, unknown>;
 type SuspiciousConfigRecoveryPlan = {
   candidate: ConfigReadRecoveryResult;
   assertBackupUnchanged: () => void;
-  apply: (
-    beforeCommit?: () => void,
-  ) => ConfigRecoveryOperation<{ restored: boolean; error: unknown }>;
+  apply: (beforeCommit?: () => void) => ConfigIoOperation<{ restored: boolean; error: unknown }>;
 };
 
 export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryParams): Promise<{
@@ -209,23 +198,14 @@ export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryPara
   assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
 } | null> {
-  const health = captureConfigHealthStateStore(
-    params.deps,
-    params.configPath,
-    params.assertCurrent,
-  );
-  const appendAudit = captureConfigAuditAppender(params.deps, params.assertCurrent);
-  const plan = await runConfigRecoveryAsync(
-    planSuspiciousConfigRead(params, true),
-    health,
-    appendAudit,
-  );
+  const context = createRecoveryAsyncContext(params);
+  const plan = await runRecoveryIoAsync(planSuspiciousConfigRead(params, true, context), context);
   return (
     plan && {
       candidate: plan.candidate,
       assertBackupUnchanged: plan.assertBackupUnchanged,
       apply: async (beforeCommit) => {
-        const result = await runConfigRecoveryAsync(plan.apply(beforeCommit), health, appendAudit);
+        const result = await runRecoveryIoAsync(plan.apply(beforeCommit), context);
         if (!result.restored) {
           throw result.error;
         }
@@ -236,17 +216,18 @@ export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryPara
 
 function* recoverSuspiciousConfigRead(
   params: ConfigReadRecoveryParams,
-): ConfigRecoveryOperation<ConfigReadRecoveryResult> {
+  context?: ConfigRecoveryAsyncContext,
+): ConfigIoOperation<ConfigReadRecoveryResult> {
   const { raw, parsed } = params;
-  const plan = yield* planSuspiciousConfigRead(params);
+  const plan = yield* planSuspiciousConfigRead(params, false, context);
   if (!plan) {
     return { raw, parsed };
   }
   if (params.allowBackupRecovery) {
-    const allowed = (yield {
+    const allowed = yield* resolveConfigIoEffect<boolean>({
       sync: () => true,
       async: () => params.allowBackupRecovery?.() ?? true,
-    }) as boolean;
+    });
     if (!allowed) {
       return { raw, parsed };
     }
@@ -258,22 +239,23 @@ function* recoverSuspiciousConfigRead(
 function* planSuspiciousConfigRead(
   params: ConfigReadRecoveryParams,
   requireIdentity = false,
-): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
+  context?: ConfigRecoveryAsyncContext,
+): ConfigIoOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
   if (resolveIsConfigReadOnly(deps.env)) {
     return null;
   }
   const rotatingBackupPath = `${configPath}.bak`;
   const doctorRepair = params.intent === "doctor-repair";
-  const backupMissing = yield createConfigBackupMissingEffect(deps, rotatingBackupPath);
+  const backupMissing = yield* resolveConfigIoEffect(
+    createConfigBackupMissingEffect(deps, rotatingBackupPath),
+  );
   if (backupMissing && !doctorRepair) {
     return null;
   }
-  const stat = (yield createConfigRecoveryStatEffect(
-    deps,
-    configPath,
-    requireIdentity,
-  )) as fs.Stats | null;
+  const stat = yield* resolveConfigIoEffect(
+    createConfigRecoveryStatEffect(deps, configPath, requireIdentity),
+  );
   const now = new Date().toISOString();
   const current = createConfigHealthFingerprint({
     raw,
@@ -281,17 +263,19 @@ function* planSuspiciousConfigRead(
     stat,
     observedAt: now,
   });
-  const healthSnapshot = (yield {
+  const healthSnapshot = yield* resolveConfigIoEffect<ConfigHealthSnapshot>({
     sync: () => ({ state: readConfigHealthStateFromStore(deps), basis: null }),
-    async: (health) =>
+    async: () =>
       params.measure
-        ? params.measure("config.recovery.health-read", () => health.read())
-        : health.read(),
-  }) as ConfigHealthSnapshot; // SAFETY: Both effect runners return the typed health-owner snapshot.
+        ? params.measure("config.recovery.health-read", () => context!.health.read())
+        : context!.health.read(),
+  });
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
   let baselineRaw: string | null = null;
   if (!entry.lastKnownGood && !backupMissing) {
-    baselineRaw = (yield createConfigBackupReadEffect(deps, rotatingBackupPath)) as string | null;
+    baselineRaw = yield* resolveConfigIoEffect(
+      createConfigBackupReadEffect(deps, rotatingBackupPath),
+    );
   }
   const backupBaseline =
     entry.lastKnownGood ??
@@ -326,7 +310,7 @@ function* planSuspiciousConfigRead(
   for (const candidatePath of candidates) {
     const candidateRaw =
       (candidatePath === rotatingBackupPath ? baselineRaw : null) ??
-      ((yield createConfigBackupReadEffect(deps, candidatePath)) as string | null);
+      (yield* resolveConfigIoEffect(createConfigBackupReadEffect(deps, candidatePath)));
     if (!candidateRaw) {
       continue;
     }
@@ -349,10 +333,10 @@ function* planSuspiciousConfigRead(
       continue;
     }
     const original = { raw: candidateRaw, parsed: candidateParse.parsed };
-    const prepared = (yield {
+    const prepared = yield* resolveConfigIoEffect<ConfigRecoveryCandidatePreparation>({
       sync: () => params.prepareBackup(original),
       async: () => params.prepareBackupAsync?.(original) ?? params.prepareBackup(original),
-    }) as ConfigRecoveryCandidatePreparation;
+    });
     if (
       !prepared.ok ||
       (promotedFallback && collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
@@ -378,11 +362,9 @@ function* planSuspiciousConfigRead(
   }
   const { path: backupPath, original, prepared: preparedCandidate } = selected;
   const backupRaw = original.raw;
-  const backupStat = (yield createConfigRecoveryStatEffect(
-    deps,
-    backupPath,
-    requireIdentity,
-  )) as fs.Stats | null;
+  const backupStat = yield* resolveConfigIoEffect(
+    createConfigRecoveryStatEffect(deps, backupPath, requireIdentity),
+  );
   const backup = createConfigHealthFingerprint({
     raw: backupRaw,
     parsed: original.parsed,
@@ -415,19 +397,19 @@ function* planSuspiciousConfigRead(
         raw,
         observedAt: now,
       };
-      const clobberedPath = (yield {
+      const clobberedPath = yield* resolveConfigIoEffect({
         sync: () => {
           beforeCommit?.();
           assertUnchanged();
           return persistBoundedClobberedConfigSnapshotSync(snapshotParams);
         },
-        async: (health) => {
+        async: () => {
           beforeCommit?.();
           assertUnchanged();
-          health.assertCurrent();
+          context!.health.assertCurrent();
           return persistBoundedClobberedConfigSnapshot(snapshotParams);
         },
-      }) as string | null;
+      });
       if (clobberedPath === null) {
         const error = new Error(
           `Config backup recovery deferred: ${configPath}; original config snapshot could not be saved. Retry recovery.`,
@@ -445,20 +427,23 @@ function* planSuspiciousConfigRead(
             warn: (message) => deps.logger.warn(message),
           });
         }
-        yield createRecoveryCommitEffect({
-          deps,
-          configPath,
-          raw: preparedCandidate.raw,
-          beforeCommit: () => {
-            beforeCommit?.();
-            assertUnchanged();
-          },
-        });
+        yield* resolveConfigIoEffect(
+          createRecoveryCommitEffect({
+            deps,
+            configPath,
+            raw: preparedCandidate.raw,
+            health: context?.health,
+            beforeCommit: () => {
+              beforeCommit?.();
+              assertUnchanged();
+            },
+          }),
+        );
         const chmodParams = { deps, configPath, context: "backup restore" };
-        yield {
+        yield* resolveConfigIoEffect({
           sync: () => chmodConfigBestEffortSync(chmodParams),
           async: () => chmodConfigBestEffort(chmodParams),
-        };
+        });
         restoredFromBackup = true;
       } catch (error) {
         restoreError = error;
@@ -493,15 +478,17 @@ function* planSuspiciousConfigRead(
           restoreErrorMessage: restoreErrorDetails.message,
         }),
       };
-      yield {
+      yield* resolveConfigIoEffect({
         sync: () => enqueueConfigAuditRecord(audit),
-        async: (_health, appendAudit) => appendAudit(audit.record),
-      };
+        async: () => context!.appendAudit(audit.record),
+      });
       if (restoredFromBackup) {
-        yield {
+        yield* resolveConfigIoEffect({
           sync: () => patchConfigHealthEntryToStore(deps, configPath, restoredHealth),
-          async: (health) => health.updateAfterFileCommit(restoredHealth, healthSnapshot),
-        };
+          async: async () => {
+            await context!.health.updateAfterFileCommit(restoredHealth, healthSnapshot);
+          },
+        });
       }
       return { restored: restoredFromBackup, error: restoreError };
     },
@@ -605,7 +592,8 @@ export async function recoverConfigFromLastKnownGoodCore(params: {
     configPath: snapshot.path,
     raw: recoveryCandidate.raw,
     beforeCommit: assertUnchanged,
-  }).async(health, appendAudit);
+    health,
+  }).async();
   await chmodConfigBestEffort({
     deps,
     configPath: snapshot.path,

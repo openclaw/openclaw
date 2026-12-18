@@ -2,39 +2,14 @@ import type { Command, Option } from "commander";
 import { buildParseArgv } from "../argv.js";
 import { getCliPluginInvocationResources } from "../runtime-cleanup-scope.js";
 import { getCommandHierarchy, getRootCommand, removeCommandByName } from "./command-tree.js";
-import { markCommanderLazyCommand } from "./commander-parse-facts.js";
+import { findCommanderOptionToken, markCommanderLazyCommand } from "./commander-parse-facts.js";
 
-function findOption(command: Command, token: string): Option | undefined {
-  const equalsIndex = token.indexOf("=");
-  const flag = equalsIndex === -1 ? token : token.slice(0, equalsIndex);
-  const exactOption = command.options.find(
-    (candidate) =>
-      (candidate.short === flag || candidate.long === flag) &&
-      (equalsIndex === -1 || candidate.required || candidate.optional),
-  );
-  if (exactOption || !token.startsWith("-") || token.startsWith("--") || token.length <= 2) {
-    return exactOption;
-  }
-  let claimedOption: Option | undefined;
-  for (let index = 1; index < token.length; index += 1) {
-    const option = command.options.find((candidate) => candidate.short === `-${token[index]}`);
-    if (!option) {
-      return claimedOption;
-    }
-    claimedOption ??= option;
-    if (option.required || option.optional || index === token.length - 1) {
-      return option;
-    }
-  }
-  return undefined;
-}
-
-function findNearestOption(commands: readonly Command[], token: string): Option | undefined {
+function findNearestOption(commands: readonly Command[], token: string) {
   for (let index = commands.length - 1; index >= 0; index -= 1) {
     const command = commands[index];
-    const option = command ? findOption(command, token) : undefined;
-    if (option) {
-      return option;
+    const match = command ? findCommanderOptionToken(command.options, token) : undefined;
+    if (match) {
+      return match;
     }
   }
   return undefined;
@@ -44,22 +19,20 @@ function matchesCommandName(command: Command, token: string): boolean {
   return command.name() === token || command.aliases().includes(token);
 }
 
-function optionTokenCount(option: Option, argv: readonly string[], index: number): number {
-  const token = argv[index] ?? "";
-  const shortFlagIndex =
-    option.short !== undefined && !token.startsWith("--")
-      ? token.indexOf(option.short.slice(1), 1)
-      : -1;
-  const hasAttachedShortValue = shortFlagIndex !== -1 && shortFlagIndex < token.length - 1;
-  if (token.includes("=") || hasAttachedShortValue || (!option.required && !option.optional)) {
+function optionTokenCount(
+  match: { option: Option; attachedValue: boolean },
+  argv: readonly string[],
+  index: number,
+): number {
+  const { option, attachedValue } = match;
+  if (attachedValue || (!option.required && !option.optional)) {
     return 1;
   }
   const next = argv[index + 1];
   if (option.required) {
     return next === undefined ? 0 : 2;
   }
-  const optionalValue = next && (!next.startsWith("-") || /^-\d/.test(next));
-  return optionalValue ? 2 : 1;
+  return next && (!next.startsWith("-") || /^-\d/.test(next)) ? 2 : 1;
 }
 
 function findCommandPathEnd(argv: readonly string[], command: Command): number {
@@ -171,7 +144,7 @@ export function registerLazyCommandGroup(
         return parseArgv;
       }
       while (lazyCommandIndex < parseArgv.length) {
-        const option = findOption(program, parseArgv[lazyCommandIndex] ?? "");
+        const option = findCommanderOptionToken(program.options, parseArgv[lazyCommandIndex] ?? "");
         if (!option) {
           break;
         }
@@ -204,7 +177,7 @@ export function registerLazyCommandGroup(
           break;
         }
         const childOption = findNearestOption(selectedCommands, token);
-        const parentOption = findOption(program, token);
+        const parentOption = findCommanderOptionToken(program.options, token);
         const option = childOption ?? parentOption;
         if (option) {
           const count = optionTokenCount(option, parseArgv, index);

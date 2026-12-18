@@ -37,22 +37,6 @@ vi.mock("../../../state/user-profiles-owner-migration.js", () => ({
   repairMergedGatewayOwnerProfile: () => ({ repaired: false, changes: [], warnings: [] }),
 }));
 
-vi.mock("./bundled-plugin-load-paths.js", () => ({
-  scanBundledPluginLoadPathMigrations: (cfg: { plugins?: { load?: { paths?: string[] } } }) =>
-    (cfg.plugins?.load?.paths ?? []).map((legacyPath) => ({ legacyPath })),
-  collectBundledPluginLoadPathWarnings: ({
-    doctorFixCommand,
-    hits,
-  }: {
-    doctorFixCommand: string;
-    hits: Array<{ legacyPath: string }>;
-  }) =>
-    hits.map(
-      (hit) =>
-        `plugins.load.paths: legacy bundled plugin path "${hit.legacyPath}". Run "${doctorFixCommand}".`,
-    ),
-}));
-
 // mock-isolation: Script warning output without reading host auth stores.
 vi.mock("./stale-oauth-profile-shadows.js", () => ({
   scanStaleOAuthProfileShadows: () => ({
@@ -87,7 +71,7 @@ it.each<[string, string[], string[], string[], string[]]>([
     const collect = vi
       .spyOn(staleOAuthProfileShadows, "collectStaleOAuthProfileShadowWarnings")
       .mockReturnValue(lines);
-    const cfg: OpenClawConfig = { plugins: { load: { paths: ["legacy-one", "legacy-two"] } } };
+    const cfg: OpenClawConfig = {};
     const original = structuredClone(cfg);
     const result = await collectDoctorPreviewNotes({
       cfg,
@@ -96,12 +80,7 @@ it.each<[string, string[], string[], string[], string[]]>([
     });
     expect(result).toEqual({
       infoNotes: [],
-      warningNotes: [
-        'plugins.load.paths: legacy bundled plugin path "legacy-one". Run "openclaw doctor --fix".\n' +
-          'plugins.load.paths: legacy bundled plugin path "legacy-two". Run "openclaw doctor --fix".',
-        ...expectedNotes,
-        "auth-order warning",
-      ],
+      warningNotes: [...expectedNotes, "auth-order warning"],
     });
     expect(collect).toHaveBeenCalledTimes(shadows.length > 0 ? 1 : 0);
     expect(cfg).toEqual(original);

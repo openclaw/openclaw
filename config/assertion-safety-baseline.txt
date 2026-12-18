@@ -1515,7 +1515,6 @@ src/config/group-policy.ts	1
 src/config/implicit-mentions.ts	1
 src/config/io.audit.ts	2
 src/config/io.load.ts	2
-src/config/io.observe-recovery.ts	7
 src/config/io.observe.ts	1
 src/config/io.read-helpers.ts	2
 src/config/io.session-store-owner.ts	1
@@ -1826,7 +1825,6 @@ src/infra/push-apns-http2.ts	1
 src/infra/push-apns.ts	3
 src/infra/question-gateway-resolver.ts	3
 src/infra/question-reaction-runtime.ts	3
-src/infra/restart-handoff.ts	1
 src/infra/restart-sentinel.ts	1
 src/infra/restart-stale-pids.ts	2
 src/infra/retry-policy.ts	3

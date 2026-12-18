@@ -297,53 +297,67 @@ type DiagnosticLogParams<T extends DiagnosticEventPayload["type"]> = Omit<
   "type" | "seq" | "ts" | "trace"
 >;
 
-export function logWebhookReceived(params: DiagnosticLogParams<"webhook.received">) {
+function emitDiagnosticWithActivity(build: () => Parameters<typeof emitDiagnosticEvent>[0]): void {
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  webhookStats.received += 1;
-  emitDiagnosticEvent({
-    type: "webhook.received",
-    channel: params.channel,
-    updateType: params.updateType,
-    chatId: params.chatId,
-  });
+  emitDiagnosticEvent(build());
   markActivity();
+}
+
+function logDiagnosticMessageOutcome(
+  params: SessionRef & { outcome: string; reason?: string; error?: string },
+  format: () => string,
+): void {
+  const level = params.outcome === "error" ? "error" : "debug";
+  if (!isIncognitoDiagnosticSession(params) && diag.isEnabled(level)) {
+    diag[level](
+      `${format()}${params.reason ? ` reason=${params.reason}` : ""}${params.error ? ` error="${params.error}"` : ""}`,
+    );
+  }
+}
+
+export function logWebhookReceived(params: DiagnosticLogParams<"webhook.received">) {
+  emitDiagnosticWithActivity(() => {
+    webhookStats.received += 1;
+    return {
+      type: "webhook.received",
+      channel: params.channel,
+      updateType: params.updateType,
+      chatId: params.chatId,
+    };
+  });
 }
 
 export function logWebhookProcessed(params: DiagnosticLogParams<"webhook.processed">) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  webhookStats.processed += 1;
-  emitDiagnosticEvent({
-    type: "webhook.processed",
-    channel: params.channel,
-    updateType: params.updateType,
-    chatId: params.chatId,
-    durationMs: params.durationMs,
+  emitDiagnosticWithActivity(() => {
+    webhookStats.processed += 1;
+    return {
+      type: "webhook.processed",
+      channel: params.channel,
+      updateType: params.updateType,
+      chatId: params.chatId,
+      durationMs: params.durationMs,
+    };
   });
-  markActivity();
 }
 
 export function logWebhookError(params: DiagnosticLogParams<"webhook.error">) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  webhookStats.errors += 1;
-  diag.error(
-    `webhook error: channel=${params.channel} type=${params.updateType ?? "unknown"} chatId=${
-      params.chatId ?? "unknown"
-    } error="${params.error}" errors=${webhookStats.errors}`,
-  );
-  emitDiagnosticEvent({
-    type: "webhook.error",
-    channel: params.channel,
-    updateType: params.updateType,
-    chatId: params.chatId,
-    error: params.error,
+  emitDiagnosticWithActivity(() => {
+    webhookStats.errors += 1;
+    diag.error(
+      `webhook error: channel=${params.channel} type=${params.updateType ?? "unknown"} chatId=${
+        params.chatId ?? "unknown"
+      } error="${params.error}" errors=${webhookStats.errors}`,
+    );
+    return {
+      type: "webhook.error",
+      channel: params.channel,
+      updateType: params.updateType,
+      chatId: params.chatId,
+      error: params.error,
+    };
   });
-  markActivity();
 }
 
 export function logMessageQueued(
@@ -353,10 +367,7 @@ export function logMessageQueued(
 }
 
 export function logMessageReceived(params: DiagnosticLogParams<"message.received">) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  emitDiagnosticEvent({
+  emitDiagnosticWithActivity(() => ({
     type: "message.received",
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
@@ -364,53 +375,44 @@ export function logMessageReceived(params: DiagnosticLogParams<"message.received
     messageId: params.messageId,
     chatId: params.chatId,
     source: params.source,
-  });
-  markActivity();
+  }));
 }
 
 export function logMessageDispatchStarted(params: DiagnosticLogParams<"message.dispatch.started">) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  emitDiagnosticEvent({
+  emitDiagnosticWithActivity(() => ({
     type: "message.dispatch.started",
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     channel: params.channel,
     source: params.source,
-  });
-  markActivity();
+  }));
 }
 
 export function logMessageDispatchCompleted(
   params: DiagnosticLogParams<"message.dispatch.completed">,
 ) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  const level = params.outcome === "error" ? "error" : "debug";
-  if (!isIncognitoDiagnosticSession(params) && diag.isEnabled(level)) {
-    const payload = `message dispatch completed: channel=${params.channel ?? "unknown"} sessionId=${
-      params.sessionId ?? "unknown"
-    } sessionKey=${params.sessionKey ?? "unknown"} source=${params.source} outcome=${
-      params.outcome
-    } duration=${params.durationMs}ms${params.reason ? ` reason=${params.reason}` : ""}${
-      params.error ? ` error="${params.error}"` : ""
-    }`;
-    diag[level](payload);
-  }
-  emitDiagnosticEvent({
-    type: "message.dispatch.completed",
-    sessionId: params.sessionId,
-    sessionKey: resolveDiagnosticSessionKey(params),
-    channel: params.channel,
-    source: params.source,
-    durationMs: params.durationMs,
-    outcome: params.outcome,
-    reason: params.reason,
-    error: params.error,
+  emitDiagnosticWithActivity(() => {
+    logDiagnosticMessageOutcome(
+      params,
+      () =>
+        `message dispatch completed: channel=${params.channel ?? "unknown"} sessionId=${
+          params.sessionId ?? "unknown"
+        } sessionKey=${params.sessionKey ?? "unknown"} source=${params.source} outcome=${
+          params.outcome
+        } duration=${params.durationMs}ms`,
+    );
+    return {
+      type: "message.dispatch.completed",
+      sessionId: params.sessionId,
+      sessionKey: resolveDiagnosticSessionKey(params),
+      channel: params.channel,
+      source: params.source,
+      durationMs: params.durationMs,
+      outcome: params.outcome,
+      reason: params.reason,
+      error: params.error,
+    };
   });
-  markActivity();
 }
 
 export function logMessageProcessed(
@@ -422,19 +424,17 @@ export function logMessageProcessed(
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  const level = params.outcome === "error" ? "error" : "debug";
-  if (!isIncognitoDiagnosticSession(params) && diag.isEnabled(level)) {
-    const payload = `message processed: channel=${params.channel} chatId=${
-      params.chatId ?? "unknown"
-    } messageId=${params.messageId ?? "unknown"} sessionId=${
-      params.sessionId ?? "unknown"
-    } sessionKey=${params.sessionKey ?? "unknown"} outcome=${params.outcome} duration=${
-      params.durationMs ?? 0
-    }ms${params.reason ? ` reason=${params.reason}` : ""}${
-      params.error ? ` error="${params.error}"` : ""
-    }`;
-    diag[level](payload);
-  }
+  logDiagnosticMessageOutcome(
+    params,
+    () =>
+      `message processed: channel=${params.channel} chatId=${
+        params.chatId ?? "unknown"
+      } messageId=${params.messageId ?? "unknown"} sessionId=${
+        params.sessionId ?? "unknown"
+      } sessionKey=${params.sessionKey ?? "unknown"} outcome=${params.outcome} duration=${
+        params.durationMs ?? 0
+      }ms`,
+  );
   emitMessageProcessedDiagnosticEvent({
     ...params,
     sessionKey: resolveDiagnosticSessionKey(params),
@@ -443,10 +443,7 @@ export function logMessageProcessed(
 }
 
 export function logSessionTurnCreated(params: DiagnosticLogParams<"session.turn.created">) {
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  emitDiagnosticEvent({
+  emitDiagnosticWithActivity(() => ({
     type: "session.turn.created",
     runId: params.runId,
     sessionId: params.sessionId,
@@ -454,8 +451,7 @@ export function logSessionTurnCreated(params: DiagnosticLogParams<"session.turn.
     agentId: params.agentId,
     channel: params.channel,
     trigger: params.trigger,
-  });
-  markActivity();
+  }));
 }
 
 export function markDiagnosticSessionProgress(params: SessionRef) {

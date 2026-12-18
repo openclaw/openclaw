@@ -408,18 +408,29 @@ export async function loadModelsProviderData(
   }
 
   const selectionCatalog = [...visibleCatalog, ...catalog];
+  const selectionEntryByKey = new Map<string, (typeof visibleCatalog)[number]>();
+  for (const row of selectionCatalog) {
+    const key = `${normalizeProviderId(row.provider)}/${row.id}`;
+    if (!selectionEntryByKey.has(key)) {
+      selectionEntryByKey.set(key, row);
+    }
+  }
+  const routeVariantsByIdentity = new Map<string, typeof snapshot.routeVariants>();
+  for (const row of snapshot.routeVariants) {
+    const key = resolveModelCatalogIdentityKey(row);
+    const list = routeVariantsByIdentity.get(key) ?? [];
+    list.push(row);
+    routeVariantsByIdentity.set(key, list);
+  }
   const runtimeChoicesByProvider = new Map<string, ModelsRuntimeChoice[]>();
   const runtimeChoicesByModel = new Map<string, ModelsRuntimeChoice[]>();
   for (const [provider, models] of byProvider) {
     for (const model of models) {
-      const entry = selectionCatalog.find(
-        (row) => normalizeProviderId(row.provider) === provider && row.id === model,
-      );
+      const modelKey = `${provider}/${model}`;
+      const entry = selectionEntryByKey.get(modelKey);
       const authEntry = entry ?? { provider, id: model, name: model };
-      const variants = snapshot.routeVariants.filter(
-        (row) => resolveModelCatalogIdentityKey(row) === resolveModelCatalogIdentityKey(authEntry),
-      );
-      if (!modelAvailability.has(`${provider}/${model}`)) {
+      const variants = routeVariantsByIdentity.get(resolveModelCatalogIdentityKey(authEntry)) ?? [];
+      if (!modelAvailability.has(modelKey)) {
         const evaluation = evaluateEntry(authEntry, variants.length ? variants : [authEntry]);
         recordModelAvailability(authEntry, evaluation, provider);
       }
@@ -445,7 +456,7 @@ export async function loadModelsProviderData(
               : `Use ${label} to run this model.`,
         };
       });
-      runtimeChoicesByModel.set(`${provider}/${model}`, choices);
+      runtimeChoicesByModel.set(modelKey, choices);
     }
   }
 

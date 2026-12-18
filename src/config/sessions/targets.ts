@@ -206,39 +206,10 @@ function resolveAllAgentSessionStoreTargets(
     });
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
-  const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
-    try {
-      const realAgentsRoot = getRealAgentsRoot(agentsDir);
-      if (!realAgentsRoot) {
-        return [];
-      }
-      return resolveAgentSessionDirsFromAgentsDirSync(agentsDir).flatMap((sessionsDir) => {
-        const discovered = toDiscoveredSessionStoreTarget(
-          sessionsDir,
-          path.join(sessionsDir, "sessions.json"),
-        );
-        if (
-          !discovered ||
-          (params.agentIds && !params.agentIds.has(discovered.agentId)) ||
-          params.excludeTarget?.(discovered)
-        ) {
-          return [];
-        }
-        const valid = recoveryCandidates
-          ? isValidatedRecoveryCandidateSessionsDir({ realAgentsRoot, sessionsDir })
-          : resolveValidatedDiscoveredStorePathSync({
-              sessionsDir,
-              agentsRoot: agentsDir,
-              realAgentsRoot,
-            });
-        return valid ? [discovered] : [];
-      });
-    } catch (err) {
-      if (shouldSkipDiscoveryError(err)) {
-        return [];
-      }
-      throw err;
-    }
+  const discoveredTargets = discoverTargetsFromAgentsRoots(agentsRoots, getRealAgentsRoot, {
+    agentIds: params.agentIds,
+    excludeTarget: params.excludeTarget,
+    recoveryCandidates,
   });
   return dedupeSessionStoreTargetsBySqliteTarget(
     [...validatedConfiguredTargets, ...discoveredTargets],
@@ -250,6 +221,58 @@ function resolveAllAgentSessionStoreTargets(
       readCandidates: params.readCandidates,
     },
   );
+}
+
+function discoverTargetsFromAgentsRoots(
+  agentsRoots: readonly string[],
+  getRealAgentsRoot: (agentsDir: string) => string | undefined,
+  options: {
+    agentIds?: ReadonlySet<string>;
+    excludeTarget?: SessionStoreTargetReadOptions["excludeTarget"];
+    filterDirName?: (dirName: string) => boolean;
+    recoveryCandidates?: boolean;
+    sqliteOnly?: boolean;
+  },
+): SessionStoreTarget[] {
+  return agentsRoots.flatMap((agentsDir) => {
+    try {
+      const realAgentsRoot = getRealAgentsRoot(agentsDir);
+      if (!realAgentsRoot) {
+        return [];
+      }
+      return resolveAgentSessionDirsFromAgentsDirSync(agentsDir, options.filterDirName).flatMap(
+        (sessionsDir) => {
+          const discovered = toDiscoveredSessionStoreTarget(
+            sessionsDir,
+            path.join(sessionsDir, "sessions.json"),
+          );
+          if (
+            !discovered ||
+            (options.agentIds && !options.agentIds.has(discovered.agentId)) ||
+            options.excludeTarget?.(discovered)
+          ) {
+            return [];
+          }
+          const validatedStorePath = options.recoveryCandidates
+            ? isValidatedRecoveryCandidateSessionsDir({ realAgentsRoot, sessionsDir })
+              ? path.join(sessionsDir, "sessions.json")
+              : undefined
+            : resolveValidatedDiscoveredStorePathSync({
+                sessionsDir,
+                agentsRoot: agentsDir,
+                realAgentsRoot,
+                sqliteOnly: options.sqliteOnly,
+              });
+          return validatedStorePath ? [{ ...discovered, storePath: validatedStorePath }] : [];
+        },
+      );
+    } catch (err) {
+      if (shouldSkipDiscoveryError(err)) {
+        return [];
+      }
+      throw err;
+    }
+  });
 }
 
 export type ExistingAgentSessionStoreTargetResolver = (
@@ -329,40 +352,16 @@ export function resolveAgentSessionStoreTargets(
   }
 
   const { agentsRoots } = resolveSessionStoreDiscoveryState(cfg, { ...params, env });
-  for (const agentsDir of agentsRoots) {
-    try {
-      const realAgentsRoot = getRealAgentsRoot(agentsDir);
-      if (!realAgentsRoot) {
-        continue;
-      }
-      for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(agentsDir, (dirName) => {
+  targets.push(
+    ...discoverTargetsFromAgentsRoots(agentsRoots, getRealAgentsRoot, {
+      excludeTarget: params.excludeTarget,
+      filterDirName: (dirName) => {
         const normalizedDir = normalizeAgentIdStrict(dirName);
         return normalizedDir.ok && normalizedDir.value === requested;
-      })) {
-        const target = toDiscoveredSessionStoreTarget(
-          sessionsDir,
-          path.join(sessionsDir, "sessions.json"),
-        );
-        if (!target || params.excludeTarget?.(target)) {
-          continue;
-        }
-        const validatedStorePath = resolveValidatedDiscoveredStorePathSync({
-          sessionsDir,
-          agentsRoot: agentsDir,
-          realAgentsRoot,
-          sqliteOnly: params.sqliteOnly,
-        });
-        if (validatedStorePath) {
-          targets.push({ ...target, storePath: validatedStorePath });
-        }
-      }
-    } catch (err) {
-      if (shouldSkipDiscoveryError(err)) {
-        continue;
-      }
-      throw err;
-    }
-  }
+      },
+      sqliteOnly: params.sqliteOnly,
+    }),
+  );
 
   return dedupeTargetsByStorePath(targets);
 }

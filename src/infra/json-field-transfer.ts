@@ -1,4 +1,3 @@
-import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const JSON_FIELD_TRANSFER_BYTES = 64 * 1024;
@@ -13,7 +12,8 @@ export function* jsonFieldBatches(value: unknown): Generator<JsonTransferField[]
   let batch: JsonTransferField[] = [];
   let bytes = 16;
   for (const field of fields(value)) {
-    const size = serialize(field).byteLength + 16;
+    const size =
+      "value" in field && typeof field.value === "string" ? field.value.length * 2 + 64 : 48;
     if (bytes + size > JSON_FIELD_TRANSFER_BYTES) {
       yield batch;
       batch = [];

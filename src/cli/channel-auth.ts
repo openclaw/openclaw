@@ -9,8 +9,7 @@ import {
   normalizeChannelId,
 } from "../channels/plugins/index.js";
 import { resolveInstallableChannelPlugin } from "../commands/channel-setup/channel-plugin-resolution.js";
-import { parseAccountSelector } from "../commands/channels/account-selector.js";
-import { parseChannelSelector } from "../commands/channels/channel-selector.js";
+import { parseAccountSelector, parseChannelSelector } from "../commands/channels/selector.js";
 import { requireValidConfigForWrite } from "../commands/config-validation.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";

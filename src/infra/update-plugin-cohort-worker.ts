@@ -14,10 +14,52 @@ import { readPackageVersion } from "./package-json.js";
 import { UPDATE_RUN_ID_ENV } from "./update-control-plane-sentinel.js";
 import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
+import type { PluginCohortRecoveryPair } from "./update-plugin-cohort-schema.js";
 import { assertUpdateRecoveryAdmission } from "./update-run-recovery-admission.js";
 import { loadPluginCohortRecovery } from "./update-run-recovery-store.js";
+import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 import { pluginCohortRecoveryMatchesSource } from "./update-run-recovery.js";
 
+async function runPluginCohortSettlement(
+  input: { runId: string; transactionId: string },
+  fence: UpdateRecoveryFence,
+  action: "commit" | "rollback",
+  beforeLoad?: () => Promise<void>,
+  validate?: (pair: PluginCohortRecoveryPair) => Promise<void>,
+): Promise<UpdatePluginCohortSettlementResult> {
+  const { withUpdateDatabaseEngine } =
+    await import("../cli/update-cli/update-command-database-engine.js");
+  fence.assertCurrent();
+  return await withUpdateDatabaseEngine(process.env, async () => {
+    await beforeLoad?.();
+    const pair = loadPluginCohortRecovery(input.runId, { env: process.env, allowNativeRead: true });
+    const authority = captureUpdateCommandExecutorAuthority(fence, input.runId);
+    if (
+      !pair ||
+      pair.cohort.transactionId !== input.transactionId ||
+      pair.cohort.installKey !== authority.installKey ||
+      !pluginCohortRecoveryMatchesSource(pair, { env: process.env })
+    ) {
+      throw new Error(
+        `Plugin cohort ${action === "commit" ? "commit" : "settlement"} does not match its retained intent and source.`,
+      );
+    }
+    await validate?.(pair);
+    const { settleUpdatePluginCohort } = await import("../plugins/update-cohort-recovery.js");
+    fence.assertCurrent();
+    const settled = await settleUpdatePluginCohort({
+      runId: input.runId,
+      action,
+      env: process.env,
+      fence,
+    });
+    fence.assertCurrent();
+    return { runId: input.runId, transactionId: input.transactionId, ...settled };
+  });
+}
+
+// Operations run only inside the existing executable worker. Its outer owner
+// retains stdin bounds, native/process cleanup and result publication ordering.
 export async function commitReadyUpdatePluginCohort(
   input: UpdatePluginCohortCommitInput,
 ): Promise<UpdatePluginCohortSettlementResult> {
@@ -25,59 +67,44 @@ export async function commitReadyUpdatePluginCohort(
   if (!executingRoot || process.env[UPDATE_RUN_ID_ENV] !== input.runId) {
     throw new Error("Plugin cohort commit does not match its installed runtime and run.");
   }
-  const result = await withUpdateCommandExecutor(input.runId, async (executor) => {
+  return await withUpdateCommandExecutor(input.runId, async (executor) => {
+    // The foreground helper has joined and released custody before successor startup.
+    // A still-live helper or another updater refuses this ordinary native claim.
     const fence = await executor.enter(input.installKey);
-    const { withUpdateDatabaseEngine } =
-      await import("../cli/update-cli/update-command-database-engine.js");
-    fence.assertCurrent();
-    return await withUpdateDatabaseEngine(process.env, async () => {
-      await assertUpdateRecoveryAdmission({
-        env: process.env,
-        pluginCohort: { runId: input.runId, fence },
-      });
-      const pair = loadPluginCohortRecovery(input.runId, {
-        env: process.env,
-        allowNativeRead: true,
-      });
-      const authority = captureUpdateCommandExecutorAuthority(fence, input.runId);
-      if (
-        !pair ||
-        pair.cohort.transactionId !== input.transactionId ||
-        pair.cohort.installKey !== input.installKey ||
-        authority.installKey !== pair.cohort.installKey ||
-        !pluginCohortRecoveryMatchesSource(pair, { env: process.env }) ||
-        !updateInstallRootsMatch(executingRoot, pair.reservation.to.root)
-      ) {
-        throw new Error("Plugin cohort commit does not match its retained intent and source.");
-      }
-      const [version, buildId] = await Promise.all([
-        readPackageVersion(executingRoot),
-        readBuiltGatewayBuildId(executingRoot),
-      ]);
-      fence.assertCurrent();
-      if (
-        VERSION !== pair.reservation.to.version ||
-        version !== pair.reservation.to.version ||
-        resolveRuntimeServiceBuildId() !== pair.reservation.to.buildId ||
-        (buildId ?? null) !== pair.reservation.to.buildId
-      ) {
-        throw new Error(
-          "Plugin cohort commit does not match the running candidate version and build.",
-        );
-      }
-      const { settleUpdatePluginCohort } = await import("../plugins/update-cohort-recovery.js");
-      fence.assertCurrent();
-      const settled = await settleUpdatePluginCohort({
-        runId: input.runId,
-        action: "commit",
-        env: process.env,
-        fence,
-      });
-      fence.assertCurrent();
-      return { runId: input.runId, transactionId: input.transactionId, ...settled };
-    });
+    return await runPluginCohortSettlement(
+      input,
+      fence,
+      "commit",
+      () =>
+        assertUpdateRecoveryAdmission({
+          env: process.env,
+          pluginCohort: { runId: input.runId, fence },
+        }),
+      async (pair) => {
+        if (
+          pair.cohort.installKey !== input.installKey ||
+          !updateInstallRootsMatch(executingRoot, pair.reservation.to.root)
+        ) {
+          throw new Error("Plugin cohort commit does not match its retained intent and source.");
+        }
+        const [version, buildId] = await Promise.all([
+          readPackageVersion(executingRoot),
+          readBuiltGatewayBuildId(executingRoot),
+        ]);
+        fence.assertCurrent();
+        if (
+          VERSION !== pair.reservation.to.version ||
+          version !== pair.reservation.to.version ||
+          resolveRuntimeServiceBuildId() !== pair.reservation.to.buildId ||
+          (buildId ?? null) !== pair.reservation.to.buildId
+        ) {
+          throw new Error(
+            "Plugin cohort commit does not match the running candidate version and build.",
+          );
+        }
+      },
+    );
   });
-  return result;
 }
 
 export async function settleDelegatedUpdatePluginCohort(
@@ -89,42 +116,10 @@ export async function settleDelegatedUpdatePluginCohort(
       "Plugin cohort settlement does not match its delegated run and installed runtime.",
     );
   }
-  const result = await withDelegatedUpdateCommandExecutor(
+  return await withDelegatedUpdateCommandExecutor(
     input.executor,
     input.runId,
     executingRoot,
-    async (fence) => {
-      const { withUpdateDatabaseEngine } =
-        await import("../cli/update-cli/update-command-database-engine.js");
-      fence.assertCurrent();
-      return await withUpdateDatabaseEngine(process.env, async () => {
-        const authority = captureUpdateCommandExecutorAuthority(fence, input.runId);
-        const pair = loadPluginCohortRecovery(input.runId, {
-          env: process.env,
-          allowNativeRead: true,
-        });
-        if (
-          !pair ||
-          pair.cohort.transactionId !== input.transactionId ||
-          pair.cohort.installKey !== authority.installKey ||
-          !pluginCohortRecoveryMatchesSource(pair, { env: process.env })
-        ) {
-          throw new Error(
-            "Plugin cohort settlement does not match its retained intent and source.",
-          );
-        }
-        const { settleUpdatePluginCohort } = await import("../plugins/update-cohort-recovery.js");
-        fence.assertCurrent();
-        const settled = await settleUpdatePluginCohort({
-          runId: input.runId,
-          action: "rollback",
-          env: process.env,
-          fence,
-        });
-        fence.assertCurrent();
-        return { runId: input.runId, transactionId: input.transactionId, ...settled };
-      });
-    },
+    (fence) => runPluginCohortSettlement(input, fence, "rollback"),
   );
-  return result;
 }

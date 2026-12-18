@@ -18,115 +18,79 @@ import { shortenHomePath } from "../../utils.js";
 import { loadModelsConfig } from "./load-config.js";
 import { resolveModelsTargetAgent } from "./shared.js";
 
-export async function modelsAuthListCommand(
-  opts: { provider?: string; agent?: string; json?: boolean },
-  runtime: RuntimeEnv,
+function buildAuthProfileSummaryRecord(
+  base: {
+    id: string;
+    provider: string;
+    type: string;
+    label: string;
+    status?: string;
+    source?: string;
+    email?: string;
+    displayName?: string;
+    expiresAt?: string;
+    recoveryHint?: string;
+  },
+  state: {
+    blockedUntil?: string;
+    blockedReason?: string;
+    blockedSource?: string;
+    blockedScope?: "model" | "profile";
+    blockedModel?: string;
+    cooldownUntil?: string;
+    disabledUntil?: string;
+    cooldownReason?: string;
+    cooldownClassification?: string;
+    disabledReason?: string;
+  },
 ) {
-  const cfg = await loadModelsConfig({ commandName: "models auth list", runtime });
-  const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "read" });
-  const provider = opts.provider?.trim()
-    ? resolveProviderIdForAuth(opts.provider, { config: cfg })
-    : undefined;
-  const store = await ensureAuthProfileStoreAsync(
-    agentDir,
-    provider
+  const { blockedUntil, cooldownUntil, disabledUntil } = state;
+  return {
+    id: base.id,
+    provider: base.provider,
+    type: base.type,
+    label: base.label,
+    ...(base.status !== undefined ? { status: base.status } : {}),
+    ...(base.source ? { source: base.source } : {}),
+    ...(base.email ? { email: base.email } : {}),
+    ...(base.displayName ? { displayName: base.displayName } : {}),
+    ...(base.expiresAt ? { expiresAt: base.expiresAt } : {}),
+    ...(blockedUntil
       ? {
-          externalCli: externalCliDiscoveryForProviderAuth({
-            cfg,
-            provider,
-          }),
+          blockedUntil,
+          ...(state.blockedReason ? { blockedReason: state.blockedReason } : {}),
+          ...(state.blockedSource ? { blockedSource: state.blockedSource } : {}),
+          blockedScope: state.blockedScope ?? (state.blockedModel ? "model" : "profile"),
+          ...(state.blockedModel ? { blockedModel: state.blockedModel } : {}),
         }
-      : undefined,
-  );
-  const summaries = [];
-  for (const [profileId, profile] of Object.entries(store.profiles)) {
-    const usage = readAuthProfileUsageStats(store, profileId);
-    const expiresAt =
-      profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expires);
-    const now = Date.now();
-    const blockedActive = isActiveUnusableWindow(usage?.blockedUntil, now);
-    const blockedUntil = blockedActive ? timestampMsToIsoString(usage?.blockedUntil) : undefined;
-    const blockedModel = usage?.blockedScope === "model" ? usage.blockedModel : undefined;
-    const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
-      ? timestampMsToIsoString(usage?.cooldownUntil)
-      : undefined;
-    const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
-      ? timestampMsToIsoString(usage?.disabledUntil)
-      : undefined;
-    const disabledActive = Boolean(disabledUntil);
-    const reason = disabledActive
-      ? usage?.disabledReason
-      : cooldownUntil
-        ? usage?.cooldownReason
-        : undefined;
-    const recoveryHint =
-      disabledUntil || cooldownUntil
-        ? buildAuthProfileUnusableHint({
-            kind: disabledActive ? "disabled" : "cooldown",
-            reason,
-            provider: profile.provider,
-            profileId,
-          })
-        : undefined;
-    summaries.push({
-      id: profileId,
-      provider: resolveProviderIdForAuth(profile.provider, {
-        config: cfg,
-        storedCredential: true,
-      }),
-      type: profile.type,
-      label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
-      ...(profile.email ? { email: profile.email } : {}),
-      ...(profile.displayName ? { displayName: profile.displayName } : {}),
-      ...(expiresAt ? { expiresAt } : {}),
-      ...(blockedUntil
-        ? {
-            blockedUntil,
-            ...(usage?.blockedReason ? { blockedReason: usage.blockedReason } : {}),
-            ...(usage?.blockedSource ? { blockedSource: usage.blockedSource } : {}),
-            blockedScope: blockedModel ? "model" : "profile",
-            ...(blockedModel ? { blockedModel } : {}),
-          }
-        : {}),
-      ...(cooldownUntil ? { cooldownUntil } : {}),
-      ...(disabledUntil ? { disabledUntil } : {}),
-      ...(cooldownUntil && usage?.cooldownReason ? { cooldownReason: usage.cooldownReason } : {}),
-      ...(cooldownUntil && usage?.cooldownClassification
-        ? { cooldownClassification: usage.cooldownClassification }
-        : {}),
-      ...(disabledUntil && usage?.disabledReason ? { disabledReason: usage.disabledReason } : {}),
-      ...(recoveryHint ? { recoveryHint } : {}),
-    });
-  }
-  const profiles = summaries
-    .filter((profile) => !provider || profile.provider === provider)
-    .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+      : {}),
+    ...(cooldownUntil ? { cooldownUntil } : {}),
+    ...(disabledUntil ? { disabledUntil } : {}),
+    ...(cooldownUntil && state.cooldownReason ? { cooldownReason: state.cooldownReason } : {}),
+    ...(cooldownUntil && state.cooldownClassification
+      ? { cooldownClassification: state.cooldownClassification }
+      : {}),
+    ...(disabledUntil && state.disabledReason ? { disabledReason: state.disabledReason } : {}),
+    ...(base.recoveryHint ? { recoveryHint: base.recoveryHint } : {}),
+  };
+}
 
-  if (opts.json) {
-    writeRuntimeJson(runtime, {
-      agentId,
-      agentDir: shortenHomePath(agentDir),
-      authStatePath: shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir)),
-      provider: provider || null,
-      profiles,
-    });
-    return;
-  }
+type AuthProfileSummary = ReturnType<typeof buildAuthProfileSummaryRecord>;
 
-  runtime.log(terminalText`Agent: ${agentId}`);
-  runtime.log(
-    terminalText`Auth state store: ${shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir))}`,
-  );
-  if (provider) {
-    runtime.log(terminalText`Provider: ${provider}`);
-  }
+function renderAuthProfileLines(runtime: RuntimeEnv, profiles: AuthProfileSummary[]): boolean {
   if (profiles.length === 0) {
     runtime.log("Profiles: (none)");
-    return;
+    return false;
   }
   runtime.log("Profiles:");
   for (const profile of profiles) {
     const details = [`${profile.provider}/${profile.type}`];
+    if (profile.source) {
+      details.push(profile.source);
+    }
+    if (profile.status && profile.status !== "ok" && profile.status !== "static") {
+      details.push(profile.status);
+    }
     if (profile.expiresAt) {
       details.push(`expires ${profile.expiresAt}`);
     }
@@ -152,6 +116,91 @@ export async function modelsAuthListCommand(
       terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
     );
   }
+  return true;
+}
+
+export async function modelsAuthListCommand(
+  opts: { provider?: string; agent?: string; json?: boolean },
+  runtime: RuntimeEnv,
+) {
+  const cfg = await loadModelsConfig({ commandName: "models auth list", runtime });
+  const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "read" });
+  const provider = opts.provider?.trim()
+    ? resolveProviderIdForAuth(opts.provider, { config: cfg })
+    : undefined;
+  const store = await ensureAuthProfileStoreAsync(
+    agentDir,
+    provider ? { externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }) } : undefined,
+  );
+  const summaries = Object.entries(store.profiles).map(([profileId, profile]) => {
+    const usage = readAuthProfileUsageStats(store, profileId);
+    const now = Date.now();
+    const blockedUntil = isActiveUnusableWindow(usage?.blockedUntil, now)
+      ? timestampMsToIsoString(usage?.blockedUntil)
+      : undefined;
+    const blockedModel = usage?.blockedScope === "model" ? usage.blockedModel : undefined;
+    const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
+      ? timestampMsToIsoString(usage?.cooldownUntil)
+      : undefined;
+    const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
+      ? timestampMsToIsoString(usage?.disabledUntil)
+      : undefined;
+    const recoveryHint =
+      disabledUntil || cooldownUntil
+        ? buildAuthProfileUnusableHint({
+            kind: disabledUntil ? "disabled" : "cooldown",
+            reason: disabledUntil ? usage?.disabledReason : usage?.cooldownReason,
+            provider: profile.provider,
+            profileId,
+          })
+        : undefined;
+    return buildAuthProfileSummaryRecord(
+      {
+        id: profileId,
+        provider: resolveProviderIdForAuth(profile.provider, {
+          config: cfg,
+          storedCredential: true,
+        }),
+        type: profile.type,
+        label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
+        email: profile.email,
+        displayName: profile.displayName,
+        expiresAt: profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expires),
+        recoveryHint,
+      },
+      {
+        ...usage,
+        blockedUntil,
+        blockedScope: blockedModel ? "model" : "profile",
+        blockedModel,
+        cooldownUntil,
+        disabledUntil,
+      },
+    );
+  });
+  const profiles = summaries
+    .filter((profile) => !provider || profile.provider === provider)
+    .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      agentId,
+      agentDir: shortenHomePath(agentDir),
+      authStatePath: shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir)),
+      provider: provider || null,
+      profiles,
+    });
+    return;
+  }
+
+  runtime.log(terminalText`Agent: ${agentId}`);
+  runtime.log(
+    terminalText`Auth state store: ${shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir))}`,
+  );
+  if (provider) {
+    runtime.log(terminalText`Provider: ${provider}`);
+  }
+  renderAuthProfileLines(runtime, profiles);
 }
 
 export function renderGatewayModelsAuthList(
@@ -163,62 +212,37 @@ export function renderGatewayModelsAuthList(
     throw new Error(status.unavailable.message);
   }
   const provider = opts.provider?.trim() ? resolveProviderIdForAuth(opts.provider) : undefined;
-  const matchingProviders = status.providers.filter((entry) => {
-    if (!provider) {
-      return true;
-    }
-    return (
+  const matchingProviders = status.providers.filter(
+    (entry) =>
+      !provider ||
       resolveProviderIdForAuth(entry.provider) === provider ||
-      resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider
-    );
-  });
+      resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider,
+  );
   const profiles = matchingProviders
     .flatMap((entry) => {
       const normalizedProvider = resolveProviderIdForAuth(entry.authProvider ?? entry.provider);
-      return entry.profiles.map((profile) => {
-        const expiresAt =
-          profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at);
-        const blockedUntil = timestampMsToIsoString(profile.blockedUntil);
-        const cooldownUntil = timestampMsToIsoString(profile.cooldownUntil);
-        const disabledUntil = timestampMsToIsoString(profile.disabledUntil);
-        const label = profile.displayName
-          ? `${profile.profileId} (${profile.displayName})`
-          : profile.email
-            ? `${profile.profileId} (${profile.email})`
-            : profile.profileId;
-        return {
-          id: profile.profileId,
-          provider: normalizedProvider,
-          type: profile.type,
-          label,
-          status: profile.status,
-          ...(profile.source ? { source: profile.source } : {}),
-          ...(profile.email ? { email: profile.email } : {}),
-          ...(profile.displayName ? { displayName: profile.displayName } : {}),
-          ...(expiresAt ? { expiresAt } : {}),
-          ...(blockedUntil
-            ? {
-                blockedUntil,
-                ...(profile.blockedReason ? { blockedReason: profile.blockedReason } : {}),
-                ...(profile.blockedSource ? { blockedSource: profile.blockedSource } : {}),
-                blockedScope: profile.blockedScope ?? (profile.blockedModel ? "model" : "profile"),
-                ...(profile.blockedModel ? { blockedModel: profile.blockedModel } : {}),
-              }
-            : {}),
-          ...(cooldownUntil ? { cooldownUntil } : {}),
-          ...(disabledUntil ? { disabledUntil } : {}),
-          ...(cooldownUntil && profile.cooldownReason
-            ? { cooldownReason: profile.cooldownReason }
-            : {}),
-          ...(cooldownUntil && profile.cooldownClassification
-            ? { cooldownClassification: profile.cooldownClassification }
-            : {}),
-          ...(disabledUntil && profile.disabledReason
-            ? { disabledReason: profile.disabledReason }
-            : {}),
-          ...(profile.recoveryHint ? { recoveryHint: profile.recoveryHint } : {}),
-        };
-      });
+      return entry.profiles.map((profile) =>
+        buildAuthProfileSummaryRecord(
+          {
+            ...profile,
+            id: profile.profileId,
+            provider: normalizedProvider,
+            label: profile.displayName
+              ? `${profile.profileId} (${profile.displayName})`
+              : profile.email
+                ? `${profile.profileId} (${profile.email})`
+                : profile.profileId,
+            expiresAt:
+              profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at),
+          },
+          {
+            ...profile,
+            blockedUntil: timestampMsToIsoString(profile.blockedUntil),
+            cooldownUntil: timestampMsToIsoString(profile.cooldownUntil),
+            disabledUntil: timestampMsToIsoString(profile.disabledUntil),
+          },
+        ),
+      );
     })
     .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 
@@ -259,43 +283,8 @@ export function renderGatewayModelsAuthList(
   if (provider) {
     runtime.log(terminalText`Provider: ${provider}`);
   }
-  if (profiles.length === 0) {
-    runtime.log("Profiles: (none)");
+  if (!renderAuthProfileLines(runtime, profiles)) {
     return;
-  }
-  runtime.log("Profiles:");
-  for (const profile of profiles) {
-    const details = [`${profile.provider}/${profile.type}`];
-    if (profile.source) {
-      details.push(profile.source);
-    }
-    if (profile.status && profile.status !== "ok" && profile.status !== "static") {
-      details.push(profile.status);
-    }
-    if (profile.expiresAt) {
-      details.push(`expires ${profile.expiresAt}`);
-    }
-    if (profile.blockedUntil) {
-      const reason = profile.blockedReason ? `:${profile.blockedReason}` : "";
-      const source = profile.blockedSource ? ` via ${profile.blockedSource}` : "";
-      const scope =
-        profile.blockedScope === "model"
-          ? ` for model${profile.blockedModel ? ` ${profile.blockedModel}` : ""}`
-          : " for profile";
-      details.push(`blocked${reason}${source}${scope} until ${profile.blockedUntil}`);
-    }
-    if (profile.cooldownUntil) {
-      const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
-      details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
-    }
-    if (profile.disabledUntil) {
-      details.push(
-        `disabled${profile.disabledReason ? `:${profile.disabledReason}` : ""} until ${profile.disabledUntil}`,
-      );
-    }
-    runtime.log(
-      terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
-    );
   }
   for (const shadowed of shadowedEnvKeys) {
     const envLabel = shadowed.envVar ? `env ${shadowed.envVar}` : "env API key";

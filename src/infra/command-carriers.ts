@@ -169,6 +169,7 @@ type ParsedEnvInvocationPrelude = {
   assignmentKeys: string[];
   commandIndex: number;
   splitArgv?: string[];
+  splitStringFlag?: string;
   usesModifiers: boolean;
 };
 
@@ -219,6 +220,7 @@ export function parseEnvInvocationPrelude(
               assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
               commandIndex: trailingIndex,
               splitArgv: split.argv,
+              splitStringFlag: splitStringOption.name,
               usesModifiers,
             }
           : null;

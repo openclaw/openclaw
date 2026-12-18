@@ -31,6 +31,21 @@ type StoreTargetReadOwner = {
   revalidateTarget: () => Promise<void>;
 };
 
+async function readWithDeferredRegistry<T>(
+  registry: ReturnType<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>,
+  initial: SessionStoreRegistryRead,
+  signal: AbortSignal | undefined,
+  read: (registeredDatabases: SessionStoreRegistryRead) => Promise<T>,
+  needsRegistry: (value: T) => boolean,
+): Promise<T> {
+  const value = await read(initial);
+  if (!needsRegistry(value)) {
+    return value;
+  }
+  const { result } = await registry.read(signal);
+  return read(result.status === "available" ? result.entries : { status: "unavailable" });
+}
+
 type PreparedInventory = DeepReadonly<
   Extract<SessionStoreTargetInventoryResult, { kind: "session-target-inventory" }>
 >;
@@ -62,18 +77,13 @@ export function prepareSessionStoreTargetInventoryRead(
             discovery.assertCurrent();
             assertRegistryCurrent();
           };
-          let inventory = await discovery.readTargetInventory({
-            ...prepared,
-            registeredDatabases: registeredDatabases ?? { status: "deferred" },
-          });
-          if (inventory.kind === "session-target-registry-required") {
-            const { result } = await registry.read(signal);
-            inventory = await discovery.readTargetInventory({
-              ...prepared,
-              registeredDatabases:
-                result.status === "available" ? result.entries : { status: "unavailable" },
-            });
-          }
+          const inventory = await readWithDeferredRegistry(
+            registry,
+            registeredDatabases ?? { status: "deferred" },
+            signal,
+            (next) => discovery.readTargetInventory({ ...prepared, registeredDatabases: next }),
+            (value) => value.kind === "session-target-registry-required",
+          );
           assertCurrent();
           if (inventory.kind !== "session-target-inventory") {
             throw new Error("Session store inventory requested registry rows twice");
@@ -111,18 +121,13 @@ export async function withSessionStoreTarget<T>(
         registry.assertAdmissionCurrent();
         discovery.assertCurrent();
       };
-      let read = await discovery.readStoreTargetResult({
-        ...targetRequest,
-        registeredDatabases: { status: "deferred" },
-      });
-      if (read.ok && read.value.kind === "session-target-registry-required") {
-        const { result } = await registry.read(signal);
-        read = await discovery.readStoreTargetResult({
-          ...targetRequest,
-          registeredDatabases:
-            result.status === "available" ? result.entries : { status: "unavailable" },
-        });
-      }
+      const read = await readWithDeferredRegistry(
+        registry,
+        { status: "deferred" },
+        signal,
+        (next) => discovery.readStoreTargetResult({ ...targetRequest, registeredDatabases: next }),
+        (value) => value.ok && value.value.kind === "session-target-registry-required",
+      );
       assertCurrent();
       if (!read.ok) {
         if (onReadError) {

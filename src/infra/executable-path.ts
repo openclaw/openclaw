@@ -130,6 +130,14 @@ export function clearExecutablePathCache(): void {
   executablePathCache = new Map();
 }
 
+function resolvePathEntries(pathEnv: string | readonly string[], cwd?: string): readonly string[] {
+  const delimiter = process.platform === "win32" ? ";" : path.delimiter;
+  return (typeof pathEnv === "string" ? pathEnv.split(delimiter) : pathEnv).filter(
+    (entry) => Boolean(entry) || (cwd !== undefined && process.platform !== "win32"),
+  );
+}
+
+/** Prepared entries preserve delimiters introduced by caller-owned home expansion. */
 function* executablePathProbes(
   executable: string,
   pathEnv: string | readonly string[],
@@ -159,10 +167,7 @@ function* executablePathProbes(
   if (cached) {
     cache.delete(cacheKey);
   }
-  const delimiter = process.platform === "win32" ? ";" : path.delimiter;
-  const entries = (typeof pathEnv === "string" ? pathEnv.split(delimiter) : pathEnv).filter(
-    (entry) => Boolean(entry) || (cwd !== undefined && process.platform !== "win32"),
-  );
+  const entries = resolvePathEntries(pathEnv, cwd);
   const extensions = resolveWindowsExecutableExtensions(
     executable,
     env,
@@ -190,27 +195,36 @@ function* executablePathProbes(
   return undefined;
 }
 
-export function resolveExecutableFromPathEnv(
-  ...args: Parameters<typeof executablePathProbes>
-): string | undefined {
-  const probes = executablePathProbes(...args);
+function runProbesSync(
+  probes: Generator<string, string | undefined, boolean>,
+  options?: { env?: NodeJS.ProcessEnv },
+) {
   let next = probes.next();
   while (!next.done) {
-    next = probes.next(isExecutableFile(next.value, { env: args[2] }));
+    next = probes.next(isExecutableFile(next.value, options));
   }
   return next.value;
 }
 
-export async function resolveExecutableFromPathEnvAsync(
-  ...args: Parameters<typeof executablePathProbes>
-): Promise<string | undefined> {
-  const probes = executablePathProbes(...args);
+async function runProbesAsync(
+  probes: Generator<string, string | undefined, boolean>,
+  options?: { env?: NodeJS.ProcessEnv },
+) {
   let next = probes.next();
   while (!next.done) {
-    next = probes.next(await isExecutableFileAsync(next.value, { env: args[2] }));
+    next = probes.next(await isExecutableFileAsync(next.value, options));
   }
   return next.value;
 }
+
+// The synchronous adapter preserves the public node-host SDK contract and CLI callers.
+// Runtime command preparation uses the async adapter over the same search policy.
+export const resolveExecutableFromPathEnv = (...args: Parameters<typeof executablePathProbes>) =>
+  runProbesSync(executablePathProbes(...args), { env: args[2] });
+
+export const resolveExecutableFromPathEnvAsync = (
+  ...args: Parameters<typeof executablePathProbes>
+) => runProbesAsync(executablePathProbes(...args), { env: args[2] });
 
 function* executableCandidateProbes(
   rawExecutable: string,
@@ -233,51 +247,23 @@ function* executableCandidateProbes(
   });
 }
 
-export function resolveExecutablePath(
-  ...args: Parameters<typeof executableCandidateProbes>
-): string | undefined {
-  const probes = executableCandidateProbes(...args);
-  let next = probes.next();
-  while (!next.done) {
-    next = probes.next(isExecutableFile(next.value, args[1]));
-  }
-  return next.value;
-}
+export const resolveExecutablePath = (...args: Parameters<typeof executableCandidateProbes>) =>
+  runProbesSync(executableCandidateProbes(...args), args[1]);
 
-export async function resolveExecutablePathAsync(
-  ...args: Parameters<typeof executableCandidateProbes>
-): Promise<string | undefined> {
-  const probes = executableCandidateProbes(...args);
-  let next = probes.next();
-  while (!next.done) {
-    next = probes.next(await isExecutableFileAsync(next.value, args[1]));
-  }
-  return next.value;
-}
+export const resolveExecutablePathAsync = (...args: Parameters<typeof executableCandidateProbes>) =>
+  runProbesAsync(executableCandidateProbes(...args), args[1]);
 
 export function resolveExecutable(cmd: string): string {
-  if (process.platform !== "win32") {
-    return cmd;
-  }
   if (
+    process.platform !== "win32" ||
     WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS.has(normalizeLowercaseStringOrEmpty(path.extname(cmd)))
   ) {
     return cmd;
   }
-
-  const envPath = resolveEnvironmentValue(process.env, "PATH") ?? "";
-  const entries = envPath.split(";").filter(Boolean);
   const extensions = resolveWindowsExecutableExtensions(cmd, process.env);
-  const matches: string[] = [];
-  for (const entry of entries) {
-    for (const ext of extensions) {
-      const candidate = path.join(entry, cmd + ext);
-      if (isExecutableFile(candidate, { env: process.env })) {
-        matches.push(candidate);
-      }
-    }
-  }
-
+  const matches = resolvePathEntries(resolveEnvironmentValue(process.env, "PATH") ?? "")
+    .flatMap((entry) => extensions.map((ext) => path.join(entry, cmd + ext)))
+    .filter((candidate) => isExecutableFile(candidate, { env: process.env }));
   return (
     matches.find((match) => normalizeLowercaseStringOrEmpty(path.extname(match)) === ".cmd") ??
     matches.find((match) => normalizeLowercaseStringOrEmpty(path.extname(match)) === ".exe") ??

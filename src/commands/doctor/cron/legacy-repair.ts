@@ -502,6 +502,35 @@ export async function hasCronCodexModelRefsAfterConfigWriteWork(
   return state ? await hasLegacyCronStoreRepairWork({ ...params, state }) : false;
 }
 
+async function rewriteCronStoreJobs(
+  storePath: string,
+  rewriteJob: (candidate: CronJob, job: CronJob, changes: string[]) => boolean,
+): Promise<LegacyCronRepairResult> {
+  const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(storePath);
+  const { store } = loaded;
+  const repaired = { ...store, jobs: [...store.jobs] };
+  const changes: string[] = [];
+  for (const [index, job] of store.jobs.entries()) {
+    const {
+      runtimeAuthority: _embeddedAuthority,
+      runtimeAuthorityRecoveryRequired: _embeddedRecovery,
+      ...config
+    } = loaded.configJobs[index]!;
+    const candidate = Object.assign(
+      structuredClone(job),
+      mergeRuntimeEntryIntoConfigJob({
+        job: structuredClone(config),
+        runtimeEntry: loaded.configJobRuntimeEntries[index],
+      }),
+    );
+    if (rewriteJob(candidate, job, changes)) {
+      repaired.jobs[index] = candidate;
+    }
+  }
+  await saveCronJobsStoreChanges(storePath, store, repaired);
+  return { changes, warnings: [] };
+}
+
 export async function repairCronCodexModelRefsAfterConfigWrite(
   params: CronCodexModelRefsAfterConfigWriteParams,
 ): Promise<LegacyCronRepairResult> {
@@ -510,23 +539,7 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
   );
   try {
     if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
-      const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(storePath);
-      const { store } = loaded;
-      const repaired = { ...store, jobs: [...store.jobs] };
-      const changes: string[] = [];
-      for (const [index, job] of repaired.jobs.entries()) {
-        const {
-          runtimeAuthority: _embeddedAuthority,
-          runtimeAuthorityRecoveryRequired: _embeddedRecovery,
-          ...config
-        } = loaded.configJobs[index]!;
-        const candidate = Object.assign(
-          structuredClone(job),
-          mergeRuntimeEntryIntoConfigJob({
-            job: structuredClone(config),
-            runtimeEntry: loaded.configJobRuntimeEntries[index],
-          }),
-        );
+      return await rewriteCronStoreJobs(storePath, (candidate, job, changes) => {
         const before = changes.length;
         repairRetiredModelSlots({
           owner: candidate.payload,
@@ -535,12 +548,8 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
           resolve: ({ modelRef }) => repairModelRefAuthProfile(modelRef, params.authProfileIdMap),
           changes,
         });
-        if (changes.length > before) {
-          repaired.jobs[index] = candidate;
-        }
-      }
-      await saveCronJobsStoreChanges(storePath, store, repaired);
-      return { changes, warnings: [] };
+        return changes.length > before;
+      });
     }
     const state = await loadLegacyCronRepairState({ cfg: params.cfg });
     return state
@@ -569,30 +578,14 @@ export async function canonicalizeCronModelReplacementAliases(params: {
       warnings: ["Cannot prepare model aliases until the cron partition is selected."],
     };
   }
-  const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(selection.storePath);
-  const original = loaded.store;
-  const repaired = { ...original, jobs: [...original.jobs] };
   const canonicalize = createModelAliasCanonicalizer(params.cfg, params.modelReplacements);
-  const changes: string[] = [];
-  for (const [index, job] of original.jobs.entries()) {
-    const {
-      runtimeAuthority: _authority,
-      runtimeAuthorityRecoveryRequired: _recovery,
-      ...config
-    } = loaded.configJobs[index]!;
-    const candidate = Object.assign(
-      structuredClone(job),
-      mergeRuntimeEntryIntoConfigJob({
-        job: structuredClone(config),
-        runtimeEntry: loaded.configJobRuntimeEntries[index],
-      }),
-    );
+  return await rewriteCronStoreJobs(selection.storePath, (candidate, job, changes) => {
     const agentId =
       candidate.agentId ??
       parseAgentSessionKey(candidate.sessionKey)?.agentId ??
       tryResolveAmbientOwnerAgentId(params.cfg);
     if (!agentId) {
-      continue;
+      return false;
     }
     const rewrite = (raw: string) => canonicalize(raw, agentId);
     const payload = asOptionalRecord(candidate.payload);
@@ -609,13 +602,12 @@ export async function canonicalizeCronModelReplacementAliases(params: {
       path: "payload",
       resolve: rewrite,
     });
-    if (JSON.stringify(payload) !== before) {
-      repaired.jobs[index] = candidate;
-      changes.push(
-        'Preserved old model alias identity for cron job "' + job.id + '" before config migration.',
-      );
+    if (JSON.stringify(payload) === before) {
+      return false;
     }
-  }
-  await saveCronJobsStoreChanges(selection.storePath, original, repaired);
-  return { changes, warnings: [] };
+    changes.push(
+      'Preserved old model alias identity for cron job "' + job.id + '" before config migration.',
+    );
+    return true;
+  });
 }

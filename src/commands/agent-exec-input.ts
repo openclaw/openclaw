@@ -1,15 +1,11 @@
-import { createReadStream, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { TextDecoder } from "node:util";
-import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { mergeDeep } from "../infra/deep-merge.js";
 import { isPlainObject } from "../infra/plain-object.js";
-
-const AGENT_EXEC_MESSAGE_MAX_BYTES = 4 * 1024 * 1024;
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+import { readBoundedCliTextInput } from "./agent-message-input.js";
 
 export type AgentExecCliOptions = {
   messageFile?: string;
@@ -40,34 +36,7 @@ export async function resolveAgentExecPrompt(
     throw new Error("--message-file must not be empty.");
   }
   if (file) {
-    const stream = file === "-" ? process.stdin : createReadStream(file);
-    try {
-      const source = file === "-" ? "stdin" : `Message file ${file}`;
-      const bytes = await readByteStreamWithLimit(stream, {
-        maxBytes: AGENT_EXEC_MESSAGE_MAX_BYTES,
-        onOverflow: () =>
-          new Error(`${source} exceeds ${String(AGENT_EXEC_MESSAGE_MAX_BYTES)} bytes`),
-      });
-      let value: string;
-      try {
-        value = UTF8_DECODER.decode(bytes).replace(/^\uFEFF/, "");
-      } catch {
-        throw new Error(`${source} must be valid UTF-8`);
-      }
-      if (!value.trim()) {
-        throw new Error(`${source} is empty`);
-      }
-      return value;
-    } catch (error) {
-      if (file === "-" || !(error instanceof Error) || !("code" in error)) {
-        throw error;
-      }
-      const code = error.code;
-      if (code === "ENOENT") {
-        throw new Error(`Message file not found: ${file}`, { cause: error });
-      }
-      throw error;
-    }
+    return readBoundedCliTextInput(file);
   }
   if (!positionalMessage?.trim()) {
     throw new Error("Missing prompt. Pass text or use --message-file <path>.");

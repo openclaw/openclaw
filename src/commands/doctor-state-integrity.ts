@@ -32,7 +32,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { safeStatSync } from "../infra/path-guards.js";
 import { loadLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
-import { listConfiguredChannelIdsForReadOnlyScope } from "../plugins/channel-plugin-ids.js";
+import { resolveConfiguredChannelPresencePolicy } from "../plugins/channel-plugin-ids.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { shortenHomeInString, shortenHomePath } from "../utils.js";
@@ -210,32 +210,36 @@ function shouldRequireOAuthDir(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boo
   if (!channels) {
     return false;
   }
-  const withPersistedAuth = new Set(
-    listConfiguredChannelIdsForReadOnlyScope({
-      config: cfg,
-      env,
-    }),
+  const effectiveEntries = resolveConfiguredChannelPresencePolicy({ config: cfg, env }).filter(
+    (entry) => entry.effective,
   );
-  const withoutPersistedAuth = new Set(
-    listConfiguredChannelIdsForReadOnlyScope({
-      config: cfg,
-      env,
-      includePersistedAuthState: false,
-    }),
-  );
-  if ([...withPersistedAuth].some((channelId) => !withoutPersistedAuth.has(channelId))) {
+  if (
+    effectiveEntries.some(
+      (entry) => entry.sources.length > 0 && entry.sources.every((s) => s === "persisted-auth"),
+    )
+  ) {
     return true;
   }
-  for (const [channelId, channelCfg] of Object.entries(channels)) {
+  const effectiveChannelIds = new Set(effectiveEntries.map((entry) => entry.channelId));
+  return Object.entries(channels).some(([channelId, channelCfg]) => {
     const scopedChannelId = normalizeOptionalLowercaseString(channelId);
-    if (!scopedChannelId || !withPersistedAuth.has(scopedChannelId)) {
-      continue;
-    }
-    if (hasPairingPolicy(channelCfg)) {
-      return true;
-    }
-  }
-  return false;
+    return Boolean(
+      scopedChannelId && effectiveChannelIds.has(scopedChannelId) && hasPairingPolicy(channelCfg),
+    );
+  });
+}
+
+function detectStateDirPlatformStorageIssues(stateDir: string, env: NodeJS.ProcessEnv) {
+  const macCloud = detectMacCloudSyncedStateDir(stateDir);
+  const windowsCloud = detectWindowsCloudSyncedStateDir(stateDir, env);
+  const linuxSd = detectLinuxSdBackedStateDir(stateDir);
+  const linuxVolatile = detectLinuxVolatileStateDir(stateDir);
+  return [
+    ...(macCloud ? [{ kind: "mac-cloud-state-dir" as const, ...macCloud }] : []),
+    ...(windowsCloud ? [{ kind: "windows-cloud-state-dir" as const, ...windowsCloud }] : []),
+    ...(linuxSd ? [{ kind: "linux-sd-state-dir" as const, ...linuxSd }] : []),
+    ...(linuxVolatile ? [{ kind: "linux-volatile-state-dir" as const, ...linuxVolatile }] : []),
+  ];
 }
 
 export function detectStateIntegrityHealthIssues(
@@ -245,30 +249,13 @@ export function detectStateIntegrityHealthIssues(
     env?: NodeJS.ProcessEnv;
   },
 ): StateIntegrityHealthIssue[] {
-  const issues: StateIntegrityHealthIssue[] = [];
-  const appendDetectedIssue = (issue: StateIntegrityHealthIssue | null) => {
-    if (issue) {
-      issues.push(issue);
-    }
-  };
   const env = params?.env ?? process.env;
   const homedir = () => resolveRequiredHomeDir(env, os.homedir);
   const stateDir = resolveStateDir(env, homedir);
   const oauthDir = resolveOAuthDir(env, stateDir);
   const dirCandidates = resolveSessionRuntimeDirectories(cfg, env, homedir);
   const requireOAuthDir = shouldRequireOAuthDir(cfg, env);
-
-  const macCloud = detectMacCloudSyncedStateDir(stateDir);
-  appendDetectedIssue(macCloud && { kind: "mac-cloud-state-dir", ...macCloud });
-
-  const windowsCloud = detectWindowsCloudSyncedStateDir(stateDir, env);
-  appendDetectedIssue(windowsCloud && { kind: "windows-cloud-state-dir", ...windowsCloud });
-
-  const linuxSd = detectLinuxSdBackedStateDir(stateDir);
-  appendDetectedIssue(linuxSd && { kind: "linux-sd-state-dir", ...linuxSd });
-
-  const linuxVolatile = detectLinuxVolatileStateDir(stateDir);
-  appendDetectedIssue(linuxVolatile && { kind: "linux-volatile-state-dir", ...linuxVolatile });
+  const issues: StateIntegrityHealthIssue[] = detectStateDirPlatformStorageIssues(stateDir, env);
 
   const stateDirExists = safeStatSync(stateDir)?.isDirectory() === true;
   if (!stateDirExists) {
@@ -461,10 +448,7 @@ export async function noteStateIntegrity(
   const displayOauthDir = shortenHomePath(oauthDir);
   const displayConfigPath = configPath ? shortenHomePath(configPath) : undefined;
   const requireOAuthDir = shouldRequireOAuthDir(cfg, env);
-  const cloudSyncedStateDir = detectMacCloudSyncedStateDir(stateDir);
-  const windowsCloudSyncedStateDir = detectWindowsCloudSyncedStateDir(stateDir);
-  const linuxSdBackedStateDir = detectLinuxSdBackedStateDir(stateDir);
-  const linuxVolatileStateDir = detectLinuxVolatileStateDir(stateDir);
+  const platformStorageIssues = detectStateDirPlatformStorageIssues(stateDir, env);
   const repairWritableDirectory = async (
     dir: string,
     displayDir: string,
@@ -519,26 +503,23 @@ export async function noteStateIntegrity(
     }
   };
 
-  if (cloudSyncedStateDir) {
-    warnings.push(
-      [
-        `- State directory is under macOS cloud-synced storage (${displayStateDir}; ${cloudSyncedStateDir.storage}).`,
-        "- This can cause slow I/O and sync/lock races for sessions and credentials.",
-        "- Prefer a local non-synced state dir (for example: ~/.openclaw).",
-        `  Set locally: OPENCLAW_STATE_DIR=~/.openclaw ${formatCliCommand("openclaw doctor")}`,
-      ].join("\n"),
-    );
-  }
-  if (windowsCloudSyncedStateDir) {
-    warnings.push(
-      formatWindowsCloudSyncedStateDirWarning(displayStateDir, windowsCloudSyncedStateDir),
-    );
-  }
-  if (linuxSdBackedStateDir) {
-    warnings.push(formatLinuxSdBackedStateDirWarning(displayStateDir, linuxSdBackedStateDir));
-  }
-  if (linuxVolatileStateDir) {
-    warnings.push(formatLinuxVolatileStateDirWarning(displayStateDir, linuxVolatileStateDir));
+  for (const issue of platformStorageIssues) {
+    if (issue.kind === "mac-cloud-state-dir") {
+      warnings.push(
+        [
+          `- State directory is under macOS cloud-synced storage (${displayStateDir}; ${issue.storage}).`,
+          "- This can cause slow I/O and sync/lock races for sessions and credentials.",
+          "- Prefer a local non-synced state dir (for example: ~/.openclaw).",
+          `  Set locally: OPENCLAW_STATE_DIR=~/.openclaw ${formatCliCommand("openclaw doctor")}`,
+        ].join("\n"),
+      );
+    } else if (issue.kind === "windows-cloud-state-dir") {
+      warnings.push(formatWindowsCloudSyncedStateDirWarning(displayStateDir, issue));
+    } else if (issue.kind === "linux-sd-state-dir") {
+      warnings.push(formatLinuxSdBackedStateDirWarning(displayStateDir, issue));
+    } else if (issue.kind === "linux-volatile-state-dir") {
+      warnings.push(formatLinuxVolatileStateDirWarning(displayStateDir, issue));
+    }
   }
 
   let stateDirExists = safeStatSync(stateDir)?.isDirectory() === true;

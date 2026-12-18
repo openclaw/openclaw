@@ -5,6 +5,7 @@ import {
   withArtifactPreservingStateReads,
 } from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { DomainScope } from "../state/openclaw-state-worker-store.types.js";
 import type {
   RemoteModelCatalogSnapshot,
   RemoteModelCatalogStoreRow,
@@ -67,23 +68,28 @@ export type RemoteModelCatalogCheck = {
   lastModified?: string | null;
 };
 
+async function runRemoteModelCatalogWrite<T>(
+  context: OpenClawStateWorkerContext,
+  execute: (scope: DomainScope) => Promise<T>,
+): Promise<T> {
+  const { runOpenClawStateWorkerOperation } =
+    await import("../state/openclaw-state-worker-store.js");
+  const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
+  return runOpenClawStateWorkerOperation(context, execute, {
+    createAdmission: createSqliteWorkerWriteAdmission(
+      () => context.admission.assertCurrent(),
+      [context.admission.databasePath],
+    ),
+  });
+}
+
 export async function writeRemoteModelCatalogAsync(
   row: RemoteModelCatalogSnapshot,
   context: OpenClawStateWorkerContext,
 ): Promise<RemoteModelCatalogWriteResult> {
   const input = { ...row };
-  const { runOpenClawStateWorkerOperation } =
-    await import("../state/openclaw-state-worker-store.js");
-  const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
-  return runOpenClawStateWorkerOperation(
-    context,
-    (scope) => scope.execute({ type: "modelCatalog.remote.write", input }),
-    {
-      createAdmission: createSqliteWorkerWriteAdmission(
-        () => context.admission.assertCurrent(),
-        [context.admission.databasePath],
-      ),
-    },
+  return runRemoteModelCatalogWrite(context, (scope) =>
+    scope.execute({ type: "modelCatalog.remote.write", input }),
   );
 }
 
@@ -104,17 +110,7 @@ export async function markRemoteModelCatalogCheckedAsync(
       },
     },
   };
-  const { runOpenClawStateWorkerOperation } =
-    await import("../state/openclaw-state-worker-store.js");
-  const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
-  return runOpenClawStateWorkerOperation(
-    context,
-    (scope) => scope.execute({ type: "modelCatalog.remote.markChecked", input }),
-    {
-      createAdmission: createSqliteWorkerWriteAdmission(
-        () => context.admission.assertCurrent(),
-        [context.admission.databasePath],
-      ),
-    },
+  return runRemoteModelCatalogWrite(context, (scope) =>
+    scope.execute({ type: "modelCatalog.remote.markChecked", input }),
   );
 }

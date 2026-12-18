@@ -33,7 +33,8 @@ function captureRecentSessionMemoryEvents(
   projection: CurrentTranscriptProjection,
   messageCount: number,
 ): TranscriptEvent[] {
-  const captured: TranscriptEvent[] = [];
+  const pages: TranscriptEvent[][] = [];
+  let visibleMessages = 0;
   let capturedBytes = 0;
   let offset = 0;
   let totalMessages = Number.POSITIVE_INFINITY;
@@ -41,9 +42,7 @@ function captureRecentSessionMemoryEvents(
     offset < totalMessages &&
     offset < SESSION_MEMORY_CAPTURE_MAX_SCANNED_MESSAGES &&
     capturedBytes < SESSION_MEMORY_CAPTURE_MAX_BYTES &&
-    countSessionMemoryMessages(
-      selectVisibleTranscriptEvents(relinkCapturedActiveMessageEvents(captured)),
-    ) < messageCount
+    visibleMessages < messageCount
   ) {
     const page = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
       maxBytes: SESSION_MEMORY_CAPTURE_MAX_BYTES - capturedBytes,
@@ -57,11 +56,15 @@ function captureRecentSessionMemoryEvents(
     if (page.scannedMessages === 0) {
       break;
     }
-    captured.unshift(...page.events.map(({ event }) => event));
+    const pageEvents = page.events.map(({ event }) => event);
+    pages.push(pageEvents);
+    visibleMessages += countSessionMemoryMessages(
+      selectVisibleTranscriptEvents(relinkCapturedActiveMessageEvents(pageEvents)),
+    );
     capturedBytes += page.serializedBytes;
     offset += page.scannedMessages;
   }
-  return relinkCapturedActiveMessageEvents(captured);
+  return relinkCapturedActiveMessageEvents(pages.toReversed().flat());
 }
 
 function selectCurrentMemoryWindow(events: TranscriptEvent[]): TranscriptEvent[] {

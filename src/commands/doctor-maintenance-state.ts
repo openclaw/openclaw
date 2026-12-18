@@ -205,6 +205,44 @@ export async function createDoctorMaintenanceState(options: {
       }
     });
   };
+  const runWithClosedStateDb = async <T>(
+    stateDirForClose: string | null,
+    label: string,
+    run: (databasePath: string) => Promise<T>,
+  ): Promise<T> => {
+    const databasePath = resolveOpenClawStateSqlitePath(selectedEnv);
+    await closeResources(stateDirForClose);
+    let operationError: Error | undefined;
+    let result: T | undefined;
+    try {
+      result = await owner!.run(async () => {
+        // Agent admission writes through shared state; retain that owner after drainage.
+        await closeOpenClawStateDatabaseByPathAsync(databasePath);
+        await assertDoctorAgentLeaseAdmission(selectedEnv, options.signal);
+        return run(databasePath);
+      });
+    } catch (error) {
+      operationError = toErrorObject(error, `${label} failed.`);
+    }
+    // Keep the original write-capture baseline until final maintenance release;
+    // restoration and update receipts use a fresh scope for any new file identity.
+    try {
+      await enterResources(owner!);
+    } catch (error) {
+      if (operationError !== undefined) {
+        throw new AggregateError(
+          [operationError, error],
+          `${label} and maintenance scope restoration failed.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    if (operationError !== undefined) {
+      throw operationError;
+    }
+    return result!;
+  };
   const state = {
     get env() {
       return selectedEnv;
@@ -315,37 +353,28 @@ export async function createDoctorMaintenanceState(options: {
       const { repairDoctorSqliteNoCow } = await import("./doctor-sqlite-nocow.js");
       const { closeAgentDatabaseReaders } = await import("../state/openclaw-agent-db-readers.js");
       const stateDir = resolveStateDir(selectedEnv);
-      const databasePath = resolveOpenClawStateSqlitePath(selectedEnv);
       assertOwnerCurrent();
-      await closeResources(stateDir);
-      try {
+      return runWithClosedStateDb(stateDir, "SQLite NOCOW repair", async (databasePath) => {
         const readerWarnings = await closeAgentDatabaseReaders(paths).then(
           () => [],
           (error: unknown) => [
             `Retained agent database readers could not be closed before NOCOW repair: ${formatErrorMessage(error)}`,
           ],
         );
-        const result = await owner!.run(async () => {
-          await closeOpenClawStateDatabaseByPathAsync(databasePath);
-          await assertDoctorAgentLeaseAdmission(selectedEnv, options.signal);
-          return repairDoctorSqliteNoCow({
-            paths,
-            stateDir,
-            env: selectedEnv,
-            log: (message) => params.runtime.log(sanitizeDoctorNote(message)),
-            assertCurrent: () => assertOwnerCurrent(databasePath),
-          });
+        const result = await repairDoctorSqliteNoCow({
+          paths,
+          stateDir,
+          env: selectedEnv,
+          log: (message) => params.runtime.log(sanitizeDoctorNote(message)),
+          assertCurrent: () => assertOwnerCurrent(databasePath),
         });
         return { ...result, warnings: [...readerWarnings, ...result.warnings] };
-      } finally {
-        await enterResources(owner!);
-      }
+      });
     },
     async enableSqliteReclamation(agents: readonly AgentDatabaseMigrationTarget[]) {
       const { enableDoctorSqliteReclamation } = await import("./doctor-sqlite-reclamation.js");
       const { closeOpenClawAgentDatabaseByPathAsync } =
         await import("../state/openclaw-agent-db-lifecycle.js");
-      const databasePath = resolveOpenClawStateSqlitePath(selectedEnv);
       options.signal.throwIfAborted();
       assertOwnerCurrent();
       await resources!.run(async () => {
@@ -353,40 +382,15 @@ export async function createDoctorMaintenanceState(options: {
           await closeOpenClawAgentDatabaseByPathAsync(agent.path, agent.agentId);
         }
       });
-      await closeResources(null);
-      let operationError: Error | undefined;
-      let result: { warnings: string[] } | undefined;
-      try {
-        result = await owner!.run(async () => {
-          await closeOpenClawStateDatabaseByPathAsync(databasePath);
-          await assertDoctorAgentLeaseAdmission(selectedEnv, options.signal);
-          return enableDoctorSqliteReclamation({
-            env: selectedEnv,
-            agents,
-            signal: options.signal,
-            assertCurrent: () => assertOwnerCurrent(databasePath),
-            log: params.runtime.log,
-          });
-        });
-      } catch (error) {
-        operationError = toErrorObject(error, "SQLite reclamation failed.");
-      }
-      try {
-        await enterResources(owner!);
-      } catch (error) {
-        if (operationError !== undefined) {
-          throw new AggregateError(
-            [operationError, error],
-            "SQLite reclamation and maintenance scope restoration failed.",
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-      if (operationError !== undefined) {
-        throw operationError;
-      }
-      return result!;
+      return runWithClosedStateDb(null, "SQLite reclamation", (databasePath) =>
+        enableDoctorSqliteReclamation({
+          env: selectedEnv,
+          agents,
+          signal: options.signal,
+          assertCurrent: () => assertOwnerCurrent(databasePath),
+          log: params.runtime.log,
+        }),
+      );
     },
     async release(): Promise<Error | undefined> {
       const failures: unknown[] = [];

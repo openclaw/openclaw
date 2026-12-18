@@ -1,17 +1,13 @@
 import { Option } from "commander";
 import { listChannelCatalogEntries } from "../../plugins/channel-catalog-registry.js";
-import type {
-  PluginPackageChannel,
-  PluginPackageChannelCliOption,
-} from "../../plugins/manifest.js";
+import type { PluginPackageChannel } from "../../plugins/manifest.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { listRawChannelPluginCatalogEntries } from "./catalog.js";
 
-export type ChannelSetupCliOptionValueMetadata = {
-  longFlag: string;
-  valueType: NonNullable<PluginPackageChannelCliOption["valueType"]>;
-};
-
+// Commander rejects a second option whose long/short switch matches an existing
+// one even when the value placeholder differs, so dedupe by switch identity or
+// one plugin's `--url <server>` next to another's `--url <url>` would throw and
+// break `channels add` registration entirely.
 function channelCliOptionSwitchKey(flags: string): string {
   const option = new Option(flags);
   return option.long ?? option.short ?? option.flags;
@@ -25,11 +21,8 @@ function compareChannels(left: PluginPackageChannel, right: PluginPackageChannel
     : leftOrder - rightOrder;
 }
 
-function channelSetupOptions(channel: PluginPackageChannel): PluginPackageChannelCliOption[] {
-  if (channel.setup) {
-    return channel.setup.fields.map((field) => field.cli);
-  }
-  return [...(channel.cliAddOptions ?? [])];
+function channelSetupOptions(channel: PluginPackageChannel) {
+  return channel.setup ? channel.setup.fields.map((field) => field.cli) : [];
 }
 
 export function resolveChannelSetupCliOptionMetadata(
@@ -58,21 +51,8 @@ export function resolveChannelSetupCliOptionMetadata(
   const options = dedupeByKey(optionCandidates, (option) =>
     channelCliOptionSwitchKey(option.flags),
   );
-  const valueMetadataByAttributeName = new Map<string, ChannelSetupCliOptionValueMetadata>();
-  if (selectedChannel && !selectedChannel.setup) {
-    for (const option of selectedChannel.cliAddOptions ?? []) {
-      if (!option.valueType) {
-        continue;
-      }
-      const commanderOption = new Option(option.flags);
-      valueMetadataByAttributeName.set(commanderOption.attributeName(), {
-        longFlag: commanderOption.long ?? option.flags,
-        valueType: option.valueType,
-      });
-    }
-  }
 
-  return { options, optionCandidates, selectedChannel, valueMetadataByAttributeName };
+  return { options, optionCandidates, selectedChannel };
 }
 
 export function channelOmitsEnvBackedSetupOption(channelId?: string): boolean {

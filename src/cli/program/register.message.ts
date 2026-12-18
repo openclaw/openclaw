@@ -9,8 +9,7 @@ import { channelDisabledReason } from "../../channels/account-config-enabled.js"
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
-import { parseAccountSelector } from "../../commands/channels/account-selector.js";
-import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
+import { parseAccountSelector, parseChannelSelector } from "../../commands/channels/selector.js";
 import type { messageCommand, MessageSendOwner } from "../../commands/message.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger, setVerbose } from "../../globals.js";

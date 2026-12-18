@@ -85,6 +85,54 @@ export function assignOptionalFields<T extends object, K extends keyof T & strin
   }
 }
 
+export function readRequiredFields<K extends string, V>(
+  source: Record<string, unknown>,
+  label: string,
+  fields: readonly K[],
+  read: (value: unknown, label: string) => V,
+): Record<K, V> {
+  // SAFETY: every key in fields K is mapped to V
+  return Object.fromEntries(fields.map((k) => [k, read(source[k], `${label}.${k}`)])) as Record<
+    K,
+    V
+  >;
+}
+
+export function readOptionalFieldsObject<K extends string, V>(
+  value: unknown,
+  label: string,
+  fields: readonly K[],
+  read: (value: unknown, label: string) => V | undefined,
+  omitEmpty = false,
+): Partial<Record<K, V>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const result: Partial<Record<K, V>> = {};
+  assignOptionalFields(result, readObject(value, label), label, fields, read);
+  return omitEmpty && Object.keys(result).length === 0 ? undefined : result;
+}
+
+export function readObjectArray<T>(
+  value: unknown,
+  label: string,
+  readEntry: (source: Record<string, unknown>, label: string) => T | undefined,
+  strict = false,
+): T[] | undefined {
+  if (!Array.isArray(value)) {
+    if (strict && value !== undefined) {
+      throw new Error(`Invalid stability bundle: ${label} must be an array`);
+    }
+    return undefined;
+  }
+  const entries = value.flatMap((entry, index) => {
+    const entryLabel = `${label}[${index}]`;
+    const parsed = readEntry(readObject(entry, entryLabel), entryLabel);
+    return parsed !== undefined ? [parsed] : [];
+  });
+  return strict && entries.length === 0 ? undefined : entries;
+}
+
 export function readNumberMap(value: unknown, label: string): Record<string, number> {
   const source = readObject(value, label);
   const result: Record<string, number> = {};

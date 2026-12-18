@@ -1,7 +1,6 @@
 import { getEventListeners } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import { blockedIpv6MulticastLiterals } from "../../../packages/net-policy/src/ip-test-fixtures.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   assertHostnameAllowedWithPolicy,
@@ -67,7 +66,9 @@ const blockedIpCases = [
   `
     .trim()
     .split(/\s+/),
-  ...blockedIpv6MulticastLiterals,
+  "ff02::1",
+  "ff05::1:3",
+  "[ff02::1]",
 ];
 
 const host = "api.example.com";

@@ -97,6 +97,16 @@ export class AcpSessionManager {
   };
   private readonly errorCountsByCode = new Map<string, number>();
   private readonly deps: AcpSessionManagerDeps;
+  private readonly boundServices = {
+    withSessionActor: this.withSessionActor.bind(this),
+    resolveSession: this.resolveSessionAsync.bind(this),
+    ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
+    reconcileRuntimeSessionIdentifiers: this.reconcileRuntimeSessionIdentifiers.bind(this),
+    writeSessionMeta: this.writeSessionMeta.bind(this),
+    setSessionState: this.setSessionState.bind(this),
+    recordTurnCompletion: this.recordTurnCompletion.bind(this),
+    throwIfAborted: this.throwIfAborted.bind(this),
+  };
 
   constructor(deps: AcpSessionManagerDeps = DEFAULT_DEPS) {
     this.deps = deps;
@@ -234,10 +244,7 @@ export class AcpSessionManager {
     return await runManagerStartupIdentityReconcile({
       cfg: params.cfg,
       deps: this.deps,
-      withSessionActor: this.withSessionActor.bind(this),
-      resolveSession: this.resolveSessionAsync.bind(this),
-      ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-      reconcileRuntimeSessionIdentifiers: this.reconcileRuntimeSessionIdentifiers.bind(this),
+      ...this.boundServices,
     });
   }
 
@@ -255,7 +262,7 @@ export class AcpSessionManager {
         ...target,
         deps: this.deps,
         runtimeHandles: this.runtimeHandles,
-        writeSessionMeta: this.writeSessionMeta.bind(this),
+        writeSessionMeta: this.boundServices.writeSessionMeta,
         isCurrentActor,
       });
       return {
@@ -289,10 +296,7 @@ export class AcpSessionManager {
           cfg: params.cfg,
           ...target,
           signal: params.signal,
-          throwIfAborted: this.throwIfAborted.bind(this),
-          resolveSession: this.resolveSessionAsync.bind(this),
-          ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-          reconcileRuntimeSessionIdentifiers: this.reconcileRuntimeSessionIdentifiers.bind(this),
+          ...this.boundServices,
           isCurrentActor,
         }),
       params.signal,
@@ -306,18 +310,10 @@ export class AcpSessionManager {
     agentId?: string;
     runtimeMode: string;
   }): Promise<AcpSessionRuntimeOptions> {
-    const target = resolveAcpSessionTarget(params);
     const runtimeMode = validateRuntimeModeInput(params.runtimeMode);
-
-    return await this.withSessionActor(target, async (isCurrentActor) => {
-      return await runSetManagerSessionRuntimeOption({
-        assertActive: params.assertActive,
-        cfg: params.cfg,
-        ...target,
-        update: { runtimeMode },
-        ...this.runtimeOptionCommandServices(isCurrentActor),
-      });
-    });
+    return await this.runRuntimeOptionCommand(params, (ctx) =>
+      runSetManagerSessionRuntimeOption({ ...ctx, update: { runtimeMode } }),
+    );
   }
 
   async setSessionConfigOption(params: {
@@ -328,18 +324,10 @@ export class AcpSessionManager {
     key: string;
     value: string;
   }): Promise<AcpSessionRuntimeOptions> {
-    const target = resolveAcpSessionTarget(params);
     const { key, value } = validateRuntimeConfigOptionInput(params.key, params.value);
-
-    return await this.withSessionActor(target, async (isCurrentActor) => {
-      return await runSetManagerSessionRuntimeOption({
-        assertActive: params.assertActive,
-        cfg: params.cfg,
-        ...target,
-        update: { key, value },
-        ...this.runtimeOptionCommandServices(isCurrentActor),
-      });
-    });
+    return await this.runRuntimeOptionCommand(params, (ctx) =>
+      runSetManagerSessionRuntimeOption({ ...ctx, update: { key, value } }),
+    );
   }
 
   async updateSessionRuntimeOptions(params: {
@@ -349,18 +337,10 @@ export class AcpSessionManager {
     agentId?: string;
     patch: Partial<AcpSessionRuntimeOptions>;
   }): Promise<AcpSessionRuntimeOptions> {
-    const target = resolveAcpSessionTarget(params);
-    const validatedPatch = validateRuntimeOptionPatch(params.patch);
-
-    return await this.withSessionActor(target, async (isCurrentActor) => {
-      return await runUpdateManagerSessionRuntimeOptions({
-        assertActive: params.assertActive,
-        cfg: params.cfg,
-        ...target,
-        patch: validatedPatch,
-        ...this.runtimeOptionCommandServices(isCurrentActor),
-      });
-    });
+    const patch = validateRuntimeOptionPatch(params.patch);
+    return await this.runRuntimeOptionCommand(params, (ctx) =>
+      runUpdateManagerSessionRuntimeOptions({ ...ctx, patch }),
+    );
   }
 
   async resetSessionRuntimeOptions(params: {
@@ -369,15 +349,7 @@ export class AcpSessionManager {
     sessionKey: string;
     agentId?: string;
   }): Promise<AcpSessionRuntimeOptions> {
-    const target = resolveAcpSessionTarget(params);
-    return await this.withSessionActor(target, async (isCurrentActor) => {
-      return await runResetManagerSessionRuntimeOptions({
-        assertActive: params.assertActive,
-        cfg: params.cfg,
-        ...target,
-        ...this.runtimeOptionCommandServices(isCurrentActor),
-      });
-    });
+    return await this.runRuntimeOptionCommand(params, runResetManagerSessionRuntimeOptions);
   }
 
   async runTurn(input: AcpRunTurnInput): Promise<void> {
@@ -479,14 +451,8 @@ export class AcpSessionManager {
                     ...target,
                     runtimeHandles: this.runtimeHandles,
                     activeTurnBySession: this.activeTurnBySession,
-                    resolveSession: this.resolveSessionAsync.bind(this),
                     prepareSessionControlRead: this.deps.prepareSessionControlRead,
-                    ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-                    setSessionState: this.setSessionState.bind(this),
-                    recordTurnCompletion: this.recordTurnCompletion.bind(this),
-                    reconcileRuntimeSessionIdentifiers:
-                      this.reconcileRuntimeSessionIdentifiers.bind(this),
-                    writeSessionMeta: this.writeSessionMeta.bind(this),
+                    ...this.boundServices,
                     isCurrentActor,
                     producer,
                     ownsTurnTerminal:
@@ -531,12 +497,9 @@ export class AcpSessionManager {
     await runManagerCancelSession({
       ...input,
       producerOwner: this.producerOwner,
-      withSessionActor: this.withSessionActor.bind(this),
-      resolveSession: this.resolveSessionAsync.bind(this),
       prepareSessionControlRead: this.deps.prepareSessionControlRead,
-      ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
       runtimeHandles: this.runtimeHandles,
-      setSessionState: this.setSessionState.bind(this),
+      ...this.boundServices,
     });
   }
 
@@ -556,9 +519,7 @@ export class AcpSessionManager {
           ...target,
           deps: this.deps,
           runtimeHandles: this.runtimeHandles,
-          resolveSession: this.resolveSessionAsync.bind(this),
-          ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-          writeSessionMeta: this.writeSessionMeta.bind(this),
+          ...this.boundServices,
           isCurrentActor,
         }),
     );
@@ -571,20 +532,37 @@ export class AcpSessionManager {
       ...params,
       deps: this.deps,
       runtimeHandles: this.runtimeHandles,
-      writeSessionMeta: this.writeSessionMeta.bind(this),
+      writeSessionMeta: this.boundServices.writeSessionMeta,
     });
   }
 
-  private runtimeOptionCommandServices(
-    isCurrentActor: () => boolean,
-  ): RuntimeOptionCommandServices {
-    return {
-      runtimeHandles: this.runtimeHandles,
-      resolveSession: this.resolveSessionAsync.bind(this),
-      ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-      writeSessionMeta: this.writeSessionMeta.bind(this),
-      isCurrentActor,
-    };
+  private runRuntimeOptionCommand<T>(
+    params: {
+      assertActive?: () => void;
+      cfg: OpenClawConfig;
+      sessionKey: string;
+      agentId?: string;
+    },
+    run: (
+      ctx: RuntimeOptionCommandServices & {
+        assertActive?: () => void;
+        cfg: OpenClawConfig;
+        sessionKey: string;
+        agentId: string;
+      },
+    ) => Promise<T>,
+  ): Promise<T> {
+    const target = resolveAcpSessionTarget(params);
+    return this.withSessionActor(target, (isCurrentActor) =>
+      run({
+        assertActive: params.assertActive,
+        cfg: params.cfg,
+        ...target,
+        ...this.boundServices,
+        runtimeHandles: this.runtimeHandles,
+        isCurrentActor,
+      }),
+    );
   }
 
   private recordTurnCompletion(params: { startedAt: number; errorCode?: AcpRuntimeError["code"] }) {
@@ -652,7 +630,7 @@ export class AcpSessionManager {
           cached.handle = handle;
         }
       },
-      writeSessionMeta: this.writeSessionMeta.bind(this),
+      writeSessionMeta: this.boundServices.writeSessionMeta,
     });
   }
 

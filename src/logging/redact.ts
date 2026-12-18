@@ -76,15 +76,24 @@ type LoggingConfig = OpenClawConfig["logging"];
 
 const DEFAULT_REDACT_MODE: RedactSensitiveMode = "tools";
 const backendPatterns = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
-const shellReferencePreservingPatterns = new WeakSet<ResolvedRedactPattern>();
-const builtInResolvedPatterns = new WeakSet<ResolvedRedactPattern>();
-const vendorResolvedPatterns = new WeakMap<ResolvedRedactPattern, () => boolean>();
+// Built-in resolved patterns scan whole text; only operator-configured regexes use the
+// bounded chunked scan, whose cost on operator expressions is the measured safeguard.
+// Patterns whose left-context assertions or complete token can cross a chunk boundary must run
+// against the full string; chunking can invent a `^` boundary or split the secret itself.
+type PatternMeta = {
+  shellReferencePreserving?: boolean;
+  builtIn?: boolean;
+  chunkUnsafe?: boolean;
+  formAware?: boolean;
+  vendorCheck?: () => boolean;
+};
+const patternMeta = new WeakMap<ResolvedRedactPattern, PatternMeta>();
 const vendorSources = new Set(VENDOR_TOKEN_REDACT_PATTERNS);
-const chunkUnsafePatterns = new WeakSet<ResolvedRedactPattern>();
+// Canonical built-in sources are the only expressions the repeat rewriter optimizes; every
+// operator-configured source compiles unmodified so its exact legacy language is preserved.
 const canonicalBuiltInSources = new Set<string>(
   backendPatterns.defaultPatterns.filter((entry): entry is string => typeof entry === "string"),
 );
-const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
 let consolePatterns: ResolvedRedactPattern[] | undefined;
 let warnedInvalidPatterns = false;
@@ -183,37 +192,31 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
       pattern.exec === RegExp.prototype.exec &&
       pattern[Symbol.replace] === RegExp.prototype[Symbol.replace];
   }
-  if (pattern && typeof raw === "string" && backendPatterns.shellReferencePreserving.has(raw)) {
-    shellReferencePreservingPatterns.add(pattern);
-  }
-  if (pattern && typeof raw === "string" && backendPatterns.formAware.has(raw)) {
-    formAwareEqualsAssignmentPatterns.add(pattern);
-  }
-  if (
-    pattern &&
-    typeof raw === "string" &&
-    (raw.startsWith(IDENTIFIER_SAFE_TOKEN_BOUNDARY) || backendPatterns.chunkUnsafe.has(raw))
-  ) {
-    chunkUnsafePatterns.add(pattern);
-  }
   if (pattern && typeof raw === "string") {
-    if (canonicalBuiltInSources.has(raw)) {
-      builtInResolvedPatterns.add(pattern);
+    const meta = patternMeta.get(pattern) ?? {};
+    if (backendPatterns.shellReferencePreserving.has(raw)) {
+      meta.shellReferencePreserving = true;
     }
-    if (canPrefilter && vendorSources.has(raw) && !vendorResolvedPatterns.has(pattern)) {
-      const source = pattern.source;
-      const exec = pattern.exec;
+    if (backendPatterns.formAware.has(raw)) {
+      meta.formAware = true;
+    }
+    if (raw.startsWith(IDENTIFIER_SAFE_TOKEN_BOUNDARY) || backendPatterns.chunkUnsafe.has(raw)) {
+      meta.chunkUnsafe = true;
+    }
+    if (canonicalBuiltInSources.has(raw)) {
+      meta.builtIn = true;
+    }
+    if (canPrefilter && vendorSources.has(raw) && !meta.vendorCheck) {
+      const { source, exec } = pattern;
       const flags = pattern instanceof RegExp ? pattern.flags : undefined;
       const replace = pattern instanceof RegExp ? pattern[Symbol.replace] : undefined;
-      vendorResolvedPatterns.set(
-        pattern,
-        () =>
-          pattern.source === source &&
-          pattern.exec === exec &&
-          (!(pattern instanceof RegExp) ||
-            (pattern.flags === flags && pattern[Symbol.replace] === replace)),
-      );
+      meta.vendorCheck = () =>
+        pattern.source === source &&
+        pattern.exec === exec &&
+        (!(pattern instanceof RegExp) ||
+          (pattern.flags === flags && pattern[Symbol.replace] === replace));
     }
+    patternMeta.set(pattern, meta);
     const probe = backendPatterns.prefilters.get(raw);
     if (canPrefilter && probe) {
       setRedactPatternPrefilter(pattern, probe);
@@ -509,7 +512,7 @@ function prepareRedactionCapture(
     return undefined;
   }
   const start = sourceOffset + offset + tokenIndex;
-  const pairBoundary = formAwareEqualsAssignmentPatterns.has(pattern)
+  const pairBoundary = patternMeta.get(pattern)?.formAware
     ? selected.value.search(NEXT_FORM_PAIR_RE)
     : -1;
   const value = pairBoundary < 0 ? selected.value : selected.value.slice(0, pairBoundary);
@@ -519,10 +522,15 @@ function prepareRedactionCapture(
     value,
     redact: (target) => {
       const token = target.value;
+      // An earlier pass (form-body or quoted-assignment masking) may already have replaced this
+      // value with ***; re-masking would strip its quote wrapper around the placeholder.
       if (splitSecretValueForMask(token).maskable === "***") {
         return undefined;
       }
-      const isShellReferencePattern = shellReferencePreservingPatterns.has(pattern);
+      const isShellReferencePattern = Boolean(patternMeta.get(pattern)?.shellReferencePreserving);
+      // Preserve shell variable references (e.g. `MY_TOKEN=$MY_TOKEN`) for assignment patterns
+      // registered as shell-reference-preserving, so non-secret expansions that merely echo the
+      // assignment key are not masked.
       if (
         isShellReferencePattern &&
         (shouldPreserveShellReferenceMatch(match, token) ||
@@ -548,11 +556,8 @@ function redactMatch(match: RedactMatch, pattern: ResolvedRedactPattern): string
 }
 
 function usesBoundedScan(pattern: ResolvedRedactPattern): pattern is RegExp {
-  return (
-    pattern instanceof RegExp &&
-    !builtInResolvedPatterns.has(pattern) &&
-    !chunkUnsafePatterns.has(pattern)
-  );
+  const meta = patternMeta.get(pattern);
+  return pattern instanceof RegExp && !meta?.builtIn && !meta?.chunkUnsafe;
 }
 
 export function redactText(
@@ -585,7 +590,7 @@ export function redactText(
     let vendorInput: string | undefined;
     let vendorMatch = false;
     for (pattern of patterns) {
-      if (vendorResolvedPatterns.get(pattern)?.()) {
+      if (patternMeta.get(pattern)?.vendorCheck?.()) {
         if (vendorInput !== next) {
           vendorInput = next;
           vendorMatch = couldMatchVendorRedactPatterns(next);

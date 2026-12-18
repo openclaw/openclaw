@@ -1,16 +1,13 @@
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
-import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
-import { readResponseWithLimit } from "../infra/http-body.js";
 import {
-  createProviderOperationDeadline,
-  createProviderOperationTimeoutResolver,
-  fetchProviderDownload,
-  type ProviderOperationDeadline,
-} from "../media-understanding/shared.js";
+  downloadGeneratedMediaAsset,
+  readGeneratedMediaBuffer,
+  type GeneratedMediaResponseHandle,
+} from "../media-generation/provider-assets.js";
+import type { ProviderOperationDeadline } from "../media-understanding/shared.js";
 import type { GeneratedMusicAsset } from "./types.js";
 
 type GeneratedMusicFileCandidate = {
@@ -19,9 +16,7 @@ type GeneratedMusicFileCandidate = {
   fileName?: string;
 };
 
-type GeneratedMusicResponseHandle = {
-  response: Response;
-  release?: () => Promise<void>;
+type GeneratedMusicResponseHandle = GeneratedMediaResponseHandle & {
   mimeType?: string;
 };
 
@@ -102,53 +97,42 @@ export async function downloadGeneratedMusicAsset(params: {
     timeoutMs: () => number;
   }) => Promise<GeneratedMusicResponseHandle>;
 }): Promise<GeneratedMusicAsset> {
-  const deadline = createProviderOperationDeadline({
+  const label = `${params.provider} generated music download`;
+  return await downloadGeneratedMediaAsset({
+    url: params.candidate.url,
     timeoutMs: params.timeoutMs,
-    label: `${params.provider} generated music download`,
-  });
-  const timeoutMs = createProviderOperationTimeoutResolver({
-    deadline,
     defaultTimeoutMs: params.timeoutMs,
-  });
-  const handle: GeneratedMusicResponseHandle = params.fetchResponse
-    ? await params.fetchResponse({ deadline, timeoutMs })
-    : await fetchProviderDownload({
-        url: params.candidate.url,
-        timeoutMs,
-        fetchFn: params.fetchFn,
-        provider: params.provider,
-        requestFailedMessage: params.requestFailedMessage,
+    fetchFn: params.fetchFn,
+    provider: params.provider,
+    label,
+    requestFailedMessage: params.requestFailedMessage,
+    fetchResponse: params.fetchResponse,
+    readAsset: async ({ handle, deadline, timeoutMs }) => {
+      const declared =
+        ("mimeType" in handle ? handle.mimeType : undefined) ??
+        normalizeSpecificAudioMimeType(handle.response.headers.get("content-type")) ??
+        normalizeSpecificAudioMimeType(params.candidate.mimeType);
+      const buffer = await readGeneratedMediaBuffer(handle.response, {
+        kind: "audio",
+        label: deadline.label,
+        maxBytes: params.maxBytes,
+        validateBinaryResponse: params.validateBinaryResponse,
+        readOptions: {
+          chunkTimeoutMs: params.chunkTimeoutMs,
+          timeoutMs,
+          onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
+            new Error(`${label} timed out after ${deadline.timeoutMs ?? bodyTimeoutMs}ms`),
+        },
       });
-  try {
-    const declared =
-      handle.mimeType ??
-      normalizeSpecificAudioMimeType(handle.response.headers.get("content-type")) ??
-      normalizeSpecificAudioMimeType(params.candidate.mimeType);
-    const maxBytes = params.maxBytes ?? maxBytesForKind("audio");
-    const readOptions = {
-      maxBytes,
-      chunkTimeoutMs: params.chunkTimeoutMs,
-      timeoutMs,
-      onTimeout: ({ timeoutMs: bodyTimeoutMs }: { timeoutMs: number }) =>
-        new Error(
-          `${params.provider} generated music download timed out after ${deadline.timeoutMs ?? bodyTimeoutMs}ms`,
-        ),
-      onOverflow: ({ maxBytes: maxBytesLocal }: { maxBytes: number }) =>
-        new Error(`${params.provider} generated music download exceeds ${maxBytesLocal} bytes`),
-    };
-    const buffer = params.validateBinaryResponse
-      ? await readProviderBinaryResponse(handle.response, deadline.label, "audio", readOptions)
-      : await readResponseWithLimit(handle.response, maxBytes, readOptions);
-    const detected = declared === undefined ? await detectMime({ buffer }) : undefined;
-    const mimeType = declared ?? (detected?.startsWith("audio/") ? detected : "audio/mpeg");
-    const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
-    return {
-      buffer,
-      mimeType,
-      fileName: params.candidate.fileName ?? `track-${(params.index ?? 0) + 1}.${ext}`,
-      ...(params.includeSourceUrl === false ? {} : { metadata: { url: params.candidate.url } }),
-    };
-  } finally {
-    await handle.release?.();
-  }
+      const detected = declared === undefined ? await detectMime({ buffer }) : undefined;
+      const mimeType = declared ?? (detected?.startsWith("audio/") ? detected : "audio/mpeg");
+      const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
+      return {
+        buffer,
+        mimeType,
+        fileName: params.candidate.fileName ?? `track-${(params.index ?? 0) + 1}.${ext}`,
+        ...(params.includeSourceUrl === false ? {} : { metadata: { url: params.candidate.url } }),
+      };
+    },
+  });
 }

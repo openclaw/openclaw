@@ -37,7 +37,6 @@ it.each(["entries", "list"])("migrates only the active %s roster", (shape) => {
   const agent = {
     tools: { exec: { timeoutSec: 45 } },
     sandbox: { browser: { enableNoVnc: false } },
-    tts: { enabled: true, providers: { custom: { voice: "operator-voice" } } },
     model: "vllm/qwen-test",
     params: params(0.2),
   };
@@ -55,7 +54,7 @@ it.each(["entries", "list"])("migrates only the active %s roster", (shape) => {
     },
   };
   const issues = findLegacyConfigIssues(raw);
-  for (const message of ["Final layout aliases", "tts.enabled", "qwenThinkingFormat"]) {
+  for (const message of ["Final layout aliases", "qwenThinkingFormat"]) {
     expect(issues).toContainEqual(
       expect.objectContaining({ message: expect.stringContaining(message) }),
     );
@@ -66,7 +65,6 @@ it.each(["entries", "list"])("migrates only the active %s roster", (shape) => {
   const worker = {
     tools: { exec: { timeoutSeconds: 45 } },
     sandbox: { browser: { noVncEnabled: false } },
-    tts: { auto: "always", providers: { custom: { speakerVoice: "operator-voice" } } },
     params: { temperature: 0.2 },
   };
   const vllm = { models: [{ id: "qwen-test", compat }] };

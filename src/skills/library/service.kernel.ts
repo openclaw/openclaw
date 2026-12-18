@@ -13,7 +13,6 @@ import {
   projectSkillLibraryList,
   assertSkillLibraryNameAvailable,
   assertSkillLibraryRevision,
-  recordSkillLibraryEvent,
   requireSkillLibraryProfile,
   requireSkillLibraryUploadMetadata,
   selectSkillLibraryRevisionMetadata,
@@ -195,7 +194,6 @@ export function publishSkillLibraryInDatabase(
       }),
     );
   }
-  recordSkillLibraryEvent(db, skillId, bundle.revision, current ? "save" : "create", actor);
   if (uploadId) {
     executeSqliteQuerySync(
       db,
@@ -215,7 +213,7 @@ export function mutateSkillLibraryInDatabase(db: EngineConnection, input: SkillL
     throw new SkillLibraryError("NOT_FOUND", "Skill not found.");
   }
   const current = requireSkillLibraryEntry(db, params.skillId, authority, true);
-  const actor = requireSkillLibraryProfile(db, authority);
+  requireSkillLibraryProfile(db, authority);
   assertSkillLibraryRevision(current, params.expectedRevision);
   const updated = { ...current, updatedAt: Date.now() };
   const changes: {
@@ -284,13 +282,6 @@ export function mutateSkillLibraryInDatabase(db: EngineConnection, input: SkillL
       .updateTable("skill_library_entries")
       .set({ ...changes, updated_at: updated.updatedAt })
       .where("skill_id", "=", current.skillId),
-  );
-  recordSkillLibraryEvent(
-    db,
-    current.skillId,
-    changes.current_revision ?? current.revision,
-    params.action,
-    actor,
   );
   return skillLibraryReceipt(updated, params.action === "remove" ? "removed" : "published");
 }

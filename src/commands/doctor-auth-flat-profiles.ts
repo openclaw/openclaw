@@ -1095,6 +1095,35 @@ export function maybeRepairOpenAICodexAuthConfig(
   };
 }
 
+function inspectAuthProfileMigrationTarget(agentDir: string | undefined, env: NodeJS.ProcessEnv) {
+  if (agentDir !== undefined && inspectAuthDatabaseFiles(agentDir) === "unreadable") {
+    return { status: "unreadable" as const };
+  }
+  const store = agentDir
+    ? inspectPersistedAuthProfileStoreRaw(agentDir)
+    : inspectPersistedSharedAuthProfileStoreRaw(env);
+  const state = agentDir
+    ? inspectPersistedAuthProfileStateRaw(agentDir)
+    : inspectPersistedSharedAuthProfileStateRaw(env);
+  if (
+    store.status === "unreadable" ||
+    (store.status === "readable" && (!isRecord(store.raw) || !isRecord(store.raw.profiles)))
+  ) {
+    return { status: "unreadable" as const };
+  }
+  const canReadRotationState =
+    state.status === "missing" ||
+    (state.status === "readable" && isReadableAuthAliasState(state.raw));
+  return {
+    status: "ok" as const,
+    store,
+    state,
+    canReadRotationState,
+    canRenameAliases:
+      (store.status !== "readable" || isReadableAuthAliasStore(store.raw)) && canReadRotationState,
+  };
+}
+
 export async function maybeRepairLegacyAuthProfileStores(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -1140,17 +1169,8 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
       warnUnavailable(databasePath);
       continue;
     }
-    const store = agentDir
-      ? inspectPersistedAuthProfileStoreRaw(agentDir)
-      : inspectPersistedSharedAuthProfileStoreRaw(env);
-    const state = agentDir
-      ? inspectPersistedAuthProfileStateRaw(agentDir)
-      : inspectPersistedSharedAuthProfileStateRaw(env);
-    if (
-      store.status === "unreadable" ||
-      (agentDir !== undefined && inspectAuthDatabaseFiles(agentDir) === "unreadable") ||
-      (store.status === "readable" && (!isRecord(store.raw) || !isRecord(store.raw.profiles)))
-    ) {
+    const inspected = inspectAuthProfileMigrationTarget(agentDir, env);
+    if (inspected.status === "unreadable") {
       incompleteCensus = true;
       reportWarning(
         `Skipped auth-profile alias migration because ${shortenHomePath(databasePath)} is unreadable or invalid.`,
@@ -1160,6 +1180,7 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
       );
       continue;
     }
+    const { store, state, canReadRotationState, canRenameAliases } = inspected;
     stores.push({ databasePath, store: store.status === "readable" ? store.raw : null });
     if (
       store.status === "readable" ||
@@ -1167,12 +1188,6 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
       state.status === "unreadable"
     ) {
       assertExistingDatabaseIdentity(databasePath, identity.key, identity.birthtime);
-      const canReadRotationState =
-        state.status === "missing" ||
-        (state.status === "readable" && isReadableAuthAliasState(state.raw));
-      const canRenameAliases =
-        (store.status !== "readable" || isReadableAuthAliasStore(store.raw)) &&
-        canReadRotationState;
       if (!canRenameAliases) {
         reportWarning(
           `Skipped auth-profile alias renames because ${shortenHomePath(databasePath)} is unreadable or invalid; supported credential fields can still be repaired.`,
@@ -1683,32 +1698,18 @@ export function collectOpenAICodexAuthProfileStoreIdMap(params: {
   };
   collectProfiles({ profiles: params.cfg.auth?.profiles ?? {}, order: params.cfg.auth?.order });
   for (const [databasePath, agentDir] of listAuthProfileMigrationTargets(candidates, env)) {
-    if (agentDir && inspectAuthDatabaseFiles(agentDir) === "unreadable") {
+    const inspected = inspectAuthProfileMigrationTarget(agentDir, env);
+    if (inspected.status === "unreadable" || inspected.state.status === "unreadable") {
       return profileIdMap;
     }
-    const inspection = agentDir
-      ? inspectPersistedAuthProfileStoreRaw(agentDir)
-      : inspectPersistedSharedAuthProfileStoreRaw(env);
-    const state = agentDir
-      ? inspectPersistedAuthProfileStateRaw(agentDir)
-      : inspectPersistedSharedAuthProfileStateRaw(env);
-    if (inspection.status === "unreadable" || state.status === "unreadable") {
-      return profileIdMap;
-    }
-    sqliteStores.push({
-      databasePath,
-      store: inspection.status === "readable" ? inspection.raw : null,
-    });
-    if (inspection.status === "readable") {
-      if (!collectProfiles(inspection.raw)) {
+    const { store, state, canRenameAliases } = inspected;
+    sqliteStores.push({ databasePath, store: store.status === "readable" ? store.raw : null });
+    if (store.status === "readable") {
+      if (!collectProfiles(store.raw)) {
         return profileIdMap;
       }
-      if (
-        !isReadableAuthAliasStore(inspection.raw) &&
-        isRecord(inspection.raw) &&
-        isRecord(inspection.raw.profiles)
-      ) {
-        Object.keys(inspection.raw.profiles).forEach((id) => blocked.add(id));
+      if (!canRenameAliases && isRecord(store.raw) && isRecord(store.raw.profiles)) {
+        Object.keys(store.raw.profiles).forEach((id) => blocked.add(id));
       }
     }
     if (state.status === "readable") {
@@ -1716,14 +1717,6 @@ export function collectOpenAICodexAuthProfileStoreIdMap(params: {
         return profileIdMap;
       }
       collectReferences(state.raw);
-      if (
-        !isReadableAuthAliasState(state.raw) &&
-        inspection.status === "readable" &&
-        isRecord(inspection.raw) &&
-        isRecord(inspection.raw.profiles)
-      ) {
-        Object.keys(inspection.raw.profiles).forEach((id) => blocked.add(id));
-      }
     }
   }
   for (const candidate of candidates) {

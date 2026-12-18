@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { SelectQueryBuilder } from "kysely";
 import {
   SKILL_LIBRARY_MAX_SELECTIONS,
@@ -292,10 +291,16 @@ export function selectSkillLibraryOwner(db: EngineConnection, profileId: string)
   );
 }
 
-function canonicalOwner(db: EngineConnection, owner: string | null): string | null {
-  return owner && tableExists(db, "user_profiles")
-    ? (selectSkillLibraryOwner(db, owner)?.id ?? owner)
-    : owner;
+function readSkillLibraryOwners(db: EngineConnection, ids: string[]) {
+  const owners: ReturnType<typeof selectUserProfileDisplaysInDatabase> = new Map();
+  if (tableExists(db, "user_profiles")) {
+    for (const batch of chunkItems(ids, 500)) {
+      for (const [id, owner] of selectUserProfileDisplaysInDatabase(db, batch)) {
+        owners.set(id, owner);
+      }
+    }
+  }
+  return owners;
 }
 
 export function projectSkillLibraryList(
@@ -366,19 +371,9 @@ export function selectSkillLibraryEntries(
   const ownerIds = [
     ...new Set(rows.flatMap((row) => (row.owner_profile_id ? [row.owner_profile_id] : []))),
   ];
-  function readOwners(ids: string[]) {
-    const owners: ReturnType<typeof selectUserProfileDisplaysInDatabase> = new Map();
-    if (tableExists(db, "user_profiles")) {
-      for (const batch of chunkItems(ids, 500)) {
-        for (const [id, owner] of selectUserProfileDisplaysInDatabase(db, batch)) {
-          owners.set(id, owner);
-        }
-      }
-    }
-    return owners;
-  }
-  const owners = readOwners(ownerIds);
-  const labels = readOwners([
+  const owners = readSkillLibraryOwners(db, ownerIds);
+  // Canonical identity and display each retain their existing one-hop, missing-target fallback.
+  const labels = readSkillLibraryOwners(db, [
     ...new Set([...owners.values()].flatMap((owner) => (owner?.merged_into ? [owner.id] : []))),
   ]);
   for (const id of ownerIds) {
@@ -478,9 +473,22 @@ export function assertSkillLibraryNameAvailable(
       .where("slug", "=", slug)
       .where("removed", "=", 0),
   ).rows;
+  const candidates = rows.filter((row) => row.skill_id !== exceptId);
+  const ownerIds =
+    owner === null
+      ? []
+      : [
+          ...new Set(
+            candidates.flatMap((row) => (row.owner_profile_id ? [row.owner_profile_id] : [])),
+          ),
+        ];
+  const owners = readSkillLibraryOwners(db, ownerIds);
   if (
-    rows.some(
-      (row) => row.skill_id !== exceptId && canonicalOwner(db, row.owner_profile_id) === owner,
+    candidates.some(
+      (row) =>
+        (row.owner_profile_id === null
+          ? null
+          : (owners.get(row.owner_profile_id)?.id ?? row.owner_profile_id)) === owner,
     )
   ) {
     throw new SkillLibraryError(
@@ -488,24 +496,4 @@ export function assertSkillLibraryNameAvailable(
       `A skill named "${slug}" already exists in this library. Choose a different slug; existing skills were preserved.`,
     );
   }
-}
-
-export function recordSkillLibraryEvent(
-  db: EngineConnection,
-  skillId: string,
-  revision: string,
-  action: string,
-  actorProfileId: string,
-) {
-  executeSqliteQuerySync(
-    db,
-    skillLibraryDb(db).insertInto("skill_library_events").values({
-      event_id: randomUUID(),
-      skill_id: skillId,
-      revision,
-      action,
-      actor_profile_id: actorProfileId,
-      created_at: Date.now(),
-    }),
-  );
 }

@@ -188,15 +188,36 @@ function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortReco
     db,
     getNodeSqliteKysely<RecoveryDatabase>(db)
       .selectFrom("config_machine_state")
-      .select("state_key")
-      .where("state_key", ">=", PLUGIN_COHORT_RECOVERY_KEY_PREFIX)
-      .where("state_key", "<", PLUGIN_COHORT_RECOVERY_KEY_END)
+      .select(["state_key", "value_json"])
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb("state_key", ">=", PLUGIN_COHORT_RECOVERY_KEY_PREFIX),
+            eb("state_key", "<", PLUGIN_COHORT_RECOVERY_KEY_END),
+          ]),
+          eb.and([
+            eb("state_key", ">=", UPDATE_RECOVERY_KEY_PREFIX),
+            eb("state_key", "<", UPDATE_RECOVERY_KEY_END),
+          ]),
+        ]),
+      )
       .orderBy("state_key", "asc"),
   ).rows;
-  return rows.map((row) => {
-    const runId = row.state_key.slice(PLUGIN_COHORT_RECOVERY_KEY_PREFIX.length);
-    return decodePluginCohortPair(readPluginCohortPairRows(db, runId), runId);
-  });
+  const byRunId = new Map<string, Array<{ state_key: string; value_json: string }>>();
+  const cohortRunIds: string[] = [];
+  for (const row of rows) {
+    const isCohort = row.state_key.startsWith(PLUGIN_COHORT_RECOVERY_KEY_PREFIX);
+    const runId = row.state_key.slice(
+      isCohort ? PLUGIN_COHORT_RECOVERY_KEY_PREFIX.length : UPDATE_RECOVERY_KEY_PREFIX.length,
+    );
+    if (isCohort) {
+      cohortRunIds.push(runId);
+    }
+    const bucket = byRunId.get(runId) ?? [];
+    bucket.push(row);
+    byRunId.set(runId, bucket);
+  }
+  return cohortRunIds.map((runId) => decodePluginCohortPair(byRunId.get(runId) ?? [], runId));
 }
 
 function withPluginCohortRecoveryWrite<T>(
@@ -302,6 +323,31 @@ export function deletePluginCohortRecovery(
   });
 }
 
+function preparePluginCohortPublicationInDatabase(
+  db: EngineConnection,
+  binding: PluginCohortRecoveryWriteBinding,
+  label: string,
+  buildNext: (pair: PluginCohortRecoveryPair) => PluginCohortRecovery | undefined,
+): PluginCohortRecovery | undefined {
+  const pair = decodePluginCohortPair(readPluginCohortPairRows(db, binding.runId), binding.runId);
+  if (
+    pair.cohort.transactionId !== binding.transactionId ||
+    pair.cohort.installKey !== binding.installKey
+  ) {
+    throw new Error(`Plugin ${label} publication belongs to a different update cohort`);
+  }
+  if (pair.cohort.disposition !== "pending") {
+    return undefined;
+  }
+  const cohort = buildNext(pair);
+  if (!cohort) {
+    return undefined;
+  }
+  encodePluginCohortRecovery(cohort);
+  return cohort;
+}
+
+/** The installed-index owner records its actual delta in the same leased transaction. */
 export function recordPluginCohortIndexPublicationInDatabase(
   db: EngineConnection,
   binding: Pick<PluginCohortRecovery, "runId" | "transactionId" | "installKey">,
@@ -309,82 +355,74 @@ export function recordPluginCohortIndexPublicationInDatabase(
   after: Record<string, PluginInstallRecord>,
   sourceSnapshots: readonly PluginSourceSnapshotIndexChange[] = [],
 ): void {
-  const pair = decodePluginCohortPair(readPluginCohortPairRows(db, binding.runId), binding.runId);
-  if (
-    pair.cohort.transactionId !== binding.transactionId ||
-    pair.cohort.installKey !== binding.installKey
-  ) {
-    throw new Error("Plugin index publication belongs to a different update cohort");
-  }
-  if (pair.cohort.disposition !== "pending") {
-    return;
-  }
-  const records = [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap(
-    (pluginId) =>
-      isDeepStrictEqual(before[pluginId], after[pluginId]) ||
-      (before[pluginId]?.source !== "npm" && after[pluginId]?.source !== "npm")
-        ? []
-        : [{ pluginId, before: before[pluginId], after: after[pluginId] }],
-  );
-  if (records.length === 0 && sourceSnapshots.length === 0) {
-    return;
-  }
-  const priorArtifacts = [...pair.cohort.priorArtifacts];
-  for (const change of records) {
-    const record = change.before;
-    if (
-      record?.source !== "npm" ||
-      !record.installPath ||
-      priorArtifacts.some(
-        (artifact) =>
-          artifact.packageDir === record.installPath && isDeepStrictEqual(artifact.record, record),
-      )
-    ) {
-      continue;
+  const cohort = preparePluginCohortPublicationInDatabase(db, binding, "index", (pair) => {
+    const records = [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap(
+      (pluginId) =>
+        isDeepStrictEqual(before[pluginId], after[pluginId]) ||
+        (before[pluginId]?.source !== "npm" && after[pluginId]?.source !== "npm")
+          ? []
+          : [{ pluginId, before: before[pluginId], after: after[pluginId] }],
+    );
+    if (records.length === 0 && sourceSnapshots.length === 0) {
+      return undefined;
     }
-    const identity = readPluginCohortArtifactPreimage(record.installPath);
-    priorArtifacts.push({
-      pluginId: change.pluginId,
-      packageDir: record.installPath,
-      record,
-      identity,
-      markerBefore:
-        identity === null
-          ? null
-          : readPluginCohortRetentionMarker(record.installPath, {
-              OPENCLAW_STATE_DIR: pair.reservation.source!.stateDir,
-            }),
-      markerAfter: null,
-    });
-  }
-  const artifacts = pair.cohort.artifacts.map((artifact) => {
-    if (
-      artifact.identity ||
-      !records.some((change) => change.after?.installPath === artifact.targetPackageDir)
-    ) {
-      return artifact;
+    const priorArtifacts = [...pair.cohort.priorArtifacts];
+    for (const change of records) {
+      const record = change.before;
+      if (
+        record?.source !== "npm" ||
+        !record.installPath ||
+        priorArtifacts.some(
+          (a) => a.packageDir === record.installPath && isDeepStrictEqual(a.record, record),
+        )
+      ) {
+        continue;
+      }
+      const identity = readPluginCohortArtifactPreimage(record.installPath);
+      priorArtifacts.push({
+        pluginId: change.pluginId,
+        packageDir: record.installPath,
+        record,
+        identity,
+        markerBefore:
+          identity === null
+            ? null
+            : readPluginCohortRetentionMarker(record.installPath, {
+                OPENCLAW_STATE_DIR: pair.reservation.source!.stateDir,
+              }),
+        markerAfter: null,
+      });
     }
+    const artifacts = pair.cohort.artifacts.map((artifact) =>
+      artifact.identity || !records.some((c) => c.after?.installPath === artifact.targetPackageDir)
+        ? artifact
+        : {
+            ...artifact,
+            identity: readPluginCohortPublishedArtifactIdentity(artifact.targetPackageDir),
+          },
+    );
     return {
-      ...artifact,
-      identity: readPluginCohortPublishedArtifactIdentity(artifact.targetPackageDir),
+      ...pair.cohort,
+      priorArtifacts,
+      artifacts,
+      revision: pair.cohort.revision + 1,
+      publications: [
+        ...pair.cohort.publications,
+        {
+          kind: "records" as const,
+          records,
+          ...(sourceSnapshots.length ? { sourceSnapshots: [...sourceSnapshots] } : {}),
+        },
+      ],
     };
   });
-  const cohort = {
-    ...pair.cohort,
-    priorArtifacts,
-    artifacts,
-    revision: pair.cohort.revision + 1,
-    publications: [
-      ...pair.cohort.publications,
-      {
-        kind: "records" as const,
-        records,
-        ...(sourceSnapshots.length ? { sourceSnapshots: [...sourceSnapshots] } : {}),
-      },
-    ],
-  };
-  encodePluginCohortRecovery(cohort);
-  writeConfigMachineStateInDatabase(db, PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId, cohort);
+  if (cohort) {
+    writeConfigMachineStateInDatabase(
+      db,
+      PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId,
+      cohort,
+    );
+  }
 }
 
 export function recordPluginCohortMigrationPublicationInDatabase(
@@ -392,21 +430,20 @@ export function recordPluginCohortMigrationPublicationInDatabase(
   binding: PluginCohortRecoveryWriteBinding,
   publication: PluginCohortMigrationPublication,
 ): void {
-  const pair = decodePluginCohortPair(readPluginCohortPairRows(db, binding.runId), binding.runId);
-  if (
-    pair.cohort.transactionId !== binding.transactionId ||
-    pair.cohort.installKey !== binding.installKey
-  ) {
-    throw new Error("Plugin migration publication belongs to a different update cohort");
+  const cohort = preparePluginCohortPublicationInDatabase(db, binding, "migration", (pair) =>
+    publication.rows.length === 0
+      ? undefined
+      : {
+          ...pair.cohort,
+          revision: pair.cohort.revision + 1,
+          publications: [...pair.cohort.publications, publication],
+        },
+  );
+  if (cohort) {
+    writeConfigMachineStateInDatabase(
+      db,
+      PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId,
+      cohort,
+    );
   }
-  if (pair.cohort.disposition !== "pending" || publication.rows.length === 0) {
-    return;
-  }
-  const cohort = {
-    ...pair.cohort,
-    revision: pair.cohort.revision + 1,
-    publications: [...pair.cohort.publications, publication],
-  };
-  encodePluginCohortRecovery(cohort);
-  writeConfigMachineStateInDatabase(db, PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId, cohort);
 }

@@ -55,6 +55,40 @@ function readRealPathSync(candidate: string): string | undefined {
   }
 }
 
+function compareClawHubCoreProvenance(
+  origin: {
+    registry: string;
+    installedVersion: string;
+    installedAt: number;
+    ownerHandle?: string;
+    requestedReference?: string;
+    trustState?: string;
+  },
+  locked: {
+    version: string;
+    installedAt: number;
+    registry?: string;
+    ownerHandle?: string;
+    requestedReference?: string;
+    trustState?: string;
+  },
+) {
+  const lockedRegistry =
+    locked.registry === undefined ? origin.registry : normalizeStoredRegistry(locked.registry);
+  const ownerHandle = normalizeOptionalStringValue(locked.ownerHandle);
+  const requestedReference = normalizeOptionalStringValue(locked.requestedReference);
+  const trustState =
+    locked.trustState === CLAWHUB_SKILLS_SH_TRUST_STATE ? CLAWHUB_SKILLS_SH_TRUST_STATE : undefined;
+  const matches =
+    locked.version === origin.installedVersion &&
+    locked.installedAt === origin.installedAt &&
+    lockedRegistry === origin.registry &&
+    origin.ownerHandle === ownerHandle &&
+    origin.requestedReference === requestedReference &&
+    origin.trustState === trustState;
+  return { lockedRegistry, ownerHandle, requestedReference, trustState, matches };
+}
+
 function invalidLink(
   reason: string,
   details: Omit<Extract<ClawHubSkillStatusLink, { valid: false }>, "status" | "valid" | "reason">,
@@ -153,21 +187,13 @@ export function resolveClawHubSkillStatusLinkSync(params: {
       `Skill "${trackedSlug}" ClawHub origin metadata is not in the expected ClawHub install directory.`,
     );
   }
-  const originRegistry = originRead.origin.registry;
-  const lockedRegistry =
-    locked.registry === undefined ? originRegistry : normalizeStoredRegistry(locked.registry);
+  const core = compareClawHubCoreProvenance(originRead.origin, locked);
   const sourceUrl = normalizeOptionalStringValue(locked.sourceUrl);
-  const ownerHandle = normalizeOptionalStringValue(locked.ownerHandle);
-  const requestedReference = normalizeOptionalStringValue(locked.requestedReference);
-  const trustState =
-    locked.trustState === CLAWHUB_SKILLS_SH_TRUST_STATE ? CLAWHUB_SKILLS_SH_TRUST_STATE : undefined;
   const artifact = normalizeDownloadedArtifactLock(locked.artifact);
   const skillFile = normalizeSkillFileLock(locked.skillFile);
   const fileTreeSha256 = normalizeOptionalStringValue(locked.fileTreeSha256);
   const provenanceMatches =
-    originRead.origin.ownerHandle === ownerHandle &&
-    originRead.origin.requestedReference === requestedReference &&
-    originRead.origin.trustState === trustState &&
+    core.matches &&
     originRead.origin.sourceUrl === sourceUrl &&
     originRead.origin.artifact?.kind === artifact?.kind &&
     originRead.origin.artifact?.sha256 === artifact?.sha256 &&
@@ -175,15 +201,10 @@ export function resolveClawHubSkillStatusLinkSync(params: {
     originRead.origin.skillFile?.path === skillFile?.path &&
     originRead.origin.skillFile?.sha256 === skillFile?.sha256 &&
     originRead.origin.fileTreeSha256 === fileTreeSha256;
-  if (
-    locked.version !== originRead.origin.installedVersion ||
-    locked.installedAt !== originRead.origin.installedAt ||
-    lockedRegistry !== originRegistry ||
-    !provenanceMatches
-  ) {
+  if (!provenanceMatches) {
     return invalid(
       `Skill "${trackedSlug}" ClawHub origin metadata does not match the ${lockfileLabel}.`,
-      lockedRegistry,
+      core.lockedRegistry,
     );
   }
   const { version: _version, ...origin } = originRead.origin;
@@ -191,7 +212,7 @@ export function resolveClawHubSkillStatusLinkSync(params: {
     ...origin,
     status: "linked",
     valid: true,
-    registry: lockedRegistry,
+    registry: core.lockedRegistry,
     slug: trackedSlug,
     originPath: originRead.path,
     lockPath: lockRead.path,
@@ -302,23 +323,9 @@ export async function resolveClawHubSkillVerificationTarget(
           error: `Skill "${trackedSlug}" has ClawHub origin metadata for "${originRead.origin.slug}". Reinstall it from ClawHub before verifying it as an installed ClawHub skill.`,
         };
       }
-      const originRegistry = originRead.origin.registry;
-      const lockedRegistry =
-        locked.registry === undefined ? originRegistry : normalizeStoredRegistry(locked.registry);
-      const ownerHandle = normalizeOptionalStringValue(locked.ownerHandle);
-      const requestedReference = normalizeOptionalStringValue(locked.requestedReference);
-      const trustState =
-        locked.trustState === CLAWHUB_SKILLS_SH_TRUST_STATE
-          ? CLAWHUB_SKILLS_SH_TRUST_STATE
-          : undefined;
-      if (
-        locked.version !== originRead.origin.installedVersion ||
-        locked.installedAt !== originRead.origin.installedAt ||
-        lockedRegistry !== originRegistry ||
-        originRead.origin.ownerHandle !== ownerHandle ||
-        originRead.origin.requestedReference !== requestedReference ||
-        originRead.origin.trustState !== trustState
-      ) {
+      const { lockedRegistry, ownerHandle, requestedReference, trustState, matches } =
+        compareClawHubCoreProvenance(originRead.origin, locked);
+      if (!matches) {
         return {
           ok: false,
           error: `Skill "${trackedSlug}" ClawHub origin metadata does not match the workspace ClawHub lockfile. Reinstall it from ClawHub before verifying it as an installed ClawHub skill.`,

@@ -82,7 +82,6 @@ export function collectLegacyToolsBySenderIssues(raw: unknown): ConfigValidation
     keys.map((key) => ({ path: `${path}.${key}`, message: migrationMessage })),
   );
 }
-
 export const LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER: LegacyConfigMigrationSpec = {
   id: "toolsBySender.typed-keys",
   legacyRules: [

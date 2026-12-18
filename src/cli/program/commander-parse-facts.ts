@@ -8,28 +8,36 @@ export function markCommanderLazyCommand(command: Command): void {
   lazyCommands.add(command);
 }
 
-function requiresFollowingValue(token: string, options: readonly Option[]): boolean {
-  if (token.includes("=")) {
-    return false;
+export function findCommanderOptionToken(
+  options: readonly Option[],
+  token: string,
+): { option: Option; attachedValue: boolean } | undefined {
+  const equalsIndex = token.indexOf("=");
+  const flag = equalsIndex === -1 ? token : token.slice(0, equalsIndex);
+  const exactOption = options.find(
+    (candidate) =>
+      (candidate.short === flag || candidate.long === flag) &&
+      (equalsIndex === -1 || candidate.required || candidate.optional),
+  );
+  if (exactOption) {
+    return { option: exactOption, attachedValue: equalsIndex !== -1 };
   }
-  const exact = options.find((option) => option.short === token || option.long === token);
-  if (exact) {
-    return exact.required;
+  if (!token.startsWith("-") || token.startsWith("--") || token.length <= 2) {
+    return undefined;
   }
-  if (!token.startsWith("-") || token.startsWith("--")) {
-    return false;
-  }
-  const shortGroup = token.slice(1);
-  for (let index = 0; index < shortGroup.length; index += 1) {
-    const option = options.find((candidate) => candidate.short === `-${shortGroup[index]}`);
+  // Once a child claims a short group, preserve its unknown suffix for Commander.
+  let claimedOption: Option | undefined;
+  for (let index = 1; index < token.length; index += 1) {
+    const option = options.find((candidate) => candidate.short === `-${token[index]}`);
     if (!option) {
-      return false;
+      return claimedOption ? { option: claimedOption, attachedValue: true } : undefined;
     }
-    if (option.required || option.optional) {
-      return option.required && index === shortGroup.length - 1;
+    claimedOption ??= option;
+    if (option.required || option.optional || index === token.length - 1) {
+      return { option, attachedValue: index < token.length - 1 };
     }
   }
-  return false;
+  return undefined;
 }
 
 export function hasCommanderOptionToken(
@@ -51,7 +59,8 @@ export function hasCommanderOptionToken(
       commandIndex += 1;
       continue;
     }
-    if (requiresFollowingValue(arg, hierarchy[commandIndex]?.options ?? [])) {
+    const matchedOption = findCommanderOptionToken(hierarchy[commandIndex]?.options ?? [], arg);
+    if (matchedOption && matchedOption.option.required && !matchedOption.attachedValue) {
       const value = args[index + 1];
       if (kind === "value" && value && tokens.has(value)) {
         return true;

@@ -161,45 +161,44 @@ export function matchesNormalizedTextAlias(
   );
 }
 
-export function maybeResolveTextAlias(raw: string, _cfg?: OpenClawConfig) {
-  const trimmed = normalizeCommandBody(raw).trim();
+function resolveNormalizedTextAliasSpec(trimmed: string) {
   if (!trimmed.startsWith("/")) {
     return null;
   }
   const normalized = trimmed.toLowerCase();
-  const aliases = getTextAliases();
   const tokenMatch = normalized.match(/^\/([^\s:]+)(?:\s|$)/);
   if (!tokenMatch) {
     return null;
   }
-  const tokenKey = `/${tokenMatch[1]}`;
-  const spec = aliases.get(tokenKey);
+  const alias = `/${tokenMatch[1]}`;
+  const spec = getTextAliases().get(alias);
   if (!spec) {
     return null;
   }
-  const tail = normalized.slice(tokenKey.length);
-  return !tail || spec.acceptsArgs || /^\s*:\s*$/.test(tail) ? tokenKey : null;
+  const tail = normalized.slice(alias.length);
+  return !tail || spec.acceptsArgs || /^\s*:\s*$/.test(tail) ? { alias, spec } : null;
+}
+
+/** Resolves a raw text command to the matching normalized alias when known. */
+export function maybeResolveTextAlias(raw: string, _cfg?: OpenClawConfig) {
+  return resolveNormalizedTextAliasSpec(normalizeCommandBody(raw).trim())?.alias ?? null;
 }
 
 export function resolveTextCommand(
   raw: string,
-  cfg?: OpenClawConfig,
+  _cfg?: OpenClawConfig,
 ): {
   command: ChatCommandDefinition;
   args?: string;
 } | null {
   const trimmed = normalizeCommandBody(raw).trim();
-  const alias = maybeResolveTextAlias(trimmed, cfg);
-  if (!alias) {
+  const resolved = resolveNormalizedTextAliasSpec(trimmed);
+  if (!resolved) {
     return null;
   }
-  const spec = getTextAliases().get(alias);
-  if (!spec) {
-    return null;
+  if (!resolved.spec.acceptsArgs) {
+    return { command: resolved.spec.command };
   }
-  if (!spec.acceptsArgs) {
-    return { command: spec.command };
-  }
-  const args = trimmed.slice(alias.length).trim();
-  return { command: spec.command, args: args || undefined };
+  const args = trimmed.slice(resolved.alias.length).trim();
+  return { command: resolved.spec.command, args: args || undefined };
 }

@@ -3,12 +3,15 @@ import path from "node:path";
 import type {
   TemplateLifecyclePlanResult,
   TemplatePluginAcknowledgement,
-  TemplateSkillAcknowledgement,
   TemplatesCatalogSearchResult,
 } from "../../packages/gateway-protocol/src/schema/templates.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
+import {
+  buildTemplatePluginAcknowledgement,
+  buildTemplateSkillAcknowledgements,
+} from "../shared/template-acknowledgements.js";
 import type { GatewayTemplateAddApplyResult } from "../templates/gateway-add-result.js";
 import {
   clawHubTemplateRef,
@@ -141,33 +144,9 @@ export async function runTemplatesAddThroughOwner(
         return;
       }
     }
-    acknowledgeCapabilities.push({
-      actionId: review.actionId,
-      pluginId: review.pluginId,
-      reviewToken: review.reviewToken,
-      capabilityGrants: review.capabilityGrants,
-      capabilityGrantsByPluginId: review.capabilityGrantsByPluginId,
-      ...(review.riskWarning ? { acknowledgeRiskWarning: true } : {}),
-    });
+    acknowledgeCapabilities.push(buildTemplatePluginAcknowledgement(review));
   }
-  const acknowledgeSkillWarnings = plan.skillReviews.map((review): TemplateSkillAcknowledgement =>
-    "path" in review
-      ? {
-          actionId: review.actionId,
-          source: "bundled",
-          path: review.path,
-          digest: review.digest,
-          reviewToken: review.reviewToken,
-          acknowledgeRiskWarning: true,
-        }
-      : {
-          actionId: review.actionId,
-          source: "clawhub",
-          ref: review.ref,
-          reviewToken: review.reviewToken,
-          acknowledgeRiskWarning: true,
-        },
-  );
+  const acknowledgeSkillWarnings = buildTemplateSkillAcknowledgements(plan.skillReviews);
   const result = await requestOwner<GatewayTemplateAddApplyResult>("templates.add.apply", {
     ...input,
     agentId: plan.target.agentId,

@@ -227,6 +227,61 @@ function resolveDiagnosticLivenessRecordLevel(
     : "info";
 }
 
+type EventCopySpec = {
+  fields: readonly (keyof DiagnosticStabilityEventRecord)[];
+  reasonField?: string;
+};
+
+const EVENT_COPY_SPECS: Partial<Record<DiagnosticEventPayload["type"], EventCopySpec>> = {
+  "webhook.received": { fields: ["channel"] },
+  "webhook.error": { fields: ["channel"] },
+  "webhook.processed": { fields: ["channel", "durationMs"] },
+  "message.queued": { fields: ["channel", "source", "queueDepth"] },
+  "message.received": { fields: ["channel", "source"] },
+  "message.dispatch.started": { fields: ["channel", "source"] },
+  "message.dispatch.completed": {
+    fields: ["channel", "source", "durationMs", "outcome"],
+    reasonField: "reason",
+  },
+  "message.processed": { fields: ["channel", "durationMs", "outcome"], reasonField: "reason" },
+  "run.progress": { fields: [], reasonField: "reason" },
+  "tool.loop": { fields: ["toolName", "level", "action", "detector", "count", "pairedToolName"] },
+  "exec.process.completed": {
+    fields: [
+      "target",
+      "mode",
+      "outcome",
+      "durationMs",
+      "commandLength",
+      "exitCode",
+      "timedOut",
+      "failureKind",
+    ],
+    reasonField: "failureKind",
+  },
+  "exec.approval.followup_suppressed": { fields: ["approvalId", "phase"], reasonField: "reason" },
+  "run.started": { fields: ["provider", "model", "channel"] },
+  "run.completed": {
+    fields: ["provider", "model", "channel", "durationMs", "outcome"],
+    reasonField: "errorCategory",
+  },
+  "payload.large": {
+    fields: ["surface", "action", "bytes", "limitBytes", "count", "channel", "pluginId"],
+    reasonField: "reason",
+  },
+  "diagnostic.async_queue.dropped": {
+    fields: [
+      "droppedEvents",
+      "droppedTrustedEvents",
+      "droppedUntrustedEvents",
+      "droppedPriorityEvents",
+      "queueLength",
+      "maxQueueLength",
+      "drainBatchSize",
+    ],
+  },
+};
+
 function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabilityEventRecord {
   const record: DiagnosticStabilityEventRecord = {
     seq: event.seq,
@@ -243,34 +298,24 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
     }
   };
 
+  const copySpec = EVENT_COPY_SPECS[event.type];
+  if (copySpec) {
+    for (const key of copySpec.fields) {
+      Reflect.set(record, key, Reflect.get(event, key));
+    }
+    if (copySpec.reasonField) {
+      const reason = Reflect.get(event, copySpec.reasonField);
+      assignReasonCode(record, typeof reason === "string" ? reason : undefined);
+    }
+    return record;
+  }
+
   switch (event.type) {
     case "model.usage":
       copy(event, "channel", "provider", "model");
       record.usage = { ...event.usage };
       record.context = event.context ? { ...event.context } : undefined;
       copy(event, "costUsd", "durationMs");
-      break;
-    case "webhook.received":
-    case "webhook.error":
-      record.channel = event.channel;
-      break;
-    case "webhook.processed":
-      copy(event, "channel", "durationMs");
-      break;
-    case "message.queued":
-      copy(event, "channel", "source", "queueDepth");
-      break;
-    case "message.received":
-    case "message.dispatch.started":
-      copy(event, "channel", "source");
-      break;
-    case "message.dispatch.completed":
-      copy(event, "channel", "source", "durationMs", "outcome");
-      assignReasonCode(record, event.reason);
-      break;
-    case "message.processed":
-      copy(event, "channel", "durationMs", "outcome");
-      assignReasonCode(record, event.reason);
       break;
     case "message.delivery.started":
     case "message.delivery.completed":
@@ -346,9 +391,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
     case "run.attempt":
       record.count = event.attempt;
       break;
-    case "run.progress":
-      assignReasonCode(record, event.reason);
-      break;
     case "run.execution_phase":
       copy(event, "phase", "provider", "model");
       record.toolName = event.tool;
@@ -390,9 +432,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
       record.phase = event.name;
       copy(event, "durationMs", "cpuCoreRatio");
       break;
-    case "tool.loop":
-      copy(event, "toolName", "level", "action", "detector", "count", "pairedToolName");
-      break;
     case "tool.execution.started":
     case "tool.execution.completed":
     case "tool.execution.error":
@@ -418,32 +457,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
       record.source = event.skillSource;
       record.action = event.activation;
       record.target = event.skillName;
-      break;
-    case "exec.process.completed":
-      copy(
-        event,
-        "target",
-        "mode",
-        "outcome",
-        "durationMs",
-        "commandLength",
-        "exitCode",
-        "timedOut",
-        "failureKind",
-      );
-      assignReasonCode(record, event.failureKind);
-      break;
-    case "exec.approval.followup_suppressed":
-      copy(event, "approvalId", "phase");
-      assignReasonCode(record, event.reason);
-      break;
-    case "run.started":
-    case "run.completed":
-      copy(event, "provider", "model", "channel");
-      if (event.type === "run.completed") {
-        copy(event, "durationMs", "outcome");
-        assignReasonCode(record, event.errorCategory);
-      }
       break;
     case "harness.run.started":
     case "harness.run.completed":
@@ -498,22 +511,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
       assignReasonCode(record, event.reason);
       record.memory = { ...event.memory };
       copy(event, ...DIAGNOSTIC_MEMORY_PRESSURE_METRICS);
-      break;
-    case "payload.large":
-      copy(event, "surface", "action", "bytes", "limitBytes", "count", "channel", "pluginId");
-      assignReasonCode(record, event.reason);
-      break;
-    case "diagnostic.async_queue.dropped":
-      copy(
-        event,
-        "droppedEvents",
-        "droppedTrustedEvents",
-        "droppedUntrustedEvents",
-        "droppedPriorityEvents",
-        "queueLength",
-        "maxQueueLength",
-        "drainBatchSize",
-      );
       break;
     case "model.failover":
       record.provider = event.fromProvider;

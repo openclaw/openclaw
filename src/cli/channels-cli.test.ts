@@ -99,22 +99,11 @@ const signalTransport = {
   choices: ["external-native", "container"],
   cli: { flags: "--signal-transport <kind>", description: "Signal transport kind" },
 } satisfies NonNullable<PluginPackageChannel["setup"]>["fields"][number];
-const matrixChannel = {
-  id: "matrix",
-  cliAddOptions: [{ flags: "--homeserver <url>", description: "Matrix homeserver URL" }],
-};
+const matrixChannel = setupChannel(
+  "matrix",
+  setupField("homeserver", "string", "--homeserver <url>"),
+);
 const telegramChannel = setupChannel("telegram", setupField("token", "string", "--token <token>"));
-const legacyArgs = ["channels", "add", "--channel", "legacy-chat", "--token", "test-token"];
-function legacyChannel(
-  flags: string,
-  description: string,
-  valueType?: "int",
-): PluginPackageChannel {
-  return {
-    id: "legacy-chat",
-    cliAddOptions: [{ flags, description, defaultValue: "", ...(valueType ? { valueType } : {}) }],
-  };
-}
 function expectAddCall(options: unknown) {
   expect(channelsAddCommandMock).toHaveBeenCalledWith(options, runtimeMock, { hasFlags: true });
 }
@@ -225,7 +214,7 @@ describe("registerChannelsCli", () => {
     listBundledPackageChannelMetadataMock.mockReturnValue([
       setupChannel("telegram", setupField("useEnv", "boolean", "--use-env")),
       setupChannel("signal", setupField("httpUrl", "string", "--http-url <url>")),
-      { id: "irc", cliAddOptions: [{ flags: "--token <token>", description: "IRC token" }] },
+      { id: "irc" },
     ]);
     const registeredFlags = async (channelId: string) => {
       const program = new Command().name("openclaw");
@@ -289,23 +278,6 @@ describe("registerChannelsCli", () => {
       autoDiscover: false,
       agent: undefined,
     });
-  });
-
-  it.each([
-    ["integer default", "--limit <n>", "int", [], {}],
-    ["explicit integer blank", "--limit <n>", "int", ["--limit", ""], { limit: "" }],
-    ["text default", "--note <text>", undefined, [], { note: "" }],
-  ] as const)("preserves legacy %s", async (label, flags, valueType, args, expected) => {
-    listBundledPackageChannelMetadataMock.mockReturnValueOnce([
-      legacyChannel(flags, "Legacy option", valueType),
-    ]);
-    await runChannelsCli([...legacyArgs, ...args]);
-    expectAddCall(
-      expect.objectContaining({ channel: "legacy-chat", token: "test-token", ...expected }),
-    );
-    if (label === "integer default") {
-      expect(channelsAddCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("limit");
-    }
   });
 
   it.each(["completion", "Windows launcher"] as const)(

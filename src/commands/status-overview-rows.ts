@@ -280,27 +280,10 @@ export function buildStatusCommandOverviewRows(params: {
     suffixRows: [
       ...buildStatusResourceRows(params.summary.resources),
       ...(params.updateRows ?? []),
-      ...((params.surface.cfg.database || params.surface.databaseEngines?.stores.length) &&
-      params.surface.databaseEngines?.source !== "unavailable"
-        ? [
-            {
-              Item: "Database engines (configured)",
-              Value: formatDatabaseEngineSelection(
-                params.surface.cfg,
-                params.surface.databaseEngines?.stores,
-              ),
-            },
-          ]
-        : []),
-      ...buildStatusDatabaseStoreRows(params.surface.databaseEngines),
-      ...(params.surface.recoveryCopies
-        ? [
-            {
-              Item: "Recovery copies (local)",
-              Value: formatRecoveryDiskUsage(params.surface.recoveryCopies),
-            },
-          ]
-        : []),
+      ...buildStatusDatabaseAndRecoveryRows(
+        params.surface,
+        Boolean(params.surface.cfg.database || params.surface.databaseEngines?.stores.length),
+      ),
       { Item: "Telemetry", Value: telemetryValue },
       { Item: "Memory", Value: memoryValue },
       {
@@ -347,6 +330,31 @@ export function buildStatusCommandOverviewRows(params: {
   });
 }
 
+function buildStatusDatabaseAndRecoveryRows(
+  surface: Pick<StatusOverviewSurface, "cfg" | "databaseEngines" | "recoveryCopies">,
+  includeDatabaseEnginesRow: boolean,
+): Array<{ Item: string; Value: string }> {
+  return [
+    ...(includeDatabaseEnginesRow && surface.databaseEngines?.source !== "unavailable"
+      ? [
+          {
+            Item: "Database engines (configured)",
+            Value: formatDatabaseEngineSelection(surface.cfg, surface.databaseEngines?.stores),
+          },
+        ]
+      : []),
+    ...buildStatusDatabaseStoreRows(surface.databaseEngines),
+    ...(surface.recoveryCopies
+      ? [
+          {
+            Item: "Recovery copies (local)",
+            Value: formatRecoveryDiskUsage(surface.recoveryCopies),
+          },
+        ]
+      : []),
+  ];
+}
+
 export function buildStatusAllOverviewRows(params: {
   surface: StatusOverviewSurface;
   summary: StatusDegradationSummary;
@@ -381,26 +389,7 @@ export function buildStatusAllOverviewRows(params: {
     agentsValue: `${params.agentStatus.agents.length} total · ${params.agentStatus.bootstrapPendingCount} bootstrapping · ${countActiveStatusAgents({ agentStatus: params.agentStatus })} active · ${params.agentStatus.totalSessions} sessions`,
     suffixRows: [
       ...buildStatusResourceRows(params.summary.resources),
-      ...(params.surface.databaseEngines?.source !== "unavailable"
-        ? [
-            {
-              Item: "Database engines (configured)",
-              Value: formatDatabaseEngineSelection(
-                params.surface.cfg,
-                params.surface.databaseEngines?.stores,
-              ),
-            },
-          ]
-        : []),
-      ...buildStatusDatabaseStoreRows(params.surface.databaseEngines),
-      ...(params.surface.recoveryCopies
-        ? [
-            {
-              Item: "Recovery copies (local)",
-              Value: formatRecoveryDiskUsage(params.surface.recoveryCopies),
-            },
-          ]
-        : []),
+      ...buildStatusDatabaseAndRecoveryRows(params.surface, true),
       {
         Item: "Secrets",
         Value:

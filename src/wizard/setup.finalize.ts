@@ -12,6 +12,7 @@ import {
   waitForControlUiDocument,
 } from "../commands/control-ui-handoff.js";
 import { gatewayInstallErrorHint } from "../commands/daemon-install-helpers.js";
+import { GATEWAY_DAEMON_RUNTIME_OPTIONS } from "../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../commands/gateway-install-token.js";
 import { prepareGatewayServiceInstall } from "../commands/gateway-service-setup.js";
 import { resolveGatewaySetupRuntime } from "../commands/gateway-setup-runtime.js";
@@ -59,8 +60,23 @@ import {
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
-import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
+
+function getLocalizedGatewayDaemonRuntimeOptions() {
+  return GATEWAY_DAEMON_RUNTIME_OPTIONS.map((option) => ({
+    hint: t(
+      option.value === "node"
+        ? "wizard.finalize.daemonRuntimeNodeHint"
+        : "wizard.finalize.daemonRuntimeBunHint",
+    ),
+    label: t(
+      option.value === "node"
+        ? "wizard.finalize.daemonRuntimeNode"
+        : "wizard.finalize.daemonRuntimeBun",
+    ),
+    value: option.value,
+  }));
+}
 
 type FinalizeOnboardingOptions = {
   flow: WizardFlow;

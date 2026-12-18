@@ -218,6 +218,46 @@ function loadSortedWebSearchProviders(
   );
 }
 
+async function withSpeculativeWebSearchAuthStore<T>(
+  options: ResolveWebSearchDefinitionParams | undefined,
+  config: OpenClawConfig | undefined,
+  run: (authStore: AuthProfileStore | undefined, onAuthStoreNeeded?: () => void) => T,
+  prepareAuthStore: (
+    agentDir: string,
+  ) => Promise<AuthProfileStore> = ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  {
+    retryOnError = false,
+    shouldAccept,
+  }: { retryOnError?: boolean; shouldAccept?: (value: T) => boolean } = {},
+): Promise<T> {
+  if (options?.authStore) {
+    return run(options.authStore);
+  }
+  const agentDir = options?.agentDir?.trim() || resolveDefaultAgentDir(config ?? {});
+  // Published agent snapshots include inherited credentials, including authoritative
+  // emptiness. Isolated auth scopes must keep their filtered store owner instead.
+  const snapshot = authProfileRuntimeMode.getStore()
+    ? undefined
+    : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
+  if (snapshot) {
+    return run(snapshot);
+  }
+  let needsAuthSource = false;
+  try {
+    const result = run(undefined, () => {
+      needsAuthSource = true;
+    });
+    if (!needsAuthSource || shouldAccept?.(result)) {
+      return result;
+    }
+  } catch (error) {
+    if (!retryOnError || !needsAuthSource) {
+      throw error;
+    }
+  }
+  return run(await prepareAuthStore(agentDir));
+}
+
 async function resolveWebSearchCandidates(
   options?: ResolveWebSearchDefinitionParams,
   context = resolveWebSearchRequestContext(options),
@@ -233,30 +273,19 @@ async function resolveWebSearchCandidates(
     return [];
   }
 
-  const agentDir = options?.agentDir?.trim() || resolveDefaultAgentDir(config ?? {});
-  const preparedAuthStore =
-    options?.authStore ??
-    (authProfileRuntimeMode.getStore()
-      ? undefined
-      : getRuntimeAuthProfileStoreSnapshotCore(agentDir));
-  const preparedOptions = preparedAuthStore
-    ? { ...options, authStore: preparedAuthStore }
-    : options;
-  let needsAuthSource = false;
-  try {
-    const candidates = selectWebSearchCandidates(preparedOptions, context, providers, () => {
-      needsAuthSource = true;
-    });
-    if (!needsAuthSource) {
-      return candidates;
-    }
-  } catch (error) {
-    if (!needsAuthSource) {
-      throw error;
-    }
-  }
-  const authStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-  return selectWebSearchCandidates({ ...options, authStore }, context, providers);
+  return withSpeculativeWebSearchAuthStore(
+    options,
+    config,
+    (authStore, onAuthStoreNeeded) =>
+      selectWebSearchCandidates(
+        authStore ? { ...options, authStore } : options,
+        context,
+        providers,
+        onAuthStoreNeeded,
+      ),
+    undefined,
+    { retryOnError: true },
+  );
 }
 
 function selectWebSearchCandidates(
@@ -374,32 +403,14 @@ export async function prepareWebSearchConfiguration(
   ) => Promise<AuthProfileStore> = ensureAuthProfileStoreWithoutExternalProfilesAsync,
 ): Promise<boolean> {
   await prepareBundledDiscoveryMode();
-  if (options.authStore) {
-    return hasConfiguredWebSearchProvider(options);
-  }
-  const agentDir = options.agentDir?.trim() || resolveDefaultAgentDir(options.config ?? {});
-  const authStore = authProfileRuntimeMode.getStore()
-    ? undefined
-    : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
-  if (authStore) {
-    return hasConfiguredWebSearchProvider({ ...options, agentDir, authStore });
-  }
-  let needsAuthSource = false;
-  const configured = hasConfiguredWebSearchProvider({
-    ...options,
-    onAuthStoreNeeded: () => {
-      needsAuthSource = true;
-    },
-  });
-  if (configured || !needsAuthSource) {
-    return configured;
-  }
-  const preparedAuthStore = await prepareAuthStore(agentDir);
-  return hasConfiguredWebSearchProvider({
-    ...options,
-    agentDir,
-    authStore: preparedAuthStore,
-  });
+  return withSpeculativeWebSearchAuthStore(
+    options,
+    options.config,
+    (authStore, onAuthStoreNeeded) =>
+      hasConfiguredWebSearchProvider({ ...options, authStore, onAuthStoreNeeded }),
+    prepareAuthStore,
+    { shouldAccept: (value) => value },
+  );
 }
 
 export async function hasUsableWebSearchProvider(

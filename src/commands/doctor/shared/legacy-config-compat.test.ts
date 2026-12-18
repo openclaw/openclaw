@@ -23,7 +23,7 @@ it.each([
     },
   },
 ])("migrates $name without loading the channel ownership runtime", async ({ config }) => {
-  const source = { ...config, gateway: { bind: "localhost" } };
+  const source = { ...config, gateway: { controlUi: { experimental: { claws: true } } } };
   const pluginCompatibility = await readPluginDoctorContracts({
     config: coerceConfig(source),
     surface: "configRepair",
@@ -50,8 +50,10 @@ it.each([
     pluginCompatibility,
   });
 
-  expect(migrated.next?.gateway).toMatchObject({ bind: "loopback" });
-  expect(source.gateway.bind).toBe("localhost");
+  expect(migrated.next?.gateway).toMatchObject({
+    controlUi: { experimental: { templates: true } },
+  });
+  expect(source.gateway.controlUi.experimental.claws).toBe(true);
 });
 
 it.each(["unsupported", "failed"])("handles %s native binding repair loading", async (outcome) => {

@@ -14,7 +14,7 @@ import {
   executeOpenClawStateWorker as execute,
   runOpenClawStateWorkerOperation as runOperation,
 } from "../state/openclaw-state-worker-store.js";
-import { expectNoMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import type { SqliteWorkerReply } from "./sqlite-worker-contract.js";
 
@@ -48,7 +48,7 @@ it.each([false, true])("clears failures (existingOnly=%s)", async (existingOnly)
     ? () => runOperation(state.capture(), inspect, { existingOnly: true })
     : state.read;
   const hash = vi.spyOn(fileDescriptor, "hashFileDescriptorSync");
-  await expectNoMainThreadSql(async () => {
+  await withoutMainThreadSql(async () => {
     if (!existingOnly) {
       expect(await read()).toEqual([]);
     }

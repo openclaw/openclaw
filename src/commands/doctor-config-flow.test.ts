@@ -311,7 +311,13 @@ describe("doctor config flow", () => {
   it.each([
     ["valid", { gateway: { mode: "local" } }, true, "loaded", "local"],
     ["absent", {}, false, "loaded", undefined],
-    ["invalid", { gateway: { bind: "localhost" } }, true, "error", undefined],
+    [
+      "invalid",
+      { gateway: { controlUi: { experimental: { claws: true } } } },
+      true,
+      "error",
+      undefined,
+    ],
   ] as const)(
     "prepares runtime config for registration only with %s config",
     async (_name, config, exists, status, mode) => {
@@ -367,7 +373,7 @@ describe("doctor config flow", () => {
 
   it("publishes repaired runtime config when the source config was invalid", async () => {
     await using result = await runConfig({
-      config: { gateway: { bind: "localhost" } },
+      config: { gateway: { controlUi: { experimental: { claws: true } } } },
       repair: true,
       preflightMode: "compat",
     });
@@ -375,9 +381,9 @@ describe("doctor config flow", () => {
     expect(result).toMatchObject({
       sourceConfigValid: false,
       shouldWriteConfig: true,
-      cfg: { gateway: { bind: "loopback" } },
+      cfg: { gateway: { controlUi: { experimental: { templates: true } } } },
     });
-    expect(readRuntimeConfig().gateway?.bind).toBe("loopback");
+    expect(readRuntimeConfig().gateway?.controlUi?.experimental?.templates).toBe(true);
   });
 
   it("previews and persists context-budget migration with every path reported", async () => {
@@ -706,44 +712,9 @@ describe("doctor config flow", () => {
     expect(result.channels?.telegram?.allowFrom).toEqual(["12345"]);
   });
 
-  it("migrates legacy toolsBySender keys to typed id entries on repair", async () => {
-    await using result = await runConfig({
-      repair: true,
-      preflightMode: "compat",
-      config: {
-        channels: {
-          whatsapp: {
-            groups: {
-              "123@g.us": {
-                toolsBySender: {
-                  owner: { allow: ["exec"] },
-                  alice: { deny: ["exec"] },
-                  "id:owner": { deny: ["exec"] },
-                  "username:@ops-bot": { allow: ["fs.read"] },
-                  "*": { deny: ["exec"] },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    const toolsBySender = expectDefined(
-      result.cfg.channels?.whatsapp?.groups?.["123@g.us"]?.toolsBySender,
-      "repaired sender policies",
-    );
-    expect(toolsBySender.owner).toBeUndefined();
-    expect(toolsBySender.alice).toBeUndefined();
-    expect(toolsBySender["id:owner"]).toEqual({ allow: ["exec"] });
-    expect(toolsBySender["id:alice"]).toEqual({ deny: ["exec"] });
-    expect(toolsBySender["username:@ops-bot"]).toEqual({ allow: ["fs.read"] });
-    expect(toolsBySender["*"]).toEqual({ deny: ["exec"] });
-  });
-
   it("sets skipPluginValidationOnWrite when legacy migration is only partially valid (#76800)", async () => {
     await using result = await runConfig({
-      config: { gateway: { bind: "localhost", port: "invalid" } },
+      config: { gateway: { controlUi: { experimental: { claws: true } }, port: "invalid" } },
       repair: true,
       preflightMode: "compat",
     });

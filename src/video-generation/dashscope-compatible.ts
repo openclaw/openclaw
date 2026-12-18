@@ -9,6 +9,7 @@ import {
   createProviderOperationTimeoutResolver,
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
+  pollProviderOperation,
   postJsonResponse,
   readProviderBinaryResponse,
   readProviderJsonResponse,
@@ -431,55 +432,63 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
     timeoutMs: createProviderOperationTimeoutResolver({ deadline, defaultTimeoutMs }),
     totalTimeoutMs: deadline.timeoutMs,
   });
-  for (let attempt = 0; attempt < DEFAULT_VIDEO_GENERATION_MAX_POLL_ATTEMPTS; attempt += 1) {
-    const pollResult = await fetchDashscopeGuardedResponse({
-      providerLabel: params.providerLabel,
-      stage: "poll",
-      url: `${params.baseUrl}/api/v1/tasks/${params.taskId}`,
-      headers: params.headers,
-      bodyReadOptions,
-      failureLabel: `${params.providerLabel} video-generation task poll failed`,
-      fetchFn: params.fetchFn,
-      allowPrivateNetwork: params.allowPrivateNetwork,
-      dispatcherPolicy: params.dispatcherPolicy,
-    });
-    let payload: DashscopeVideoGenerationResponse;
-    try {
-      payload = await readProviderJsonResponse<DashscopeVideoGenerationResponse>(
-        pollResult.response,
-        `${params.providerLabel} video-generation task poll`,
+  return await pollProviderOperation<DashscopeVideoGenerationResponse>({
+    maxAttempts: DEFAULT_VIDEO_GENERATION_MAX_POLL_ATTEMPTS,
+    timeoutMessage: `${params.providerLabel} video generation task ${params.taskId} did not finish in time`,
+    wait: () =>
+      waitProviderOperationPollInterval({
+        deadline,
+        pollIntervalMs: DEFAULT_VIDEO_GENERATION_POLL_INTERVAL_MS,
+      }),
+    read: async () => {
+      const pollResult = await fetchDashscopeGuardedResponse({
+        providerLabel: params.providerLabel,
+        stage: "poll",
+        url: `${params.baseUrl}/api/v1/tasks/${params.taskId}`,
+        headers: params.headers,
         bodyReadOptions,
-      );
-    } finally {
-      await pollResult.release();
-    }
-    const status = payload.output?.task_status?.trim().toUpperCase();
-    if (status === "SUCCEEDED") {
-      return payload;
-    }
-    if (status === "UNKNOWN") {
-      const reason = payload.output?.message?.trim() || payload.message?.trim();
-      throw new Error(
-        `${params.providerLabel} video generation task ${params.taskId} is unknown or expired${
-          reason ? `: ${reason}` : ""
-        }`,
-      );
-    }
-    if (status === "FAILED" || status === "CANCELED") {
-      throw new Error(
-        payload.output?.message?.trim() ||
-          payload.message?.trim() ||
-          `${params.providerLabel} video generation task ${params.taskId} ${normalizeLowercaseStringOrEmpty(status)}`,
-      );
-    }
-    await waitProviderOperationPollInterval({
-      deadline,
-      pollIntervalMs: DEFAULT_VIDEO_GENERATION_POLL_INTERVAL_MS,
-    });
-  }
-  throw new Error(
-    `${params.providerLabel} video generation task ${params.taskId} did not finish in time`,
-  );
+        failureLabel: `${params.providerLabel} video-generation task poll failed`,
+        fetchFn: params.fetchFn,
+        allowPrivateNetwork: params.allowPrivateNetwork,
+        dispatcherPolicy: params.dispatcherPolicy,
+      });
+      try {
+        return await readProviderJsonResponse<DashscopeVideoGenerationResponse>(
+          pollResult.response,
+          `${params.providerLabel} video-generation task poll`,
+          bodyReadOptions,
+        );
+      } finally {
+        await pollResult.release();
+      }
+    },
+    isComplete: (payload) => {
+      const status = payload.output?.task_status?.trim().toUpperCase();
+      if (status === "SUCCEEDED") {
+        return true;
+      }
+      // DashScope reports missing or expired task IDs as UNKNOWN, not PENDING;
+      // waiting cannot recover them and hides the actionable provider outcome.
+      if (status === "UNKNOWN") {
+        const reason = payload.output?.message?.trim() || payload.message?.trim();
+        throw new Error(
+          `${params.providerLabel} video generation task ${params.taskId} is unknown or expired${
+            reason ? `: ${reason}` : ""
+          }`,
+        );
+      }
+      // Terminal failure statuses carry provider messages; nonterminal statuses
+      // continue until the shared operation deadline or max poll attempts wins.
+      if (status === "FAILED" || status === "CANCELED") {
+        throw new Error(
+          payload.output?.message?.trim() ||
+            payload.message?.trim() ||
+            `${params.providerLabel} video generation task ${params.taskId} ${normalizeLowercaseStringOrEmpty(status)}`,
+        );
+      }
+      return false;
+    },
+  });
 }
 
 export async function runDashscopeVideoGenerationTask(params: {
