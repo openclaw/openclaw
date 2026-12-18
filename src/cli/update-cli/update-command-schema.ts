@@ -620,25 +620,25 @@ export async function preflightUpdateCommandSchemas(params: {
         error.reason === "config-read-failed"
       ) {
         preflightNotes.push(error.message.replace(/^Update refused:/u, "Would refuse update:"));
-      } else {
-        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
-      }
-      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
-      if (error instanceof UpdatePreMutationError && error.reason === "target-metadata-preflight") {
         preflightFailures.push({
           reason: error.reason,
           message: error.message,
           failureFacts: error.failureFacts,
+          ...(error.recoverySteps ? { recoverySteps: error.recoverySteps } : {}),
         });
+      } else {
+        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
       }
+      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
   }
-  if (!opts.dryRun && hasSchemaRefusal(packageSchemaPreflight)) {
-    await refuseUpdate(
-      "database-schema-preflight",
-      formatSchemaRefusalLines(packageSchemaPreflight).join("\n"),
-    );
-    return undefined;
+  if (hasSchemaRefusal(packageSchemaPreflight)) {
+    const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");
+    if (!opts.dryRun) {
+      await refuseUpdate("database-schema-preflight", message);
+      return undefined;
+    }
+    preflightFailures.push({ reason: "database-schema-preflight", message });
   }
   return {
     packageSchemaPreflight,

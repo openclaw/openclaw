@@ -25,6 +25,19 @@ const frozenBaselines = {
 };
 const npmVersionsArgs = ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"];
 
+function publicationArgs() {
+  return [
+    "-f",
+    "validation_purpose=publish",
+    "-f",
+    "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+  ];
+}
+
+function resumeRequest(f: ReturnType<typeof createDispatchFixture>) {
+  return f.run(["--resume-request", f.requestPath()], true);
+}
+
 function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
   return fixture.readCalls(fixture.ghCallsPath).filter(isWorkflowDispatch).map(ghApiEndpoint);
 }
@@ -118,10 +131,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const f = createDispatchFixture({ candidateOwned: true });
     const result = f.run([
       "--dry-run",
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      ...publicationArgs(),
       ...(optOut ? ["-f", "publication_artifact_source_json="] : []),
     ]);
     expect(result.status, result.stderr).toBe(0);
@@ -158,10 +168,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         },
       });
       const result = f.run([
-        "-f",
-        "validation_purpose=publish",
-        "-f",
-        "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+        ...publicationArgs(),
         ...(explicit
           ? ["--dry-run", "-f", 'publication_artifact_source_json={"runId":"51","runAttempt":1}']
           : []),
@@ -192,10 +199,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const result = f.run([
       "--workflow-sha",
       f.workflowSha,
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      ...publicationArgs(),
       "-f",
       "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
       "-f",
@@ -227,14 +231,7 @@ describe("candidate-owned full release dispatch entry point", () => {
   });
   it("admits explicit Q without substituting the frozen candidate", () => {
     const f = createDispatchFixture({ candidateOwned: true, advanceMainAfterAdmission: true });
-    const result = f.run([
-      "--workflow-sha",
-      f.workflowSha,
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-    ]);
+    const result = f.run(["--workflow-sha", f.workflowSha, ...publicationArgs()]);
     expect(result.status, result.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
     const retained = f.record();
@@ -373,14 +370,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       candidateSignature: "invalid",
     });
     try {
-      const result = f.run([
-        "--workflow-sha",
-        f.targetSha,
-        "-f",
-        "validation_purpose=publish",
-        "-f",
-        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-      ]);
+      const result = f.run(["--workflow-sha", f.targetSha, ...publicationArgs()]);
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("has an invalid commit signature");
@@ -397,10 +387,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       f.workflowSha,
       "--trusted-workflow-ref",
       route === "main" ? "main" : f.trustedWorkflowTag,
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+      ...publicationArgs(),
     ]);
     expectDispatchFailure(
       result,
@@ -451,7 +438,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(dispatches(f)).toEqual([]);
     expect(f.record().admission.workflowShaPolicy).toBe("pinned");
     const retained = readFileSync(f.requestPath(), "utf8");
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expectDispatchFailure(resumed, "Admission tooling ref moved before dispatch");
     expect(readFileSync(f.requestPath(), "utf8")).toBe(retained);
     expect(dispatches(f)).toEqual([]);
@@ -464,7 +451,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     delete legacy.admission.workflowShaPolicy;
     writeFileSync(f.requestPath(), `${JSON.stringify(legacy)}\n`);
 
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
   });
@@ -562,7 +549,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       ),
     ).toEqual(selected);
     writeFileSync(f.publishedVersionsPath, JSON.stringify(["2027.1.1"]));
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status, resumed.stderr).toBe(0);
     const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
     expect(JSON.parse(envelope.laneInputs.qualification_baselines_json)).toEqual(selected);
@@ -643,7 +630,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(reconcile.stdout).toContain("Qualification has not dispatched");
     expect(readFileSync(f.requestPath(), "utf8")).toBe(before);
     expect(dispatches(f)).toEqual([P]);
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
     expect(f.record().request.id).toBe(pending.request.id);
@@ -655,7 +642,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       ),
     ).toEqual(frozenBaselines);
     expect(f.readCalls(f.npmCallsPath)).toEqual([npmVersionsArgs]);
-    const again = f.run(["--resume-request", f.requestPath()], true);
+    const again = resumeRequest(f);
     expect(again.status, again.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
   });
@@ -692,7 +679,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const before = `${JSON.stringify(pending)}\n`;
     writeFileSync(f.requestPath(), before);
     const start = f.calls().length;
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expectDispatchFailure(
       resumed,
       "publication selection does not match the committed release version",
@@ -734,7 +721,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     ).toBe(false);
     expect(readFileSync(f.requestPath(), "utf8")).toBe(before);
     const start = f.calls().length;
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(reconcile.stdout).toContain("resume will reuse it without another ref POST");
     expect(dispatches(f)).toEqual([P, Q]);
@@ -747,7 +734,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const observedBytes = readFileSync(f.requestPath(), "utf8");
     const observedRefs = f.refs();
     const secondStart = f.calls().length;
-    const second = f.run(["--resume-request", f.requestPath()], true);
+    const second = resumeRequest(f);
     expect(second.status, second.stderr).toBe(0);
     expect(
       f
@@ -788,12 +775,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       admissionRevokedActor: failure === "revoked operator",
       candidateAuthorityRevoked: failure === "revoked signer",
     });
-    const publication = [
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-    ];
+    const publication = publicationArgs();
     expectDispatchFailure(f.run(publication), "gh: Bad credentials (HTTP 401)");
     const pending = f.record();
     const ref = `refs/heads/${pending.request.workflowRef}`;
@@ -820,7 +802,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(reconcile.stdout).not.toContain("Continue the same retained request");
     }
     expect(readFileSync(f.requestPath(), "utf8")).toBe(before);
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status).toBe(1);
     expect(resumed.stderr).not.toContain("unexpected gh call");
     if (failure === "missing") {
@@ -863,18 +845,11 @@ describe("candidate-owned full release dispatch entry point", () => {
       stopAfterAccepted: "admission",
     });
     try {
-      const prepared = f.run([
-        "--workflow-sha",
-        f.targetSha,
-        "-f",
-        "validation_purpose=publish",
-        "-f",
-        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-      ]);
+      const prepared = f.run(["--workflow-sha", f.targetSha, ...publicationArgs()]);
       expect(prepared.status, prepared.stderr).toBe(78);
       expect(dispatches(f)).toEqual([P]);
 
-      const resumed = f.run(["--resume-request", f.requestPath()], true);
+      const resumed = resumeRequest(f);
       expect(resumed.status).toBe(1);
       expect(resumed.stderr).toContain(
         "Release candidate actor candidate-signer lacks maintain/admin access",
@@ -920,7 +895,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(f.record().request.targetContextRef).toBe(releaseRef);
       moveContext(f, releaseRef);
 
-      const resumed = f.run(["--resume-request", f.requestPath()], true);
+      const resumed = resumeRequest(f);
       expect(resumed.status, resumed.stderr).toBe(1);
       expect(resumed.stderr).toContain(error);
       expect(dispatches(f)).toEqual([P]);
@@ -950,7 +925,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       runGit(f.origin, ["update-ref", `refs/heads/${f.releaseRef}`, descendant]);
       expect(() => runGit(f.checkout, ["cat-file", "-e", `${descendant}^{commit}`])).toThrow();
 
-      const resumed = f.run(["--resume-request", f.requestPath()], true);
+      const resumed = resumeRequest(f);
       expect(resumed.status, resumed.stderr).toBe(0);
       expect(dispatches(f)).toEqual([P, Q]);
       expect(f.gitCalls()).toContainEqual([
@@ -970,7 +945,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(f.record().phase).toBe("attempted");
     expect(dispatches(f)).toEqual([P, Q]);
     const before = readFileSync(f.requestPath(), "utf8");
-    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    const resumed = resumeRequest(f);
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(resumed.stdout).toContain("dispatch=observed");
     expect(dispatches(f)).toEqual([P, Q]);
@@ -1036,10 +1011,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       admissionSha,
       "-f",
       "preflight_first=true",
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+      ...publicationArgs(),
     ]);
     expectDispatchFailure(result, `Admission SHA ${admissionSha} does not support preflight_first`);
     expect(fixture.refs()).toEqual([]);
@@ -1241,13 +1213,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     { shape: "a singleton string array", latest: ["2026.8.1"] },
   ])("accepts npm latest as $shape before admission", ({ latest }) => {
     const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
-    const result = f.run([
-      "--dry-run",
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
-    ]);
+    const result = f.run(["--dry-run", ...publicationArgs()]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("candidate gates");
     expect(dispatches(f)).toEqual([]);
@@ -1259,13 +1225,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     { shape: "a non-string singleton", latest: [123] },
   ])("rejects npm latest as $shape before admission", ({ latest }) => {
     const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
-    const result = f.run([
-      "--dry-run",
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
-    ]);
+    const result = f.run(["--dry-run", ...publicationArgs()]);
     expectDispatchFailure(
       result,
       "npm latest must return a version string or a single-element string array",
@@ -1279,13 +1239,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       npmLatest: "2026.7.10",
       notesBaseline: "v2026.7.9",
     });
-    const result = f.run([
-      "--dry-run",
-      "-f",
-      "validation_purpose=publish",
-      "-f",
-      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-    ]);
+    const result = f.run(["--dry-run", ...publicationArgs()]);
     expectDispatchFailure(result, "The contribution record does not name v2026.7.10");
     expect(dispatches(f)).toEqual([]);
   });
@@ -1296,14 +1250,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       releaseNotes: "- Fixes: keep replies threaded. Thanks @steipete and @codex.",
     });
     try {
-      const result = fixture.run([
-        "--workflow-sha",
-        fixture.targetSha,
-        "-f",
-        "validation_purpose=publish",
-        "-f",
-        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
-      ]);
+      const result = fixture.run(["--workflow-sha", fixture.targetSha, ...publicationArgs()]);
       expectDispatchFailure(
         result,
         "Forbidden changelog thanks attribution (pnpm check:changelog-attributions): CHANGELOG.md:3 uses Thanks @codex. Use verified human GitHub credits",

@@ -13,6 +13,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2429,6 +2430,25 @@ function previewEvidenceReuse({
   }
 }
 
+// Retained artifact discovery parses the frozen workflow in a detached checkout without dependencies.
+function prepareReleaseVerifierYaml(worktree: string) {
+  const manifest = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const pinned = manifest.dependencies?.yaml;
+  if (!pinned) {
+    return;
+  }
+  const yamlManifest = fileURLToPath(import.meta.resolve("yaml/package.json"));
+  const { version } = JSON.parse(readFileSync(yamlManifest, "utf8")) as { version: string };
+  if (pinned !== version) {
+    throw new Error(`Release verifier requires yaml ${pinned}, but the controller has ${version}.`);
+  }
+  const modules = join(worktree, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(dirname(yamlManifest), join(modules, "yaml"), "junction");
+}
+
 function verifyReleaseEvidence(
   parentRunId: string,
   workflowSha: string,
@@ -2440,6 +2460,7 @@ function verifyReleaseEvidence(
     run("git", ["worktree", "add", "--detach", verifierWorktree, workflowSha], {
       stdio: ["ignore", "ignore", "inherit"],
     });
+    prepareReleaseVerifierYaml(verifierWorktree);
     const verifier = releaseEvidenceVerifierPath(verifierWorktree);
     const evidence: unknown = JSON.parse(
       run(process.execPath, [

@@ -497,6 +497,10 @@ openclaw templates add @openclaw/api-integration-engineer --dry-run --json
 openclaw templates add @openclaw/api-integration-engineer
 ```
 
+Preview uses a frozen SQLite snapshot when local state exists. If the database
+and its journals exceed 64 MiB, use an isolated profile with comparable configuration
+to preview the template.
+
 With a running Gateway, Add sends the ClawHub name to that Gateway for an exact
 version review and installation. The Gateway chooses the new workspace;
 `--workspace` is rejected instead of being ignored. Local paths still take

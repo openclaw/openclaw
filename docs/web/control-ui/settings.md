@@ -142,7 +142,7 @@ The choice is saved to your profile, or to the browser without one, and affects 
 
 ## Community invitation
 
-The **Community** card at the bottom of the sidebar links to Discord, Reddit, and X. It stays hidden during setup and the first visit. **Dismiss and don't show again** hides it in that browser.
+The **Community** card at the bottom of the sidebar links to Discord. It stays hidden during setup and the first visit. If you dismissed an earlier invitation, you may see this one. **Dismiss and don't show again** hides this invitation in that browser.
 
 To hide it for everyone using a Control UI deployment, run on the Gateway serving the UI:
 
