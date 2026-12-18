@@ -65,7 +65,16 @@ struct OpenClawIDV2DeviceTests {
         ])
         let proof = try device.membershipProof(context: context, statement: statement).fields(["ed25519", "mlDsa87"])
         let expected = "npWI_w-m33VaiaFimDqLg2gdDRU1nE45yha-CuRxFdBxA1gD2BicJWQoi6HpxB6FcolGtT4Ws9z9X3vJrefHDg"
-        #expect(proof["ed25519"] == .string(expected))
+        let payload = Data("openclaw/membership-mutation/v2\0".utf8) + statement.encoded
+        let message = self.message(keys: device.keys, purpose: "statement", payload: payload, role: .owner)
+        let ed = try Curve25519.Signing.PrivateKey(rawRepresentation: self.edSeed).publicKey
+        let ml = try MLDSA87.PrivateKey(seedRepresentation: self.mlSeed, publicKey: nil).publicKey
+        let browserSignature = try Identity.decodeBase64URL(expected, count: 64)
+        let edSignature = try Identity.decodeBase64URL(#require(proof["ed25519"]).text(), count: 64)
+        let mlSignature = try Identity.decodeBase64URL(#require(proof["mlDsa87"]).text(), count: 4627)
+        #expect(ed.isValidSignature(browserSignature, for: message))
+        #expect(ed.isValidSignature(edSignature, for: message))
+        #expect(ml.isValidSignature(mlSignature, for: message))
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -112,11 +121,11 @@ struct OpenClawIDV2DeviceTests {
         }
     }
 
-    private func message(keys: JSON, purpose: String, payload: Data) -> Data {
+    private func message(keys: JSON, purpose: String, payload: Data, role: Context.Role = .member) -> Data {
         let body = JSON.object([
             "clawId": .string("claw-a"), "generation": .string("g1"), "keys": keys,
             "payload": .string(Identity.base64URL(payload)), "profile": .string("Ed25519+ML-DSA-87"),
-            "purpose": .string(purpose), "role": .string("member"), "v": .integer(2),
+            "purpose": .string(purpose), "role": .string(role.rawValue), "v": .integer(2),
         ])
         return Data("openclaw/browser-device/v2\0".utf8) + body.encoded
     }
