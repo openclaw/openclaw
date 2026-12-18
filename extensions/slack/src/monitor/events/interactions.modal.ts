@@ -85,11 +85,7 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   }
 }
 
-async function resolveSlackModalForkThread(
-  accountId: string,
-  channelId: string,
-  sessionKey: string,
-) {
+async function resolveSlackModalFork(accountId: string, sessionKey: string) {
   const bindings = await getSessionBindingService().listBySessionAsync(sessionKey);
   const matches = bindings.filter(
     (binding) =>
@@ -99,11 +95,13 @@ async function resolveSlackModalForkThread(
       (binding.expiresAt === undefined || binding.expiresAt > Date.now()) &&
       !isPluginOwnedSessionBindingRecord(binding) &&
       binding.conversation.channel === "slack" &&
-      binding.conversation.accountId === accountId &&
-      binding.conversation.parentConversationId === channelId,
+      binding.conversation.accountId === accountId,
   );
-  return matches.length === 1
-    ? normalizeSlackThreadTsCandidate(matches[0]?.conversation.conversationId)
+  const conversation = matches.length === 1 ? matches[0]?.conversation : undefined;
+  const channelId = conversation?.parentConversationId;
+  const threadId = normalizeSlackThreadTsCandidate(conversation?.conversationId);
+  return channelId && /^[CG][A-Z0-9]+$/.test(channelId) && threadId
+    ? { channelId, threadId }
     : undefined;
 }
 
@@ -168,7 +166,7 @@ export function registerModalLifecycleHandler(params: {
         runtimeCtx.runtime.log?.("slack:interaction drop modal reason=invalid-session-room");
         return;
       }
-      const channelId = metadata.channelId ?? session?.channelId;
+      let channelId = metadata.channelId ?? session?.channelId;
       let threadTs = session?.threadId;
       const inputs = summarizeSlackViewState(typedBody.view?.state?.values);
       const stateValues = typedBody.view?.state?.values;
@@ -289,6 +287,19 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
+      if (session?.forkKey) {
+        if (eventScope || userId !== metadata.userId) {
+          return;
+        }
+        const fork = await resolveSlackModalFork(runtimeCtx.accountId, session.forkKey).catch(
+          () => undefined,
+        );
+        if (!fork || (channelId && channelId !== fork.channelId)) {
+          return;
+        }
+        channelId = fork.channelId;
+        threadTs = fork.threadId;
+      }
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
         eventScope,
@@ -305,22 +316,8 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      if (session?.forkKey) {
-        if (
-          eventScope ||
-          !channelId ||
-          (auth.channelType !== "channel" && auth.channelType !== "group")
-        ) {
-          return;
-        }
-        threadTs = await resolveSlackModalForkThread(
-          runtimeCtx.accountId,
-          channelId,
-          session.forkKey,
-        ).catch(() => undefined);
-        if (!threadTs) {
-          return;
-        }
+      if (session?.forkKey && auth.channelType !== "channel" && auth.channelType !== "group") {
+        return;
       }
       const target = await resolveSlackInteractionDestination(runtimeCtx, {
         channelId,

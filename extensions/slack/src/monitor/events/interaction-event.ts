@@ -174,8 +174,7 @@ type ReportRefusal = () => Promise<void>;
 export type SlackInteractionEventRoute = {
   target: Pick<SessionEventOptions, "agentId" | "sessionKey"> &
     Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
-  onNotStarted?: ReportRefusal;
-  onQueueFull: (report?: ReportRefusal) => Promise<void>;
+  onNotStarted: (button?: ReportRefusal) => Promise<void>;
 };
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
@@ -200,7 +199,7 @@ export async function resolveSlackInteractionDestination(
   }
 }
 
-export function bindSlackInteractionPolicyReader(
+function bindSlackInteractionPolicyReader(
   ctx: SlackMonitorContext,
   readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
 ) {
@@ -384,8 +383,7 @@ async function captureSlackInteractionEventRoute(
         expectedTarget,
         deliveryContext: { channel: "slack", accountId, to, threadId: threadTs },
       },
-      onNotStarted: notify && reportRefusal,
-      onQueueFull: reportRefusal,
+      onNotStarted: reportRefusal,
     };
   } catch (error) {
     ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
@@ -441,7 +439,7 @@ export async function enqueueSlackInteractionEvent(
   } catch (error) {
     log?.(`slack:interaction follow-up refused: ${String(error)}`);
     if (!receipt && error instanceof Error && error.name === "SystemEventQueueFullError") {
-      await route.onQueueFull(onNotStarted).catch(() => {
+      await onNotStarted?.().catch(() => {
         log?.("slack:interaction could not report follow-up status");
       });
     }

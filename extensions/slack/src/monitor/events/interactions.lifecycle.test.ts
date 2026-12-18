@@ -12,6 +12,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getSlackRuntime } from "../../runtime.js";
 import { createMonitorTestContext } from "../monitor-context.test-support.js";
@@ -120,6 +121,10 @@ describe("Slack interaction lifecycle", () => {
   it.each([
     "accepted",
     "refused",
+    "revoked",
+    "reassigned",
+    "ambiguous delivery",
+    "attempted delivery",
     "refused after delivery",
     "refused after commit",
     "duplicate",
@@ -144,12 +149,17 @@ describe("Slack interaction lifecycle", () => {
           settled: settled.promise,
         };
       });
-      const { app, getHandler, resolveSessionKey, runtimeLog } = setupInteractions();
+      const { app, getHandler, resolveSessionKey, runtimeLog, ctx } = setupInteractions();
       const handling = getHandler()({ ...interaction(), respond });
       await started.promise;
       const expectedTarget = await captureInteraction.mock.results[0]?.value;
       expect(captureInteraction).toHaveBeenCalledOnce();
-      resolveSessionKey.mockResolvedValue({ agentId: "other", sessionKey: "session:replacement" });
+      if (admission === "reassigned") {
+        resolveSessionKey.mockResolvedValue({
+          agentId: "other",
+          sessionKey: "session:replacement",
+        });
+      }
       dispatch.resolve({ matched: false, handled: false, duplicate: false });
       await enqueued.promise;
       const options = enqueueSessionEventMock.mock.calls[0]?.[1];
@@ -159,16 +169,20 @@ describe("Slack interaction lifecycle", () => {
       });
       expect(options?.expectedTarget).toBe(expectedTarget);
       expect(app.client.chat.update).not.toHaveBeenCalled();
-      accepted.resolve(
-        admission === "accepted" ? { ok: true } : { ok: false, error: "session replaced" },
-      );
+      const admitted = !admission.startsWith("refused") && admission !== "duplicate";
+      accepted.resolve(admitted ? { ok: true } : { ok: false, error: "session replaced" });
       await handling;
-      expect(app.client.chat.update).toHaveBeenCalledTimes(admission === "accepted" ? 1 : 0);
+      expect(app.client.chat.update).toHaveBeenCalledTimes(admitted ? 1 : 0);
       expect(respond).not.toHaveBeenCalled();
+      if (admission === "revoked") {
+        ctx.isChannelAllowed = () => false;
+      }
       settled.resolve({
         status: "failed",
         executionStarted: false,
         delivered: admission === "refused after delivery",
+        deliveryAmbiguous: admission === "ambiguous delivery",
+        deliveryAttempted: admission === "attempted delivery",
         conversationResultCommitted: admission === "refused after commit" ? true : undefined,
         error: "session replaced",
       });
@@ -177,9 +191,7 @@ describe("Slack interaction lifecycle", () => {
         admission === "accepted" || admission === "refused" ? 1 : 0,
       );
       expect(runtimeLog).toHaveBeenCalledWith(
-        expect.stringContaining(
-          admission === "accepted" ? "follow-up failed" : "follow-up refused",
-        ),
+        expect.stringContaining(admitted ? "follow-up failed" : "follow-up refused"),
       );
     },
   );
@@ -292,8 +304,69 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  it("keeps a Bolt fork submission without a channel in its bound session", async () => {
+    const { createSlackShortcut } = await import("../../../interaction.test-api.js");
+    const { installSlackTestRuntime } = await import("../../test-runtime.test-support.js");
+    await withOpenClawTestState({ label: "slack-fork-modal" }, async ({ stateDir }) => {
+      const sessionKey = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
+      const threadId = "1712345678.123456";
+      const conversation = {
+        channel: "slack",
+        accountId: "team",
+        parentConversationId: "C99",
+        conversationId: threadId,
+      };
+      using listed = vi.spyOn(getSessionBindingService(), "listBySessionAsync").mockResolvedValue([
+        {
+          bindingId: "current",
+          targetSessionKey: sessionKey,
+          targetKind: "session",
+          conversation,
+          status: "active",
+          boundAt: 1,
+        },
+      ]);
+      using inspected = inspectRoomBinding(threadId, () => sessionKey);
+      const form = createSlackShortcut({
+        runtime: installSlackTestRuntime(),
+        cfg: { channels: { slack: { groupPolicy: "open" } } },
+        stateDir,
+        actionTs: "1712345679.000001",
+        senderId: "U900",
+        initialName: "Ada",
+        modal: { sessionKey },
+      });
+      try {
+        await form.receive();
+        expect(listed).toHaveBeenCalledWith(sessionKey);
+        expect(inspected).toHaveBeenCalledWith(conversation);
+        const source = captureInteraction.mock.calls[0]?.[2];
+        expect(source?.context).toMatchObject({
+          SessionKey: sessionKey,
+          SenderId: "U900",
+          AccountId: "team",
+          ChatId: "C99",
+          MessageThreadId: threadId,
+        });
+        expect(enqueueSessionEventMock.mock.calls[0]?.[1]).toMatchObject({
+          sessionKey,
+          deliveryContext: { channel: "slack", accountId: "team", to: undefined, threadId },
+        });
+        await expect(source?.reauthorize()).resolves.toBeTruthy();
+        form.stop();
+        await expect(source?.reauthorize()).resolves.toBe(false);
+      } finally {
+        await form.close();
+      }
+    });
+  });
+
   it.each([
     "active",
+    "session only",
+    "room denied",
+    "other user",
+    "ambiguous rooms",
     "stale",
     "ambiguous",
     "other account",
@@ -320,13 +393,17 @@ describe("Slack interaction lifecycle", () => {
       expiresAt: state === "expired" ? 2 : undefined,
     };
     using listed = vi.spyOn(service, "listBySessionAsync").mockResolvedValue(
-      state === "ambiguous"
+      state === "ambiguous" || state === "ambiguous rooms"
         ? [
             binding,
             {
               ...binding,
               bindingId: "other",
-              conversation: { ...conversation, conversationId: "201.100" },
+              conversation: {
+                ...conversation,
+                parentConversationId: state === "ambiguous rooms" ? "C2" : "C1",
+                conversationId: "201.100",
+              },
             },
           ]
         : [binding],
@@ -337,7 +414,12 @@ describe("Slack interaction lifecycle", () => {
     let current = state === "stale" ? "agent:main:other" : sessionKey;
     using inspected = inspectRoomBinding("200.100", () => current);
     using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
+    const sessionOnly =
+      state === "session only" || state === "room denied" || state === "other user";
+    let allowed = state !== "room denied";
     const { getViewHandler, resolveSessionKey } = setupInteractions({
+      dmEnabled: false,
+      isChannelAllowed: ({ channelId }) => allowed && channelId === "C1",
       installationIdentity:
         state === "Grid" ? { kind: "enterprise", enterpriseId: "E1" } : undefined,
     });
@@ -349,7 +431,11 @@ describe("Slack interaction lifecycle", () => {
         view: {
           callback_id: "openclaw:routing_form",
           app_installed_team_id: "T11111111",
-          private_metadata: JSON.stringify({ userId: "U123", sessionKey, channelId: "C1" }),
+          private_metadata: JSON.stringify({
+            userId: state === "other user" ? "U456" : "U123",
+            sessionKey,
+            channelId: sessionOnly ? undefined : "C1",
+          }),
         },
       },
     });
@@ -357,7 +443,7 @@ describe("Slack interaction lifecycle", () => {
     if (state === "Grid") {
       expect(listed).not.toHaveBeenCalled();
     }
-    if (state !== "active") {
+    if (state !== "active" && state !== "session only") {
       expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
       expect(captureInteraction).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
@@ -369,13 +455,27 @@ describe("Slack interaction lifecycle", () => {
       }),
     );
     expect(inspected).toHaveBeenCalledWith(conversation);
-    expect(captureInteraction).toHaveBeenCalledWith("main", sessionKey, expect.anything());
+    expect(captureInteraction).toHaveBeenCalledWith(
+      "main",
+      sessionKey,
+      expect.objectContaining({
+        context: expect.objectContaining({
+          SenderId: "U123",
+          ChatId: "C1",
+          ChatType: "channel",
+          MessageThreadId: "200.100",
+        }),
+      }),
+    );
     expect(enqueueSessionEventMock.mock.calls[0]?.[1]).toMatchObject({
       sessionKey,
-      deliveryContext: { to: "channel:C1", threadId: "200.100" },
+      deliveryContext: { to: sessionOnly ? undefined : "channel:C1", threadId: "200.100" },
     });
     const source = captureInteraction.mock.calls[0]?.[2];
     await expect(source?.reauthorize()).resolves.toBeTruthy();
+    allowed = false;
+    await expect(source?.reauthorize()).resolves.toBe(false);
+    allowed = true;
     current = "agent:main:other";
     await expect(source?.reauthorize()).resolves.toBe(false);
     expect(touched).not.toHaveBeenCalled();
