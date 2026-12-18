@@ -18,11 +18,9 @@ import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-eve
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
-  closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   withOpenClawTestState,
@@ -50,8 +48,6 @@ import { CURRENT_SESSION_VERSION } from "./version.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
 });
 
 const body = "synthetic report content ".repeat(400);
