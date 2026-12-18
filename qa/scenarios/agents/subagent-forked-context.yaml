@@ -3,6 +3,7 @@ title: Subagent forked context
 scenario:
   id: subagent-forked-context
   surface: subagents
+  runtimePairLane: core
   coverage:
     primary:
       - agent-runtime.subagent-turns-subagents
