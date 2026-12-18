@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
-import type { VaultAccess } from "./access.js";
+import { isPrivateKnowledgeScope, type VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
@@ -213,7 +213,7 @@ export class StorageIngestion extends StorageLifecycle {
 
   async memoryImportPending(access: VaultAccess) {
     access.assertCurrent();
-    if (access.scope.visibility !== "private") {
+    if (!isPrivateKnowledgeScope(access.scope)) {
       throw blocked();
     }
     await this.initialize(access);
@@ -249,7 +249,7 @@ export class StorageIngestion extends StorageLifecycle {
 
   async resumeMemoryImport(access: VaultAccess) {
     access.assertCurrent();
-    if (access.scope.visibility !== "private" || !this.config.writesEnabled) {
+    if (!isPrivateKnowledgeScope(access.scope) || !this.config.writesEnabled) {
       throw blocked();
     }
     await this.initialize(access);
@@ -274,10 +274,10 @@ export class StorageIngestion extends StorageLifecycle {
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    const scope = access.scope.visibility;
-    if (scope !== "private") {
+    if (!isPrivateKnowledgeScope(access.scope)) {
       throw new Error("Bulk claim imports require the agent's private Knowledge.");
     }
+    const scope = scopeKey(access.scope);
     if (!inputs.length) {
       return [];
     }
