@@ -47,6 +47,7 @@ function configVariants(source: OpenClawConfig, fixture: ReturnType<typeof creat
 
 function createCatalogFixture(
   route: { api: NonNullable<ModelProviderConfig["api"]>; baseUrl: string } = catalogRoute,
+  overrides?: { reasoning: boolean; compat: ModelCompatConfig },
 ) {
   const catalogModel = {
     ...makeProviderModelFixture({
@@ -54,6 +55,7 @@ function createCatalogFixture(
       id: configuredModel.id,
       ...route,
       compat: catalogCompat,
+      ...overrides,
     }),
     contextWindow: 16_000,
   };
@@ -101,6 +103,40 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("keeps catalog tool exclusion through a same-route thinking override", async () => {
+    const fixture = createCatalogFixture(catalogRoute, {
+      reasoning: true,
+      compat: { supportsTools: false },
+    });
+    const source = providerConfig(catalogRoute, [
+      { ...configuredModel, reasoning: true, compat: { thinkingLevels: ["off", "high"] } },
+    ]);
+    const { acquireEffectiveToolInventoryRuntimeModelContext } =
+      await import("../tools-effective-inventory.js");
+    await withPluginRuntimeGenerationScope(
+      { metadataSnapshot: fixture.metadataSnapshot },
+      async () => {
+        for (const cfg of configVariants(source, fixture)) {
+          const live = await resolveModelAsync(provider, configuredModel.id, undefined, cfg, {
+            ...createResolutionOptions(cfg, fixture),
+            skipProviderRuntimeHooks: true,
+          });
+          expect(live.model?.compat).toMatchObject({
+            supportsTools: false,
+            thinkingLevels: ["off", "high"],
+          });
+          await using acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
+            cfg,
+            modelProvider: provider,
+            modelId: configuredModel.id,
+          });
+          const preview = acquired.run((context) => context.runtimeModel);
+          expect(preview?.compat).toEqual(live.model?.compat);
+        }
+      },
+    );
+  });
+
   it.each([
     {
       name: "prepared catalog capabilities",
