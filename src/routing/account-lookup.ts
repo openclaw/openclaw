@@ -11,8 +11,12 @@ import {
   normalizeOptionalAccountId,
 } from "./account-id.js";
 
-export type ChannelAccountKeyPolicy =
-  | { canonicalAliasesRequireOwnField: string; canonicalAliases?: never }
+export type ChannelAccountKeyPolicy = {
+  canonicalAliasesRequireOwnField: string;
+};
+
+export type ChannelAccountKeyPolicyInput =
+  | (ChannelAccountKeyPolicy & { canonicalAliases?: never })
   | { canonicalAliases: "always"; canonicalAliasesRequireOwnField?: never };
 
 function hasOwnAliasField(value: unknown, field: string): boolean {
@@ -22,7 +26,7 @@ function hasOwnAliasField(value: unknown, field: string): boolean {
 
 export function resolveChannelAccountKeyPolicy(
   channelId: string,
-): ChannelAccountKeyPolicy | undefined {
+): ChannelAccountKeyPolicyInput | undefined {
   const snapshot = snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
     allowScopedSnapshot: true,
     allowWorkspaceScopedSnapshot: true,
@@ -42,7 +46,7 @@ export function resolveChannelAccountKey<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId: ((accountId: string) => string) | undefined,
-  accountKeyPolicy: ChannelAccountKeyPolicy | undefined,
+  accountKeyPolicy: ChannelAccountKeyPolicyInput | undefined,
   options: { allowMissing: true },
 ): string;
 export function resolveChannelAccountKey<T>(
@@ -50,7 +54,7 @@ export function resolveChannelAccountKey<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean },
 ): string | undefined;
 export function resolveChannelAccountKey<T>(
@@ -58,7 +62,7 @@ export function resolveChannelAccountKey<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean },
 ): string | undefined {
   return resolveAccountKey(accounts, accountId, normalizeAccountId, accountKeyPolicy, {
@@ -72,7 +76,7 @@ export function resolveChannelAccountEntry<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
 ): T | undefined {
   const key = resolveChannelAccountKey(
     accounts,
@@ -96,7 +100,7 @@ export function resolveNormalizedAccountEntry<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
   normalizeAccountId: (accountId: string) => string,
-  policy?: ChannelAccountKeyPolicy,
+  policy?: ChannelAccountKeyPolicyInput,
 ): T | undefined {
   const key = resolveAccountKey(accounts, accountId, normalizeAccountId, policy);
   return key === undefined ? undefined : accounts?.[key];
@@ -106,7 +110,7 @@ export function resolveAccountKey<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
   normalizeAccountId?: (accountId: string) => string,
-  policy?: ChannelAccountKeyPolicy,
+  policy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean; channelId?: string },
 ): string | undefined {
   const effectivePolicy =

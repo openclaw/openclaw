@@ -11,7 +11,7 @@ import {
   sanitizeCommandDescriptorDescription,
 } from "../cli/program/command-descriptor-utils.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { isRecord } from "../utils.js";
 import {
@@ -84,11 +84,11 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
 export function normalizeChannelAccountKeyPolicies(
   value: unknown,
   channels: readonly string[],
-): Record<string, ChannelAccountKeyPolicy> | undefined {
+): Record<string, ChannelAccountKeyPolicyInput> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const policies: Record<string, ChannelAccountKeyPolicy> = Object.create(null);
+  const policies: Record<string, ChannelAccountKeyPolicyInput> = Object.create(null);
   for (const channel of channels) {
     if (isBlockedObjectKey(channel) || !Object.hasOwn(value, channel)) {
       continue;

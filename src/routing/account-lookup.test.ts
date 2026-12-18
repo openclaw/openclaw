@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { resolveAccountKey as key } from "../plugin-sdk/account-resolution.js";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  type ChannelAccountKeyPolicy,
+  resolveAccountKey as key,
+} from "../plugin-sdk/account-resolution.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { projectPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -7,6 +10,12 @@ import { normalizeAccountId as normalizeRoutingAccountId } from "./account-id.js
 import { resolveAccountEntry, resolveNormalizedAccountEntry } from "./account-lookup.js";
 
 describe("SDK resolveAccountKey channel context", () => {
+  it("keeps the SDK field-gated policy readable as a required string", () => {
+    expectTypeOf<
+      ChannelAccountKeyPolicy["canonicalAliasesRequireOwnField"]
+    >().toEqualTypeOf<string>();
+  });
+
   const accounts = { "Work Phone": { account: "+12025550103" } };
   const phone = { channelId: "phone" };
   const snapshot = createPluginMetadataSnapshotFixture({
