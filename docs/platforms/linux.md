@@ -435,8 +435,10 @@ apps/linux/scripts/finalize-appimage.sh \
 
 The `Linux App` workflow checks affected pull requests with Rust tests, native
 builds, and the native inline-browser smoke; it does not build bundles for pull
-requests. Manual runs build and upload the `.deb` and AppImage as the
-`openclaw-linux-companion` workflow artifact; they do not publish a release.
+requests. Manual runs build and upload the `.deb` and AppImage as
+`openclaw-linux-companion` by default (x64). For a native ARM64 build, select
+`linux_arch: arm64` with the default JIT runtime and download
+`openclaw-linux-companion-arm64`. Manual runs do not publish a release.
 See `apps/linux/README.md` in the repository for Linux build dependencies and
 development commands.
 
