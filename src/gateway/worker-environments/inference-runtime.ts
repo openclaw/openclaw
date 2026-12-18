@@ -411,6 +411,7 @@ export const executePreparedWorkerInference = async (
           agentId: target.agentId,
           provider: approved.provider,
           modelId: approved.model,
+          wireModelId: model.id,
           baseUrl: model.baseUrl,
           authProfileId: prepared.auth.profileId,
           promptCacheKey: promptCacheContext.promptCacheKey,

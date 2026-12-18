@@ -1148,6 +1148,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
+  it("restarts the prompt before a wire model change marker, then reuses the new prefix", async () => {
+    const fixture = createHistoryFixture([]);
+    const prepare = async (id: string, policy: string) => {
+      fixture.input.attempt.model = makeProviderModelFixture({
+        provider: "openai",
+        id,
+        api: "openai-responses",
+        baseUrl: "https://fixture.example/v1",
+      });
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!("## Policy\n" + policy);
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return prompt;
+    };
+    await prepare("wire-a", "First");
+    expect(await prepare("wire-b", "Second")).toMatchObject({
+      restart: true,
+      systemPrompt: "## Policy\nSecond",
+    });
+    expect(await prepare("wire-b", "Third")).toMatchObject({
+      restart: false,
+      systemPrompt: "## Policy\nSecond",
+    });
+  });
+
   it("keeps the stored user text for an unreadable projection after the last restart", async () => {
     const fixture = createHistoryFixture([]);
     const first = await fixture.prepare();

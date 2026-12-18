@@ -42,7 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
-import { selectSessionForkToolSupport } from "../session-fork-request.js";
+import { selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -130,7 +130,7 @@ async function runEmbeddedAttemptOwned(
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
   if (input.sessionForkRequest) {
-    const fork = selectSessionForkToolSupport(input.sessionForkRequest, input.model);
+    const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
     if (fork !== input.sessionForkRequest) {
       params = { ...input, sessionForkRequest: fork };
     }

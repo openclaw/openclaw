@@ -502,7 +502,18 @@ describe("final model request gate", () => {
       });
       await wrapped(model, context, {});
       expect(sent).toMatchObject({ input: [{ content: ["original", "policy"] }] });
-      const saved = readSessionForkContext({ model, runId }).preparedRequest?.body;
+      const live = readSessionForkContext({
+        modelId: "selected-alias",
+        model,
+        runId,
+        promptCacheKey: "parent",
+      });
+      expect(live).toMatchObject({
+        modelId: "selected-alias",
+        model: { id: model.id },
+        promptCacheKey: "parent",
+      });
+      const saved = live.preparedRequest?.body;
       expect(saved?.input).toEqual([item()]);
       expect(readSettledTurnRequest({ model, runId })).toBe(saved);
       const child = {
@@ -526,7 +537,8 @@ describe("final model request gate", () => {
       const runId = "refused-gate-" + encoded;
       onTestFinished(() => clearProviderPromptState(runId));
       const observed = getProviderPromptState(runId);
-      const lookup = () => readSessionForkContext({ model, runId }).preparedRequest;
+      const lookup = () =>
+        readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest;
       let refuse = false;
       const wrapped = wrapStreamFnWithProviderPromptState({
         state: observed,

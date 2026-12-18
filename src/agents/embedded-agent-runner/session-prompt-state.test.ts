@@ -114,6 +114,48 @@ it.each([
   expect(readSessionSentTools(entries, active)).toBeUndefined();
 });
 
+it("restores sent tools only on the original wire model", () => {
+  const entries: SessionEntry[] = [];
+  const route = {
+    provider: "fixture",
+    model: "alias",
+    api: "test",
+    baseUrl: "https://fixture.example",
+  };
+  const active = (id: string) => ({
+    provider: route.provider,
+    modelId: route.model,
+    model: { ...route, id },
+  });
+  const key = (wireModel: string) => buildSystemPromptRouteKey({ ...route, wireModel });
+  const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
+  const append = checkpointWriter(entries);
+  append("openclaw.system-prompt", { routeKey: key("wire-a"), tools: [definition] });
+  expect(readSessionSentTools(entries, active("wire-a"))?.map(projectAgentToolDefinition)).toEqual([
+    { ...definition, label: "read", executionMode: undefined },
+  ]);
+  expect(readSessionSentTools(entries, active("wire-b"))).toBeUndefined();
+  expect(readSessionSentTools(entries, active("alias"))).toBeUndefined();
+  expect(key("alias")).toBe(
+    JSON.stringify([
+      route.provider,
+      route.model,
+      route.api,
+      route.baseUrl,
+      false,
+      null,
+      null,
+      null,
+    ]),
+  );
+  append("openclaw.system-prompt", {
+    routeKey: buildSystemPromptRouteKey(route),
+    tools: [definition],
+  });
+  expect(readSessionSentTools(entries, active("alias"))).toHaveLength(1);
+  expect(readSessionSentTools(entries, active("wire-a"))).toBeUndefined();
+});
+
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"
     ? { ...entryMetadata, type, id, reason: "reset" }
