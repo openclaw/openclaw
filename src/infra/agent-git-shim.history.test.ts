@@ -202,8 +202,16 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
       },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
-      { args: ["--all", "-n-1"], locked: true },
-      { args: ["--all", "-1", "--max-count=-1"], locked: true },
+      {
+        args: ["--all", "-n-1"],
+        locked: true,
+        checkSibling: ["for-each-ref", "--sort=-committerdate"],
+      },
+      {
+        args: ["--all", "-1", "--max-count=-1"],
+        locked: true,
+        checkSibling: ["fetch", "--filter=blob:none", "origin", "main"],
+      },
       { args: ["--all", "-n", "-1"], locked: true },
       { args: ["--all", "--max-count=-1", "-1"], locked: false },
       { args: ["--all", "-n", "1", "--grep=history"], locked: true },
@@ -289,6 +297,90 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
         }
       }
       expect(await probe()).toBe(0);
+    }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
+  withHistoryFixture(async ({ root, reader, git, env, shim }) => {
+    const { linked } = await reader();
+    const tip = git(linked, ["rev-parse", "HEAD"]).trim();
+    const sorted = ["for-each-ref", "--format=%(refname)", "--sort=-committerdate"];
+    const fetch = [
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--filter=blob:none",
+    ];
+    const supportsRefStdin =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
+    const supportsRefExclude =
+      spawnSync("git", ["-C", linked, "for-each-ref", "--exclude=refs/tags/*", "--no-exclude"], {
+        env,
+        input: "",
+      }).status === 0;
+    const cases = [
+      { args: sorted, paced: true },
+      ...(supportsRefExclude
+        ? [
+            { args: [...sorted, "--exclude=refs/tags/*"], paced: false },
+            {
+              args: [
+                ...sorted,
+                "--exclude",
+                "refs/tags/*",
+                "--exclude=refs/remotes/*",
+                "--no-exclude",
+                "--count=1",
+              ],
+              paced: true,
+            },
+            { args: [...sorted, "--no-exclude", "--exclude=refs/heads/*"], paced: false },
+          ]
+        : []),
+      { args: ["for-each-ref", "--sort=-version:committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=v:*committerdate"], paced: true },
+      { args: ["for-each-ref", "--sort=version:refname"], paced: false },
+      { args: [...sorted, "--form=%(refname)", "--coun=1"], paced: true },
+      {
+        args: ["for-each-ref", "--fo", "%(refname)", "--cou", "1", "--sort=taggerdate"],
+        paced: true,
+      },
+      { args: [...sorted, "--", "refs/heads/"], paced: false },
+      { args: ["for-each-ref", "--sor=-committerdate", "--count=1"], paced: true },
+      { args: ["for-each-ref", "--so", "creatordate"], paced: true },
+      { args: ["for-each-ref", "--sort=-*committerdate", "--color=never", "--"], paced: true },
+      { args: [...sorted, "--no-sort"], paced: false },
+      { args: [...sorted, "--stdin", "--no-stdin"], paced: true },
+      { args: ["for-each-ref", "--sort", "authordate:unix", "--count=1"], paced: true },
+      { args: [...sorted, "refs/heads/"], paced: false },
+      { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
+      { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: [...fetch, "--negotiation-tip=" + tip, "origin", "refs/heads/main"], paced: true },
+      { args: [...fetch, "--stdin", "--no-stdin", "origin", "main"], paced: true },
+      { args: [...fetch, "--stdin", "origin"], input: "refs/heads/main\n", paced: false },
+      { args: ["fetch", "--no-tags", "origin", "main"], paced: false },
+    ];
+    for (const [index, { args, input, paced }] of cases.entries()) {
+      if (!supportsRefStdin && args[0] === "for-each-ref" && args.includes("--stdin")) {
+        continue;
+      }
+      const trace = path.join(root, `ref-walk-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, ...args], {
+        input: input ?? "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args[0] === "for-each-ref") {
+        expect(result.stdout).toBe(git(linked, args, input));
+      }
     }
   }),
 );
@@ -472,6 +564,99 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
       expect(git(linked, ["show", "HEAD:other.txt"])).toBe("revision 351\n");
       expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
       expect(await requests()).toEqual([missing]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "bounds zero-context show patches for one full object ID in shared blobless clones",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const { base, linked, invoke } = await reader();
+      const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      const patch = ["show", "--format=", "-U0", tip];
+      const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
+        const trace = path.join(root, `show-${name}.trace`);
+        const result = await invoke(args, cwd, {
+          GIT_TRACE2_EVENT: trace,
+          GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe(git(cwd, args));
+        const commands = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .filter(({ event }) => event === "start")
+          .map(({ argv }) => argv ?? []);
+        const show = commands.find((argv) => argv.includes("show"));
+        expect(show).toBeDefined();
+        return {
+          settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
+          probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
+        };
+      };
+      const bounded = {
+        settings: ["core.packedGitLimit=256m", "core.packedGitWindowSize=32m"],
+        probes: 1,
+      };
+      expect(await traceShow("missing", patch)).toEqual(bounded);
+      expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
+        bounded,
+      );
+      expect(await traceShow("offline", patch, linked, true)).toEqual(bounded);
+      const native = { settings: [], probes: 0 };
+      expect(await traceShow("content", ["show", "--no-color", `${tip}:${file}`])).toEqual(native);
+      expect(await traceShow("offline-path", ["show", `HEAD:${file}`], linked, true)).toEqual(
+        native,
+      );
+      expect(await traceShow("value", ["show", "--line-prefix", "-U0", tip])).toEqual(native);
+      expect(await traceShow("names", ["show", "-U0", "--name-only", tip])).toEqual(native);
+      git(base, ["config", "core.packedGitLimit", "96m"]);
+      expect((await traceShow("local", patch)).settings).toEqual(["core.packedGitWindowSize=32m"]);
+      expect((await traceShow("ordinary", patch, origin)).settings).toEqual([]);
+      expect(await traceShow("path", ["show", `${tip}:${file}`])).toEqual({
+        settings: [],
+        probes: 0,
+      });
+      expect(
+        await traceShow("metadata", ["show", "-p", "-s", "--date=short", "--format=%H", tip]),
+      ).toEqual({
+        settings: [],
+        probes: 0,
+      });
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "bounds pack mappings during missing revision negotiation and respects explicit settings",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const target = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      for (const configured of [false, true]) {
+        const { base, linked, invoke } = await reader();
+        if (configured) {
+          git(base, ["config", "core.packedGitLimit", "96m"]);
+        }
+        const trace = path.join(root, `negotiate-${configured}.trace`);
+        const result = await invoke(["show", `${target}:${file}`], linked, {
+          GIT_TRACE2_EVENT: trace,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe("new tip\n");
+        const commands = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .filter(({ event }) => event === "start")
+          .map(({ argv }) => argv ?? []);
+        const show = commands.find((argv) => argv.includes("show"));
+        expect(show?.filter((arg) => arg.startsWith("core.packedGit"))).toEqual([]);
+        const fetch = commands.find((argv) =>
+          argv.includes("fetch.negotiationAlgorithm=consecutive"),
+        );
+        expect(fetch).toContain("core.packedGitWindowSize=32m");
+        expect(fetch?.includes("core.packedGitLimit=256m")).toBe(!configured);
+      }
     }),
 );
 

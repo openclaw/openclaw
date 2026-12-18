@@ -27,8 +27,7 @@ implicitly. The `openai/*` prefix alone does not select a runtime.
 OpenAI explicitly supports subscription OAuth usage in external tools and
 workflows like OpenClaw.
 
-This page is an index. OpenAI is documented on nine pages, one per reader
-job. Open the page that matches your task.
+OpenAI is documented on nine pages:
 
 | Page                                                            | Read it when                                                                                                                           |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -44,9 +43,8 @@ job. Open the page that matches your task.
 
 ## Where each section moved
 
-Every anchor the single-page version published still resolves here, so an
-existing link such as `/providers/openai#implicit-agent-runtime` keeps
-working. Each entry points at the page that now holds the content.
+Links to sections of the former single page resolve here and point to the
+page that holds the content.
 
 **[OpenAI setup](/providers/openai/setup)**
 
@@ -163,53 +161,39 @@ Configure `OPENAI_API_KEY` or an `openai` API-key auth profile, then select
 }
 ```
 
-The account and selected model must have Decisions API access. OpenClaw requires
-a Platform API key for Decisions. It excludes ChatGPT/Codex subscription profiles
-and Sign in with ChatGPT token-sharing grants before credential resolution.
-The provider selects the Decisions route before credential resolution. A model-level
-`baseUrl` takes precedence over the provider URL, then `OPENAI_BASE_URL`, then
-the Platform default. A custom Platform-compatible endpoint must implement
-the native `POST /decisions` question and image contract; route metadata does not
-validate a custom endpoint's implementation. Declare the supported model under
-`models.providers.openai.models` when using a custom provider URL; implicit
-native model discovery does not advertise models for arbitrary endpoints.
-ChatGPT backend URLs are rejected. Prepared provider, model and request headers
-retain their normal precedence. An explicit `@profile`
-selection remains locked; an incompatible subscription profile does not fall
-through to a different account.
+The account and model must have Decisions API access, and Decisions require a
+Platform API key: ChatGPT/Codex subscription profiles and Sign in with ChatGPT
+grants are excluded. An explicit `@profile` selection stays locked and never
+falls through to another account.
 
-Boolean questions map to predicates; choices retain their string labels; score
-levels use zero-based rubric positions. A V2 batch supports up to 400 questions,
-with up to 255 alternatives per choice question. Larger requests return
-`unsupported-input` before credential resolution or an API call. Split independent
-questions into separate batches, or reduce the alternatives. Legacy V1 callers
-retain the host's 256-question limit; use `contractVersion: 2` for larger batches.
+The endpoint is a model-level `baseUrl`, then the provider URL, then
+`OPENAI_BASE_URL`, then the Platform default. A custom endpoint must implement
+the native `POST /decisions` contract, and you must declare its models under
+`models.providers.openai.models`. ChatGPT backend URLs are rejected.
 
-The prepared V2 adapter accepts tagged text, JSON, or one inline PNG, JPEG, or
-WebP image up to 4 MiB, with optional text. It does not fetch remote image URLs.
-Explicit JSON scalars and strings remain JSON-encoded; text remains literal.
-Omitted reasoning and `reasoning: "auto"` preserve the endpoint default; explicit
-`on` and `off` controls are unsupported.
-Boolean, Choice, and Score questions work with image evidence. OpenClaw's
-image envelope is an integration limit, not a claim about the vendor's maximum.
+| Limit or input      | Value                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| Questions per batch | 400 with `contractVersion: 2` (V1: 256); larger batches return `unsupported-input`        |
+| Choice alternatives | Up to 255                                                                                 |
+| State               | Tagged text, JSON, or one inline PNG, JPEG, or WebP image up to 4 MiB, with optional text |
+| Reasoning           | Omit or `auto`; explicit `on`/`off` are unsupported                                       |
 
-A per-question refusal becomes an error answer with `providerCode: "refusal"`;
-successful siblings remain available. Malformed or incomplete answers return
-`invalid-response`. Probabilities, fractional scores, confidence, and input/output
-token usage are preserved. Decision cost stays unknown unless reported; chat
-token prices do not price this endpoint. V1 text/JSON callers still use the
-lossless bridge, so a refusal batch cannot be narrowed to V1.
+Boolean, Choice, and Score questions work with image evidence; remote image URLs
+are not fetched. Score levels use zero-based rubric positions. A per-question
+refusal becomes an error answer with `providerCode: "refusal"`, while other
+answers remain; malformed answers return `invalid-response`. Probabilities,
+scores, confidence, and token usage are preserved; cost stays unknown unless
+reported.
 
-Selecting a Decision model does not replace the primary chat model or enable
-automatic Decision assistance. Explicit evaluations send the supplied evidence
-to OpenAI and use Platform billing.
+Selecting a Decision model does not change the primary chat model or enable
+automatic Decision assistance. Evaluations send the supplied evidence to OpenAI
+and use Platform billing.
 
 ### Harness and authentication
 
 Both the OpenClaw and Codex harnesses expose the shared `decision_evaluate` tool
-when a Decision model is configured, subject to normal tool policy.
-The OpenAI plugin sends its requests to
-`POST /v1/decisions`. Codex's native model loop still uses Responses.
+when a Decision model is configured, subject to tool policy. Requests go to
+`POST /v1/decisions`.
 
 | Primary-model harness | Primary-model auth | Decision auth and behavior                                                                                                      |
 | --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -218,8 +202,6 @@ The OpenAI plugin sends its requests to
 | Codex                 | Platform API key   | The shared tool resolves an OpenClaw OpenAI API key independently of Codex's native credentials.                                |
 | Codex                 | ChatGPT OAuth      | Native Codex login remains available for chat. The shared tool requires an OpenClaw OpenAI API-key profile or `OPENAI_API_KEY`. |
 
-With automatic OAuth-only discovery, an evaluation returns `credentials-unavailable`
-without an API request. An explicitly incompatible provider credential binding
-remains terminal; OpenClaw does not substitute another account. Configure the
-Decision API key through OpenClaw's existing OpenAI auth setup, without changing
-the primary model or Codex login.
+With only OAuth credentials, an evaluation returns `credentials-unavailable`
+without an API request. Add the API key through the normal OpenAI auth setup;
+the primary model and Codex login are unaffected.

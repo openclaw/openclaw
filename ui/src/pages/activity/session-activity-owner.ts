@@ -30,7 +30,11 @@ export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
-  return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
+  const { agentId, key } = row;
+  const parsed = parseAgentSessionKey(key);
+  return parsed && (agentId == null || agentId === parsed.agentId)
+    ? key
+    : JSON.stringify([agentId, key]);
 }
 
 function eventNamesProfile(session: unknown, profileId: string | undefined): boolean {
@@ -175,7 +179,7 @@ export function createSessionActivity(notify: () => void) {
     void ensureSummaries();
   }
 
-  function needsSummary(row: GatewaySessionRow): boolean {
+  function needsSummary(row: GatewaySessionRow, knownKey?: string): boolean {
     if (row.activitySummary?.canEnsure !== true) {
       return false;
     }
@@ -186,8 +190,12 @@ export function createSessionActivity(notify: () => void) {
     if (stale && !summaryAttempts.size) {
       return true;
     }
-    const key = summaryRowKey(row);
-    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
+    const key = knownKey ?? summaryRowKey(row);
+    if (!stale && !summaryRetries.has(key)) {
+      return false;
+    }
+    const attempted = summaryAttempts.get(key);
+    return attempted === undefined || attempted !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -216,7 +224,7 @@ export function createSessionActivity(notify: () => void) {
         summaryRetries.delete(key);
       }
     }
-    const candidates = currentResult.sessions.filter(needsSummary);
+    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
       return;
     }
@@ -243,7 +251,7 @@ export function createSessionActivity(notify: () => void) {
         for (const candidate of batch) {
           const key = summaryRowKey(candidate);
           const row = latestRows.get(key);
-          if (row && row.sessionId === candidate.sessionId && needsSummary(row)) {
+          if (row && row.sessionId === candidate.sessionId && needsSummary(row, key)) {
             sessions.push({ key: row.key, ...(row.agentId ? { agentId: row.agentId } : {}) });
             requestedKeys.set(row, key);
           }

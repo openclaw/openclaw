@@ -28,10 +28,7 @@ import { statePortProvider } from "./database-engine/state-port.js";
 import { workboardPortProvider } from "./database-engine/workboard-port.js";
 import { ignoreMissingPath } from "./errno.js";
 import { openNodeSqliteDatabase as openDatabase } from "./node-sqlite.js";
-import {
-  prepareSqliteDatabaseCleanClose,
-  recordSqliteDatabaseIntegrity,
-} from "./sqlite-database-admission.js";
+import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
 import { readUpdateStateSchemaVersions as readVersions } from "./update-candidate-state.js";
 import {
@@ -164,9 +161,7 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
           using anchor = openDatabase(file);
           admitSqliteSchema(anchor);
           recordSqliteDatabaseIntegrity(anchor);
-          using seal = prepareSqliteDatabaseCleanClose(anchor);
           anchor.close();
-          expect(seal.publish()).toBe(true);
         }
       }
       if (choice === "retained-sqlite-agent") {

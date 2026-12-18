@@ -5,6 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "../infra/sqlite-private-directory.js";
 import { createSqliteSnapshotStagingTokenSync } from "../infra/sqlite-snapshot-staging.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createGatewaySchedulerClock,
@@ -19,7 +22,9 @@ vi.mock("../infra/device-bootstrap.js", () => ({ startDevicePairSetupMaintenance
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-it("reclaims the installation's abandoned snapshots after startup reconnects", async () => {
+it("reclaims the installation's abandoned snapshots after startup reconnects", async ({
+  onTestFinished,
+}) => {
   const home = tempDirs.make("gateway-snapshot-maintenance-");
   await withEnvAsync(
     {
@@ -27,6 +32,7 @@ it("reclaims the installation's abandoned snapshots after startup reconnects", a
       USERPROFILE: home,
       OPENCLAW_STATE_DIR: path.join(home, "state"),
       XDG_CACHE_HOME: path.join(home, "cache"),
+      OPENCLAW_GATEWAY_HOST_LIFELINE: undefined,
     },
     async () => {
       const root = resolvePrivateSqliteSnapshotStagingRoot();
@@ -61,19 +67,28 @@ it("reclaims the installation's abandoned snapshots after startup reconnects", a
       const clock = createGatewaySchedulerClock();
       const scheduler = createTestGatewayScheduler(clock.clock);
       const errors: string[] = [];
-      const timers = startGatewayMaintenanceTimers({
-        ...createGatewayMaintenanceStateForTest(),
-        scheduler,
-        isNixMode: true,
-        logHealth: {
-          info: (message) => {
-            errors.push(message);
+      const broker =
+        process.platform === "linux" && supportsSpawnBrokerCommandTransport()
+          ? createSpawnBrokerHost()
+          : undefined;
+      onTestFinished(async () => await broker?.close());
+      await broker?.ready();
+      const spawn = broker && vi.spyOn(broker, "spawnExeca");
+      const timers = runWithSpawnBroker(broker, () =>
+        startGatewayMaintenanceTimers({
+          ...createGatewayMaintenanceStateForTest(),
+          scheduler,
+          isNixMode: true,
+          logHealth: {
+            info: (message) => {
+              errors.push(message);
+            },
+            error: (message) => {
+              errors.push(message);
+            },
           },
-          error: (message) => {
-            errors.push(message);
-          },
-        },
-      });
+        }),
+      );
       try {
         await waitForMediaCleanupDrainsToSettle();
         await clock.advanceBy(120_000);
@@ -84,6 +99,11 @@ it("reclaims the installation's abandoned snapshots after startup reconnects", a
         }
         expect(unknown.every((directory) => fs.existsSync(directory))).toBe(true);
         expect(fs.existsSync(other.directory)).toBe(true);
+        if (spawn) {
+          expect(spawn.mock.calls.filter(([argv]) => argv.includes("staging-sweep"))).toHaveLength(
+            1,
+          );
+        }
       } finally {
         await timers.stopPeriodicTasks();
         await timers.skillUsageCleanup();
