@@ -158,7 +158,10 @@ final class MacNodeOpenClawIDTransport: Sendable {
                 endpoint: endpoint,
                 relayURL: v2.credential.relayURL,
                 authority: authority,
-                verifiedChannel: { try await v2.credential.resolveNodeChannel(discovery: discovery) },
+                verifiedChannel: {
+                    try await v2.credential.resolveNodeChannel(
+                        discovery: discovery, assertCurrent: { try authority.check() })
+                },
                 onRetired: onRetired))
         }
         guard let enrollment = try await trustStore.savedEnrollment(hostname: hostname),

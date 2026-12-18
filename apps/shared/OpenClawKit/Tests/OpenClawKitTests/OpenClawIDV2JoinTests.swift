@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 @testable import OpenClawKit
 
@@ -56,13 +57,19 @@ struct OpenClawIDV2JoinTests {
     private struct Relay: OpenClawIDNodeEnrollmentHTTP {
         let node: Bool
         let response: JSON
+        var nodeRoute = false
 
         func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
             let post = request.httpMethod == "POST"
             let bearer = post ? "Bearer fresh" : "Bearer ds_session"
             #expect(request.value(forHTTPHeaderField: "authorization") == (self.node ? nil : bearer))
             #expect(request.url?.fragment == nil)
-            #expect(request.url?.path == "/v2/claws/test/join-requests" + (post ? "" : "/receipt"))
+            if self.nodeRoute {
+                #expect(request.httpMethod == "GET")
+                #expect(request.url?.path == "/v2/claws/test/node-route/receipt")
+            } else {
+                #expect(request.url?.path == "/v2/claws/test/join-requests" + (post ? "" : "/receipt"))
+            }
             if post {
                 let body = try JSON.parse(#require(request.httpBody))
                 #expect(!body.canonical.contains(OpenClawIDV2JoinTests.secret))
@@ -113,6 +120,104 @@ struct OpenClawIDV2JoinTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    private static func listing(_ target: OpenClawIDV2RouteTests.Target, route: OpenClawIDV2Route) -> [String: JSON] {
+        [
+            "current": .object([
+                "binding": .object(target.binding), "bindingDigest": .string(target.bindingDigest),
+                "route": route.checkpoint, "checkpoint": .object(["bindingDigest": .string(target.bindingDigest)]),
+            ]),
+            "routeText": .string(route.text), "serverKey": .string(route.serverKey),
+        ]
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `node refresh commits before use and rejects signed rollback across restart`() async throws {
+        let target = try OpenClawIDV2RouteTests.Target()
+        let initial = try target.verify(target.sign())
+        func successor(_ previous: OpenClawIDV2Route, server: String) throws -> OpenClawIDV2Route {
+            let text = try target.sign([
+                "revision": .integer(previous.revision + 1), "predecessorDigest": .string(previous.routeDigest),
+                "serverKey": .string("iroh:" + String(repeating: server, count: 32)),
+            ])
+            return try target.verify(text, previous: previous)
+        }
+        let one = try successor(initial, server: "cd")
+        let two = try successor(one, server: "ef")
+        let fork = try successor(one, server: "12")
+        let unrelated = try successor(fork, server: "34")
+        let origin = try #require(URL(string: "https://discovery.example.test"))
+        let relay = try #require(URL(string: "https://relay.example.test"))
+        func discovery(_ route: OpenClawIDV2Route, refresh: Bool = true, grant: String = "new")
+            -> OpenClawIDDiscoveryAccount
+        {
+            let response = JSON.object([
+                "claw": .object(Self.listing(target, route: route)),
+                "result": .object([
+                    "ok": .bool(true), "grantId": .string(grant), "scopeDigest": .string(Self.nodeScope),
+                ]),
+            ])
+            return .init(origin: origin, http: Relay(node: true, response: response, nodeRoute: refresh))
+        }
+        let link = try OpenClawIDV2Invitation(Self.link(node: true, digest: target.bindingDigest), kind: .node)
+        let keys = try OpenClawIDV2Keys()
+        let description = try OpenClawIDNodeEnrollmentDescription(
+            displayName: "Fixture Mac", platform: "macos", commands: ["system.run"], caps: ["system"])
+        let join = try OpenClawIDV2Join(
+            invitation: link, target: ["role": .string("node"), "description": description.json], keys: keys)
+        let service = discovery(initial, refresh: false)
+        let submitted = try await join.submit(discovery: service, idToken: nil)
+        let approved = try await submitted.approval(discovery: service, session: nil, relayURL: relay)
+        let evidence = try #require(approved?.evidence)
+        let stored = Mutex<String?>("receipt")
+        let writable = Mutex(false)
+        func restore() throws -> OpenClawIDV2Credential {
+            try OpenClawIDV2Credential.restore(
+                evidence: evidence,
+                secret: keys.secret,
+                hostname: link.hostname,
+                clawID: link.clawID,
+                nodeRoute: {
+                    try OpenClawIDV2NodeRoute(
+                        read: { stored.withLock { $0 } },
+                        write: { value in
+                            guard writable.withLock({ $0 }) else { throw Failure.unavailable }
+                            stored.withLock { $0 = value }
+                        })
+                })
+        }
+        let credential = try restore()
+        await #expect(throws: Failure.unavailable) {
+            try await credential.resolveNodeChannel(discovery: discovery(two))
+        }
+        writable.withLock { $0 = true }
+        await #expect(throws: CancellationError.self) {
+            try await credential.resolveNodeChannel(discovery: discovery(two)) { throw CancellationError() }
+        }
+        await #expect(throws: Failure.notAdmitted) {
+            try await credential.resolveNodeChannel(discovery: discovery(two, grant: "different"))
+        }
+        #expect(stored.withLock { $0 } == "receipt")
+        let advanced = try await credential.resolveNodeChannel(discovery: discovery(two))
+        #expect(advanced.route.checkpoint == two.checkpoint)
+        writable.withLock { $0 = false }
+        for reader in [credential, try restore()] {
+            for stale in [one, fork, unrelated] {
+                await #expect(throws: Failure.rollback) {
+                    try await reader.resolveNodeChannel(discovery: discovery(stale))
+                }
+            }
+            let resumed = try await reader.resolveNodeChannel(discovery: discovery(two))
+            #expect(resumed.route.checkpoint == two.checkpoint)
+            #expect(resumed.clientKey == keys.peer.peerKey)
+            #expect(resumed.device.keys == keys.device.keys)
+        }
+        stored.withLock { $0 = nil }
+        await #expect(throws: Failure.invalidIdentity) {
+            try await credential.resolveNodeChannel(discovery: discovery(two))
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test(arguments: [true, false])
     func `join survives restart with exact keys and never creates owner authority`(node: Bool) async throws {
         let target = try OpenClawIDV2RouteTests.Target()
@@ -144,13 +249,7 @@ struct OpenClawIDV2JoinTests {
                 session: .init(token: "ds_other", accountID: "owner", email: nil, expiresAt: .max),
                 relayURL: relay)
         }
-        var row: [String: JSON] = [
-            "current": .object([
-                "binding": .object(target.binding), "bindingDigest": .string(target.bindingDigest),
-                "route": route.checkpoint, "checkpoint": .object(["bindingDigest": .string(target.bindingDigest)]),
-            ]),
-            "routeText": .string(route.text), "serverKey": .string(route.serverKey),
-        ]
+        var row = Self.listing(target, route: route)
         if !node { row["memberRole"] = .string("viewer") }
         func result(_ scope: String) -> OpenClawIDDiscoveryAccount {
             .init(origin: origin, http: Relay(node: node, response: .object([

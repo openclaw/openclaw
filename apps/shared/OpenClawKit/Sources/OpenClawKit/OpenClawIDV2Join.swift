@@ -271,7 +271,7 @@ public struct OpenClawIDV2Join: Sendable {
         try OpenClawIDV2Credential.retain(secret: self.keys.secret, evidence: approved.evidence, enrollmentID: id)
         if credential.isNode, let requestID {
             do {
-                try OpenClawIDV2Credential.retainNodeRoute(requestID, enrollmentID: id)
+                try OpenClawIDV2NodeRoute.retain(requestID, enrollmentID: id)
             } catch {
                 OpenClawIDV2Credential.forget(enrollmentID: id)
                 throw error

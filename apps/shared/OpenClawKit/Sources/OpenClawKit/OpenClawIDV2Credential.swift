@@ -8,7 +8,7 @@ public struct OpenClawIDV2Credential: Sendable {
     public let serverKey: String
     public let relayURL: URL
 
-    private var nodeRequestID: String?
+    private let nodeRoute: OpenClawIDV2NodeRoute?
     public var isNode: Bool {
         self.channel.context.role == .node
     }
@@ -27,12 +27,11 @@ public struct OpenClawIDV2Credential: Sendable {
         return context.role == .owner
     }
 
-    private static let nodeService = "ai.openclaw.openclaw-id-v2.node-route"
     private static let service = "ai.openclaw.openclaw-id-v2"
 
     public static func forget(enrollmentID: UUID) {
         GenericPasswordKeychainStore.delete(service: self.service, account: enrollmentID.uuidString)
-        GenericPasswordKeychainStore.delete(service: self.nodeService, account: enrollmentID.uuidString)
+        OpenClawIDV2NodeRoute.forget(enrollmentID: enrollmentID)
         OpenClawIDV2Join.forgetPending(id: enrollmentID)
     }
 
@@ -67,31 +66,24 @@ public struct OpenClawIDV2Credential: Sendable {
         guard bytes.suffix(32).elementsEqual(SHA256.hash(data: record.evidence)) else {
             throw OpenClawIDNodeEnrollmentError.invalidIdentity
         }
-        var credential = try self.restore(
+        let credential = try self.restore(
             evidence: record.evidence,
             secret: SymmetricKey(data: bytes.prefix(96)),
             hostname: hostname,
-            clawID: clawID)
+            clawID: clawID,
+            nodeRoute: { try OpenClawIDV2NodeRoute(enrollmentID: enrollmentID) })
         guard credential.identity.peerKey == record.peerKey, credential.serverKey == record.serverKey,
               credential.relayURL == record.relayURL else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
-        if credential.isNode {
-            guard let requestID = GenericPasswordKeychainStore.loadString(
-                service: self.nodeService, account: enrollmentID.uuidString)
-            else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
-            credential.nodeRequestID = try OpenClawIDV2Relay.segment(requestID)
-        }
         return (credential, SymmetricKey(data: bytes.prefix(96)), record.evidence)
     }
 
-    static func retainNodeRoute(_ requestID: String, enrollmentID: UUID) throws {
-        try GenericPasswordKeychainStore.saveStringResult(
-            requestID, service: self.nodeService, account: enrollmentID.uuidString).get()
-    }
-
-    public func resolveNodeChannel(discovery: OpenClawIDDiscoveryAccount) async throws -> OpenClawIDV2Channel {
-        guard self.isNode, let nodeRequestID else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+    public func resolveNodeChannel(
+        discovery: OpenClawIDDiscoveryAccount,
+        assertCurrent: @Sendable () throws -> Void = {}) async throws -> OpenClawIDV2Channel
+    {
+        guard self.isNode, let nodeRoute else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         let context = self.channel.context
-        let path = try "/v2/claws/\(OpenClawIDV2Relay.segment(context.clawID))/node-route/\(nodeRequestID)"
+        let path = try "/v2/claws/\(OpenClawIDV2Relay.segment(context.clawID))/node-route/\(nodeRoute.requestID)"
         let data = try await discovery.call("GET", path, bearer: nil, expectedStatus: 200)
         let state = try OpenClawIDCanonicalJSON.parse(data).fields(["result", "claw"])
         let result = try state["result"]!.fields(["ok", "grantId", "scopeDigest"])
@@ -102,9 +94,7 @@ public struct OpenClawIDV2Credential: Sendable {
         else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
-        guard claw.route.revision > self.channel.route.revision || claw.route.checkpoint == self.channel.route
-            .checkpoint
-        else { throw OpenClawIDNodeEnrollmentError.rollback }
+        try nodeRoute.accept(claw.route, enrolled: self.channel.route, assertCurrent: assertCurrent)
         return OpenClawIDV2Channel(
             device: self.channel.device,
             context: context,
@@ -153,8 +143,17 @@ public struct OpenClawIDV2Credential: Sendable {
                 evidence: next),
             hostname: hostname)
         await updated.close()
-        try Self.retain(secret: current.secret, evidence: next, enrollmentID: id)
-        if let nodeID = current.credential.nodeRequestID { try Self.retainNodeRoute(nodeID, enrollmentID: id) }
+        do {
+            try current.credential.nodeRoute?.accept(
+                credential.channel.route,
+                enrolled: current.credential.channel.route,
+                assertCurrent: {},
+                replacingWith: id)
+            try Self.retain(secret: current.secret, evidence: next, enrollmentID: id)
+        } catch {
+            Self.forget(enrollmentID: id)
+            throw error
+        }
         return id
     }
 
@@ -207,7 +206,13 @@ public struct OpenClawIDV2Credential: Sendable {
         return JSON.object(record).encoded
     }
 
-    static func restore(evidence: Data, secret: SymmetricKey, hostname: String, clawID: String) throws -> Self {
+    static func restore(
+        evidence: Data,
+        secret: SymmetricKey,
+        hostname: String,
+        clawID: String,
+        nodeRoute: () throws -> OpenClawIDV2NodeRoute? = { nil }) throws -> Self
+    {
         let record = try OpenClawIDCanonicalJSON.parse(evidence).fields([
             "v", "approval", "grantId", "scopeDigest", "keys", "peerKey", "route", "operationId",
         ])
@@ -231,7 +236,8 @@ public struct OpenClawIDV2Credential: Sendable {
                 scopeDigest: scope,
                 clientKey: keys.peer.peerKey),
             serverKey: route.serverKey,
-            relayURL: target.relayURL)
+            relayURL: target.relayURL,
+            nodeRoute: try target.context.role == .node ? nodeRoute() : nil)
     }
 
     #if os(macOS) || os(iOS)
