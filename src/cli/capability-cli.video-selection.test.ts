@@ -126,6 +126,8 @@ describe("capability cli video model selection", () => {
     await expect(
       generate({ agents: { defaults: { mediaModels: { video: "missing-model" } } } }),
     ).rejects.toThrow("exit 1");
+    expect(errors()).toContain("Unknown configured model: missing-model");
+    expect(errors()).toContain("provider/model");
     expect(submissions).toEqual([]);
   });
 

@@ -359,15 +359,20 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   for (const fallback of fallbacks) {
     add(fallback, resolveNames);
   }
-  const autoProviderFallbackEnabled =
+  const configuredOnly =
     params.autoProviderFallback === "when-unconfigured"
-      ? !primary && !fallbacks.some((entry) => entry.trim().length > 0)
-      : resolveNames;
+      ? (primary ?? fallbacks.find((entry) => entry.trim().length > 0))
+      : undefined;
+  if (configuredOnly && candidates.length === 0) {
+    throw new Error(
+      `Unknown configured model: ${configuredOnly}. Use a provider/model reference or a model listed by a provider.`,
+    );
+  }
   return {
     candidates,
     add,
     fallbackParams:
-      autoProviderFallbackEnabled && params.listProviders
+      resolveNames && !configuredOnly && params.listProviders
         ? { cfg: params.cfg, agentDir: params.agentDir, listProviders: () => getProviders() }
         : undefined,
   };

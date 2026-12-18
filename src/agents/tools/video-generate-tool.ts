@@ -513,7 +513,7 @@ export function createVideoGenerateTool(
                       inputImages: loadedReferenceImages.map((entry) => entry.source),
                       inputVideos: loadedReferenceVideos.map((entry) => entry.source),
                       inputAudios: loadedReferenceAudios.map((entry) => entry.source),
-                      autoProviderFallback: explicitModelConfig ? false : undefined,
+                      autoProviderFallback: explicitModelConfig ? "when-unconfigured" : undefined,
                       providerOptions,
                       timeoutMs,
                     },
