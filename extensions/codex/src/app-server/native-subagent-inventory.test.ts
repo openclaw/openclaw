@@ -4077,6 +4077,82 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(delivered()).toEqual(expected);
   });
 
+  it.each(["earlier", "second-turn", "failed", "followup-turn"] as const)(
+    "keeps the acknowledged successor settled after a delayed start (%s)",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { second, recorded } = initialAndRecorded(f);
+      const earlier = {
+        ...second,
+        runId: "codex-thread:child-thread:turn:earlier",
+        nativeTurnId: "earlier",
+      };
+      const failed = mode === "failed";
+      await f.record(earlier);
+      await f.record(
+        failed
+          ? {
+              ...recorded,
+              recordedCompletion: { ...recorded.recordedCompletion, status: "failed" },
+            }
+          : recorded,
+      );
+      const previous = createClient();
+      previous.setThreadRead("child-thread", emptyHistory());
+      const old = await f.settle(previous);
+      await vi.advanceTimersByTimeAsync(0);
+      old.closeCaller();
+      previous.close();
+      expect(f.deliver).toHaveBeenCalledOnce();
+      expect(await f.assignments()).toEqual([earlier]);
+      const client = createClient();
+      const partial = threadRead({ turnId: earlier.nativeTurnId, status: "interrupted" });
+      client.setThreadRead("child-thread", partial);
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      const status = () => workerRoster(f, client);
+      expect(status()).toEqual([["child-thread", "interrupted"]]);
+      const successor = failed
+        ? threadRead({ turnId: second.nativeTurnId, status: "failed", error: "Worker failed" })
+        : finalHistory(second.nativeTurnId, recorded.recordedCompletion.result);
+      client.setThreadRead("child-thread", prependHistory(successor, partial));
+      const peer = await f.register(client);
+      onTestFinished(() => closeAssignment(peer, client));
+      await peer.ready;
+      await peer.unregister();
+      await vi.advanceTimersByTimeAsync(0);
+      const ended = [["child-thread", failed ? "failed" : "completed"]];
+      expect(status()).toEqual(ended);
+      expect(await f.assignments()).toEqual([]);
+      if (mode === "followup-turn") {
+        await submitFollowup(client);
+        expect(await f.submissions()).toMatchObject([
+          { predecessorRunId: second.runId, predecessorNativeTurnId: second.nativeTurnId },
+        ]);
+        await client.startTurn(mode);
+        expect(status()).toEqual([["child-thread", "running"]]);
+        await completeChild(client, "Next answer", mode);
+      } else {
+        await client.startTurn(failed ? second.nativeTurnId : mode);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await f.assignments()).toEqual([]);
+        expect(status()).toEqual(ended);
+        if (mode === "second-turn") {
+          await completeChild(client, recorded.recordedCompletion.result, mode);
+        }
+      }
+      await parent.unregister();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+        second.runId,
+        ...(mode === "followup-turn" ? ["codex-thread:child-thread:turn:followup-turn"] : []),
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
   it("ignores delayed starts from the interrupted history of a resumed worker", async () => {
     const { f, client, parent: first } = await startAssignment(false);
     await first.unregister();

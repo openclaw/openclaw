@@ -316,7 +316,12 @@ export class CodexNativeSubagentAssignmentInventory {
         worker: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
-      dropInterrupted: (state: ParentState, assignment: Pending, successor: Pending) => void;
+      dropInterrupted: (
+        state: ParentState,
+        assignment: Pending,
+        successor: Pending,
+        acknowledged?: ThreadRecovery,
+      ) => void;
       resumeWaiting: (state: ParentState) => void;
       onSettled: (state: ParentState) => void;
     },
@@ -925,7 +930,12 @@ export class CodexNativeSubagentAssignmentInventory {
               retiredTurns.add(id);
             }
             batch.retired.set(successor.runId, retiredTurns);
-            this.dependencies.dropInterrupted(state, saved, successor);
+            this.dependencies.dropInterrupted(
+              state,
+              saved,
+              successor,
+              retirement.consumedSuccessor ? recovery : undefined,
+            );
             batch.refresh = true;
             break;
           }

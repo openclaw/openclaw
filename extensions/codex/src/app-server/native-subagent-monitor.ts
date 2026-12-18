@@ -536,7 +536,7 @@ class Monitor {
           await this.processRecoveredCompletion(state, child, recovery);
         }
       },
-      dropInterrupted: (state, assignment, successor) => {
+      dropInterrupted: (state, assignment, successor, acknowledged) => {
         const { runId, childThreadId, nativeTurnId, submission } = assignment;
         this.resolveChildReceiptOwner(state, childThreadId).dropInterrupted(runId);
         if (submission) {
@@ -563,8 +563,19 @@ class Monitor {
             this.admitChildAssignment(
               known,
               { ...successor, nativeTurnId: successor.nativeTurnId },
-              false,
+              acknowledged !== undefined,
             );
+            if (acknowledged && successor.nativeTurnId) {
+              // The binding confirmed delivery of this successor. A late
+              // start must not register it again or take the next request's slot.
+              this.recordRecoveredInterruptions(known, acknowledged);
+              known.observedTurns.set(successor.nativeTurnId, {
+                state: acknowledged.nativeTurnState,
+              });
+              this.dropEndedTurns(known, new Set([successor.nativeTurnId]));
+              known.turnId = known.pendingTurns.at(-1)?.turnId ?? successor.nativeTurnId;
+              this.admitFollowupChild(known);
+            }
           }
           this.unregisterChild(child);
         }
