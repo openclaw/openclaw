@@ -133,6 +133,7 @@ export function normalizeCompatibilityConfig({
     channelId: "slack",
     changes,
     normalizeEntry: (params) => {
+      params = { ...params, pathPrefix: params.accountId === undefined ? "channels.slack" : "channels.slack.accounts.*" };
       let { entry } = params;
       let changed = false;
       const capabilities = entry.capabilities;

@@ -88,8 +88,12 @@ export function withLegacySessionInbox(schema: string): string {
   return schema.replace(`${inbox}\n\n`, "");
 }
 
+export function withLegacyUpdateRunConfigMigrations(schema: string): string {
+  return schema.replace(/^  config_migrations_json TEXT,\r?\n/mu, "");
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
-  let schema = OPENCLAW_STATE_SCHEMA_SQL;
+  let schema = withLegacyUpdateRunConfigMigrations(OPENCLAW_STATE_SCHEMA_SQL);
   for (const [introduced, transform] of [
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],

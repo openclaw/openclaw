@@ -212,8 +212,15 @@ export async function preparePluginUpdateConfigMigration(params: {
             .map((entry) => entry.pluginId);
         });
         params.assertCurrent();
-        const result = resolvedPluginIds.length === 0
-          ? await commit()
+        const committed = async () => {
+          const result = await commit();
+          for (const message of changes) {
+            recordUpdateDoctorConfigMigration(message);
+          }
+          return result;
+        };
+        return resolvedPluginIds.length === 0
+          ? await committed()
           : await withDeferredPluginConfigCompletion(
               {
                 configPath: params.snapshot.path,
@@ -221,12 +228,8 @@ export async function preparePluginUpdateConfigMigration(params: {
                 resolvedPluginIds,
                 assertCurrent: params.assertCurrent,
               },
-              commit,
+              committed,
             );
-        for (const message of changes) {
-          recordUpdateDoctorConfigMigration(message);
-        }
-        return result;
       },
     };
   } catch (error) {

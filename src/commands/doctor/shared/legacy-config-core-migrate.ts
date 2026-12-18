@@ -65,7 +65,7 @@ function repairNullAgentWorkspaces(cfg: OpenClawConfig, changes: string[]): void
     changes.push(
       `Removed null workspace value${repaired === 1 ? "" : "s"} from agents.${readAgentRosterProperty(cfg)?.kind} entr${
         repaired === 1 ? "y" : "ies"
-      }.`,
+      }. Normal workspace selection now applies.`,
     );
   }
 }

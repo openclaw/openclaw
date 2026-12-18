@@ -35,6 +35,7 @@ import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, toPublicUpdateRun, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -714,7 +715,10 @@ async function followRun(
         if (record.status !== "running") {
           try {
             return (await getUpdateRunAsync(runId, {}, true)) ?? record;
-          } catch {
+          } catch (error) {
+            if (hasCommandProcessCleanupError(error)) {
+              throw error;
+            }
             defaultRuntime.error("The update finished, but its settings history could not be read.");
             return record;
           }

@@ -15,7 +15,7 @@ function stripRetiredPresentationPrefs(raw: Record<string, unknown>, changes: st
   ].filter((key) => deleteRetiredPath(prefs, [key]));
   if (removed.length > 0) {
     changes.push(
-      `Removed browser-local ui.prefs keys: ${removed.map((key) => `ui.prefs.${key}`).join(", ")}.`,
+      `Control UI display preferences are saved in each browser. Removed shared settings: ${removed.map((key) => `ui.prefs.${key}`).join(", ")}.`,
     );
   }
   const ui = getRecord(raw.ui);

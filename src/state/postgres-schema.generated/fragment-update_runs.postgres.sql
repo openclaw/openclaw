@@ -18,6 +18,7 @@ CREATE TABLE "update_runs" (
   "confirmed_at_ms" bigint,
   "finished_at_ms" bigint,
   "downtime_ms" bigint,
+  "config_migrations_json" text COLLATE "C",
   PRIMARY KEY ("run_id"),
   CHECK (("trigger" IN ('chat', 'control-ui', 'cli', 'campaign', 'mac-app', 'api'))),
   CHECK (("phase" IN ('requested', 'staging', 'validating', 'repairing', 'activating', 'restarting', 'verifying', 'finished'))),

@@ -263,12 +263,10 @@ function migrateWebEnabled(raw: Record<string, unknown>, changes: string[]): boo
 }
 
 function stripPromptsFromTtsConfig(ttsValue: unknown, path: string, changes: string[]): void {
-  for (const [personaId, persona] of Object.entries(
-    getRecord(getRecord(ttsValue)?.personas) ?? {},
-  )) {
+  for (const persona of Object.values(getRecord(getRecord(ttsValue)?.personas) ?? {})) {
     if (deleteRetiredPath(persona, ["prompt"])) {
       changes.push(
-        `Removed ${path}.personas.${personaId}.prompt; move custom shaping into a speech provider prepareSynthesis implementation.`,
+        `Removed ${path}.personas.*.prompt; move custom shaping into a speech provider prepareSynthesis implementation.`,
       );
     }
   }

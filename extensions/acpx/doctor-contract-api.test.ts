@@ -37,7 +37,7 @@ it("repairs retired config keys before strict validation and reports doctor --fi
   const repaired = result.config.plugins?.entries?.acpx;
 
   expect(result.changes).toEqual([
-    "Removed retired ACPX plugin config: plugins.entries.acpx.config.strictWindowsCmdWrapper, plugins.entries.acpx.config.queueOwnerTtlSeconds.",
+    "ACPX no longer uses these switches, and no replacement is needed. Removed settings: plugins.entries.acpx.config.strictWindowsCmdWrapper, plugins.entries.acpx.config.queueOwnerTtlSeconds.",
   ]);
   expect(repaired).toEqual({ enabled: true, config: { cwd: "/tmp/acpx" } });
   expect(AcpxPluginConfigSchema.safeParse(repaired?.config).success).toBe(true);

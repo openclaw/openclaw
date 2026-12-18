@@ -304,13 +304,14 @@ export function normalizeLegacyChannelAliases(params: {
     pathPrefix: params.pathPrefix,
     changes: params.changes,
     normalizeAccount: ({ account, accountId, pathPrefix: accountPathPrefix }) => {
+      const displayPath = `${params.pathPrefix}.accounts.*`;
       let accountEntry = account;
       let accountChanged = false;
 
       if (params.normalizeAccountDm === true) {
         const accountDm = normalizeLegacyDmAliases({
           entry: accountEntry,
-          pathPrefix: accountPathPrefix,
+          pathPrefix: displayPath,
           changes: params.changes,
         });
         accountEntry = accountDm.entry;
@@ -324,7 +325,7 @@ export function normalizeLegacyChannelAliases(params: {
       const beforeAccountStreaming = accountEntry.streaming;
       const accountStreaming = normalizeLegacyStreamingAliases({
         entry: accountEntry,
-        pathPrefix: accountPathPrefix,
+        pathPrefix: displayPath,
         changes: params.changes,
         ...accountStreamingOptions,
       });
@@ -348,7 +349,7 @@ export function normalizeLegacyChannelAliases(params: {
           if (JSON.stringify(seeded) !== JSON.stringify(created)) {
             accountEntry = { ...accountEntry, streaming: seeded };
             params.changes.push(
-              `Copied ${params.pathPrefix}.streaming into ${accountPathPrefix}.streaming to keep inherited settings while migrating flat streaming keys.`,
+              `Copied ${params.pathPrefix}.streaming into ${displayPath}.streaming to keep inherited settings while migrating flat streaming keys.`,
             );
           }
         }
@@ -398,7 +399,7 @@ export function normalizeLegacyChannelAliases(params: {
             accountEntry = { ...accountEntry, streaming: seededAccount };
             accountChanged = true;
             params.changes.push(
-              `Copied flat ${params.pathPrefix} delivery keys into ${accountPathPrefix}.streaming to keep inherited settings while migrating flat streaming keys.`,
+              `Copied flat ${params.pathPrefix} delivery keys into ${displayPath}.streaming to keep inherited settings while migrating flat streaming keys.`,
             );
           }
         }

@@ -45,7 +45,7 @@ export function pruneBindingsForMissingAgents<T extends object>(cfg: T, changes:
   }
 
   changes.push(
-    `Removed ${removed} binding${removed === 1 ? "" : "s"} that referenced missing agents.list ids.`,
+    `Removed ${removed} binding${removed === 1 ? "" : "s"} for agents that no longer exist. No replacement agent was assigned.`,
   );
   return {
     ...cfg,

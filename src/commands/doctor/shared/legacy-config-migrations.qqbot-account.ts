@@ -32,7 +32,7 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
     if (account) {
       entries.push({
         entry: account,
-        path: `channels.qqbot.accounts.${accountId}`,
+        path: "channels.qqbot.accounts.*",
         aliasSuffix: accountId,
         inheritedEntry: accountId === "default" ? rootSnapshot : undefined,
       });
@@ -53,7 +53,7 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     if (!selectedAccount) {
       delete qqbot.defaultAccount;
       changes.push(
-        `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
+        "Removed invalid channels.qqbot.defaultAccount. Normal account selection still applies.",
       );
       return;
     }
@@ -74,7 +74,7 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     qqbot.accounts = reorderedAccounts;
     delete qqbot.defaultAccount;
     changes.push(
-      `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
+      "Moved the selected channels.qqbot account to the first position and removed defaultAccount. Tencent QQBot 2.0 keeps the same default account.",
     );
     return;
   }
@@ -199,6 +199,6 @@ export function migrateClientSecretFile(
   params.entry.clientSecret = { source: "file", provider, id: "value" };
   delete params.entry.clientSecretFile;
   params.changes.push(
-    `Moved ${params.path}.clientSecretFile → ${params.path}.clientSecret using file provider ${provider}.`,
+    `Moved ${params.path}.clientSecretFile → ${params.path}.clientSecret using a file-backed secret reference.`,
   );
 }

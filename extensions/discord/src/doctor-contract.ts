@@ -154,8 +154,8 @@ export function normalizeCompatibilityConfig({
     entry: rawEntry,
     pathPrefix: "channels.discord",
     changes,
-    normalizeAccount: ({ account, pathPrefix, changes: accountChanges }) =>
-      normalizeUnsupportedRealtimeWakeNames(account, pathPrefix, accountChanges),
+    normalizeAccount: ({ account, changes: accountChanges }) =>
+      normalizeUnsupportedRealtimeWakeNames(account, "channels.discord.accounts.*", accountChanges),
   });
   const normalizedWakeNames = normalizeUnsupportedRealtimeWakeNames(
     accounts.entry,

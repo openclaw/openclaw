@@ -69,7 +69,7 @@ import {
   mutateRunInTransaction,
   persistRun,
   UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
-  updateRunLedgerSchema as schema,
+  updateRunSchemaCompatibility, updateRunLedgerSchema as schema,
 } from "./update-run-write.js";
 import { readWindowsUserSid } from "./windows-user-sid.js";
 
@@ -501,7 +501,7 @@ export function reconcilePackageOwnerRefusal(
       return true;
     },
     options,
-    { schemaSql: schema, operationLabel: "update.run", busyTimeoutMs: options.busyTimeoutMs },
+    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.run", busyTimeoutMs: options.busyTimeoutMs },
   );
 }
 
@@ -536,7 +536,7 @@ export function finishInterruptedUpdatePreview(
   runExistingOpenClawStateWriteTransaction(
     ({ db }) => finishInterruptedRunInTransaction(db, expected, "skipped", options),
     options,
-    { schemaSql: schema, operationLabel: "update.preview.interrupted" },
+    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.preview.interrupted" },
   );
 }
 
@@ -581,7 +581,7 @@ export function finishInterruptedUpdateBeforeActivation(
       assertCurrent();
     },
     options,
-    { schemaSql: schema, operationLabel: "update.interrupted" },
+    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.interrupted" },
   );
   if (updateResult) {
     reportUpdateResult?.(updateResult);

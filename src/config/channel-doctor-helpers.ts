@@ -151,10 +151,10 @@ export function materializeInheritedAccountStreaming(params: {
     changed = true;
     const sourcePath =
       accountId !== defaultKey && defaultKey && defaultStreaming
-        ? `channels.${params.channelId}.accounts.${defaultKey}.streaming`
+        ? `channels.${params.channelId}.accounts.*.streaming`
         : `channels.${params.channelId}.streaming`;
     params.changes.push(
-      `Copied ${sourcePath} into channels.${params.channelId}.accounts.${accountId}.streaming to keep inherited settings while migrating flat streaming keys.`,
+      `Copied ${sourcePath} into channels.${params.channelId}.accounts.*.streaming to keep inherited settings while migrating flat streaming keys.`,
     );
   }
   return changed

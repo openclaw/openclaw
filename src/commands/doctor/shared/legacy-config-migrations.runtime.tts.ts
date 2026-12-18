@@ -274,7 +274,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
       const legacy = getRecord(messages.tts);
       if (!legacy) {
         delete messages.tts;
-        changes.push("Removed messages.tts (invalid value).");
+        changes.push("Removed an invalid messages.tts value. Speech settings belong in the top-level tts configuration.");
         return;
       }
       const legacyRealtime = getRecord(legacy.realtime);

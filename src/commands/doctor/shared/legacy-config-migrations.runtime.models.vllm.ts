@@ -210,7 +210,7 @@ export function migrateVllmQwenThinkingParams(
     for (const { model, index } of targets) {
       if (!format.compat) {
         changes.push(
-          `Removed ${sourcePath}.${format.key} (unrecognized value ${JSON.stringify(format.value)}; configure models.providers.vllm.models[].compat.thinkingFormat if needed).`,
+          `Removed ${sourcePath}.${format.key} (unrecognized value; configure models.providers.vllm.models[].compat.thinkingFormat if needed).`,
         );
         continue;
       }

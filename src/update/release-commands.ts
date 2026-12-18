@@ -6,7 +6,6 @@ import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-comman
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { UpdateDoctorConfigChangeSchema } from "../infra/update-doctor-config-schema.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { checkRelease } from "./check-release.js";

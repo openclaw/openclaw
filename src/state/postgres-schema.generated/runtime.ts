@@ -466,7 +466,7 @@ export const statePostgresRuntime = {
         indexes: ["idx_update_runs_created", "idx_update_runs_active"],
         dependencies: [],
         activation: "first-use",
-        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "update_runs" (\n  "run_id" text COLLATE "C" NOT NULL,\n  "created_at_ms" bigint NOT NULL,\n  "updated_at_ms" bigint NOT NULL,\n  "trigger" text COLLATE "C" NOT NULL,\n  "phase" text COLLATE "C" NOT NULL,\n  "status" text COLLATE "C" NOT NULL,\n  "reason" text COLLATE "C",\n  "origin_json" text COLLATE "C" NOT NULL,\n  "target_json" text COLLATE "C" NOT NULL,\n  "before_json" text COLLATE "C" NOT NULL,\n  "after_json" text COLLATE "C" NOT NULL,\n  "steps_json" text COLLATE "C" NOT NULL,\n  "verification_json" text COLLATE "C" NOT NULL,\n  "repair_json" text COLLATE "C" NOT NULL,\n  "confirmed_at_ms" bigint,\n  "finished_at_ms" bigint,\n  "downtime_ms" bigint,\n  PRIMARY KEY ("run_id"),\n  CHECK (("trigger" IN (\'chat\', \'control-ui\', \'cli\', \'campaign\', \'mac-app\', \'api\'))),\n  CHECK (("phase" IN (\'requested\', \'staging\', \'validating\', \'repairing\', \'activating\', \'restarting\', \'verifying\', \'finished\'))),\n  CHECK (("status" IN (\'running\', \'succeeded\', \'failed\', \'rolled-back\', \'skipped\'))),\n  CHECK ((octet_length(convert_to("origin_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("target_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("before_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("after_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("steps_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("verification_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("repair_json", \'UTF8\')) <= 16384)),\n  CHECK ((("status" = \'running\') AND ("phase" != \'finished\') AND "finished_at_ms" IS NULL) OR (("status" != \'running\') AND ("phase" = \'finished\') AND "finished_at_ms" IS NOT NULL))\n);\n\nCREATE INDEX "idx_update_runs_active" ON "update_runs" (("status") ASC, ("created_at_ms") DESC, ("run_id") ASC);\n\nCREATE INDEX "idx_update_runs_created" ON "update_runs" (("created_at_ms") DESC, ("run_id") ASC);\n',
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "update_runs" (\n  "run_id" text COLLATE "C" NOT NULL,\n  "created_at_ms" bigint NOT NULL,\n  "updated_at_ms" bigint NOT NULL,\n  "trigger" text COLLATE "C" NOT NULL,\n  "phase" text COLLATE "C" NOT NULL,\n  "status" text COLLATE "C" NOT NULL,\n  "reason" text COLLATE "C",\n  "origin_json" text COLLATE "C" NOT NULL,\n  "target_json" text COLLATE "C" NOT NULL,\n  "before_json" text COLLATE "C" NOT NULL,\n  "after_json" text COLLATE "C" NOT NULL,\n  "steps_json" text COLLATE "C" NOT NULL,\n  "verification_json" text COLLATE "C" NOT NULL,\n  "repair_json" text COLLATE "C" NOT NULL,\n  "confirmed_at_ms" bigint,\n  "finished_at_ms" bigint,\n  "downtime_ms" bigint,\n  "config_migrations_json" text COLLATE "C",\n  PRIMARY KEY ("run_id"),\n  CHECK (("trigger" IN (\'chat\', \'control-ui\', \'cli\', \'campaign\', \'mac-app\', \'api\'))),\n  CHECK (("phase" IN (\'requested\', \'staging\', \'validating\', \'repairing\', \'activating\', \'restarting\', \'verifying\', \'finished\'))),\n  CHECK (("status" IN (\'running\', \'succeeded\', \'failed\', \'rolled-back\', \'skipped\'))),\n  CHECK ((octet_length(convert_to("origin_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("target_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("before_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("after_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("steps_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("verification_json", \'UTF8\')) <= 16384)),\n  CHECK ((octet_length(convert_to("repair_json", \'UTF8\')) <= 16384)),\n  CHECK ((("status" = \'running\') AND ("phase" != \'finished\') AND "finished_at_ms" IS NULL) OR (("status" != \'running\') AND ("phase" = \'finished\') AND "finished_at_ms" IS NOT NULL))\n);\n\nCREATE INDEX "idx_update_runs_active" ON "update_runs" (("status") ASC, ("created_at_ms") DESC, ("run_id") ASC);\n\nCREATE INDEX "idx_update_runs_created" ON "update_runs" (("created_at_ms") DESC, ("run_id") ASC);\n',
       },
       {
         id: "session_repository_workspaces",
@@ -17717,6 +17717,18 @@ export const statePostgresRuntime = {
           identity: false,
           default: null,
           position: 17,
+        },
+      },
+      {
+        table: "update_runs",
+        kind: "column",
+        value: {
+          name: "config_migrations_json",
+          type: "text",
+          nullable: true,
+          identity: false,
+          default: null,
+          position: 18,
         },
       },
       {

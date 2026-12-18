@@ -22,6 +22,10 @@ import { createJob } from "../cron/service/jobs.js";
 import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
+import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import { encodeRun } from "../infra/update-run-codec.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import type { DB } from "./openclaw-state-db.generated.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
 import {
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
@@ -905,6 +909,12 @@ describe("canonical in-place migration", () => {
           }),
         );
       }
+      const runId = "00000000-0000-4000-8000-000000000092";
+      if (trial) {
+        using database = new DatabaseSync(statePath);
+        const run = createUpdateRunRecordFixture(runId);
+        executeSqliteQuerySync(database, getNodeSqliteKysely<Pick<DB, "update_runs">>(database).insertInto("update_runs").values(encodeRun(run, {})));
+      }
       const stateIdentity = fs.statSync(statePath);
       const agentIdentity = fs.statSync(agentPath);
       const prefix = resolvePrefix(env);
@@ -913,7 +923,7 @@ describe("canonical in-place migration", () => {
       if (trial) {
         fs.mkdirSync(target, { recursive: true });
         const pending = await createTrialPending(
-          { runId: "in-place-floor", target, previous: stateDir, version: "synthetic" },
+          { runId, target, previous: stateDir, version: "synthetic" },
           prefix,
         );
         await writeTrial({ ...pending, phase: "trial" }, prefix);
@@ -963,6 +973,7 @@ describe("canonical in-place migration", () => {
       stage.mockRestore();
       publication.mockRestore();
       if (trial) {
+        expect(getUpdateRun(runId, { env }, true)?.configMigrations).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "migration", message: expect.stringContaining("agents.entries") })]));
         const repairedConfig = JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"));
         expect(repairedConfig).toHaveProperty("agents.entries.main", {});
         expect(repairedConfig).not.toHaveProperty("agents.list");
@@ -1046,7 +1057,7 @@ describe("canonical in-place migration", () => {
           runId: string;
           files: Array<{ live: string; preimage: string | null }>;
         };
-        expect(manifest).toMatchObject({ v: 1, runId: "in-place-floor" });
+        expect(manifest).toMatchObject({ v: 1, runId });
         expect(manifest.files.filter((file) => file.preimage !== null)).toEqual([
           { live: statePath, preimage },
           { live: env.OPENCLAW_CONFIG_PATH, preimage: configPreimage },
@@ -1106,6 +1117,8 @@ describe("canonical in-place migration", () => {
         expect(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(authoredConfig);
         using restored = new DatabaseSync(statePath, { readOnly: true });
         expect(restored.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
+        expect(restored.prepare("SELECT name FROM pragma_table_info('update_runs') WHERE name = 'config_migrations_json'").get()).toBeUndefined();
+        expect(restored.prepare("SELECT status FROM update_runs WHERE run_id = ?").get(runId)).toEqual({ status: "running" });
         expect(
           restored
             .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")

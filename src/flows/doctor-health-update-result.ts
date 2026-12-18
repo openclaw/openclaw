@@ -1,3 +1,4 @@
+import { isPostCoreConvergencePass } from "../commands/doctor/shared/update-phase.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -40,11 +41,12 @@ export async function publishDoctorUpdateResult(params: {
     return;
   }
   const env = healthContext?.env ?? process.env;
-  const runId = env[UPDATE_RUN_ID_ENV]?.trim();
-  if (runId && updateResult.capture.configChanges.some((change) => change.kind === "migration")) {
+  if (updateResult.capture.configChanges.some((change) => change.kind === "migration")) {
+    const runId = env[UPDATE_RUN_ID_ENV]?.trim() || resolveDoctorUpdateRun(env)?.runId;
+    if (runId) {
     try {
       await recordUpdateRunStepAsync(runId, {
-        step: "doctor-config:openclaw doctor", status: "completed",
+        step: isPostCoreConvergencePass(env) ? "plugins:doctor-config" : "doctor-config:openclaw doctor", status: "completed",
         configChanges: updateResult.capture.configChanges,
       }, { env, context: captureOpenClawStateWorkerContext({ env }) });
     } catch (error) {
@@ -53,6 +55,7 @@ export async function publishDoctorUpdateResult(params: {
       }
       createSubsystemLogger("update").warn("Settings changes could not be saved to update history.");
     }
+  }
   }
   const outcome = { ...doctorResult };
   delete outcome.warnings;

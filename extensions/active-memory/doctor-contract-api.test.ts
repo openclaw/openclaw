@@ -22,5 +22,8 @@ it("removes the retired QMD override while preserving Active Memory siblings", (
 
   expect(result.config).toHaveProperty("plugins.entries.active-memory.config.enabled", true);
   expect(result.config).not.toHaveProperty("plugins.entries.active-memory.config.qmd");
-  expect(result.changes).toEqual(["Removed retired Active Memory QMD search-mode configuration."]);
+  expect(result.changes).toHaveLength(1);
+  expect(result.changes[0]).toContain("QMD is no longer supported");
+  expect(result.changes[0]).toContain("uses its configured memory tools");
+  expect(normalizeCompatibilityConfig({ cfg: result.config }).changes).toEqual([]);
 });

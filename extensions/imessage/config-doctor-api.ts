@@ -54,13 +54,13 @@ export function normalizeCompatibilityConfig({
   const catchup = normalizeChannelConfigEntries({
     cfg,
     channelId: "imessage",
-    normalizeEntry: ({ entry, pathPrefix, changes }) => {
+    normalizeEntry: ({ entry, accountId, changes }) => {
       if (!Object.hasOwn(entry, "catchup") || isEnabledCatchup(entry.catchup)) {
         return { entry, changed: false };
       }
       const next = { ...entry };
       delete next.catchup;
-      changes.push(`Removed disabled retired ${pathPrefix}.catchup.`);
+      changes.push(`Removed disabled ${accountId === undefined ? "channels.imessage" : "channels.imessage.accounts.*"}.catchup. Catch-up delivery is no longer supported, so old messages are not replayed.`);
       return { entry: next, changed: true };
     },
   });

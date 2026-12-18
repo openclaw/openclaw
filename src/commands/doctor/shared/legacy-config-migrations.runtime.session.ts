@@ -63,7 +63,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SESSION: LegacyConfigMigrationSpec
     ],
     apply: (raw, changes) => {
       if (deleteRetiredPath(getRecord(raw.session)?.maintenance, ["rotateBytes"])) {
-        changes.push("Removed deprecated session.maintenance.rotateBytes.");
+        changes.push("Removed session.maintenance.rotateBytes. This setting was ignored and needs no replacement.");
       }
     },
   },

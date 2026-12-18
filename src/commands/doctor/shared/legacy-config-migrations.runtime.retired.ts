@@ -200,7 +200,7 @@ function migrateRetiredCompactionKnobs(raw: Record<string, unknown>, changes: st
   });
   if (removed.length > 0) {
     changes.push(
-      `Compaction now writes one checkpoint with the session model. Removed retired settings: ${[...new Set(removed)].join(", ")}.`,
+      `Built-in compaction writes one checkpoint with the session model. Removed retired settings: ${[...new Set(removed)].join(", ")}.`,
     );
   }
 }
@@ -585,7 +585,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
 
       delete internal.handlers;
       changes.push(
-        "Removed retired hooks.internal.handlers registrations; hook files must be migrated separately.",
+        "Removed hooks.internal.handlers registrations. Move custom hooks to managed or workspace hook directories with HOOK.md and a handler file.",
       );
 
       const entries = getRecord(internal.entries);

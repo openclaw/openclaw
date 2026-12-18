@@ -22,6 +22,7 @@ import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-
 import {
   getOpenClawStateRuntimeSchema,
   getOpenClawStatePredecessorSchema,
+  withLegacyUpdateRunConfigMigrations,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 import {
@@ -78,6 +79,7 @@ describe("generated SQLite schema catalogs", () => {
     const registeredSql = new Set(inputs.map(({ sql }) => sql));
     const expected = [
       OPENCLAW_STATE_SCHEMA_SQL,
+      withLegacyUpdateRunConfigMigrations(OPENCLAW_STATE_SCHEMA_SQL),
       OPENCLAW_AGENT_SCHEMA_SQL,
       DAEMON_RUNTIME_PIN_SCHEMA_SQL,
     ];
@@ -145,6 +147,7 @@ describe("generated SQLite schema catalogs", () => {
 
   it("keeps predecessor schemas free of objects introduced after their version", () => {
     const predecessor41 = getOpenClawStatePredecessorSchema(41);
+    expect(predecessor41).not.toContain("config_migrations_json");
     expectHistoricalStateCatalog(
       "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022",
       predecessor41,

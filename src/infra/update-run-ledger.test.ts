@@ -793,7 +793,8 @@ describe("update run ledger", () => {
     expect(persisted?.verification.pluginErrors?.at(-1)).toContain("39:");
     const { db } = openOpenClawStateDatabase(options);
     const row = db.prepare("SELECT * FROM update_runs WHERE run_id = ?").get(run.runId);
-    const columns = Object.entries(row ?? {}).filter(([key]) => key.endsWith("_json"));
+    expect(row?.config_migrations_json).toBeNull();
+    const columns = Object.entries(row ?? {}).filter(([key]) => key.endsWith("_json") && key !== "config_migrations_json");
     expect(columns).toHaveLength(7);
     for (const [column, value] of columns) {
       expect(typeof value, column).toBe("string");
@@ -856,11 +857,14 @@ describe("update run ledger", () => {
       status: "failed" as const,
       detail,
       stdout: "RAW_LOG_MUST_NOT_PERSIST",
+      configChanges: [{ kind: "migration" as const, message: `Removed the legacy plugin path ${detail}.` }],
     };
     recordUpdateRunStep(run.runId, step, options);
-    const persisted = getUpdateRun(run.runId, options);
+    const persisted = getUpdateRun(run.runId, options, true);
     const serialized = JSON.stringify(persisted);
     expect(serialized).toContain("doctor failed");
+    expect(persisted?.configMigrations).toHaveLength(1);
+    expect(persisted?.configMigrations?.[0]?.message).toContain("~/private/config.json");
     for (const privateValue of [
       "/Users/example",
       "Users\\\\example",

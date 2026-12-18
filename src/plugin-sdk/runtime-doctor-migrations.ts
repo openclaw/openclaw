@@ -223,7 +223,6 @@ export function defineKeyMoveMigration(params: {
 
   const normalizeScope = (
     scopeEntry: Record<string, unknown>,
-    scopePath: readonly string[],
     pathPrefix: string,
     changes: string[],
   ): CompatMutationResult => {
@@ -234,8 +233,8 @@ export function defineKeyMoveMigration(params: {
     const target = readKeyMovePath(scopeEntry, params.to);
     const mapped = params.map ? params.map(source.value) : { value: source.value };
     const context: KeyMoveChangeContext = {
-      sourcePath: [pathPrefix, ...scopePath, ...params.from].join("."),
-      targetPath: [pathPrefix, ...scopePath, ...params.to].join("."),
+      sourcePath: [pathPrefix, ...(params.scope ?? []), ...params.from].join("."),
+      targetPath: [pathPrefix, ...(params.scope ?? []), ...params.to].join("."),
       sourceValue: source.value,
       targetValue: target?.value,
       mappedValue: mapped?.value,
@@ -268,11 +267,10 @@ export function defineKeyMoveMigration(params: {
     scope: readonly string[],
     pathPrefix: string,
     changes: string[],
-    scopePath: readonly string[] = [],
   ): CompatMutationResult => {
     const [segment, ...rest] = scope;
     if (!segment) {
-      return normalizeScope(entry, scopePath, pathPrefix, changes);
+      return normalizeScope(entry, pathPrefix, changes);
     }
     let changed = false;
     const updated = { ...entry };
@@ -282,7 +280,7 @@ export function defineKeyMoveMigration(params: {
       if (!child) {
         continue;
       }
-      const normalized = normalizeScopes(child, rest, pathPrefix, changes, [...scopePath, key]);
+      const normalized = normalizeScopes(child, rest, pathPrefix, changes);
       if (normalized.changed) {
         updated[key] = normalized.entry;
         changed = true;

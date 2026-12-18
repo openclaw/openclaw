@@ -22,6 +22,7 @@ import {
   type UpdateRunPhase,
   type UpdateRunRecord,
 } from "./update-run-record.js";
+import { UpdateRunRecordSchema } from "./update-run-schema.js";
 import { updateRunStepKey } from "./update-run-step-key.js";
 import { upsertStep } from "./update-run-step-upsert.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
@@ -149,7 +150,9 @@ export function persistRun(
       .selectFrom("update_runs").select("config_migrations_json").where("run_id", "=", record.runId));
     retainedMigrations = retained?.config_migrations_json;
     const previous = typeof retained?.config_migrations_json === "string"
-      ? UpdateRunConfigMigrationsSchema.parse(JSON.parse(retained.config_migrations_json)) : [];
+      ? UpdateRunConfigMigrationsSchema.parse(JSON.parse(retained.config_migrations_json))
+      : (previousMetadata ? UpdateRunRecordSchema.parse(JSON.parse(previousMetadata)).steps : record.steps)
+          .flatMap((step) => step.status === "completed" && step.configChange?.kind === "migration" ? [step.configChange] : []);
     record.configMigrations = [...new Map([...previous, ...record.configMigrations]
       .map((change) => [change.message, change])).values()];
   }

@@ -43,6 +43,6 @@ export function normalizeCompatibilityConfig(params: {
   return normalizeChannelConfigEntries({
     cfg: params.cfg,
     channelId: "zalouser",
-    normalizeEntry: groupAllowMigration.normalize,
+    normalizeEntry: (params) => groupAllowMigration.normalize({ ...params, pathPrefix: params.accountId === undefined ? "channels.zalouser" : "channels.zalouser.accounts.*" }),
   });
 }

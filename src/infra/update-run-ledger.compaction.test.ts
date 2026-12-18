@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { observeHostDataSql, trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { applyLegacyDoctorMigrations } from "../commands/doctor/shared/legacy-config-compat.js";
-import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { renderUpdateRunSummary } from "./update-run-notice.js";
 import { toPublicUpdateRun } from "./update-run-record.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -25,7 +25,7 @@ function timedStep(step: string, status: "completed" | "failed" = "completed") {
 }
 
 describe("update run ledger compaction", () => {
-  it("retains complete Doctor migrations without enlarging diagnostic writes or polling", () => {
+  it("retains complete Doctor migrations without enlarging diagnostic writes or polling", async () => {
     const options = isolatedOptions();
     const run = ledger.createUpdateRun({ trigger: "cli" }, options);
     const raw = {
@@ -42,28 +42,26 @@ describe("update run ledger compaction", () => {
     expect(migrated.changes.some((message) => message.length > 1024)).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(migrated.changes))).toBeGreaterThan(16 * 1024);
     const changes = migrated.changes.map((message) => ({ kind: "migration" as const, message }));
-    const projected = updateRunStepsFromResultStep({ name: "openclaw doctor", exitCode: 0, configChanges: changes });
-    const database = state.openOpenClawStateDatabase(options);
-    const operations = trackSqliteStatementExecutions(requireNativeSqliteDatabase(database.db),
-      ["receiptRead", "receiptWrite", "metadataRead", "metadataWrite"], (sql) => {
-        if (!/\bupdate_runs\b/u.test(sql)) { return null; }
-        if (/^select /iu.test(sql)) {
-          return /config_migrations_json|select \*/iu.test(sql) ? "receiptRead" : "metadataRead";
-        }
-        return /^update /iu.test(sql) ? /config_migrations_json/u.test(sql) ? "receiptWrite" : "metadataWrite" : null;
-      });
+    const projected = updateRunStepsFromResultStep({ name: "openclaw doctor", exitCode: 0, configChanges: [...Array.from({ length: 40 }, (_, index) => ({ kind: "key" as const, key: `retiredSetting${index}` })), ...changes] });
+    const counts = { receiptRead: 0, receiptWrite: 0 };
+    const operations = observeMainThreadSql({ onStatement(sql) {
+      if (!/\bupdate_runs\b/u.test(sql)) { return; }
+      if (/^select /iu.test(sql) && /config_migrations_json|select \*/iu.test(sql)) { counts.receiptRead++; }
+      if (/^update /iu.test(sql) && /config_migrations_json/u.test(sql)) { counts.receiptWrite++; }
+    } });
     for (const step of projected) { ledger.recordUpdateRunStep(run.runId, step, options); }
-    expect(operations.counts.receiptWrite).toBe(1);
+    expect(ledger.getUpdateRun(run.runId, options, true)?.configMigrations).toEqual(changes);
+    expect(counts.receiptWrite).toBe(1);
     const recordedAt = ledger.getUpdateRun(run.runId, options)?.updatedAtMs;
     for (const step of projected) { ledger.recordUpdateRunStep(run.runId, step, options); }
-    expect(operations.counts.receiptWrite).toBe(1);
+    expect(counts.receiptWrite).toBe(1);
     expect(ledger.getUpdateRun(run.runId, options)?.updatedAtMs).toBe(recordedAt);
-    const receiptReads = operations.counts.receiptRead;
+    const receiptReads = counts.receiptRead;
     ledger.recordUpdateRunPhase(run.runId, "validating", {}, options);
     ledger.recordUpdateRunVerification(run.runId, { coreReady: true }, options);
     ledger.getUpdateRun(run.runId, options);
-    expect(operations.counts.receiptRead).toBe(receiptReads);
-    expect(operations.counts.receiptWrite).toBe(1);
+    expect(counts.receiptRead).toBe(receiptReads);
+    expect(counts.receiptWrite).toBe(1);
     operations.restore();
     for (let index = 0; index < 140; index++) {
       ledger.recordUpdateRunStep(run.runId, { step: `diagnostic-${index}`, status: "completed", detail: "diagnostic ".repeat(100) }, options);
@@ -72,6 +70,7 @@ describe("update run ledger compaction", () => {
     state.closeOpenClawStateDatabaseForTest();
     const stored = ledger.getUpdateRun(run.runId, options, true)!;
     expect(stored.configMigrations).toEqual(changes);
+    expect((await ledger.getUpdateRunAsync(run.runId, options, true))?.configMigrations).toEqual(changes);
     const summary = renderUpdateRunSummary(stored);
     for (const message of migrated.changes) { expect(summary).toContain(message); }
     expect(stored.steps.length).toBeLessThanOrEqual(128);
@@ -287,9 +286,11 @@ describe("update run ledger compaction", () => {
     const options = isolatedOptions();
     const runId = "00000000-0000-4000-8000-000000000098";
     const version = "2026.9.8";
+    const historical = { kind: "migration" as const, message: "Moved legacy heartbeat settings to Automations." };
     const steps = Array.from({ length: 15 }, (_, index) => ({
       ...timedStep(`finalize:legacy-${index}`),
       detail: "legacy diagnostic ".repeat(50),
+      ...(index === 0 ? { configChange: historical } : {}),
     }));
     const requester = { channel: "discord", senderId: "legacy-operator" };
     const oldRecord = {
@@ -350,5 +351,11 @@ describe("update run ledger compaction", () => {
     expect(persisted.steps.some((step) => step.detail === steps[0]!.detail)).toBe(false);
     expect(Buffer.byteLength(JSON.stringify(persisted.steps))).toBeLessThanOrEqual(16 * 1024);
     expect(ledger.listUpdateRuns({}, options)).toEqual([persisted]);
+    const current = { kind: "migration" as const, message: "Removed the plugin's unused switch; no replacement is needed." };
+    ledger.recordUpdateRunStep(runId, { step: "plugins:config", status: "completed", configChanges: [current] }, options);
+    const complete = ledger.getUpdateRun(runId, options, true)!;
+    expect(complete.configMigrations).toEqual([historical, current]);
+    expect(renderUpdateRunSummary(complete)).toContain(historical.message);
+    expect(renderUpdateRunSummary(complete)).toContain(current.message);
   });
 });

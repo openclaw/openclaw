@@ -135,13 +135,7 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
     verification.recovery = { ...verification.recovery };
     delete verification.recovery.dataAtRisk;
   }
-  return {
-    ...publicRecord, origin, verification,
-    steps: record.steps.map((row: UpdateRunStep & Pick<UpdateStepResult, "configChanges">) => {
-      const { configChanges: _configChanges, ...step } = row;
-      return step;
-    }),
-  };
+  return { ...publicRecord, origin, verification };
 }
 export type UpdateRunPhase = UpdateRunRecord["phase"];
 export type UpdateRunStep = UpdateRunRecord["steps"][number];

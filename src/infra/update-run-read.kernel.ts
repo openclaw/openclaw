@@ -1,5 +1,5 @@
 import type { ExpressionBuilder } from "kysely";
-import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB, UpdateRuns } from "../state/openclaw-state-db.generated.js";
 import { jsonExtractText } from "./database-engine/json-values.js";
 import {
@@ -118,8 +118,6 @@ export type UpdateRunListInput = {
   includeRunId?: string;
   excludeRunIds?: readonly string[];
   completedStep?: string;
-  // Omit runs that ended before the update started: a skipped `requested` step, or a
-  // refusal because another update held the lock (recorded as failed).
   started?: boolean;
 };
 
@@ -169,10 +167,20 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
     query = query.where((eb) => hasStep(eb, completedStep, "completed"));
   }
   if (input.started) {
+    const completeReceipts = tableHasColumn(db, "update_runs", "config_migrations_json");
     query = query.where((eb) =>
       eb.and([
         eb.or([eb("reason", "is", null), eb("reason", "!=", "update-running")]),
-        eb.not(hasStep(eb, "requested", "skipped")),
+        eb.or([
+          eb.not(hasStep(eb, "requested", "skipped")),
+          ...(completeReceipts ? [eb("config_migrations_json", "is not", null)] : []),
+          eb.exists(eb.selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
+            .select("step.key")
+            .where((step) => step.and([
+              step(jsonExtractText(db, step.ref("step.value"), "status"), "=", "completed"),
+              step(jsonExtractText(db, jsonExtractText(db, step.ref("step.value"), "configChange"), "kind"), "=", "migration"),
+            ]))),
+        ]),
       ]),
     );
   }

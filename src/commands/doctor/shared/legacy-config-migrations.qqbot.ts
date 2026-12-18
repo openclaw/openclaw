@@ -271,12 +271,12 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   if (!groups) {
     return;
   }
-  for (const [groupId, groupValue] of Object.entries(groups)) {
+  for (const groupValue of Object.values(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
       continue;
     }
-    const groupPath = `${params.path}.groups.${groupId}`;
+    const groupPath = `${params.path}.groups.*`;
     const migratedPolicy = Object.hasOwn(group, "toolsBySender")
       ? "none"
       : mapTencentToolPolicy(group.tools);
@@ -327,7 +327,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
     return;
   }
   let requiresLock = false;
-  for (const [groupId, groupValue] of Object.entries(groups)) {
+  for (const groupValue of Object.values(groups)) {
     const group = getRecord(groupValue);
     if (!group || !Object.hasOwn(group, "commandLevel")) {
       continue;

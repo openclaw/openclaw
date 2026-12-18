@@ -101,7 +101,7 @@ function migrateLegacyCodexSupervisorEntry(
   const legacyEntry = entries[legacyEntryKey];
   if (!isRecord(legacyEntry)) {
     delete entries[legacyEntryKey];
-    changes.push("Removed invalid plugins.entries.codex-supervisor config.");
+    changes.push("Removed invalid Codex supervisor settings. Supervision is configured in plugins.entries.codex.config.supervision.");
     return;
   }
   const migratedEnabled = legacyEntry.enabled === true && !legacySupervisorDenied;
@@ -167,7 +167,7 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
   const rewrittenDeny = rewritePluginIdList(plugins.deny, LEGACY_CODEX_SUPERVISOR_PLUGIN_ID);
   if (rewrittenDeny.changed) {
     plugins.deny = rewrittenDeny.next;
-    changes.push("Removed plugins.deny codex-supervisor references.");
+    changes.push("Removed plugins.deny references to the retired codex-supervisor plugin. Supervision now belongs to the Codex plugin.");
   }
 
   return changes;
