@@ -17,6 +17,7 @@ import {
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../infra/installation-target-context.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { writeRuntimeJson, writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
 import {
   applyExecConfigOverrides,
@@ -330,6 +331,9 @@ export async function agentExecCommand(
     }
     commandResult = resultForEnvelope(envelope);
   } catch (error) {
+    if (temporaryDatabaseScope && hasCommandProcessCleanupError(error)) {
+      runtimeCleanup.recordFailure();
+    }
     const status = isStructuredTimeoutError(error) ? "timeout" : "error";
     commandResult = resultForEnvelope({
       ok: false,

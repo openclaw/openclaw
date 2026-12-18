@@ -26,6 +26,7 @@ import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-s
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteAuditRecordWriter } from "../infra/sqlite-audit-record-store.async.js";
 import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as admission from "../process/gateway-work-admission.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -115,26 +116,37 @@ it.each([false, true])(
 );
 
 describe("agent exec retained-state ownership", () => {
+  const cleanupError = new CommandProcessCleanupError();
+  const unrelatedError = Object.assign(new Error("run failed"), { code: cleanupError.code });
+
   it.each([
     { retained: false, late: false },
     { retained: true, late: false },
     { retained: false, late: true },
     { retained: true, late: true },
+    { retained: false, late: false, thrown: cleanupError },
+    { retained: false, late: false, thrown: new AggregateError([cleanupError], "run failed") },
+    { retained: false, late: false, thrown: unrelatedError },
   ])(
-    "preserves state after uncertain runtime cleanup (retained: $retained, late: $late)",
-    async ({ retained, late }) => {
+    "preserves state only for uncertain cleanup (retained: $retained, late: $late, thrown: $thrown)",
+    async ({ retained, late, thrown }) => {
+      const uncertain = thrown !== unrelatedError;
+      const runtime = createTestRuntime();
       const fixture = retained ? stateFixture() : undefined;
       const previousStateDir = process.env.OPENCLAW_STATE_DIR;
       const cleanupScope = createAgentCleanupScope();
       let custody: AgentHarnessCompletionCustody | undefined;
       let resume: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
-      const duringWait = retained || late;
+      const duringWait = retained || late || !uncertain;
       let reportFailure: (() => void) | undefined;
       let stateDir = "";
       const check = vi.fn(() => {
         expect.soft(custody?.isCurrent()).toBe(true);
-        expect.soft(resume?.()).toBe(false);
-        expect.soft(admission.getActiveGatewayRootWorkCount()).toBe(duringWait ? 1 : 0);
+        const siblingRoots = duringWait ? 1 : 0;
+        expect.soft(resume?.()).toBe(!uncertain);
+        expect
+          .soft(admission.getActiveGatewayRootWorkCount())
+          .toBe(uncertain ? siblingRoots : siblingRoots + 1);
       });
       const waitForIdle = admission.waitForGatewayRootWorkIdle;
       const idle = vi
@@ -157,60 +169,70 @@ describe("agent exec retained-state ownership", () => {
         });
       try {
         const result = await cleanupScope.run(() =>
-          runExec(
-            "inspect",
-            fixture ? { stateDir: fixture.stateDir } : {},
-            createTestRuntime(),
-            async () => {
-              stateDir = process.env.OPENCLAW_STATE_DIR!;
-              await fs.writeFile(path.join(stateDir, "owned-work"), "still owned");
-              const context = createContext();
-              const scope = createAgentHarnessCompletionScope({
-                requesterSessionKey: "agent:main:main",
-                gatewayContextResolver: () => context,
-              });
-              const root = admission.tryBeginGatewayRootWorkAdmission("test:exec-retry");
-              assert.ok(root);
-              try {
-                custody = await root.run(() => captureAgentHarnessCompletionCustody(scope));
-                assert.ok(custody);
-                resume = custody.pauseExecution?.();
-                assert.ok(resume);
-              } finally {
-                root.release();
-              }
-              const captured = captureAgentCleanupScope();
-              reportFailure = () => captured(recordAgentCleanupFailure);
-              if (!late) {
-                reportFailure();
-              }
-              return success();
-            },
-          ),
+          runExec("inspect", fixture ? { stateDir: fixture.stateDir } : {}, runtime, async () => {
+            stateDir = process.env.OPENCLAW_STATE_DIR!;
+            await fs.writeFile(path.join(stateDir, "owned-work"), "still owned");
+            const context = createContext();
+            const scope = createAgentHarnessCompletionScope({
+              requesterSessionKey: "agent:main:main",
+              gatewayContextResolver: () => context,
+            });
+            const root = admission.tryBeginGatewayRootWorkAdmission("test:exec-retry");
+            assert.ok(root);
+            try {
+              custody = await root.run(() => captureAgentHarnessCompletionCustody(scope));
+              assert.ok(custody);
+              resume = custody.pauseExecution?.();
+              assert.ok(resume);
+            } finally {
+              root.release();
+            }
+            if (thrown) {
+              throw thrown;
+            }
+            const captured = captureAgentCleanupScope();
+            reportFailure = () => captured(recordAgentCleanupFailure);
+            if (!late) {
+              reportFailure();
+            }
+            return success();
+          }),
         );
         expect.soft(idle).toHaveBeenCalledTimes(duringWait ? 1 : 0);
-        if (!duringWait) {
+        if (idle.mock.calls.length === 0) {
           check();
           custody?.release();
         }
         expect.soft(check).toHaveBeenCalledOnce();
         expect.soft(admission.getActiveGatewayRootWorkCount()).toBe(0);
         expect(result.exitCode).toBe(1);
-        expect(result.envelope).toMatchObject({
-          ok: false,
-          status: "error",
-          final: "done",
-          payloads: [{ text: "done" }],
-          error: { kind: "cleanup" },
-        });
-        expect(cleanupScope.outcome).toBe("uncertain");
+        expect(result.envelope).toMatchObject({ ok: false, status: "error" });
+        if (!thrown) {
+          expect(result.envelope).toMatchObject({
+            final: "done",
+            payloads: [{ text: "done" }],
+            error: { kind: "cleanup" },
+          });
+        } else {
+          expect(result.envelope.error).toMatchObject({
+            kind: "exception",
+            message: expect.stringContaining(thrown.message),
+          });
+          expect(runtime.error).toHaveBeenLastCalledWith(result.envelope.error?.message);
+          expect(runtime.error).toHaveBeenCalledTimes(uncertain ? 2 : 1);
+        }
+        expect(cleanupScope.outcome).toBe(uncertain ? "uncertain" : "closed");
         expect(process.env.OPENCLAW_STATE_DIR).toBe(previousStateDir);
         if (fixture) {
           await expectOwner(fixture.stateDir, true);
         }
-        await expect(fs.readFile(path.join(stateDir, "owned-work"), "utf8")).resolves.toBe(
-          "still owned",
-        );
+        if (!uncertain) {
+          await expect(fs.stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          await expect(fs.readFile(path.join(stateDir, "owned-work"), "utf8")).resolves.toBe(
+            "still owned",
+          );
+        }
       } finally {
         custody?.release();
         if (stateDir) {
