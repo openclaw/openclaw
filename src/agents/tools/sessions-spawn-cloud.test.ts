@@ -717,6 +717,18 @@ describe("visible session placement and authority", () => {
     expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run" });
   });
 
+  it.each([{ worktreeName: "review" }, { worktreeBaseRef: "release" }])(
+    "refuses checkout selector %j for a device-folder parent's child before creating it",
+    async (selector) => {
+      const pending = spawnFromPlacedParent({
+        parentDeviceFolder: { deviceId: "paired-node-1", path: "/projects/example" },
+        args: { task: "Review the release branch", worktree: true, ...selector },
+      });
+
+      await expect(pending).rejects.toThrow("its children share that folder");
+    },
+  );
+
   it("refuses a same-agent child that would inherit an admitted repository checkout", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({
       parentRepositoryWorkspaceId: "repository-workspace-1",

@@ -226,6 +226,11 @@ export async function maybeSpawnVisibleSession(
   const requesterEntry = controllerTarget.store[controllerTarget.canonicalKey];
   // A placed parent in an existing device folder keeps its children in that folder.
   const inheritedDeviceFolder = inheritedPlacement ? requesterEntry?.deviceFolder : undefined;
+  if (inheritedDeviceFolder && (worktreeName !== undefined || worktreeBaseRef)) {
+    throw new ToolInputError(
+      "This session works in an existing device folder, and its children share that folder. Omit worktreeName and worktreeBaseRef.",
+    );
+  }
   const callerDepth = await getSubagentDepthFromSessionStoreInWorker(requesterKey, {
     cfg,
     agentId: params.options?.requesterAgentIdOverride,
