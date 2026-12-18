@@ -9009,6 +9009,7 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: [nil, false, true] as [Bool?])
+    @MainActor
     func `composer web search cannot override a globally disabled baseline`(_ webSearch: Bool?) async throws {
         let catalog = OpenClawChatComposerCapabilityCatalog(
             sessionSettingsAvailable: true,
@@ -9024,14 +9025,15 @@ struct ChatViewModelTests {
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
+        await waitForObservedState { vm.composerCapabilityState.phase != .loading }
 
-        #expect(await MainActor.run { !vm.composerWebSearchEnabled })
-        await MainActor.run { vm.toggleComposerWebSearch() }
+        #expect(!vm.composerWebSearchEnabled)
+        vm.toggleComposerWebSearch()
 
-        #expect(await transport.sessionSettingsPatches().isEmpty)
-        #expect(await MainActor.run { !vm.composerWebSearchEnabled })
-        #expect(await MainActor.run { vm.composerWebSearchMutationDisabledReason } ==
+        #expect(!vm.composerWebSearchEnabled)
+        #expect(vm.composerWebSearchMutationDisabledReason ==
             "Web search is off in the Gateway configuration.")
+        #expect(await transport.sessionSettingsPatches().isEmpty)
     }
 
     @Test func `composer capability mutation rejects a replaced session before dispatch`() async throws {
