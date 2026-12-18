@@ -36,11 +36,14 @@ export class GitHubPublicationKnownFailure extends Error {
   readonly failure: PublicationFailure;
   constructor(
     message: string,
-    failure: { code: GitHubPublicationFailureCode },
+    failure: { code: GitHubPublicationFailureCode; nextAction?: string },
     readonly rejection?: GitHubPublicationSelectionRejectedErrorDetails,
   ) {
     super(message);
-    this.failure = { code: failure.code, nextAction: gitHubPublicationNextAction(message) };
+    this.failure = {
+      code: failure.code,
+      nextAction: failure.nextAction ?? gitHubPublicationNextAction(message),
+    };
   }
 }
 
@@ -80,12 +83,17 @@ export class GitHubPublicationWorkspaceChangedError extends GitHubPublicationKno
   }
 }
 
-export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownFailure {
-  constructor() {
-    super(
-      "The published branch has commits this session does not have; call prepare_pr with this PR's URL to merge them first",
-      { code: "push_rejected" },
-    );
+export class GitHubPublicationBranchCheckError extends GitHubPublicationKnownFailure {
+  constructor(pullRequestUrl: string, outcome: "not_included" | "inconclusive") {
+    const cause =
+      outcome === "not_included"
+        ? "This session doesn’t include the pull request’s current commit."
+        : "OpenClaw couldn’t check whether this session includes the pull request’s current commit.";
+    const action =
+      outcome === "not_included"
+        ? `Review the pull request at ${pullRequestUrl} and bring its changes into this session before publishing.`
+        : `Ask the agent to check the pull request at ${pullRequestUrl} against this session.`;
+    super(cause, { code: "push_rejected", nextAction: `${cause} ${action}` });
   }
 }
 

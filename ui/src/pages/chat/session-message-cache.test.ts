@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
   createChatWidgetLayout,
-  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   observeChatCache,
   readChatMessagesFromCache,
   readChatSessionSnapshot,

@@ -112,8 +112,8 @@ function expectCredential(current: Fixture, key: string) {
   expect([current.readPersisted(), current.read()]).toEqual([credential(key), credential(key)]);
 }
 
-function expectDenied(authority: Fixture["authority"], message = "authority is unavailable") {
-  expect(() => authority.readCurrentCredential()).toThrow(message);
+function expectDenied(authority: Fixture["authority"]) {
+  expect(() => authority.readCurrentCredential()).toThrow("authority is unavailable");
 }
 
 function withCommit(current: Fixture, observe: () => void, operation: () => void) {

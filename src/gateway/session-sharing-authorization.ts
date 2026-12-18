@@ -130,6 +130,10 @@ export function prepareSessionMutationAuthorizationRequest(
     params.method === "sessions.patchMany" && isRecord(params.requestParams)
       ? params.requestParams.patch
       : params.requestParams;
+  const movesSidebarSession =
+    (params.method === "sessions.patch" || params.method === "sessions.patchMany") &&
+    isRecord(patch) &&
+    Object.hasOwn(patch, "sidebarParentKey");
   const requiresCommunicationAuthority =
     ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
     isRecord(patch) &&
@@ -176,9 +180,14 @@ export function prepareSessionMutationAuthorizationRequest(
     targetOwnership: {
       requireOwner:
         requiresCommunicationAuthority ||
+        movesSidebarSession ||
         isSessionArchiveMutation(params.method, params.requestParams) ||
         params.method === "worktrees.restore",
-      ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
+      ownerAction: requiresCommunicationAuthority
+        ? "change communication settings"
+        : movesSidebarSession
+          ? "move sessions in the sidebar"
+          : undefined,
       ownerRefusalMessage:
         params.method === "worktrees.restore"
           ? operatorRefusalText("workspace-not-owned", "restore this workspace")
@@ -419,32 +428,6 @@ export function findPreparedSharingTarget(
   return params.preparedTargets?.find(
     (target) => target.sessionKey === sessionKey && target.agentId === agentId,
   );
-}
-
-export function bindSessionMutationSharingReader(
-  authorization: SessionMutationAuthorization,
-  params: SessionMutationAuthorizationParams,
-  targets: readonly AuthorizedSessionMutationTarget[],
-): void {
-  if (!params.preparedTargets) {
-    return;
-  }
-  authorization.readTargetSharing = (targetRef) => {
-    const expected = targets.find(
-      (target) =>
-        target.resolved?.canonicalKey === targetRef.sessionKey &&
-        target.resolved.agentId === targetRef.agentId,
-    );
-    if (!expected) {
-      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey);
-    }
-    authorization.assertTargetCurrent(expected);
-    const retained = findPreparedSharingTarget(params, expected);
-    if (!retained) {
-      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey);
-    }
-    return retained.read();
-  };
 }
 
 export async function withCurrentSessionSharingSource<T>(params: {

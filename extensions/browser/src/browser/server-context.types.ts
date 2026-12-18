@@ -94,6 +94,7 @@ export type ProfileContext = {
       requireDurableOwnership?: boolean;
       sessionKey?: string;
       inFlightSelectionToken?: symbol;
+      muted?: boolean;
     },
   ) => Promise<BrowserOpenResult>;
   labelTab: (targetId: string, label: string) => Promise<BrowserTab>;

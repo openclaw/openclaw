@@ -3,7 +3,10 @@ import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
-import { hasCompletionMessageSessionSpawn } from "../accepted-session-spawn.js";
+import {
+  hasAcceptedSessionSpawn,
+  hasCompletionMessageSessionSpawn,
+} from "../accepted-session-spawn.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
   sanitizeAgentRunTerminalReply,
@@ -23,6 +26,7 @@ import {
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
+  hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
@@ -387,6 +391,7 @@ export function buildBlockedCliRunResult(params: {
       finalAssistantVisibleText: message,
       finalAssistantRawText: message,
       livenessState: "blocked",
+      providerStarted: false,
       terminalReply: sanitizeAgentRunTerminalReply(message),
       error: {
         kind: "hook_block",
@@ -458,6 +463,7 @@ export function buildCliDeliveredFailure(params: {
       durationMs: Date.now() - context.started,
       systemPromptReport: context.systemPromptReport,
       terminalReply,
+      providerStarted: true,
       stopReason: "error",
       error: { kind: "incomplete_turn", message, fallbackSafe: false },
       ...buildCliExecutionMetadata(context, { result: "error", reason: message }),
@@ -592,6 +598,13 @@ export function buildCliRunResult(params: {
         ? (runParams.sessionId ?? "")
         : (effectiveCliSessionId ?? runParams.sessionId ?? "");
   const yielded = output.yielded === true;
+  const authoredSilenceRequiresResult =
+    !terminalInterruption &&
+    !yielded &&
+    preparedReply.terminalReply.disposition === "silent" &&
+    !hasAcceptedSessionSpawn(output.acceptedSessionSpawns) &&
+    !hasVisibleOutboundDeliveryEvidence(output) &&
+    resolveReplyCompletion(replyExpectation, "silent").outcome === "missing";
   const presentationHiddenRequiredReply =
     !terminalInterruption &&
     !yielded &&
@@ -600,7 +613,8 @@ export function buildCliRunResult(params: {
     (payloadsWithToolMedia?.length ?? 0) > 0 &&
     (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     resolveReplyCompletion(replyExpectation, "empty").outcome === "missing";
-  const stopReason = presentationHiddenRequiredReply
+  const requiredReplyIncomplete = presentationHiddenRequiredReply || authoredSilenceRequiresResult;
+  const stopReason = requiredReplyIncomplete
     ? "error"
     : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "completed"));
   const resultPayloads = presentationHiddenRequiredReply
@@ -654,11 +668,11 @@ export function buildCliRunResult(params: {
     meta: {
       durationMs: Date.now() - context.started,
       ...(output.finalPromptText ? { finalPromptText: output.finalPromptText } : {}),
-      ...(!presentationHiddenRequiredReply && finalAssistantVisibleText
+      ...(!requiredReplyIncomplete && finalAssistantVisibleText
         ? { finalAssistantVisibleText }
         : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
-      terminalReply: presentationHiddenRequiredReply
+      terminalReply: requiredReplyIncomplete
         ? { disposition: "empty" as const }
         : preparedReply.terminalReply,
       terminalReplyExpectation: replyExpectation,
@@ -666,7 +680,7 @@ export function buildCliRunResult(params: {
         ? { finalAssistantMessageRawText: rawFinalText }
         : {}),
       systemPromptReport: context.systemPromptReport,
-      ...(presentationHiddenRequiredReply
+      ...(requiredReplyIncomplete
         ? { stopReason }
         : terminalInterruption
           ? {
@@ -682,23 +696,21 @@ export function buildCliRunResult(params: {
             : {}),
       ...(output.yieldAcknowledgment ? { yieldAcknowledgment: output.yieldAcknowledgment } : {}),
       ...buildCliExecutionMetadata(context, {
-        result: presentationHiddenRequiredReply
-          ? "error"
-          : (terminalInterruption?.reason ?? "success"),
-        ...(presentationHiddenRequiredReply
+        result: requiredReplyIncomplete ? "error" : (terminalInterruption?.reason ?? "success"),
+        ...(requiredReplyIncomplete
           ? { reason: MISSING_REPLY_NOTICE_TEXT }
           : terminalInterruption
             ? { reason: formatCliTerminalInterruption(terminalInterruption) }
             : {}),
       }),
       completion: {
-        finishReason: presentationHiddenRequiredReply
+        finishReason: requiredReplyIncomplete
           ? "error"
           : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "stop")),
         stopReason,
         refusal: false,
       },
-      ...(presentationHiddenRequiredReply
+      ...(requiredReplyIncomplete
         ? {
             error: {
               kind: "incomplete_turn" as const,
@@ -708,6 +720,7 @@ export function buildCliRunResult(params: {
           }
         : {}),
       ...(output.toolSummary ? { toolSummary: output.toolSummary } : {}),
+      providerStarted: true,
       agentMeta: {
         sessionId: agentSessionId,
         provider: runParams.modelProvider ?? runParams.provider,

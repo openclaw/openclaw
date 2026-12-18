@@ -750,6 +750,43 @@ suite.define(() => {
     }
   });
 
+  it("reorders personal pins but nests an existing child dropped on a pinned chat", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const target = sessionRow("agent:main:dashboard:target", "Target", 4);
+        const first = sessionRow("agent:main:dashboard:first", "First", 3);
+        const child = sessionRow("agent:main:dashboard:child", "Child", 2, {
+          parentSessionKey: first.key,
+        });
+        const other = sessionRow("agent:main:dashboard:other", "Other", 1);
+        await seedPersonalSessionPins(page, [target.key]);
+        const gateway = await installMockGateway(page, {
+          sessions: [target, { ...first, childSessions: [child.key] }, child, other],
+          sessionKey: child.key,
+          sessionInfo: child,
+        });
+        const row = (key: string) =>
+          page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+        const pins = page.locator('[data-session-section="pinned"] .sidebar-recent-session');
+        const order = () =>
+          pins.evaluateAll((rows) =>
+            rows.map((element) => element.getAttribute("data-session-key")),
+          );
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, child.key));
+        await row(other.key).dragTo(row(target.key), { targetPosition: { x: 40, y: 3 } });
+        await expect.poll(order).toEqual([other.key, target.key]);
+        await row(target.key).dragTo(row(other.key), { targetPosition: { x: 40, y: 14 } });
+        await expect.poll(order).toEqual([target.key, other.key]);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+        await row(child.key).dragTo(row(other.key));
+        await expect
+          .poll(async () => (await gateway.getRequests("sessions.patch")).map((r) => r.params))
+          .toEqual([expect.objectContaining({ key: child.key, sidebarParentKey: other.key })]);
+      },
+    );
+  });
+
   it("lists a personal pin once in Pinned and presents its pin state", async () => {
     const context = await suite.browser.newContext({
       colorScheme: "dark",

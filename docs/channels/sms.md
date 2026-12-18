@@ -279,12 +279,7 @@ Set `defaultTo` when automation or agent-initiated delivery should have a defaul
 
 ## Access control
 
-`channels.sms.dmPolicy` controls direct SMS access:
-
-- `pairing` (default): unknown senders get a pairing code; approve with `openclaw pairing approve sms <CODE>`.
-- `allowlist`: only senders in `allowFrom` are processed. An empty `allowFrom` rejects every sender (the Gateway logs a startup warning).
-- `open`: config validation requires `allowFrom` to include `"*"`. Without the wildcard, only listed numbers can chat.
-- `disabled`: all inbound DMs are dropped.
+`channels.sms.dmPolicy` (default `pairing`) and `channels.sms.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Approve pairing codes with `openclaw pairing approve sms <CODE>`. Under `allowlist`, an empty `allowFrom` rejects every sender and the Gateway logs a startup warning.
 
 `allowFrom` entries should be E.164 phone numbers such as `+15551234567`. `sms:` and `twilio-sms:` prefixes are accepted and normalized. For a private assistant, prefer `dmPolicy: "allowlist"` with explicit phone numbers:
 

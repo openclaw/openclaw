@@ -53,6 +53,111 @@ describe("session descriptor reads", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("skips snapshot reads when there are no descriptors to invalidate", async () => {
+    const next = { ...initial, updatedAt: 2, label: "Updated" };
+    let reads = 0;
+    const payload = {
+      reason: "activity-summary",
+      get session() {
+        reads += 1;
+        return next;
+      },
+      ancestorSessions: [],
+    };
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+
+    await h.sessions.describe({ key });
+    h.event("sessions.changed", payload);
+    expect(await h.sessions.describe({ key })).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+
+    h.event("chat.metadata.changed", {});
+    reads = 0;
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+  });
+
+  it("reads the primary snapshot once per descriptor update", async () => {
+    await h.sessions.describe({ key });
+    let timestampReads = 0;
+    let revision = 2;
+    const payload = {
+      reason: "activity-summary",
+      session: {
+        ...initial,
+        get updatedAt() {
+          timestampReads += 1;
+          return revision;
+        },
+      },
+      ancestorSessions: [],
+    };
+    for (const updatedAt of [2, 3]) {
+      revision = updatedAt;
+      timestampReads = 0;
+      h.event("sessions.changed", payload);
+      expect(timestampReads).toBe(1);
+      expect(await h.sessions.describe({ key })).toEqual({ session: { ...initial, updatedAt } });
+    }
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("skips unchanged ancestor references when updating saved details", async () => {
+    const first = await h.sessions.describe({ key });
+    let reads = 0;
+    const child = { ...initial, key: "agent:main:child", sessionId: "child", spawnedBy: key };
+    const reference = {
+      get key() {
+        reads += 1;
+        return key;
+      },
+      sessionId: initial.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: child,
+      ancestorSessions: [],
+      ancestorSessionRefs: [reference],
+    });
+    expect(reads).toBe(0);
+    expect(await h.sessions.describe({ key })).toEqual(first);
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("checks descriptor agents only for matching session keys", async () => {
+    const globalRow = { ...initial, key: "global", kind: "global" as const, agentId: "work" };
+    h.setRow(globalRow);
+    let agentReads = 0;
+    const params = {
+      key: globalRow.key,
+      get agentId() {
+        agentReads += 1;
+        return "work";
+      },
+    };
+    await h.sessions.describe(params);
+    agentReads = 0;
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: initial,
+      ancestorSessions: [],
+    });
+    expect(agentReads).toBe(0);
+
+    const next = { ...globalRow, updatedAt: 2, label: "Work" };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      agentId: "main",
+      session: { ...globalRow, agentId: "main" },
+      ancestorSessions: [next],
+    });
+    expect(await h.sessions.describe(params)).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
     await h.sessions.refresh({ agentId: "main" });
     const first = await h.sessions.describe({ key });

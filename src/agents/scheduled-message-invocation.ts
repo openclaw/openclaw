@@ -66,6 +66,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
     onFilter?: (event: ToolPolicyFilterEvent) => void,
     scope: "turn" | "session" = "turn",
     listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
+    includeParticipation = true,
   ): AnyAgentTool[] => {
     const currentPolicies =
       currentProfile === params.capabilityProfile && !listing
@@ -91,6 +92,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
               : policies.inheritedToolPolicy,
         },
         includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
+        includeParticipation,
         unavailableCoreToolReason,
       }),
       declaredToolAllowlist,

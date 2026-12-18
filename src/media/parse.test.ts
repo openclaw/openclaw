@@ -911,10 +911,63 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
-  it("lifts a linked HTML page so the attachment policy decides", () => {
+  it("lifts a standalone sandbox link from a Codex-runtime CSV reply", () => {
     expect(
-      splitMediaFromOutput("See [report](file:///tmp/openclaw/report.html#summary).").mediaUrls,
+      splitMediaFromOutput(
+        "[Download store-c-cancelled.csv](sandbox:/workspace/reports/store-c-cancelled.csv)\n\nSaved as `reports/store-c-cancelled.csv`.",
+      ),
+    ).toMatchObject({
+      text: "Saved as `reports/store-c-cancelled.csv`.",
+      mediaUrls: ["file:///workspace/reports/store-c-cancelled.csv"],
+    });
+  });
+
+  it.each(["\n", "\r\n", "\r"])("lifts a standalone link after a %j line break", (newline) => {
+    expect(
+      splitMediaFromOutput(`Export ready${newline}[Download](file:///workspace/export.csv)`),
+    ).toMatchObject({ text: "Export ready", mediaUrls: ["file:///workspace/export.csv"] });
+  });
+
+  it("lifts a standalone linked HTML page so the attachment policy decides", () => {
+    expect(
+      splitMediaFromOutput("Report:\n[report](file:///tmp/openclaw/report.html#summary)").mediaUrls,
     ).toEqual(["file:///tmp/openclaw/report.html#summary"]);
+  });
+
+  it.each([
+    "Added entry to [stack.toml](file:///srv/app/stack.toml).",
+    "verified ([status.json](file:///srv/app/status.json), [OPS.md](file:///srv/app/OPS.md)):",
+    "Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here.",
+    "- [notes.md](file:///srv/app/notes.md)",
+    "See **[Download ZIP](file:///workspace/report.zip)** for the full report.",
+  ])("keeps an inline file citation as authored text: %s", (text) => {
+    const parsed = splitMediaFromOutput(text);
+    expect(parsed.text).toBe(text);
+    expect(parsed.mediaUrls).toBeUndefined();
+    expect(parsed.rejectedMediaCount).toBeUndefined();
+  });
+
+  it("lifts only the standalone link when a reply both cites and sends files", () => {
+    const text = [
+      "I updated [stack.toml](file:///srv/app/stack.toml) and wrote the export.",
+      "",
+      "[Download export.zip](file:///srv/app/export.zip)",
+    ].join("\n");
+    expect(splitMediaFromOutput(text)).toMatchObject({
+      text: "I updated [stack.toml](file:///srv/app/stack.toml) and wrote the export.",
+      mediaUrls: ["file:///srv/app/export.zip"],
+    });
+  });
+
+  it("still attaches a MEDIA line beside an inline citation", () => {
+    expect(
+      splitMediaFromOutput(
+        "Built from [main.ts](file:///srv/app/main.ts).\nMEDIA:/srv/app/out/report.pdf",
+      ),
+    ).toMatchObject({
+      text: "Built from [main.ts](file:///srv/app/main.ts).",
+      mediaUrls: ["/srv/app/out/report.pdf"],
+    });
   });
 
   it("keeps selected file links and their nested images as authored text", () => {
@@ -937,9 +990,9 @@ describe("explicit Markdown file attachments", () => {
 
   it("lifts a sandbox path link like the matching file link", () => {
     expect(
-      splitMediaFromOutput("Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here."),
+      splitMediaFromOutput("Saved:\n[orders.csv](sandbox:/workspace/reports/orders.csv)"),
     ).toMatchObject({
-      text: "Saved here.",
+      text: "Saved:",
       mediaUrls: ["file:///workspace/reports/orders.csv"],
     });
   });
@@ -960,11 +1013,10 @@ describe("explicit Markdown file attachments", () => {
 
   it("removes emphasis belonging only to a linked attachment", () => {
     const url = "file:///workspace/report.zip";
-    const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
+    const parsed = splitMediaFromOutput(`**[Download ZIP](${url})**\nSee the **full report**.`);
     expect(parsed.segments).toEqual([
-      { type: "text", text: "See" },
       { type: "media", url },
-      { type: "text", text: "for the **full report**." },
+      { type: "text", text: "See the **full report**." },
     ]);
   });
 

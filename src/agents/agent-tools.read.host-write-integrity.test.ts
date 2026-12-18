@@ -201,6 +201,62 @@ describe("unrestricted host tool writes", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "leaves failed first saves absent and retryable",
+    async () => {
+      tempDir = tempDirs.make("openclaw-host-first-save-");
+      const script = `
+      import assert from "node:assert/strict";
+      import { createHostWorkspaceWriteTool } from "./src/agents/agent-tools.read.ts";
+      import { createApplyPatchTool } from "./src/agents/apply-patch.ts";
+      const cwd = process.argv[1];
+      const line = "x".repeat(65536);
+      const write = createHostWorkspaceWriteTool(cwd, { workspaceOnly: false });
+      const patch = createApplyPatchTool({ cwd, workspaceOnly: false });
+      await assert.rejects(write.execute("write", { path: "written.txt", content: line }), { code: "EFBIG" });
+      await assert.rejects(patch.execute("add", { input: "*** Begin Patch\\n*** Add File: added.txt\\n+" + line + "\\n*** End Patch" }), { code: "EFBIG" });
+    `;
+      execFileSync(
+        "bash",
+        [
+          "-ec",
+          'trap "" XFSZ; ulimit -f 16; exec "$@"',
+          "bash",
+          process.execPath,
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          script,
+          tempDir,
+        ],
+        {
+          env: { ...process.env, TSX_DISABLE_CACHE: "1" },
+          timeout: 15000,
+        },
+      );
+      expect(await fs.readdir(tempDir)).toEqual([]);
+      const line = "x".repeat(65536);
+      await write(path.join(tempDir, "written.txt"), line);
+      await createApplyPatchTool({ cwd: tempDir, workspaceOnly: false }).execute("add", {
+        input: "*** Begin Patch\n*** Add File: added.txt\n+" + line + "\n*** End Patch",
+      });
+      expect(await fs.readFile(path.join(tempDir, "written.txt"), "utf8")).toBe(line);
+      expect(await fs.readFile(path.join(tempDir, "added.txt"), "utf8")).toBe(line + "\n");
+    },
+    20000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "preserves a literal POSIX filename on first save",
+    async () => {
+      tempDir = tempDirs.make("openclaw-host-literal-");
+      const filePath = path.join(tempDir, "a:notes.txt");
+      await write(filePath, "notes");
+      expect(await fs.readFile(filePath, "utf8")).toBe("notes");
+    },
+  );
+
   it("writes empty content", async () => {
     const filePath = await createFile("replace me\n");
     await write(filePath, "");

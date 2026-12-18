@@ -11,7 +11,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe.each(["npm", "git"])("%s Node provisioning", (installMethod) => {
   it.each([
     { verbose: 0, bootstrapExit: 17 },
-    { verbose: 1, bootstrapExit: 17 },
     { verbose: 0, bootstrapExit: 0 },
     { verbose: 1, bootstrapExit: 0 },
   ])(

@@ -294,10 +294,9 @@ function expectBrowserFacadeSourceContract(contract: BrowserHelperContract) {
 }
 
 function isGeneratedBundledFacadeSubpath(subpath: string): boolean {
-  const source = readPluginSdkSource(subpath);
-  return (
-    source.startsWith("// Manual facade.") &&
-    sourceMentionsIdentifier(source, "loadBundledPluginPublicSurfaceModuleSyncCore")
+  return sourceMentionsIdentifier(
+    readPluginSdkSource(subpath),
+    "loadBundledPluginPublicSurfaceModuleSyncCore",
   );
 }
 
@@ -477,7 +476,6 @@ describe("plugin-sdk subpath exports", () => {
         ],
         "memory-core-host-runtime-core": [
           'export * from "../../packages/memory-host-sdk/src/runtime-core.js";',
-          "recordMemoryArtifactWriteProvenance",
         ],
         "memory-core-host-runtime-files": [
           'export * from "../../packages/memory-host-sdk/src/runtime-files.js";',

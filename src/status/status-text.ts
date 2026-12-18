@@ -18,7 +18,10 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
-import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import {
+  resolveModelProfileSelection,
+  prepareCandidateModelProfile,
+} from "../agents/model-profile-selection.js";
 import {
   hasBuiltInReasoningDefault,
   resolveBuiltInModelProfile,
@@ -594,6 +597,11 @@ export async function buildStatusReplyParts(
     modelRefs.active.model || model,
   );
   const sessionThinkingLevel = normalizeThinkLevel(sessionEntry?.thinkingLevel);
+  const profileRuntime =
+    effectiveHarness === "openclaw" ? "embedded" : (effectiveHarness ?? "embedded");
+  const profileSelection = resolveModelProfileSelection(cfg, statusAgentId);
+  const configuredProfile = profileSelection?.agent ?? profileSelection?.defaults;
+  const hasExplicitProfile = configuredProfile !== undefined && configuredProfile !== "auto";
   const canPrepareThinkingProfile =
     (resolvedThinkLevel === undefined || params.thinkingExplicit === false) &&
     sessionThinkingLevel === undefined &&
@@ -601,17 +609,25 @@ export async function buildStatusReplyParts(
     selectedCatalogEntry !== undefined &&
     effectiveHarness !== undefined &&
     (effectiveHarness === "openclaw" || selectedCatalogEntry.nativeRuntime === effectiveHarness) &&
-    hasBuiltInReasoningDefault(selectedLookupProvider);
+    (hasExplicitProfile || hasBuiltInReasoningDefault(selectedLookupProvider, profileRuntime));
+  // Validate named profiles even with explicit thinking, but only once native identity is known.
+  const canPrepareProfile =
+    effectiveHarness !== undefined &&
+    (effectiveHarness === "openclaw" || selectedCatalogEntry?.nativeRuntime === effectiveHarness) &&
+    (hasExplicitProfile || canPrepareThinkingProfile);
   const nativeThinkingRegistry =
-    canPrepareThinkingProfile && effectiveHarness !== "openclaw"
+    canPrepareProfile && effectiveHarness !== "openclaw"
       ? (owner?.pluginRegistry ?? getActivePluginRegistry())
       : undefined;
-  const statusProfile = canPrepareThinkingProfile
+  const statusProfile = canPrepareProfile
     ? prepareCandidateModelProfile({
+        config: cfg,
+        agentId: statusAgentId,
         provider: selectedLookupProvider,
         modelId: selectedLookupModel,
-        wireModelId: selectedCatalogEntry.id,
-        modelParams: selectedCatalogEntry.params,
+        wireModelId: selectedCatalogEntry?.id,
+        selectedModel: selectedCatalogEntry,
+        modelParams: selectedCatalogEntry?.params,
         runtime: effectiveHarness,
         policy:
           effectiveHarness === "openclaw"
@@ -626,8 +642,9 @@ export async function buildStatusReplyParts(
       })
     : undefined;
   const statusThinkingSelection =
+    canPrepareThinkingProfile &&
     statusProfile?.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level !==
-    undefined
+      undefined
       ? (await loadThinkingLevelRuntime()).resolveThinkingSelectionForModel({
           provider: selectedLookupProvider,
           model: selectedLookupModel,
@@ -769,6 +786,7 @@ export async function buildStatusReplyParts(
     resolvedElevated: resolvedElevatedLevel,
     modelAuth: selectedModelAuth,
     selectedEndpoint: selectedResolution.endpoint,
+    selectedUnavailableReason: selectedResolution.unavailableReason,
     selectedCacheKey,
     activeModelAuth,
     uptimeValue: buildStatusUptimeValue(),
@@ -811,16 +829,27 @@ export async function buildStatusReplyParts(
   let preparedTextVerbosity: ReturnType<typeof resolveOpenAITextVerbosity>;
   if (verbosityProvider === "openai" && verbosityModel) {
     const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
-    const modelProfile = resolveBuiltInModelProfile(
-      {
-        providerId: verbosityProvider,
-        canonicalModelId: verbosityModel,
-        runtime: effectiveHarness === "openclaw" ? "embedded" : (effectiveHarness ?? "embedded"),
-        task: "chat",
-      },
-      undefined,
-      profilePolicy,
-    );
+    const profileContext = statusProfile?.modelProfile.resolved.context;
+    const modelProfile =
+      statusProfile &&
+      profileContext?.providerId === verbosityProvider &&
+      profileContext.canonicalModelId === verbosityModel &&
+      profileContext.runtime === profileRuntime
+        ? statusProfile.modelProfile
+        : resolveBuiltInModelProfile(
+            {
+              providerId: verbosityProvider,
+              canonicalModelId: verbosityModel,
+              runtime: profileRuntime,
+              task: "chat",
+            },
+            effectiveHarness === "openclaw" ||
+              (effectiveHarness !== undefined &&
+                initialActiveCatalogEntry?.nativeRuntime === effectiveHarness)
+              ? profileSelection
+              : undefined,
+            profilePolicy,
+          );
     preparedTextVerbosity = resolveOpenAITextVerbosity(
       resolveExtraParams({
         cfg,

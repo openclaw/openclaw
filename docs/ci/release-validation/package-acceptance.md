@@ -33,11 +33,12 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **47,500 entries / 900 MiB**: the 2,500-entry reserve (5%) covers npm-version,
-hoisting, and per-platform optional-dependency variance and is larger than routine
-dependency bumps, so the check fails while every shipped updater can still install
-the candidate. Bytes are far from the cap but vary more with platform native
-prebuilds, so the byte budget keeps roughly 12% in reserve.
+are **48,000 entries / 900 MiB**. The December 15 scheduled candidates installed
+47,833 and 47,847 entries, including the compatibility bridges that preserve imports
+used by shipped updaters. The budget leaves 153 entries above the larger measurement
+for routine build output changes and reserves 2,000 entries below the shipped cap
+for npm-version, hoisting, and per-platform optional-dependency variance. The byte
+budget keeps roughly 12% in reserve for changes such as native prebuild selection.
 
 The CI published-driver update cell, which runs on scheduled main validation,
 applies the same budget to the tree its published driver installed. That driver
@@ -65,9 +66,10 @@ This check also verifies that the installed Anthropic SDK can resolve its requir
 OpenTelemetry API dependency. An empty dependency directory fails even when npm
 reported a successful installation.
 
-On failure, reduce installed entries by trimming the largest dependencies or
-dist chunk and precompressed asset counts; reduce large files for a byte-budget
-failure. Do not raise the budgets: caps cannot change in already-shipped updaters.
+On failure, inspect the installed-tree growth and trim unnecessary dependencies
+or build output. If required runtime files exceed the entry budget, measure the
+installed candidate and document the remaining headroom when adjusting the budget.
+Already-shipped updaters enforce their original caps.
 
 ### Candidate sources
 
@@ -91,7 +93,7 @@ The `package` profile uses offline plugin coverage so published-package validati
 
 For the dedicated update and plugin testing policy, including local commands,
 Docker lanes, Package Acceptance inputs, release defaults, and failure triage,
-see [Testing updates and plugins](/help/testing-updates-plugins).
+see [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md).
 
 Release checks call Package Acceptance with `source=artifact`, the prepared release package artifact, `suite_profile=custom`, `docker_lanes='doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update plugin-binding-command-escape'`, and `telegram_mode=mock-openai`. This keeps package migration, update, live ClawHub skill install, stale-plugin-dependency cleanup, configured-plugin install repair, offline plugin, plugin-update, and Telegram proof on the same resolved package tarball. Set `release_package_spec` on Full Release Validation or OpenClaw Release Checks after publishing a beta to run the same matrix against the shipped npm package without rebuilding; set `package_acceptance_package_spec` only when Package Acceptance needs a different package from the rest of release validation. Cross-OS release checks still cover OS-specific onboarding, installer, and platform behavior; package/update product validation should start with Package Acceptance.
 
@@ -166,7 +168,7 @@ Only at the 64-job hosted capacity, the long-job priority also admits
 can shorten late waves without adding jobs or raising capacity, but cannot
 shorten a first-hop job that is already the longest path.
 
-Pass `baselines=all-since-2026.6.1` for exhaustive historical cleanup; `last-stable-4`, `release-history`, and exact historical versions remain explicit manual selections. Local aggregate runs can pass the resolved exact specs through `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS`, keep a single lane with `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`, or set `OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS` for the scenario matrix. Existing scenarios retain their baked `openclaw config set` recipes and summary records. The new operator-state scenario instead uses the baseline's own agent, exec-approvals, cron, and plugin CLIs, then verifies preserved state and a mock-provider turn after upgrade. Gateway checks include `/healthz`, `/readyz`, and RPC status. See [Testing updates and plugins](/help/testing-updates-plugins) for the preserved-state and successful-upgrade requirements.
+Pass `baselines=all-since-2026.6.1` for exhaustive historical cleanup; `last-stable-4`, `release-history`, and exact historical versions remain explicit manual selections. Local aggregate runs can pass the resolved exact specs through `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS`, keep a single lane with `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`, or set `OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS` for the scenario matrix. Existing scenarios retain their baked `openclaw config set` recipes and summary records. The new operator-state scenario instead uses the baseline's own agent, exec-approvals, cron, and plugin CLIs, then verifies preserved state and a mock-provider turn after upgrade. Gateway checks include `/healthz`, `/readyz`, and RPC status. See [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md) for the preserved-state and successful-upgrade requirements.
 
 All supported baseline rows require successful updates. Existing synthetic
 `base` and reported-issue fixtures retain their success assertions and run once

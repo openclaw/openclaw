@@ -61,7 +61,6 @@ it("spools simulator commands and retains iOS failure evidence", () => {
     jobs: Record<string, { steps: Step[] }>;
   };
   const steps = workflow.jobs["ios-build"]!.steps;
-  // Suite selection and execution belong to ios-lifecycle-workflow.test.ts.
   const commands = steps
     .filter((step) => step.name.endsWith("simulator tests"))
     .flatMap((step) => (step.run ?? "").split("\n"))

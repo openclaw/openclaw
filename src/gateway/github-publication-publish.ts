@@ -19,6 +19,7 @@ import {
   readGitHubPublicationBaseSha,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
+import { gitHubPublicationUpdateTargetMatches } from "./github-publication-receipt.js";
 import {
   hasGitHubPublicationWorkflowChanges,
   prepareGitHubPublicationWorkflowGuard,
@@ -90,6 +91,7 @@ export async function publishGitHubWorktree(params: {
   readCurrentEntry: () => InternalSessionEntry | undefined;
   identity: PreparedGitHubPublicationIdentity;
   target: GitHubPublicationTarget;
+  updateTargetDigest?: string;
   lastPublishedHead?: string | null;
   requesterProfileId?: string;
   participantDisplayName?: string;
@@ -162,6 +164,28 @@ export async function publishGitHubWorktree(params: {
         { env: transportEnv },
       )
     ).stdout.split(/\s/u, 1)[0] ?? "";
+
+  const findOpenPullRequest = async () => {
+    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
+    const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
+    const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
+    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+  };
+  let existing = target.pullRequestUrl;
+  if (params.updateTargetDigest !== undefined) {
+    if (!existing) {
+      existing = await findOpenPullRequest();
+      if (existing) {
+        await params.assertPullRequestReuse?.(existing);
+      }
+    }
+    if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
+      throw new GitHubPublicationKnownFailure(
+        "The requested PR is not open on this publishing branch. No replacement PR was created.",
+        { code: "github_rejected" },
+      );
+    }
+  }
 
   const snapshot =
     params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
@@ -251,7 +275,6 @@ export async function publishGitHubWorktree(params: {
   const { login, accountId } = identity.account;
   const email = `${accountId}+${login}@users.noreply.github.com`;
   const signoff = `Signed-off-by: ${login} <${email}>`;
-  const headMessage = await git(["log", "-1", "--format=%B", headCommit]);
   const content = await prepareGitHubPublicationContent({
     row: { ...row, branch: target.branch },
     requesterProfileId: params.requesterProfileId,
@@ -264,25 +287,81 @@ export async function publishGitHubWorktree(params: {
     defaultDescription: "Published from an OpenClaw session.",
     emptyMarkerSignoff: treeChanged ? undefined : signoff,
     history: { cwd, base: baseCommit, head: headCommit, run: runPublicationCommand },
-    existingPullRequest: target.pullRequestUrl,
+    existingPullRequest: existing,
   });
-  const headMarker = headMessage.trimEnd().split("\n").at(-1) ?? "";
-  const headCarriesCredit =
-    headMarker.startsWith("OpenClaw-Publication: ") &&
-    (content.trailers.length === 0 ||
-      hasGitHubPublicationMessageFooter(headMessage, content.trailers, headMarker) ||
-      hasGitHubPublicationMessageFooter(headMessage, [...content.trailers, signoff], headMarker));
+  const canReuseHead = async () => {
+    const raw = await git(["cat-file", "commit", headCommit]);
+    const separator = raw.indexOf("\n\n");
+    const headers = raw.slice(0, separator);
+    if (!params.materialized && headers.includes("\ngpgsig -----BEGIN SSH SIGNATURE-----\n")) {
+      if (content.trailers.length === 0) {
+        return true;
+      }
+      const trailers = await git([
+        "-c",
+        "trailer.separators=:",
+        "log",
+        "-1",
+        "--no-show-signature",
+        "--encoding=UTF-8",
+        "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
+        headCommit,
+      ]);
+      const credit = new Set(trailers.split("\0").map((value) => `Co-authored-by: ${value}`));
+      if (!content.trailers.every((line) => credit.has(line))) {
+        throw new GitHubPublicationKnownFailure(
+          published === headCommit
+            ? "Add the required contributor trailers in a new signed commit on top of the published head, then retry"
+            : "Add the required contributor trailers to the unpublished commit, re-sign it, then retry",
+          { code: "identity_changed" },
+        );
+      }
+      return true;
+    }
+    const matchesMarker = (message: string) => {
+      const marker = message.trimEnd().split("\n").at(-1) ?? "";
+      return (
+        marker.startsWith("OpenClaw-Publication: ") &&
+        (content.trailers.length === 0 ||
+          hasGitHubPublicationMessageFooter(message, content.trailers, marker) ||
+          hasGitHubPublicationMessageFooter(message, [...content.trailers, signoff], marker))
+      );
+    };
+    const message = await git([
+      "log",
+      "-1",
+      "--no-show-signature",
+      "--encoding=UTF-8",
+      "--format=%B",
+      headCommit,
+    ]);
+    return (
+      matchesMarker(message) ||
+      (/^encoding /mu.test(headers) && matchesMarker(raw.slice(separator + 2)))
+    );
+  };
   const commit =
-    treeChanged || !headCarriesCredit
-      ? await git(["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit], {
-          input: content.commitMessage,
-          env: {
-            GIT_AUTHOR_NAME: login,
-            GIT_COMMITTER_NAME: login,
-            GIT_AUTHOR_EMAIL: email,
-            GIT_COMMITTER_EMAIL: email,
+    treeChanged || !(await canReuseHead())
+      ? await git(
+          [
+            "-c",
+            "i18n.commitEncoding=UTF-8",
+            "commit-tree",
+            "--no-gpg-sign",
+            snapshot.workspaceTree,
+            "-p",
+            headCommit,
+          ],
+          {
+            input: content.commitMessage,
+            env: {
+              GIT_AUTHOR_NAME: login,
+              GIT_COMMITTER_NAME: login,
+              GIT_AUTHOR_EMAIL: email,
+              GIT_COMMITTER_EMAIL: email,
+            },
           },
-        })
+        )
       : headCommit;
   await params.recordHead?.({
     sourceHeadCommit: snapshot.sourceHeadCommit,
@@ -294,13 +373,7 @@ export async function publishGitHubWorktree(params: {
     await git(["reset", "-q", "--no-refresh"]);
     headCommit = commit;
   }
-  const findOpenPullRequest = async () => {
-    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
-    const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
-    const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
-    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
-  };
-  let existing = target.pullRequestUrl;
+
   if (!existing) {
     existing = await findOpenPullRequest();
     if (existing) {

@@ -23,7 +23,10 @@ function writePlugin(
   manifest?: { id: string; providers?: string[] },
   pkg: {
     dependencies?: Record<string, string>;
-    openclaw?: { install: { requiredPlatformPackages: string[] } };
+    openclaw?: {
+      install?: { requiredPlatformPackages: string[] };
+      build?: { bundledDist: boolean };
+    };
   } = {},
 ) {
   const pluginDir = path.join(extensionsRoot, dirName);
@@ -106,6 +109,28 @@ it("includes required core-bundled dependencies without changing optional plugin
   expectOutput("optional-provider\n", "optional");
   expectOutput("darwin\nlinux\n", "optional", "--required-platform-packages");
   expect(runSelector("", "--required-platform-packages").stdout).toBe("");
+});
+
+it("keeps uncertain build workspaces and resolves explicitly selected plugin aliases", () => {
+  const rootPackagePath = path.join(fixtureRoot, "package.json");
+  const excluded = ["chosen", "omitted", "unknown", "alias", "shared", "bundled"];
+  writeJson(rootPackagePath, { files: excluded.map((dir) => `!dist/extensions/${dir}/**`) });
+  const external = { openclaw: { build: { bundledDist: false } } };
+  writePlugin("chosen", { id: "selected" }, external);
+  writePlugin("omitted", { id: "omitted" }, external);
+  writePlugin("unknown", undefined, external);
+  writePlugin("alias", { id: "shared" }, external);
+  writePlugin("shared", { id: "shared" }, external);
+  writePlugin("bundled", { id: "bundled" });
+  writePlugin("core", { id: "core" }, external);
+
+  expectOutput("", " , ", "--build-workspaces", rootPackagePath);
+  expectOutput(
+    "alias\nbundled\nchosen\ncore\nshared\nunknown\n",
+    "selected",
+    "--build-workspaces",
+    rootPackagePath,
+  );
 });
 
 it("resolves manifest ids and source directory names deterministically", () => {

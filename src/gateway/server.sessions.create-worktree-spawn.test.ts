@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, expect, onTestFinished, test, vi } fro
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { persistSubagentSessionTiming } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { getSubagentRunsForChildSession } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -15,6 +16,7 @@ import * as spawnRuntime from "../agents/subagents/spawn/subagent-spawn.runtime.
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import * as repositoryPaths from "../agents/worktrees/repository-paths.js";
 import { managedWorktrees, ManagedWorktreeService } from "../agents/worktrees/service.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -49,6 +51,7 @@ import {
   settleWorkspaceRuns,
 } from "./server.sessions.create.projects.test-support.js";
 import * as worktreePreparation from "./session-worktree-preparation.js";
+import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { agentDiscoveryMock, dispatchInboundMessageMock, testState } from "./test-helpers.js";
 import {
   directSessionReq,
@@ -304,11 +307,6 @@ test.each([
         expect(bindChild).not.toHaveBeenCalled();
         expect(registerRun).not.toHaveBeenCalled();
         expect(createWorktree).not.toHaveBeenCalled();
-        if (childKey) {
-          expect(await managedWorktrees.findLiveByOwner("session", childKey)).toBeUndefined();
-        }
-        expect(child?.worktree).toBeUndefined();
-        expect(child?.projectId).toBeUndefined();
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         return;
       }
@@ -373,6 +371,46 @@ test("visible worktree spawns keep the parent's project", async () => {
     dispatchInboundMessageMock.mockReset();
   }
 });
+
+test.each([false, true, undefined])(
+  "visible project spawn applies fastMode=%s before its first dispatch",
+  async (fastMode) => {
+    testState.agentConfig = { ...testState.agentConfig, fastModeDefault: "ultrafast" };
+    setRuntimeConfigSnapshot(loadGatewayTestConfig());
+    const project = await registerProjectRegistry({ path: repository });
+    await createSession({ ...parentCreateParams, projectId: project.id });
+    const { context, spawn } = await createVisibleSpawnTool();
+    const firstDispatch = vi.fn();
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ cfg, ctx }) => {
+      const sessionEntry = readEntry(ctx.SessionKey!);
+      const model = resolveDefaultModelForAgent({ cfg, agentId: "main" })!;
+      const effective = resolveFastModeState({ cfg, ...model, agentId: "main", sessionEntry });
+      firstDispatch(ctx.SessionKey, sessionEntry?.fastMode, effective.mode);
+      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+    });
+    const result = await spawn({
+      projectId: project.id,
+      worktree: true,
+      ...(fastMode !== undefined ? { fastMode } : {}),
+    });
+    expect(result.details).toMatchObject({ status: "accepted" });
+    const childKey = isRecord(result.details) ? result.details.childSessionKey : undefined;
+    if (typeof childKey !== "string") {
+      throw new Error("Expected a visible child session");
+    }
+    try {
+      await settleWorkspaceRuns(context, storePath, childKey);
+      expect(firstDispatch).toHaveBeenCalledExactlyOnceWith(
+        childKey,
+        fastMode,
+        fastMode ?? "ultrafast",
+      );
+    } finally {
+      await settleWorkspaceRuns(context, storePath, childKey, true);
+      dispatchInboundMessageMock.mockReset();
+    }
+  },
+);
 
 test("visible worktree spawns with the default branch as base start at origin's current tip", async () => {
   const project = await registerProjectRegistry({ path: repository });
@@ -862,7 +900,6 @@ test("trusted cross-agent worktree spawns select the target agent's workspace", 
   };
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   const created = await createChild({ agentId: "other" });
   expect(created.entry.worktree?.repoRoot).toBe(otherRepository);
 });

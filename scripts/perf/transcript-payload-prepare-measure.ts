@@ -1,15 +1,3 @@
-/**
- * Synthetic transcript writer payload preparation, including native navigation SQL and zstd.
- * Run alternating baseline/candidate processes, with timing and allocation in separate passes:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-payload-prepare-measure.ts \
- *     --iterations 1000 --mode timing [--baseline-dir <absolute-source-overlay>]
- * Repeat with --mode allocation. Save the baseline transcript-payload.ts beneath the overlay's
- * src/config/sessions/ path; the existing benchmark preload substitutes that source only.
- * Fixtures cover assistant text, tool calls and tool results. No Gateway or real state is used.
- * Compare payloadDigest for byte equivalence, CPU/op from untraced timing, and sampled bytes/op
- * from allocation (including collected objects). Report host load and GC rather than gating
- * on allocation-pass timings. Acceptance: less allocation, unchanged bytes, no material CPU rise.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -19,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler, serialize } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -37,10 +26,7 @@ const source = values["baseline-dir"]
   ? path.resolve(values["baseline-dir"], ownerPath)
   : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
 const sourceDigest = createHash("sha256").update(readFileSync(source)).digest("hex");
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const { admitSqliteSchema } = await import("../../src/infra/sqlite-schema-facts.js");
 const { prepareTranscriptPayload, readTranscriptPayload } =

@@ -431,11 +431,14 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     let createdTargetId: string | undefined;
     let closeCreatedPage: (() => Promise<void>) | undefined;
     try {
+      const chromium = resolveBrowserEngine(profile.engine).descriptor.id === "chromium";
       const headless =
-        resolveBrowserEngine(profile.engine).descriptor.id === "chromium" &&
+        chromium &&
         (runtime.running?.headless ?? (await runtime.externalBrowserMode?.headless)) === true;
       opts?.signal?.throwIfAborted();
+      const trackAudio = chromium && opts?.muted !== undefined;
       if (
+        trackAudio ||
         capabilities.usesPersistentPlaywright ||
         headless ||
         ssrfPolicyOpts.assertNavigationCurrent
@@ -450,6 +453,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
               ...(profile.engine ? { engine: profile.engine } : {}),
               url,
               cdpPolicy,
+              ...(trackAudio && { muted: opts.muted }),
               ...(headless ? { headless: true } : {}),
               ...(opts?.signal ? { signal: opts.signal } : {}),
               ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),

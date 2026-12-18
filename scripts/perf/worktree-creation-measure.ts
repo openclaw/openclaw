@@ -11,87 +11,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import type { SandboxContext } from "../../src/agents/sandbox/types.js";
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
- *   --repo <task-owned-clone> --output <new-directory> --samples 5
- * Run serial AB/BA arms from the respective source revisions, ten creations per
- * revision. The repository must be a disposable local clone; refs and worktrees
- * are created only there and below output. --default-base includes remote refresh
- * and base hydration against the fixture's file:// origin. No hooks or setup code.
- * Each creation uses the real service, state leases, Git workers and native Git.
- * Workers drain between samples to model infrequent fresh-session creation.
- * Source-loader startup precedes timing; worker startup is included. Owner logs
- * report inclusive preparation phases; Git and worker timings are also inclusive.
- * Main CPU/allocation exclude workers; process CPU includes workers, not Git children.
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse frozen owner overlay in every worker.
- * --eviction-delay-ms injects snapshot latency during capacity GC and measures a concurrent
- * creation once a slot is available. Records allocation wait plus whole-operation CPU.
- * --agent-db-fixture clones an offline synthetic agent database into each arm.
- * Acceptance: same checkout commit/files, one fewer cold object census, lower
- * owner CPU/allocation, no material creation regression with matched controls.
- * Small samples describe latency, never establish p99. This is not Gateway load.
- * --alternate-policy alternates ordinary/source-only requests at one commit.
- * --prewarm drains the service's refill request between creates; its cost is
- * reported separately. --checkout-owner loads a frozen baseline checkout.ts.
- * Policy acceptance: two cold builds then warm reuse, identical clean contents,
- * lower preparation cost without >20% CPU/allocation or same-mode regression.
- * --project-routing measures cloned-project source selection plus allocation,
- * with omitted worktree intent. --project-owner loads a frozen baseline
- * session-create-project.ts. Scratch writes run after timing and report their
- * placement; session-row admission and model execution are not measured.
- * Routing acceptance: identical source commit, zero base-clone scratch bytes.
- * Report the added checkout cost; this correctness change is not a speedup.
- * --refresh-commit alternates that commit and --expected-commit after an untimed
- * seed. On APFS it checks every tracked file's clone identity after each refresh.
- * --filesystem-owner loads a frozen filesystem-native.ts for receipt overhead A/B.
- * Native worker code is unchanged between arms; Linux procfs costs need Linux proof.
- * Acceptance: only changed-file bytes lose shared extents, clean old/new templates,
- * A/A controls and five serial A/B pairs; diagnostics must not add material cost.
- * --filesystem-worker selects the unchanged native filesystem worker from a frozen
- * repository compiler runtime, avoiding source-loader descendants in process settlement.
- * Add --first-send-image <local-podman-image> to include the real first-send preparation
- * owner after each create. The fixture needs an offline frozen dependency and a
- * postinstall copying advance.txt into node_modules/source-dependent.txt and its
- * ionice class into node_modules/install-priority.txt. Native
- * Podman and btrfs remain real; no model or Gateway transport is measured here.
- * --first-send-layout includes skill delivery, protected mount setup and container startup.
- * Compare its phase durations, CPU and allocation on the same fixture with two A/A
- * controls and five counterbalanced pairs. Require lower first-send latency, no
- * material CPU/allocation regression, identical source/dependency/skill contents,
- * and zero inline template builds. Parent and child durations are inclusive.
- * --expected-inline-builds 1 qualifies the baseline; the candidate requires zero.
- * Report idle/create/send work separately and total CPU/allocation with A/A controls.
- * --base-advance creates at A, pushes B to a local origin, runs the idle pass,
- * then measures first and warm creates at B. Run two A/A controls and five
- * interleaved A/B pairs with one sample per fresh synthetic clone. Acceptance:
- * first-create native copies 2 -> 1, correct B HEAD/contents, lower latency,
- * no >20% total idle+first+warm CPU/allocation regression beyond A/A variation.
- * --startup-refresh managed|sandbox sends at retained A while the idle pass builds C.
- * Inject one 30-second completion delay after a background native clone and fsync,
- * modeling delayed storage completion without claiming kernel metadata pressure.
- * Foreground IO is unchanged. Seed A/B first; retain real Git, native btrfs, Podman and
- * startup owners. Prepare a separate untimed session before measurement so the source
- * loader's compilation is not charged to the running Gateway's first send at a new tip.
- * The measured session still has no projection. Compare two A/A controls and five
- * serial A/B pairs per kind; report cold-source runs separately.
- * Acceptance: exact A HEAD/index/source/dependencies, zero inline builds, the send
- * completes during the storage delay, lower send latency without >20% total CPU or
- * allocation regression. refresh-overlap-total owns total resource accounting;
- * the nested send row includes concurrent work and must not be added to it.
- * --fixture --setup-hook commits an executable .openclaw/worktree-setup.sh that only marks
- * node_modules; --setup-hook runs it for each measured creation and, without --fixture,
- * requires that exact script and never writes hooks (not with --alternate-policy,
- * --base-advance or --project-routing). --fixture-ignored sets the ignored file count. Repeat on one fixture:
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
- *   --fixture --setup-hook --fixture-ignored 350000 --repo <new> --output <out-1>
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
- *   --setup-hook --repo <new> --output <out-2>
- * Acceptance: identical checkout and setup marker, no source-tree walk before setup, lower
- * creation latency without a no-hook regression against matched A/A controls.
- * --alternate-commit alternates source generations without requiring a refresh.
- * Acceptance: after seeding both commits, no new generation on a flip back;
- * report owner latency, CPU/allocation, and retained IDs with matched A/A controls.
- */
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 
 const { values } = parseArgs({
@@ -107,7 +26,6 @@ const { values } = parseArgs({
     "expected-inline-builds": { type: "string", default: "0" },
     "expected-commit": { type: "string" },
     "alternate-policy": { type: "boolean" },
-    prewarm: { type: "boolean" },
     "checkout-owner": { type: "string" },
     fixture: { type: "boolean" },
     "fixture-ignored": { type: "string", default: "12000" },
@@ -142,7 +60,6 @@ const samples = Number(values.samples);
 assert(Number.isSafeInteger(samples) && samples > 0);
 await fs.mkdir(output);
 await fs.mkdir(path.join(output, "tmp"));
-// Never inherit Git redirects, credentials, configuration or trace destinations.
 for (const key of Object.keys(process.env)) {
   if (key.toUpperCase().startsWith("GIT_")) {
     delete process.env[key];
@@ -165,8 +82,6 @@ assert(
   "--setup-hook measures ordinary samples; omit --alternate-policy, --base-advance and --project-routing",
 );
 if (values.fixture) {
-  // 50k tracked source files + 12k ignored dependency files by default, 1.10 GB in total.
-  // Managed source templates must never copy the host's node_modules.
   await fs.mkdir(values.repo);
   const ignoredFiles = Number(values["fixture-ignored"]);
   assert(Number.isSafeInteger(ignoredFiles) && ignoredFiles >= 0);
@@ -406,7 +321,7 @@ if (refreshCommit) {
     values["alternate-commit"] || process.platform === "darwin",
     "Clone identity proof requires APFS",
   );
-  assert(!values.prewarm && !values["alternate-policy"] && !values["default-base"]);
+  assert(!values["alternate-policy"] && !values["default-base"]);
   await new ManagedWorktreeService({ getConfig: () => config }).create({
     repoRoot: repo,
     name: `seed-${path.basename(output)}`,
@@ -435,7 +350,6 @@ const projectSelection = values["project-routing"]
         registerPreparedProjectRegistry(prepared, [lease], context),
       );
       const owner = await import("../../src/gateway/server-methods/session-create-project.js");
-      // The baseline exposes only a root; the candidate also owns placement intent.
       const candidate = Reflect.get(owner, "resolveRequestedSessionProject");
       const resolve = candidate ?? Reflect.get(owner, "resolveRequestedSessionProjectRoot");
       assert.equal(typeof resolve, "function");
@@ -477,13 +391,11 @@ const projectOwnerSha256 = projectSelection
 const rows: unknown[] = [];
 try {
   if (projectSelection) {
-    // Fixture registration must not warm only the first measured state lookup.
     await drainGlobalSingletonLifecycleState();
   }
   if (values["base-advance"]) {
     const { prewarmLocalWorkspaceTemplates } =
       await import("../../src/gateway/worker-environments/local-workspace-prewarm.js");
-    // Startup runs an empty idle pass before later creates; exclude lazy loader cost.
     await prewarmLocalWorkspaceTemplates({
       getConfig: () => config,
       signal: new AbortController().signal,
@@ -565,7 +477,6 @@ try {
     );
     git("push", "origin", "main");
     let target = git("rev-parse", "HEAD");
-    // Let fetch freshness expire without skewing the host against lease workers.
     await delay(31_000);
     let clones = 0;
     let storageDelay: { entered: () => void; completed: boolean } | undefined;
@@ -599,7 +510,6 @@ try {
       const fields = readFileSync("/proc/self/stat", "utf8").split(") ")[1]!.split(" ");
       return (Number(fields[13]) + Number(fields[14])) * 10;
     };
-    // The isolated container cgroup also includes Podman builders after conmon reparents them.
     const containerCpu = () =>
       values["first-send-image"]
         ? Number(
@@ -732,7 +642,6 @@ try {
           "advance again",
         );
         git("push", "origin", "main");
-        // Model an already-observed advance, preserving the real fetch freshness window.
         await delay(31_000);
         const entered = Promise.withResolvers<void>();
         const delayed = { entered: () => entered.resolve(), completed: false };
@@ -857,8 +766,6 @@ try {
         }
       }
       await fs.writeFile(path.join(output, "results.json"), JSON.stringify(rows, null, 2));
-      // Correctness checks run after all timed phases, so the fresh preparation
-      // does not warm the measured second send or inflate its allocation counters.
       const verification = [];
       for (const [index, layout] of preparedLayouts.entries()) {
         const { captureWorkspaceManifestDocument } =
@@ -943,10 +850,6 @@ try {
     gitTimings = {};
     workerTimings = {};
     const service = new ManagedWorktreeService({ getConfig: () => config });
-    let refill: Parameters<typeof service.prewarm>[0] | undefined;
-    const unsubscribe = service.onWarmPoolNeeded((request) => {
-      refill = request;
-    });
     const sourceOnly = projectSelection ? false : !values["alternate-policy"] || index % 2 === 1;
     let collecting: ReturnType<typeof service.gc> | undefined;
     let maintenanceStart = 0;
@@ -1032,9 +935,6 @@ try {
       loadBefore,
       loadAfter: loadavg(),
       memory: process.memoryUsage(),
-      refillMs: 0,
-      refillMainCpuMs: 0,
-      refillMainAllocatedBytes: 0,
       baseScratchBytes: 0,
       managedScratchBytes: 0,
       sharedTrackedBytes: 0,
@@ -1126,17 +1026,6 @@ try {
         await fs.stat(path.join(created.path, "node_modules")).catch(() => undefined),
         undefined,
       );
-    }
-    unsubscribe();
-    if (values.prewarm && refill) {
-      const refillStart = performance.now();
-      const refillCpu = process.threadCpuUsage();
-      const refillAllocated = getHeapStatistics().total_allocated_bytes;
-      await service.prewarm(refill, { commitGuard: () => {} });
-      row.refillMs = performance.now() - refillStart;
-      const refillUsed = process.threadCpuUsage(refillCpu);
-      row.refillMainCpuMs = (refillUsed.user + refillUsed.system) / 1000;
-      row.refillMainAllocatedBytes = getHeapStatistics().total_allocated_bytes - refillAllocated;
     }
     rows.push(row);
     console.log(JSON.stringify(row));

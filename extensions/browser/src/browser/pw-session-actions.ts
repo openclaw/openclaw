@@ -69,6 +69,7 @@ import {
   readDocumentIdentitiesForPage,
   withPageScopedCdpClient,
 } from "./pw-session.page-cdp.js";
+import { prepareTabAudio } from "./pw-tab-audio.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
 
 const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -506,6 +507,7 @@ export async function createPageViaPlaywright(
     assertCurrent?: () => void;
     isolatedContext?: true;
     headless?: true;
+    muted?: boolean;
     timeoutMs?: number;
     onTargetCreated?: (targetId: string) => void;
   } & BrowserNavigationPolicyOptions,
@@ -583,6 +585,10 @@ export async function createPageViaPlaywright(
       opts.onTargetCreated?.(createdTargetId);
     }
 
+    if (opts.muted !== undefined && createdTargetId) {
+      await prepareTabAudio(page, { cdpUrl: opts.cdpUrl, targetId: createdTargetId }, opts.muted);
+      opts.signal?.throwIfAborted();
+    }
     if (targetUrl !== "about:blank") {
       let response: Response | null = null;
       try {

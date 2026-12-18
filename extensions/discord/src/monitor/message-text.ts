@@ -58,13 +58,6 @@ export function resolveDiscordMessageBatchText(
     .join("\n");
 }
 
-export function resolveDiscordMessageHistoryText(
-  message: Message,
-  options?: { includeForwarded?: boolean },
-): string {
-  return formatDiscordMessageHistoryText(message, resolveDiscordMessageText(message, options));
-}
-
 export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
     attachments: message.attachments,
@@ -112,7 +105,10 @@ function resolveDiscordForwardedMessagesText(message: Message): string {
     return "";
   }
   return formatDiscordForwardedMessageBlock(
-    resolveDiscordMessageHistoryText(referencedForward),
+    formatDiscordMessageHistoryText(
+      referencedForward,
+      resolveDiscordMessageText(referencedForward),
+    ),
     referencedForward.author,
   );
 }

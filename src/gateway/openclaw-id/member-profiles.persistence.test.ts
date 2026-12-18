@@ -54,10 +54,91 @@ import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js"
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
-import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import {
+  linkedClaw,
+  type LinkedClaw,
+  ownerInvite,
+  redemptionMail,
+  serviceFor,
+} from "./openclaw-id.test-support.js";
 import { publishClaw } from "./publisher.js";
 
 const it = stateTest("openclaw-id-member-profile-persistence");
+
+type Invite = Awaited<ReturnType<typeof ownerInvite>>;
+
+function bobMail(claw: LinkedClaw, { inviteId, proofKey }: Invite) {
+  return redemptionMail({
+    clawId: claw.clawId,
+    inviteId,
+    proofKey,
+    accountId: "acct-bob",
+    email: "bob@example.test",
+  });
+}
+
+function bobOperator(
+  mail: Awaited<ReturnType<typeof bobMail>>,
+  inviteId: string | null,
+): MembershipTarget {
+  return {
+    op: "add",
+    account_id: "acct-bob",
+    role: "operator",
+    peer_keys: [mail.peerKey],
+    invite_id: inviteId,
+  };
+}
+
+async function registerInviteRpc(
+  service: ReturnType<typeof serviceFor>["service"],
+  invite: Invite,
+  selection: { existingProfileId: unknown } | { placeholder: unknown },
+) {
+  const respond = vi.fn();
+  await openclawIdHandlers["openclawId.authority"]!({
+    params: {
+      action: "register_invite",
+      cap: invite.cap,
+      proofKey: bytesToBase64url(invite.proofKey),
+      ...selection,
+    },
+    client: { internal: { isLocalClient: true } },
+    context: {
+      openclawIdService: service,
+      getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+    },
+    respond,
+  } as unknown as GatewayRequestHandlerOptions);
+  return respond.mock.calls[0];
+}
+
+function directMember(accountId: string, role: string): MembershipTarget {
+  return {
+    op: "add",
+    account_id: accountId,
+    role,
+    peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+    invite_id: null,
+  };
+}
+
+function signCurrent(
+  claw: LinkedClaw,
+  authority: LinkedClaw["authority"],
+  target: MembershipTarget,
+) {
+  return signStatement(
+    "MembershipChange",
+    {
+      claw_id: claw.clawId,
+      seq: authority.current()!.authority!.seq + 1,
+      target,
+      issued_at: Math.floor(Date.now() / 1000),
+    },
+    claw.device,
+  );
+}
 
 it("retains approved member display in canonical profiles after invite sweep and restart", async ({
   state,
@@ -70,13 +151,7 @@ it("retains approved member display in canonical profiles after invite sweep and
   expect(
     await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel"),
   ).toMatchObject({ ok: true });
-  const mail = await redemptionMail({
-    clawId: claw.clawId,
-    inviteId: invite.inviteId,
-    proofKey: invite.proofKey,
-    accountId: "acct-bob",
-    email: "bob@example.test",
-  });
+  const mail = await bobMail(claw, invite);
   expect(
     await claw.authority.redeem(
       mail.message.payload.kind === "invite_redemption" ? mail.message.payload.redemption : null,
@@ -85,16 +160,7 @@ it("retains approved member display in canonical profiles after invite sweep and
   ).toMatchObject({ ok: true });
   const approvedAt = Math.floor(Date.now() / 1000);
   expect(
-    await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "acct-bob",
-        role: "operator",
-        peer_keys: [mail.peerKey],
-        invite_id: invite.inviteId,
-      }),
-      "tunnel",
-    ),
+    await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
   ).toMatchObject({ ok: true });
   try {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -164,28 +230,13 @@ it("keeps canonical email and assigns a new approval time on direct member re-ad
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const invite = await ownerInvite(claw, { email: "bob@example.test" });
   await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
-  const mail = await redemptionMail({
-    clawId: claw.clawId,
-    inviteId: invite.inviteId,
-    proofKey: invite.proofKey,
-    accountId: "acct-bob",
-    email: "bob@example.test",
-  });
+  const mail = await bobMail(claw, invite);
   await claw.authority.redeem(
     mail.message.payload.kind === "invite_redemption" ? mail.message.payload.redemption : null,
     mail.message.from,
   );
   expect(
-    await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "acct-bob",
-        role: "operator",
-        peer_keys: [mail.peerKey],
-        invite_id: invite.inviteId,
-      }),
-      "tunnel",
-    ),
+    await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
   ).toMatchObject({ ok: true });
   const { service } = serviceFor(claw.authority);
   expect(
@@ -199,16 +250,7 @@ it("keeps canonical email and assigns a new approval time on direct member re-ad
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 60_000);
     expect(
-      await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "acct-bob",
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: null,
-        }),
-        "tunnel",
-      ),
+      await claw.authority.submit(await claw.sign(bobOperator(mail, null)), "tunnel"),
     ).toMatchObject({ ok: true });
     expect(claw.authority.current()?.member_approved_at?.["acct-bob"]).toBe(
       Math.floor(Date.now() / 1000),
@@ -231,24 +273,8 @@ it("registers only eligible local profiles through RPC, retains selection across
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const { service } = serviceFor(claw.authority);
   const invite = await ownerInvite(claw, { email: "bob@example.test", expiresIn: 60 });
-  const register = async (existingProfileId: unknown) => {
-    const respond = vi.fn();
-    await openclawIdHandlers["openclawId.authority"]!({
-      params: {
-        action: "register_invite",
-        cap: invite.cap,
-        proofKey: bytesToBase64url(invite.proofKey),
-        existingProfileId,
-      },
-      client: { internal: { isLocalClient: true } },
-      context: {
-        openclawIdService: service,
-        getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
-      },
-      respond,
-    } as unknown as GatewayRequestHandlerOptions);
-    return respond.mock.calls[0];
-  };
+  const register = (existingProfileId: unknown) =>
+    registerInviteRpc(service, invite, { existingProfileId });
   try {
     expect((await service.linkStatus()).existingProfiles).toEqual([
       { id: person.id, displayName: "Existing Person" },
@@ -267,13 +293,7 @@ it("registers only eligible local profiles through RPC, retains selection across
   const restored = createOpenClawIdAuthority();
   await restored.load();
   const { service: restarted } = serviceFor(restored);
-  const mail = await redemptionMail({
-    clawId: claw.clawId,
-    inviteId: invite.inviteId,
-    proofKey: invite.proofKey,
-    accountId: "acct-bob",
-    email: "bob@example.test",
-  });
+  const mail = await bobMail(claw, invite);
   try {
     expect((await restarted.linkStatus()).invites?.[0]?.existingProfile).toEqual({
       id: person.id,
@@ -284,13 +304,7 @@ it("registers only eligible local profiles through RPC, retains selection across
     );
     expect(await readOpenClawIdLinkedProfile("acct-bob")).toBeNull();
     expect(await restored.resolvePeer(mail.peerKey)).toBeUndefined();
-    const approval = await claw.sign({
-      op: "add",
-      account_id: "acct-bob",
-      role: "operator",
-      peer_keys: [mail.peerKey],
-      invite_id: invite.inviteId,
-    });
+    const approval = await claw.sign(bobOperator(mail, invite.inviteId));
     expect(
       await restored.submit({ ...approval, sig: bytesToBase64url(new Uint8Array(64)) }, "tunnel"),
     ).toMatchObject({
@@ -363,13 +377,7 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
-    const mail = await redemptionMail({
-      clawId: claw.clawId,
-      inviteId: invite.inviteId,
-      proofKey: invite.proofKey,
-      accountId: "acct-bob",
-      email: "bob@example.test",
-    });
+    const mail = await bobMail(claw, invite);
     expect(
       await claw.authority.redeem(mail.message.payload.redemption, mail.message.from),
     ).toMatchObject({ ok: true });
@@ -391,16 +399,7 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
     }
     expect(await claw.authority.resolvePeer(mail.peerKey)).toBeUndefined();
     expect(
-      await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "acct-bob",
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
-        "tunnel",
-      ),
+      await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
     ).toMatchObject({ ok: true });
     expect(await claw.authority.resolvePeer(mail.peerKey)).toMatchObject({ kind: "member" });
     const linked = await readOpenClawIdLinkedProfile("acct-bob");
@@ -436,27 +435,8 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
   state.applyEnv();
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const { service } = serviceFor(claw.authority);
-  const register = async (
-    invite: Awaited<ReturnType<typeof ownerInvite>>,
-    placeholder: unknown,
-  ) => {
-    const respond = vi.fn();
-    await openclawIdHandlers["openclawId.authority"]!({
-      params: {
-        action: "register_invite",
-        cap: invite.cap,
-        proofKey: bytesToBase64url(invite.proofKey),
-        placeholder,
-      },
-      client: { internal: { isLocalClient: true } },
-      context: {
-        openclawIdService: service,
-        getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
-      },
-      respond,
-    } as unknown as GatewayRequestHandlerOptions);
-    return respond.mock.calls[0];
-  };
+  const register = (invite: Invite, placeholder: unknown) =>
+    registerInviteRpc(service, invite, { placeholder });
   const first = await ownerInvite(claw, { email: "bob@example.test" });
   const second = await ownerInvite(claw, { email: "bob@example.test" });
   try {
@@ -499,28 +479,13 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
       displayName: "bob@example.test",
       placeholder: true,
     });
-    const mail = await redemptionMail({
-      clawId: claw.clawId,
-      inviteId: first.inviteId,
-      proofKey: first.proofKey,
-      accountId: "acct-bob",
-      email: "bob@example.test",
-    });
+    const mail = await bobMail(claw, first);
     expect(
       await claw.authority.redeem(mail.message.payload.redemption, mail.message.from),
     ).toMatchObject({ ok: true });
     expect(await readOpenClawIdLinkedProfile("acct-bob")).toBeNull();
     expect(
-      await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "acct-bob",
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: first.inviteId,
-        }),
-        "tunnel",
-      ),
+      await claw.authority.submit(await claw.sign(bobOperator(mail, first.inviteId)), "tunnel"),
     ).toMatchObject({ ok: true });
     expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId });
   } finally {
@@ -558,13 +523,7 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
     );
     const profileId = registered.ok ? registered.profileId : undefined;
     expect(profileId).toEqual(expect.any(String));
-    const mail = await redemptionMail({
-      clawId: claw.clawId,
-      inviteId: invite.inviteId,
-      proofKey: invite.proofKey,
-      accountId: "acct-bob",
-      email: "bob@example.test",
-    });
+    const mail = await bobMail(claw, invite);
     expect(
       await authority.redeem(mail.message.payload.redemption, mail.message.from),
     ).toMatchObject({
@@ -579,22 +538,13 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
     });
     expect(
       await authority.submit(
-        await signStatement(
-          "MembershipChange",
-          {
-            claw_id: claw.clawId,
-            seq: authority.current()!.authority!.seq + 1,
-            target: {
-              op: "add",
-              account_id: "acct-bob",
-              role: "viewer",
-              peer_keys: [mail.peerKey],
-              invite_id: invite.inviteId,
-            },
-            issued_at: Math.floor(Date.now() / 1000),
-          },
-          claw.device,
-        ),
+        await signCurrent(claw, authority, {
+          op: "add",
+          account_id: "acct-bob",
+          role: "viewer",
+          peer_keys: [mail.peerKey],
+          invite_id: invite.inviteId,
+        }),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -617,7 +567,7 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
 it("deletes a placeholder once its last invite is denied or swept", async ({ state }) => {
   state.applyEnv();
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
-  const register = async (invite: Awaited<ReturnType<typeof ownerInvite>>) => {
+  const register = async (invite: Invite) => {
     const result = await claw.authority.registerInvite(
       { cap: invite.cap, proofKey: invite.proofKey, placeholder: true },
       "tunnel",
@@ -686,22 +636,7 @@ it("cleans up a swept placeholder when a committed membership's Stop fails", asy
     await authority.load();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 361_000);
-    const statement = await signStatement(
-      "MembershipChange",
-      {
-        claw_id: claw.clawId,
-        seq: authority.current()!.authority!.seq + 1,
-        target: {
-          op: "add",
-          account_id: accountId,
-          role: "viewer",
-          peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-          invite_id: null,
-        },
-        issued_at: Math.floor(Date.now() / 1000),
-      },
-      claw.device,
-    );
+    const statement = await signCurrent(claw, authority, directMember(accountId, "viewer"));
     await expect(authority.submit(statement, "local_operator")).rejects.toThrow("Stop unavailable");
     expect(stopped).toEqual([holder.id]);
     expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe("viewer");
@@ -887,26 +822,11 @@ it("settles named-person work after a signed member role reduction", async ({ st
     );
     await authority.load();
     const submit = async (target: MembershipTarget) => {
-      const statement = await signStatement(
-        "MembershipChange",
-        {
-          claw_id: claw.clawId,
-          seq: authority.current()!.authority!.seq + 1,
-          target,
-          issued_at: Math.floor(Date.now() / 1000),
-        },
-        claw.device,
-      );
+      const statement = await signCurrent(claw, authority, target);
       expect(await authority.submit(statement, "local_operator")).toMatchObject({ ok: true });
     };
     for (const account_id of ["selected", "unrelated"]) {
-      await submit({
-        op: "add",
-        account_id,
-        role: "writer",
-        peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-        invite_id: null,
-      });
+      await submit(directMember(account_id, "writer"));
     }
     expect(stopped).toEqual([]);
     const selected = (await authority.memberProfiles(["selected"])).selected!.id;
@@ -960,22 +880,7 @@ it("settles first-membership reductions even when the existing role name is unch
         await linkCanonicalOpenClawIdUserProfile({ profileId: profile.id, accountId, email: null }),
       ).toMatchObject({ ok: true });
       approvingAccount = accountId;
-      const statement = await signStatement(
-        "MembershipChange",
-        {
-          claw_id: claw.clawId,
-          seq: authority.current()!.authority!.seq + 1,
-          target: {
-            op: "add",
-            account_id: accountId,
-            role: assignedRole,
-            peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-            invite_id: null,
-          },
-          issued_at: Math.floor(Date.now() / 1000),
-        },
-        claw.device,
-      );
+      const statement = await signCurrent(claw, authority, directMember(accountId, assignedRole));
       expect(await authority.submit(statement, "local_operator")).toMatchObject({ ok: true });
       expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(assignedRole);
       expect(stopped.includes(profile.id)).toBe(shouldStop);
@@ -989,22 +894,7 @@ it("settles first-membership reductions even when the existing role name is unch
     approvingAccount = "second-reader-account";
     expect(
       await authority.submit(
-        await signStatement(
-          "MembershipChange",
-          {
-            claw_id: claw.clawId,
-            seq: authority.current()!.authority!.seq + 1,
-            target: {
-              op: "add",
-              account_id: approvingAccount,
-              role: "viewer",
-              peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-              invite_id: null,
-            },
-            issued_at: Math.floor(Date.now() / 1000),
-          },
-          claw.device,
-        ),
+        await signCurrent(claw, authority, directMember(approvingAccount, "viewer")),
         "local_operator",
       ),
     ).toMatchObject({ ok: true });
@@ -1100,22 +990,7 @@ it("settles a first-membership reduction after durable store publication is lost
         invalidated.push(change.profileId);
       }
     });
-    const statement = await signStatement(
-      "MembershipChange",
-      {
-        claw_id: claw.clawId,
-        seq: authority.current()!.authority!.seq + 1,
-        target: {
-          op: "add",
-          account_id: accountId,
-          role: "viewer",
-          peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-          invite_id: null,
-        },
-        issued_at: Math.floor(Date.now() / 1000),
-      },
-      claw.device,
-    );
+    const statement = await signCurrent(claw, authority, directMember(accountId, "viewer"));
     armed = true;
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,

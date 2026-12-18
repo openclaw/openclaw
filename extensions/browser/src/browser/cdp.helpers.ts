@@ -191,7 +191,7 @@ function fingerprintCdpIdentity(value: string): string {
   return `sha256:${createHash("sha256").update(value).digest("hex")}`;
 }
 
-function canonicalCdpAuthority(url: URL, protocol: "http:" | "https:" | "ws:" | "wss:"): string {
+export function canonicalCdpAuthority(url: URL, protocol = url.protocol): string {
   const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
   const port = url.port || (protocol === "https:" || protocol === "wss:" ? "443" : "80");
   return `${protocol}//${hostname}:${port}`;
