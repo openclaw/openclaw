@@ -939,16 +939,20 @@ it.each([
   );
 });
 
-it.each([false, true])(
-  "settles an authorized question before retrying a recording (mixed: %s)",
-  async (mixed) => {
+it.each([false, true].flatMap((direct) => [false, true].map((mixed) => ({ direct, mixed }))))(
+  "settles an authorized question before retrying a recording (direct: $direct, mixed: $mixed)",
+  async ({ direct, mixed }) => {
     const cancelPendingUserInput = vi.fn(async () => true);
     const queueMessage = vi.fn(async () => {});
-    const operation = messageOperation(queueMessage, {
+    const backend = {
       toolAuthorityFingerprint: "owner",
       supportsQueueMessageImages: true,
+      supportsQueueMessageAudio: direct,
       cancelPendingUserInput,
-    });
+    };
+    const operation = direct
+      ? runningOperation({ turnKind: "direct" }, injectableBackend(queueMessage, backend))
+      : messageOperation(queueMessage, backend);
     const options = {
       isInboundUserMessage: true,
       toolAuthorityFingerprint: "owner",
@@ -975,6 +979,9 @@ it.each([false, true])(
       mixed ? "image-reply" : "audio-reply",
     );
     expect(queueMessage).not.toHaveBeenCalled();
+    if (direct) {
+      return;
+    }
     attachBackend(
       operation,
       injectableBackend(queueMessage, {
@@ -993,6 +1000,48 @@ it.each([false, true])(
       "check",
       expect.objectContaining({ media: options.media }),
     );
+  },
+);
+
+it.each(["saved recording", "different caller", "voice note"])(
+  "keeps direct-turn audio out of text answers: %s",
+  async (source) => {
+    const queueMessage = vi.fn(async () => {});
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const claimPendingUserInputAnswer = vi.fn(async () => true);
+    const operation = runningOperation(
+      { turnKind: "direct" },
+      injectableBackend(queueMessage, {
+        supportsQueueMessageAudio: true,
+        toolAuthorityFingerprint: "owner",
+        cancelPendingUserInput,
+        claimPendingUserInputAnswer,
+      }),
+    );
+    const media = [
+      {
+        url: "media://inbound/clip.wav",
+        contentType: "audio/wav",
+        ...(source === "voice note" ? {} : { nativeAudio: true as const }),
+      },
+    ];
+    const result = await queueTargetMessage(captureInjectionTarget(operation.key)!, "check", {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: source === "saved recording" ? "owner" : "other",
+      pendingInputAuthorityFingerprint: source === "voice note" ? "owner" : undefined,
+      ...(source === "saved recording"
+        ? {
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              input: { text: "check", media },
+              target: createTestUserTurnTranscriptTarget(),
+            }),
+          }
+        : { media }),
+    });
+    expect(result.status).toBe("rejected");
+    expect(cancelPendingUserInput).toHaveBeenCalledTimes(source === "saved recording" ? 1 : 0);
+    expect(claimPendingUserInputAnswer).not.toHaveBeenCalled();
+    expect(queueMessage).not.toHaveBeenCalled();
   },
 );
 

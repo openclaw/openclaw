@@ -9,6 +9,8 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
+const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
+
 type ConfiguredModelRef = {
   cfg?: OpenClawConfig;
   provider: string;
@@ -40,15 +42,14 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
 }
 
 export function resolveAttemptProviderInput(
-  model: Pick<
-    ProviderRuntimeModel,
-    "id" | "provider" | "api" | "baseUrl" | "input" | "endpointInput"
-  >,
+  model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
+    [endpointInput]?: ReturnType<typeof configuredInput>;
+  },
   cfg?: OpenClawConfig,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   if (model.api === "openai-responses") {
-    const endpoint = model.endpointInput ?? configuredInput(ref);
+    const endpoint = model[endpointInput] ?? configuredInput(ref);
     return endpoint.modalities?.includes("audio") &&
       modelTransportRoutesPhysicallyMatch(model, endpoint)
       ? [...model.input, "audio"]

@@ -16,7 +16,7 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
-import { promptAnswerMediaKind } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
@@ -307,15 +307,19 @@ function resolveReplyMessageInjectionRejection(params: {
     }
     return true;
   };
-  if (operationState?.turnKind === "direct") {
-    if (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) {
-      return { reason: "audio_input_unsupported" };
-    }
+  const directTurn = operationState.turnKind === "direct";
+  if (
+    directTurn &&
+    (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) &&
+    !promptInputMedia(params.options).audio
+  ) {
+    return { reason: "audio_input_unsupported" };
   }
   return resolveReplyBackendMessageInjectionRejection({
     ...params,
+    directTurn,
     options:
-      operationState?.turnKind === "direct" &&
+      directTurn &&
       params.options?.isInboundUserMessage &&
       params.allowPendingUserInputAnswer !== false
         ? {

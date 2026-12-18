@@ -144,7 +144,10 @@ describe("model route compatibility", () => {
           shouldPreferProviderRuntimeResolvedModel: () => true,
           prepareProviderDynamicModel: async () => ({
             ...fixture.catalogModel,
-            endpointInput: { ...catalogRoute, modalities: audio ? ["text", "audio"] : ["text"] },
+            [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+              ...catalogRoute,
+              modalities: audio ? ["text", "audio"] : ["text"],
+            },
           }),
         },
       });
