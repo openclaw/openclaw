@@ -50,7 +50,7 @@ is ready. Run `openclaw` for the TUI or
 Have an API key in 1Password, an existing Ollama server, or an interrupted Linux
 setup? Follow [Small-host setup](/start/small-host-setup) for a supported path
 and checks that distinguish a running Gateway from working AI.
-To reuse selected non-secret settings, see [Repeatable setup](/start/repeatable-setup).
+To reuse selected non-secret settings, see [Configuration patches](/cli/config#config-patch).
 </Tip>
 
 ## Quick setup
