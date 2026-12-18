@@ -445,11 +445,19 @@ struct ChatProTab: View {
         if let headerSidebarAction {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
-        ToolbarItem(placement: .principal) {
-            self.headerAgentIdentity
+        if self.usesVerticalToolbar, self.showsMainChatIdentity {
+            ToolbarItem(placement: .topBarTrailing) {
+                self.headerAgentIdentity
+            }
+            .axisBehavior(.verticalPreferred)
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) {
+                self.headerAgentIdentity
+            }
+            .axisBehavior(.horizontalOnly)
+            .sharedBackgroundVisibility(.hidden)
         }
-        .axisBehavior(self.showsMainChatIdentity ? .verticalPreferred : .horizontalOnly)
-        .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
                 self.peoplePill
