@@ -176,6 +176,7 @@ export function isUiTestTarget(relative) {
 }
 
 const uiE2eRealGatewayTestFiles = [
+  "ui/src/e2e/control-ui-tracing.real-gateway.e2e.test.ts",
   "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
