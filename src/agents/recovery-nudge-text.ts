@@ -5,20 +5,56 @@ import type { AgentMessage } from "./runtime/index.js";
 export const ANSWER_ONLY_RECOVERY_CONTRACT =
   "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
 
-const ECHO_RUN_WORD_COUNT = 8;
-const MIN_NON_OVERLAPPING_ECHO_RUNS = 2;
+const MIN_COMPLETE_INSTRUCTION_LENGTH = 40;
+const OUTER_QUOTE_CHARS = new Set(['"', "'", "`"]);
 
 export function withAnswerOnlyRecoveryContract(instruction: string): string {
   return `${instruction} ${ANSWER_ONLY_RECOVERY_CONTRACT}`;
 }
 
-function tokenizeWords(value: string): string[] {
-  return value.toLowerCase().match(/[a-z0-9_]+/g) ?? [];
+function normalizeExactInstructionText(value: string): string {
+  let normalized = value.trim().replace(/^[>\s]+/gm, "").replace(/\s+/g, " ").trim();
+  while (normalized.length >= 2) {
+    const first = normalized[0];
+    if (!first || !OUTER_QUOTE_CHARS.has(first) || normalized.at(-1) !== first) {
+      break;
+    }
+    normalized = normalized.slice(1, -1).trim();
+  }
+  return normalized.toLowerCase();
+}
+
+function buildCompleteInstructionCandidates(injectedInstruction: string): Set<string> {
+  const candidates = new Set<string>();
+  const normalizedContract = normalizeExactInstructionText(ANSWER_ONLY_RECOVERY_CONTRACT);
+
+  const addInstruction = (raw: string) => {
+    const norm = normalizeExactInstructionText(raw);
+    if (norm.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
+      candidates.add(norm);
+    }
+    if (norm.endsWith(normalizedContract)) {
+      candidates.add(normalizedContract);
+      const base = norm.slice(0, norm.length - normalizedContract.length).trim();
+      if (base.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
+        candidates.add(base);
+      }
+    }
+  };
+
+  addInstruction(injectedInstruction);
+  if (/\n\s*\n/.test(injectedInstruction)) {
+    addInstruction(injectedInstruction.split(/\n\s*\n/, 1)[0] ?? "");
+  }
+
+  return candidates;
 }
 
 /**
- * Returns true when `text` restates at least two non-overlapping 8-word runs
- * from the exact recovery instruction injected for this attempt.
+ * Returns true when `text` is a complete verbatim echo (allowing trivial
+ * whitespace, markdown blockquote, outer quote, and case differences) of the
+ * exact recovery instruction injected for this attempt, its base nudge, or
+ * its answer-only contract.
  */
 export function isRecoveryInstructionEcho(
   text: string,
@@ -27,35 +63,8 @@ export function isRecoveryInstructionEcho(
   if (!injectedInstruction || !text.trim()) {
     return false;
   }
-  const instructionTokens = tokenizeWords(injectedInstruction);
-  if (instructionTokens.length < ECHO_RUN_WORD_COUNT * MIN_NON_OVERLAPPING_ECHO_RUNS) {
-    return false;
-  }
-  const textTokens = tokenizeWords(text);
-  if (textTokens.length < ECHO_RUN_WORD_COUNT * MIN_NON_OVERLAPPING_ECHO_RUNS) {
-    return false;
-  }
-
-  const instructionRuns = new Set<string>();
-  for (let i = 0; i <= instructionTokens.length - ECHO_RUN_WORD_COUNT; i += 1) {
-    instructionRuns.add(instructionTokens.slice(i, i + ECHO_RUN_WORD_COUNT).join(" "));
-  }
-
-  let matchedRuns = 0;
-  for (let i = 0; i <= textTokens.length - ECHO_RUN_WORD_COUNT;) {
-    const run = textTokens.slice(i, i + ECHO_RUN_WORD_COUNT).join(" ");
-    if (instructionRuns.has(run)) {
-      matchedRuns += 1;
-      if (matchedRuns >= MIN_NON_OVERLAPPING_ECHO_RUNS) {
-        return true;
-      }
-      i += ECHO_RUN_WORD_COUNT;
-      continue;
-    }
-    i += 1;
-  }
-
-  return false;
+  const normalizedText = normalizeExactInstructionText(text);
+  return Boolean(normalizedText) && buildCompleteInstructionCandidates(injectedInstruction).has(normalizedText);
 }
 
 /**

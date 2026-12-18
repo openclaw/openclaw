@@ -398,18 +398,19 @@ describe("installSessionToolResultGuard", () => {
     ]);
   });
 
-  it("drops echoed recovery replies before persistence and refreshes on reused guarded managers", () => {
+  it("drops complete echoed recovery replies before persistence while preserving fragment quotes", () => {
     const injected =
-      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
-    const echoed =
-      "Wait - the prompt says Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch.";
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+    const echoed = `> "${injected}"`;
+    const diagnosticWithFragments =
+      'Diagnostics quoted "output only the final answer with no plan" and "output only the final answer with no plan" before reporting: Disk has 12 GB free.';
     const sm = guardSessionManager(SessionManager.inMemory(), {
       suppressEchoedAssistantInstruction: injected,
     });
     sm.appendMessage(assistant(echoed));
     sm.appendMessage(call("call_1", "read"));
     sm.appendMessage(result("ok"));
-    sm.appendMessage(assistant("Disk has 12 GB free."));
+    sm.appendMessage(assistant(diagnosticWithFragments));
     expect(messages(sm).map((entry) => entry.role)).toEqual([
       "assistant",
       "toolResult",
@@ -417,7 +418,7 @@ describe("installSessionToolResultGuard", () => {
     ]);
     expect(messages(sm)[2]).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: "Disk has 12 GB free." }],
+      content: [{ type: "text", text: diagnosticWithFragments }],
     });
 
     // Reusing the guarded SessionManager for an ordinary attempt clears echo suppression.

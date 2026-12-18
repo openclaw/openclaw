@@ -435,6 +435,7 @@ export async function runCopilotExecution(context: {
         initialSdkUserValidated = true;
       },
       sdkSessionId,
+      ...(settledToolFinalization ? { suppressEchoedAssistantInstruction: attemptInput.prompt } : {}),
     });
     bridge = attachEventBridge(session, {
       runId: input.runId,

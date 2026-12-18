@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  isEchoedAssistantMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   restorePreparedUserTurnOperationalMetaForRuntime,
   runAgentHarnessBeforeMessageWriteHook,
@@ -72,6 +73,7 @@ export function createAttemptTranscriptJournal(params: {
   messages: AgentMessage[];
   onInitialSdkUserValidated?: () => void;
   sdkSessionId: string;
+  suppressEchoedAssistantInstruction?: string;
 }) {
   const hiddenTurn = params.attempt.trigger === "memory";
   const projectDisplay = (message: AgentMessage) =>
@@ -550,6 +552,13 @@ export function createAttemptTranscriptJournal(params: {
       }
       replayInvalid ||= input.replayIncomplete === true;
       const message = withAssistantTurnTaint(input.message, turnTainted);
+      if (
+        params.suppressEchoedAssistantInstruction &&
+        input.toolCallIds.length === 0 &&
+        isEchoedAssistantMessage(message, params.suppressEchoedAssistantInstruction)
+      ) {
+        return;
+      }
       const key = `copilot-sdk:${params.sdkSessionId}:${input.eventId}`;
       latestAssistantKey = key;
       assistantTranscriptOwned = false;

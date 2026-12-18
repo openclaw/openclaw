@@ -324,4 +324,80 @@ describe("Copilot canonical session persistence", () => {
         .map((row) => row.message.role),
     ).toEqual(["user", "assistant", "assistant", "assistant"]);
   });
+
+  it("drops echoed settled-tool-finalization replies before committing to the journal and accepts a genuine retry", async () => {
+    const { attempt, target, params: baseParams } = await fixture();
+    const injectedInstruction =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+    let sessionId = baseParams.sessionId;
+    let initialReplayState = baseParams.initialReplayState;
+    emptyTools();
+
+    let turns = 0;
+    const configureSession = (session: copilot.FakeSession) => {
+      session.sendAndWait.mockImplementation(async () => {
+        turns += 1;
+        session.emit("user.message", { __eventId: `user-${turns}`, content: attempt.prompt });
+        if (turns === 1) {
+          return finish(session, "initial tool step", `assistant-${turns}`);
+        }
+        if (turns === 2) {
+          return finish(session, injectedInstruction, `assistant-echo-${turns}`);
+        }
+        return finish(session, "Genuine settled final answer.", `assistant-answer-${turns}`);
+      });
+    };
+    const sdk = copilot.makeFakeSdk({
+      onCreateSession: configureSession,
+      onResumeSession: configureSession,
+    });
+    const pool = copilot.makeFakePool(sdk);
+
+    const initialResult = (await copilot.runCopilotAttempt(
+      { ...baseParams, sessionId, initialReplayState, sessionTarget: { ...target, sessionId } },
+      { pool },
+    )) as AttemptResultWithSdkSessionId;
+    expect(initialResult.terminal).toEqual({ kind: "ok" });
+    sessionId = initialResult.sessionIdUsed;
+    initialReplayState = {
+      replayInvalid: !initialResult.replayMetadata.replaySafe,
+      hadPotentialSideEffects: initialResult.replayMetadata.hadPotentialSideEffects,
+      journalValidated: initialResult.journalValidated,
+      sdkSessionId: initialResult.sdkSessionId,
+    };
+
+    const echoAttempt = await copilot.runCopilotAttempt(
+      {
+        ...baseParams,
+        prompt: injectedInstruction,
+        sessionId,
+        initialReplayState,
+        sessionTarget: { ...target, sessionId },
+      },
+      { pool, operation: "settled-tool-finalization" },
+    );
+    expect(echoAttempt.assistantTranscriptOwned).toBeFalsy();
+    const afterEchoRows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
+    expect(
+      afterEchoRows.some((row) => JSON.stringify(row.message).includes("Give results, not progress")),
+    ).toBe(false);
+
+    const retryAttempt = await copilot.runCopilotAttempt(
+      {
+        ...baseParams,
+        prompt: injectedInstruction,
+        sessionId,
+        initialReplayState,
+        sessionTarget: { ...target, sessionId },
+      },
+      { pool, operation: "settled-tool-finalization" },
+    );
+    expect(retryAttempt.assistantTranscriptOwned).toBe(true);
+    const finalRows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
+    expect(finalRows.map((row) => row.message.role)).toEqual(["user", "assistant", "assistant"]);
+    expect(finalRows.at(-1)?.message).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Genuine settled final answer." }],
+    });
+  });
 });

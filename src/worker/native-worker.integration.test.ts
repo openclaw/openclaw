@@ -8,6 +8,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   completedResponse,
+  outputItem,
   wireCall,
   wireMessage,
 } from "../../packages/ai/src/transports/openai-stream-cases.test-support.js";
@@ -110,6 +111,66 @@ async function launch(
       methods: owner().requests.map((request) => request.method),
     }),
   });
+}
+
+function extractLastUserInputText(requestBody: string): string {
+  const parsed = JSON.parse(requestBody) as {
+    input?: Array<{ role?: string; content?: string | Array<{ text?: string }> }>;
+  };
+  for (let i = (parsed.input?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const item = parsed.input?.[i];
+    if (item?.role !== "user") {
+      continue;
+    }
+    if (typeof item.content === "string") {
+      return item.content;
+    }
+    if (Array.isArray(item.content)) {
+      const textPart = item.content
+        .map((part) => (typeof part.text === "string" ? part.text : ""))
+        .join("");
+      if (textPart) {
+        return textPart;
+      }
+    }
+  }
+  throw new Error(`Missing user input text in OpenAI Responses request: ${requestBody}`);
+}
+
+function splitIntoChunks(value: string, parts: number): string[] {
+  const size = Math.max(1, Math.ceil(value.length / parts));
+  const chunks: string[] = [];
+  for (let i = 0; i < value.length; i += size) {
+    chunks.push(value.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function streamedTextEvents(responseId: string, messageId: string, textValue: string, parts = 4) {
+  const message = wireMessage(messageId, textValue);
+  return [
+    outputItem("added", { ...message, status: "in_progress", content: [] }),
+    ...splitIntoChunks(textValue, parts).map((delta) => ({
+      type: "response.output_text.delta",
+      item_id: messageId,
+      output_index: 0,
+      content_index: 0,
+      delta,
+    })),
+    {
+      type: "response.output_text.done",
+      item_id: messageId,
+      output_index: 0,
+      content_index: 0,
+      text: textValue,
+    },
+    outputItem("done", message),
+    completedResponse(responseId, [message]),
+  ];
+}
+
+function formatSseEvents(events: readonly Record<string, unknown>[]): string {
+  return `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
 function result(exit: WorkerProcessTestExit) {
@@ -473,26 +534,29 @@ describe.skipIf(process.platform === "win32")(
 
     it("refuses echoed settled-turn recovery instructions before persisting, previewing, or retrying", async () => {
       const requests: string[] = [];
+      const echoedPayloads: string[] = [];
       const tool = wireCall("echo_proof", "exec", JSON.stringify({ command: "echo settled-ok" }));
-      const echoed =
-        "Wait - the system says: Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Your reply goes directly to the user; output only the final answer.";
       const answer = "Settled echo recovery answer: command printed settled-ok.";
       const port = await listenNativeServer(
         createServer((request, response) => {
           void text(request)
             .then((body) => {
               requests.push(body);
-              const event =
-                requests.length === 1
-                  ? completedResponse("resp_tool", [tool])
-                  : requests.length === 2
-                    ? completedResponse("resp_empty", [])
-                    : requests.length === 3
-                      ? completedResponse("resp_echo", [wireMessage("msg_echo", echoed)])
-                      : completedResponse("resp_answer", [wireMessage("msg_answer", answer)]);
+              let events: Record<string, unknown>[];
+              if (requests.length === 1) {
+                events = [completedResponse("resp_tool", [tool])];
+              } else if (requests.length === 2) {
+                events = [completedResponse("resp_empty", [])];
+              } else if (requests.length === 3) {
+                const echoed = `> "${extractLastUserInputText(body)}"`;
+                echoedPayloads.push(echoed);
+                events = [completedResponse("resp_echo", [wireMessage("msg_echo", echoed)])];
+              } else {
+                events = [completedResponse("resp_answer", [wireMessage("msg_answer", answer)])];
+              }
               response
                 .writeHead(200, { "content-type": "text/event-stream" })
-                .end(`data: ${JSON.stringify(event)}\n\n`);
+                .end(formatSseEvents(events));
             })
             .catch(() => response.destroy());
         }),
@@ -505,24 +569,91 @@ describe.skipIf(process.platform === "win32")(
 
       expect(result(await worker.finish()).result).toMatchObject({ status: "completed" });
       expect(requests).toHaveLength(4);
-      expect(requests[3]).not.toContain("Wait - the system says:");
+      expect(echoedPayloads).toHaveLength(1);
+      const echoed = echoedPayloads[0]!;
+      expect(requests[3]).not.toContain(echoed);
 
       const persistedTexts = messages()
         .filter((message) => message.role === "assistant")
         .flatMap((message) =>
           message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
         );
-      expect(persistedTexts.some((entry) => entry.includes("Wait - the system says:"))).toBe(false);
+      expect(persistedTexts.some((entry) => entry.includes(echoed))).toBe(false);
       expect(persistedTexts).toContain(answer);
 
       const liveAssistantTexts = owner()
         .requestParams("worker.live-event")
         .map((request) => request as WorkerLiveEventParams)
         .flatMap(({ event }) => (event.kind === "assistant" ? [event.payload.text] : []));
-      expect(liveAssistantTexts.some((entry) => entry.includes("Wait - the system says:"))).toBe(
-        false,
-      );
+      expect(liveAssistantTexts.some((entry) => entry.includes(echoed))).toBe(false);
       expect(liveAssistantTexts).toContain(answer);
+    }, 40_000);
+
+    it("preserves incomplete failure without persisting or previewing across two consecutive echoes", async () => {
+      const requests: string[] = [];
+      const echoedPayloads: string[] = [];
+      const tool = wireCall("echo_twice", "exec", JSON.stringify({ command: "echo settled-ok" }));
+      const port = await listenNativeServer(
+        createServer((request, response) => {
+          void text(request)
+            .then((body) => {
+              requests.push(body);
+              let events: Record<string, unknown>[];
+              if (requests.length === 1) {
+                events = [completedResponse("resp_tool", [tool])];
+              } else if (requests.length === 2) {
+                events = [completedResponse("resp_empty", [])];
+              } else {
+                const echoed = `> "${extractLastUserInputText(body)}"`;
+                echoedPayloads.push(echoed);
+                events = streamedTextEvents(
+                  `resp_echo_${requests.length}`,
+                  `msg_echo_${requests.length}`,
+                  echoed,
+                );
+              }
+              response
+                .writeHead(200, { "content-type": "text/event-stream" })
+                .end(formatSseEvents(events));
+            })
+            .catch(() => response.destroy());
+        }),
+        servers,
+      );
+      const descriptor = await localDescriptor();
+      const startup = startupFor(descriptor, `http://127.0.0.1:${port}/v1`);
+      startup.config.models[0]!.api = "openai-responses";
+      const worker = await launch(descriptor, startup);
+
+      expect(result(await worker.finish()).result).toMatchObject({
+        status: "failed",
+        reason: "turn-failed",
+      });
+      expect(requests).toHaveLength(4);
+      expect(echoedPayloads).toHaveLength(2);
+      expect(requests[3]).not.toContain(echoedPayloads[0]!);
+
+      const persistedTexts = messages()
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) =>
+          message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
+        );
+      for (const echoed of echoedPayloads) {
+        expect(persistedTexts.some((entry) => entry.includes(echoed))).toBe(false);
+      }
+
+      const liveAssistantTexts = owner()
+        .requestParams("worker.live-event")
+        .map((request) => request as WorkerLiveEventParams)
+        .flatMap(({ event }) => (event.kind === "assistant" ? [event.payload.text] : []));
+      expect(liveAssistantTexts).toEqual([]);
+
+      const commitMessages = owner()
+        .requestParams("worker.transcript.commit")
+        .map((request) => JSON.stringify(request));
+      for (const echoed of echoedPayloads) {
+        expect(commitMessages.some((entry) => entry.includes(echoed))).toBe(false);
+      }
     }, 40_000);
   },
 );
