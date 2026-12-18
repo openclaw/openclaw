@@ -1,6 +1,6 @@
 import { Check } from "typebox/schema";
 import { expect, it } from "vitest";
-import { ModelsSnapshotEventSchema } from "./model-catalog-publication.js";
+import { NegotiatedModelsSnapshotEventSchema } from "./model-catalog-publication.js";
 import { ConnectParamsSchema } from "./schema/frames.js";
 import { validateConnectParams } from "./validator-registry.js";
 
@@ -41,15 +41,19 @@ it("bounds the negotiated connect revision without opening the connect schema", 
 });
 
 it("accepts only a full snapshot or a positive acknowledgment with no catalog", () => {
-  expect(Check(ModelsSnapshotEventSchema, { ...fields, catalog: { models: [] } })).toBe(true);
-  expect(Check(ModelsSnapshotEventSchema, { ...fields, revision, unchanged: true })).toBe(true);
+  expect(Check(NegotiatedModelsSnapshotEventSchema, { ...fields, catalog: { models: [] } })).toBe(
+    true,
+  );
+  expect(Check(NegotiatedModelsSnapshotEventSchema, { ...fields, revision, unchanged: true })).toBe(
+    true,
+  );
   expect(
-    Check(ModelsSnapshotEventSchema, {
+    Check(NegotiatedModelsSnapshotEventSchema, {
       ...fields,
       revision,
       unchanged: true,
       catalog: { models: [] },
     }),
   ).toBe(false);
-  expect(Check(ModelsSnapshotEventSchema, { ...fields, revision })).toBe(false);
+  expect(Check(NegotiatedModelsSnapshotEventSchema, { ...fields, revision })).toBe(false);
 });

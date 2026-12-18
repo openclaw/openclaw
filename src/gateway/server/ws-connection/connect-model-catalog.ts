@@ -7,7 +7,7 @@ import {
 import type {
   ModelCatalogScope,
   ModelsListResult,
-  ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
   SessionsResolveResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../../agents/agent-scope-config.js";
@@ -119,7 +119,7 @@ export async function publishConnectModelCatalog(
               )
               .digest("base64url")
           : undefined;
-      const payload: ModelsSnapshotEvent =
+      const payload: NegotiatedModelsSnapshotEvent =
         revision &&
         knownRevision &&
         Buffer.byteLength(knownRevision) === revision.length &&
