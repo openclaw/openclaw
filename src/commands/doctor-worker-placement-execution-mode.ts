@@ -1,4 +1,11 @@
-import { expressionBuilder, type Expression, type ExpressionBuilder, type SqlBool } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Expression,
+  type ExpressionBuilder,
+  type RawBuilder,
+  type SqlBool,
+} from "kysely";
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../gateway/worker-environments/device-provider-identity.js";
@@ -6,8 +13,10 @@ import {
   jsonFirstStringValue,
   jsonNativeFieldsValid,
   jsonSetPath,
+  jsonType,
 } from "../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
@@ -131,6 +140,16 @@ const migratablePlacement =
       ]),
     ]);
 
+// The environment reader's own shape check (assertWorkerProfileSnapshot): a
+// non-empty JSON object. Validity fences every native JSON access so a bad row
+// can never raise and roll back the run on either engine.
+function readableSnapshot(db: MigrationConnection, value: Expression<string>): RawBuilder<SqlBool> {
+  const nonEmpty = isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: jsonb equality ignores whitespace and member order. */ sql`${value}::jsonb <> '{}'::jsonb`
+    : /* kysely-allow-raw: json() minifies, so any empty object reads as {}. */ sql`json(${value}) <> '{}'`;
+  return /* kysely-allow-raw: CASE fences native decoding behind the validity check. */ sql<SqlBool>`CASE WHEN ${jsonNativeFieldsValid(db, value)} THEN (${jsonType(db, value)} = 'object' AND ${nonEmpty}) ELSE ${sql.lit(false)} END`;
+}
+
 // A snapshot without executionMode reads as worker-turn, so it moves with the
 // legacy placement this run migrates; other snapshots need the explicit mode.
 const migratableEnvironment =
@@ -145,7 +164,7 @@ const migratableEnvironment =
           LEGACY_EXECUTION_MODE,
         ),
         eb.and([
-          jsonNativeFieldsValid(db, eb.ref("profile_snapshot_json")),
+          readableSnapshot(db, eb.ref("profile_snapshot_json")),
           eb(
             jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
             "is",
@@ -168,7 +187,7 @@ const migratableEnvironment =
 const malformedEnvironment =
   (db: MigrationConnection): EnvironmentPredicate =>
   (eb) =>
-    eb.not(jsonNativeFieldsValid(db, eb.ref("profile_snapshot_json")));
+    eb.not(readableSnapshot(db, eb.ref("profile_snapshot_json")));
 
 type InspectedRows = { work: number; malformed: number; providers: string[] };
 

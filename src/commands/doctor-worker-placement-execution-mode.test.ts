@@ -69,8 +69,14 @@ function db() {
   return openOpenClawStateDatabase({ env: state.env }).db;
 }
 
-function seed(sessionId: string, placementState: State, mode: Mode, claim?: "local" | "worker") {
-  const env = placementState === "local" || placementState === "requested" ? null : "env-1";
+function seed(
+  sessionId: string,
+  placementState: State,
+  mode: Mode,
+  claim?: "local" | "worker",
+  environmentId = "env-1",
+) {
+  const env = placementState === "local" || placementState === "requested" ? null : environmentId;
   const bundle = ["local", "requested", "provisioning", "failed"].includes(placementState)
     ? null
     : "bundle-1";
@@ -514,6 +520,52 @@ describe("Doctor worker placement execution mode migration", () => {
     await expect(manager.start({ ...startRequest(), executionMode: "remote-exec" })).resolves.toBe(
       recovered,
     );
+  });
+
+  it("rewrites only readable object snapshots in a mixed batch and leaves the rest without rolling back", async () => {
+    const snapshots = {
+      "env-modeless": JSON.stringify({ provider: "device", settings: {} }),
+      "env-null": "null",
+      "env-array": "[]",
+      "env-moded": JSON.stringify({
+        provider: "device",
+        settings: {},
+        executionMode: "remote-exec",
+      }),
+    };
+    for (const [environmentId, snapshot] of Object.entries(snapshots)) {
+      seedEnvironment(environmentId, "worker-turn", snapshot);
+      seed(`on-${environmentId}`, "active", null, undefined, environmentId);
+    }
+    const unreadable = {
+      changes: [],
+      warnings: [
+        "Left 2 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
+      ],
+      warningDisposition: "recoverable",
+    };
+
+    expect(await runDoctorStep()).toEqual({
+      ...unreadable,
+      changes: [
+        "Moved 4 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
+      ],
+    });
+    expect(Object.values(modes())).toEqual(Array(4).fill("remote-exec"));
+    expect(environmentSnapshot("env-modeless").executionMode).toBe("remote-exec");
+    expect(environmentSnapshot("env-moded").executionMode).toBe("remote-exec");
+    for (const environmentId of ["env-null", "env-array", "env-moded"] as const) {
+      expect(
+        db()
+          .prepare("SELECT profile_snapshot_json FROM worker_environments WHERE environment_id = ?")
+          .get(environmentId),
+      ).toEqual({ profile_snapshot_json: snapshots[environmentId] });
+    }
+    const after = rows();
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    expect(await runDoctorStep()).toEqual(unreadable);
+    expect(rows()).toEqual(after);
   });
 
   it("makes no change on a second run", async () => {

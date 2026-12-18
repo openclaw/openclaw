@@ -44,7 +44,12 @@ function seedEnvironment(
   );
 }
 
-function seedPlacement(sessionId: string, executionMode: string | null, claimed: boolean) {
+function seedPlacement(
+  sessionId: string,
+  executionMode: string | null,
+  claimed: boolean,
+  environmentId = claimed ? "env-claimed" : "env-free",
+) {
   const { db, query } = kysely();
   executeSqliteQuerySync(
     db,
@@ -54,7 +59,7 @@ function seedPlacement(sessionId: string, executionMode: string | null, claimed:
       session_key: `agent:main:${sessionId}`,
       execution_mode: executionMode,
       state: claimed ? "active" : "starting",
-      environment_id: claimed ? "env-claimed" : "env-free",
+      environment_id: environmentId,
       transition_generation: 4,
       active_owner_epoch: claimed ? 3 : null,
       workspace_base_manifest_ref: "manifest-1",
@@ -145,6 +150,71 @@ describe.skipIf(!mixedAgentConnection)(
         warnings: first.warnings,
         warningDisposition: "recoverable",
       });
+      expect(snapshot()).toEqual(settled);
+    });
+
+    it("rewrites only readable object snapshots in a mixed batch without rolling back", async () => {
+      const snapshots = {
+        "env-modeless": JSON.stringify({ provider: "device", settings: {} }),
+        "env-null": "null",
+        "env-array": "[]",
+        "env-moded": JSON.stringify({
+          provider: "device",
+          settings: {},
+          executionMode: "remote-exec",
+        }),
+      };
+      for (const [environmentId, profileSnapshot] of Object.entries(snapshots)) {
+        seedEnvironment(environmentId, "worker-turn", profileSnapshot);
+        seedPlacement(`on-${environmentId}`, null, false, environmentId);
+      }
+      const unreadable = {
+        changes: [],
+        warnings: [
+          "Left 2 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
+        ],
+        warningDisposition: "recoverable",
+      };
+
+      expect(await migrateWorkerPlacementExecutionMode(process.env, { config: {} })).toEqual({
+        ...unreadable,
+        changes: [
+          "Moved 4 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+          "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
+        ],
+      });
+      const settled = snapshot();
+      expect(settled.placements).toEqual({
+        "on-env-array": "remote-exec",
+        "on-env-moded": "remote-exec",
+        "on-env-modeless": "remote-exec",
+        "on-env-null": "remote-exec",
+      });
+      expect(settled.environments).toEqual({
+        "env-array": [],
+        "env-moded": "remote-exec",
+        "env-modeless": "remote-exec",
+        "env-null": null,
+      });
+      const { db, query } = kysely();
+      expect(
+        executeSqliteQuerySync(
+          db,
+          query
+            .selectFrom("worker_environments")
+            .select(["environment_id", "profile_snapshot_json"])
+            .where("environment_id", "in", ["env-null", "env-array", "env-moded"])
+            .orderBy("environment_id"),
+        ).rows,
+      ).toEqual([
+        { environment_id: "env-array", profile_snapshot_json: snapshots["env-array"] },
+        { environment_id: "env-moded", profile_snapshot_json: snapshots["env-moded"] },
+        { environment_id: "env-null", profile_snapshot_json: snapshots["env-null"] },
+      ]);
+      expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(false);
+      expect(await migrateWorkerPlacementExecutionMode(process.env, { config: {} })).toEqual(
+        unreadable,
+      );
       expect(snapshot()).toEqual(settled);
     });
   },
