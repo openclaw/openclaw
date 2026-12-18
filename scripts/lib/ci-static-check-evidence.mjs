@@ -180,6 +180,12 @@ function completeReport(
 ) {
   const leaves = new Map();
   const groups = new Map();
+  const expectedConfigs =
+    expectedConfig === null
+      ? null
+      : typeof expectedConfig === "string"
+        ? [expectedConfig]
+        : expectedConfig;
   let step;
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith("[ci-static:")) {
@@ -283,7 +289,7 @@ function completeReport(
   for (const leaf of leaves.values()) {
     if (
       typeof leaf.config !== "string" ||
-      (expectedConfig !== null && leaf.config !== expectedConfig) ||
+      (expectedConfigs !== null && !expectedConfigs.includes(leaf.config)) ||
       !/^[\w./-]+\.json$/u.test(leaf.config) ||
       leaf.config.split("/").some((part) => part === "." || part === ".." || part === "") ||
       ![0, kind === "tsgo" ? 2 : 1].includes(leaf.exitCode) ||
@@ -303,6 +309,11 @@ function completeReport(
       return null;
     }
     signatures.push(...parsed);
+  }
+  if (
+    expectedConfigs?.some((config) => ![...leaves.values()].some((leaf) => leaf.config === config))
+  ) {
+    return null;
   }
   const start = nativePhase
     ? -1
@@ -349,7 +360,7 @@ function completeReport(
  * Unlike GitHub failure logs, this input has no runner group or outer step frame.
  * @param {string} log
  * @param {"tsgo" | "oxlint"} kind
- * @param {string} [expectedConfig]
+ * @param {string | readonly string[]} [expectedConfig]
  */
 export function isCompleteStaticPhaseSuccess(log, kind, expectedConfig) {
   if (

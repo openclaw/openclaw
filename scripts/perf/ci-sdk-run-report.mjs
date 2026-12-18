@@ -108,7 +108,7 @@ function validateExpected(expected) {
   requireFact(["baseline", "candidate"].includes(expected.variant), "Expected variant is required");
 }
 
-function validateBudget(entry, id) {
+function validateBudget(entry, id, sample, job) {
   const { original, applied, restored } = entry.budget ?? {};
   const w = entry.window;
   const sameRoot = (value) =>
@@ -117,9 +117,9 @@ function validateBudget(entry, id) {
     value.root.exe === w.root.exe;
   requireFact(
     original?.version === 1 &&
-      original.sample === `sdk-${id}` &&
+      original.sample === sample &&
       original.runId === entry.selection.runId &&
-      original.job === `sdk-${entry.selection.cohort}` &&
+      original.job === job &&
       [original.before, applied, restored].every(
         (value) =>
           sameRoot(value) &&
@@ -196,6 +196,137 @@ function validateBudget(entry, id) {
   );
 }
 
+function validateResourceWindow(entry, expected, id, sample, job) {
+  const selectedInterval = interval(entry.selection, id);
+  const w = entry.window;
+  requireFact(
+    w?.schema === "openclaw-ci-sdk-window.v1" && w.status === 0,
+    `Missing successful window for ${id}`,
+  );
+  requireFact(
+    Array.isArray(w.errors) && w.errors.length === 0 && w.timedOut === false,
+    `Incomplete or failed window capture for ${id}`,
+  );
+  finite(w.monitorCpuSeconds, "monitor CPU seconds");
+  requireFact(
+    w.sample === sample &&
+      w.sourceSha === expected.workloadSha &&
+      w.harnessSha === expected.harnessSha,
+    `Window source does not match ${id}`,
+  );
+  integer(w.root?.pid, "Runner.Worker PID", 1);
+  requireFact(
+    typeof w.root?.startTicks === "string" &&
+      /^\d+$/u.test(w.root.startTicks) &&
+      path.posix.basename(w.root.exe ?? "") === "Runner.Worker",
+    `Missing bound Runner.Worker identity for ${id}`,
+  );
+  integer(w.sampleCount, "window sample count", 2);
+  requireFact(w.sampleIntervalMs === 50, "Unexpected sampling interval");
+  finite(w.maxSampleGapMs, "maximum sample gap", 1);
+  finite(w.peakFamilyRssBytes, "window family RSS", 1);
+  finite(w.peakProcessRssBytes, "window process RSS", 1);
+  requireFact(w.peakProcessRssBytes <= w.peakFamilyRssBytes, `Inconsistent window RSS in ${id}`);
+  const windowInterval = interval(w, `${id} resource window`);
+  requireFact(
+    windowInterval.start >= selectedInterval.start && windowInterval.end <= selectedInterval.end,
+    `Resource window escapes ${id} measurement`,
+  );
+  requireFact(
+    w.hostCpu?.scope === "whole-host-including-background" &&
+      /^[a-f0-9-]{36}$/u.test(w.hostCpu.bootId ?? ""),
+    `Missing host CPU scope for ${id}`,
+  );
+  const hostCpu = hostCpuSeconds(w.hostCpu);
+  requireFact(Array.isArray(w.cacheProcesses), `Missing observed cache clients for ${id}`);
+  validateBudget(entry, id, sample, job);
+  return { windowInterval, hostCpu };
+}
+
+function validateNativePhase(p, name, stripe, sample, expected, windowInterval, id) {
+  requireFact(
+    p.version === 1 && p.phase === name && p.stripe === stripe && p.sample === sample,
+    `Invalid phase identity for ${id}/${name}`,
+  );
+  requireFact(
+    p.status === 0 &&
+      p.nativeStatus === 0 &&
+      p.captureComplete === true &&
+      p.receiptValid === true &&
+      p.sourceSha === expected.workloadSha,
+    `Failed native phase ${id}/${name}`,
+  );
+  requireFact(
+    p.platform === "linux" &&
+      p.arch === "x64" &&
+      p.node === "v24.24.0" &&
+      digest.test(p.lockSha256),
+    `Unexpected toolchain for ${id}/${name}`,
+  );
+  integer(p.cpus, "native CPU count", 1);
+  requireFact(p.memoryUnresolved === false, "Unresolved native memory capacity");
+  finite(p.memoryCapacityBytes, "native memory capacity", 1);
+  requireFact(
+    p.memoryCapacityBytes === SDK_MEMORY_BYTES &&
+      p.memoryLimits?.[0]?.trim() === String(SDK_MEMORY_BYTES),
+    `Native phase escaped SDK memory budget in ${id}/${name}`,
+  );
+  const resources = {
+    platform: p.platform,
+    arch: p.arch,
+    node: p.node,
+    lockSha256: p.lockSha256,
+    cpus: p.cpus,
+    memoryCapacityBytes: p.memoryCapacityBytes,
+    cpuQuotas: p.cpuQuotas,
+    memoryLimits: p.memoryLimits,
+  };
+  integer(p.familySamples, "native memory samples", 1);
+  requireFact(p.sampleIntervalMs === 50, "Unexpected native sampling interval");
+  const times = interval(p, `${id}/${name}`);
+  requireFact(
+    times.start >= windowInterval.start && times.end <= windowInterval.end,
+    `Native phase escapes resource window ${id}/${name}`,
+  );
+  finite(p.wallSeconds, "native wall time");
+  const cpuSeconds = finite(p.cpuSeconds, "native CPU time");
+  const processRssBytes = finite(p.maxProcessRssBytes, "native process RSS", 1);
+  const familyRssBytes = finite(p.sampledFamilyRssBytes, "native family RSS", 1);
+  requireFact(
+    Array.isArray(p.sdkEmits) && p.sdkEmits.every((n) => Number.isSafeInteger(n) && n > 0),
+    "Malformed SDK emission counts",
+  );
+  return { resources, times, cpuSeconds, processRssBytes, familyRssBytes, emits: p.sdkEmits };
+}
+
+function validateCacheClients(w, expectedOperations, phaseIntervals, windowInterval, id) {
+  requireFact(
+    w.cacheProcesses.length === expectedOperations.length &&
+      w.cacheProcesses.every((client) => expectedOperations.includes(client.operation)),
+    `Missing or unexpected cache clients in ${id}`,
+  );
+  for (const operation of expectedOperations) {
+    const clients = w.cacheProcesses.filter((client) => client.operation === operation);
+    requireFact(clients.length === 1, `Cache ${operation} client was not observed once in ${id}`);
+    const client = clients[0];
+    integer(client.pid, `${id} cache client PID`, 1);
+    requireFact(/^\d+$/u.test(client.startTicks ?? ""), `Invalid ${id} cache client identity`);
+    const seen = interval(
+      { startedAt: client.firstSeenAt, finishedAt: client.lastSeenAt },
+      `${id} cache client`,
+      true,
+    );
+    requireFact(
+      seen.start >= windowInterval.start && seen.end <= windowInterval.end,
+      `Cache ${operation} observation escapes resource window in ${id}`,
+    );
+    requireFact(
+      seen.start >= phaseIntervals[operation === "restore" ? "key" : "pack"].end,
+      `Cache ${operation} observed before its prerequisite in ${id}`,
+    );
+  }
+}
+
 export function summarizeSdkRun(entries, expected) {
   validateExpected(expected);
   requireFact(
@@ -250,49 +381,14 @@ export function summarizeSdkRun(entries, expected) {
     const output = `${s.sdkOutputDigest}:${s.sdkOutputFiles}`;
     commonOutput ??= output;
     requireFact(output === commonOutput, "SDK outputs differ between consumers");
-    const selectedInterval = interval(s, id);
+    const { windowInterval, hostCpu } = validateResourceWindow(
+      entry,
+      expected,
+      id,
+      `sdk-${id}`,
+      `sdk-${s.cohort}`,
+    );
     const w = entry.window;
-    requireFact(
-      w?.schema === "openclaw-ci-sdk-window.v1" && w.status === 0,
-      `Missing successful window for ${id}`,
-    );
-    requireFact(
-      Array.isArray(w.errors) && w.errors.length === 0 && w.timedOut === false,
-      `Incomplete or failed window capture for ${id}`,
-    );
-    finite(w.monitorCpuSeconds, "monitor CPU seconds");
-    requireFact(
-      w.sample === `sdk-${id}` &&
-        w.sourceSha === expected.workloadSha &&
-        w.harnessSha === expected.harnessSha,
-      `Window source does not match ${id}`,
-    );
-    integer(w.root?.pid, "Runner.Worker PID", 1);
-    requireFact(
-      typeof w.root?.startTicks === "string" &&
-        /^\d+$/u.test(w.root.startTicks) &&
-        path.posix.basename(w.root.exe ?? "") === "Runner.Worker",
-      `Missing bound Runner.Worker identity for ${id}`,
-    );
-    integer(w.sampleCount, "window sample count", 2);
-    requireFact(w.sampleIntervalMs === 50, "Unexpected sampling interval");
-    finite(w.maxSampleGapMs, "maximum sample gap", 1);
-    finite(w.peakFamilyRssBytes, "window family RSS", 1);
-    finite(w.peakProcessRssBytes, "window process RSS", 1);
-    requireFact(w.peakProcessRssBytes <= w.peakFamilyRssBytes, `Inconsistent window RSS in ${id}`);
-    const windowInterval = interval(w, `${id} resource window`);
-    requireFact(
-      windowInterval.start >= selectedInterval.start && windowInterval.end <= selectedInterval.end,
-      `Resource window escapes ${id} measurement`,
-    );
-    requireFact(
-      w.hostCpu?.scope === "whole-host-including-background" &&
-        /^[a-f0-9-]{36}$/u.test(w.hostCpu.bootId ?? ""),
-      `Missing host CPU scope for ${id}`,
-    );
-    const hostCpu = hostCpuSeconds(w.hostCpu);
-    requireFact(Array.isArray(w.cacheProcesses), `Missing observed cache clients for ${id}`);
-    validateBudget(entry, id);
     const expectedPhases = new Set(["key", "core", "extensions"]);
     if (s.cacheHit) {
       expectedPhases.add("restore");
@@ -315,77 +411,28 @@ export function summarizeSdkRun(entries, expected) {
     const phaseIntervals = {};
     for (const name of recorded) {
       const p = entry.phases[name];
-      requireFact(
-        phases.has(name) &&
-          p.version === 1 &&
-          p.phase === name &&
-          p.stripe === s.stripe &&
-          p.sample === `sdk-${id}`,
-        `Invalid phase identity for ${id}/${name}`,
+      requireFact(phases.has(name), `Invalid native phase ${id}/${name}`);
+      const measured = validateNativePhase(
+        p,
+        name,
+        s.stripe,
+        `sdk-${id}`,
+        expected,
+        windowInterval,
+        id,
       );
-      requireFact(
-        p.status === 0 &&
-          p.nativeStatus === 0 &&
-          p.captureComplete === true &&
-          p.receiptValid === true &&
-          p.sourceSha === expected.workloadSha,
-        `Failed native phase ${id}/${name}`,
-      );
-      requireFact(
-        p.platform === "linux" &&
-          p.arch === "x64" &&
-          p.node === "v24.24.0" &&
-          digest.test(p.lockSha256),
-        `Unexpected toolchain for ${id}/${name}`,
-      );
-      integer(p.cpus, "native CPU count", 1);
-      requireFact(p.memoryUnresolved === false, "Unresolved native memory capacity");
-      finite(p.memoryCapacityBytes, "native memory capacity", 1);
-      requireFact(
-        p.memoryCapacityBytes === SDK_MEMORY_BYTES &&
-          p.memoryLimits?.[0]?.trim() === String(SDK_MEMORY_BYTES),
-        `Native phase escaped SDK memory budget in ${id}/${name}`,
-      );
-      const resources = {
-        platform: p.platform,
-        arch: p.arch,
-        node: p.node,
-        lockSha256: p.lockSha256,
-        cpus: p.cpus,
-        memoryCapacityBytes: p.memoryCapacityBytes,
-        cpuQuotas: p.cpuQuotas,
-        memoryLimits: p.memoryLimits,
-      };
-      const identity = JSON.stringify(resources);
+      const identity = JSON.stringify(measured.resources);
       commonIdentity ??= identity;
-      commonResources ??= resources;
+      commonResources ??= measured.resources;
       requireFact(
         identity === commonIdentity,
         "Resource or toolchain inputs differ between phases",
       );
-      integer(p.familySamples, "native memory samples", 1);
-      requireFact(p.sampleIntervalMs === 50, "Unexpected native sampling interval");
-      const times = interval(p, `${id}/${name}`);
-      requireFact(
-        times.start >= windowInterval.start && times.end <= windowInterval.end,
-        `Native phase escapes resource window ${id}/${name}`,
-      );
-      phaseIntervals[name] = times;
-      finite(p.wallSeconds, "native wall time");
-      nativeCpuSeconds += finite(p.cpuSeconds, "native CPU time");
-      maxNativeProcessRssBytes = Math.max(
-        maxNativeProcessRssBytes,
-        finite(p.maxProcessRssBytes, "native process RSS", 1),
-      );
-      maxNativeFamilyRssBytes = Math.max(
-        maxNativeFamilyRssBytes,
-        finite(p.sampledFamilyRssBytes, "native family RSS", 1),
-      );
-      requireFact(
-        Array.isArray(p.sdkEmits) && p.sdkEmits.every((n) => Number.isSafeInteger(n) && n > 0),
-        "Malformed SDK emission counts",
-      );
-      emits.push(...p.sdkEmits);
+      phaseIntervals[name] = measured.times;
+      nativeCpuSeconds += measured.cpuSeconds;
+      maxNativeProcessRssBytes = Math.max(maxNativeProcessRssBytes, measured.processRssBytes);
+      maxNativeFamilyRssBytes = Math.max(maxNativeFamilyRssBytes, measured.familyRssBytes);
+      emits.push(...measured.emits);
       if (name === "restore") {
         requireFact(p.sdkRestores === 1, `Unvalidated native restore in ${id}`);
       }
@@ -415,31 +462,7 @@ export function summarizeSdkRun(entries, expected) {
       before("extensions", "pack");
     }
     const expectedOperations = expectedPhases.has("pack") ? ["restore", "save"] : ["restore"];
-    requireFact(
-      w.cacheProcesses.length === expectedOperations.length &&
-        w.cacheProcesses.every((client) => expectedOperations.includes(client.operation)),
-      `Missing or unexpected cache clients in ${id}`,
-    );
-    for (const operation of expectedOperations) {
-      const clients = w.cacheProcesses.filter((client) => client.operation === operation);
-      requireFact(clients.length === 1, `Cache ${operation} client was not observed once in ${id}`);
-      const client = clients[0];
-      integer(client.pid, `${id} cache client PID`, 1);
-      requireFact(/^\d+$/u.test(client.startTicks ?? ""), `Invalid ${id} cache client identity`);
-      const seen = interval(
-        { startedAt: client.firstSeenAt, finishedAt: client.lastSeenAt },
-        `${id} cache client`,
-        true,
-      );
-      requireFact(
-        seen.start >= windowInterval.start && seen.end <= windowInterval.end,
-        `Cache ${operation} observation escapes resource window in ${id}`,
-      );
-      requireFact(
-        seen.start >= phaseIntervals[operation === "restore" ? "key" : "pack"].end,
-        `Cache ${operation} observed before its prerequisite in ${id}`,
-      );
-    }
+    validateCacheClients(w, expectedOperations, phaseIntervals, windowInterval, id);
     const orderedIntervals = Object.values(phaseIntervals).toSorted((a, b) => a.start - b.start);
     requireFact(
       orderedIntervals.every((times, i) => i === 0 || orderedIntervals[i - 1].end <= times.start),
@@ -590,6 +613,121 @@ function requireNativeKey(log, selection) {
   );
 }
 
+function validateStripeReceipt(phaseName, text, selection) {
+  if (phaseName === "key") {
+    requireNativeKey(text, selection);
+  } else {
+    requireFact(
+      isCompleteStaticPhaseSuccess(
+        text,
+        "oxlint",
+        phaseName === "core" ? "config/tsconfig/oxlint.core.json" : "extensions/tsconfig.json",
+      ),
+      `Missing complete successful native lint evidence in ${phaseName}`,
+    );
+  }
+}
+
+async function readSdkArtifact(artifact, allowedPhases, receiptPhases, validateReceipt) {
+  const name = path.basename(artifact);
+  const stat = fs.lstatSync(artifact);
+  requireFact(stat.isDirectory() && !stat.isSymbolicLink(), `Invalid artifact directory: ${name}`);
+  let size = 0;
+  const nativePhases = {};
+  const nativeEvidence = {};
+  const selection = readJson(path.join(artifact, "selection.json"));
+  for (const file of fs.readdirSync(artifact)) {
+    const item = path.join(artifact, file);
+    const itemStat = fs.lstatSync(item);
+    requireFact(
+      itemStat.isFile() && !itemStat.isSymbolicLink(),
+      `Unexpected artifact entry: ${file}`,
+    );
+    size += itemStat.size;
+    if (file.endsWith(".json") && file !== "selection.json" && file !== "window.json") {
+      const phaseName = file.slice(0, -5);
+      requireFact(allowedPhases.has(phaseName), `Unexpected phase JSON: ${file}`);
+      nativePhases[phaseName] = readJson(item);
+    }
+  }
+  requireFact(size <= 64 * 1024 * 1024, `Artifact ${name} exceeds 64 MiB`);
+  for (const phaseName of Object.keys(nativePhases)) {
+    for (const suffix of ["log", "time"]) {
+      const evidenceStat = fs.lstatSync(path.join(artifact, `${phaseName}.${suffix}`));
+      requireFact(
+        evidenceStat.isFile() && !evidenceStat.isSymbolicLink() && evidenceStat.size > 0,
+        `Missing native ${phaseName}.${suffix} evidence`,
+      );
+    }
+    const measured = nativePhases[phaseName];
+    integer(measured.timeBytes, `${phaseName} time bytes`, 1);
+    integer(measured.logBytes, `${phaseName} log bytes`, 1);
+    requireFact(
+      digest.test(measured.timeSha256) && digest.test(measured.logSha256),
+      `Missing raw file digests for ${phaseName}`,
+    );
+    const timeBytes = fs.readFileSync(path.join(artifact, `${phaseName}.time`));
+    requireFact(
+      timeBytes.length === measured.timeBytes &&
+        createHash("sha256").update(timeBytes).digest("hex") === measured.timeSha256,
+      `Raw timing bytes differ from ${phaseName} JSON`,
+    );
+    const timing = parsePhaseTime(timeBytes.toString("utf8"), { requireClean: true });
+    for (const [field, value] of Object.entries(timing)) {
+      requireFact(measured[field] === value, `Raw timing differs from ${phaseName} JSON: ${field}`);
+    }
+    const logHash = createHash("sha256");
+    const needsNativeReceipt = receiptPhases.has(phaseName);
+    const logChunks = [];
+    if (needsNativeReceipt) {
+      requireFact(
+        fs.statSync(path.join(artifact, `${phaseName}.log`)).size <= 16 * 1024 * 1024,
+        `Native receipt log exceeds parser bound: ${phaseName}`,
+      );
+    }
+    const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
+    let logBytes = 0;
+    log.on("data", (chunk) => {
+      logBytes += chunk.length;
+      logHash.update(chunk);
+      if (needsNativeReceipt) {
+        logChunks.push(chunk);
+      }
+    });
+    let operations;
+    try {
+      operations = await countSdkOperations(createInterface({ input: log, crlfDelay: Infinity }));
+    } finally {
+      log.destroy();
+    }
+    requireFact(
+      logBytes === measured.logBytes && logHash.digest("hex") === measured.logSha256,
+      `Raw log bytes differ from ${phaseName} JSON`,
+    );
+    for (const [field, value] of Object.entries(operations)) {
+      requireFact(
+        JSON.stringify(measured[field]) === JSON.stringify(value),
+        `Raw SDK operations differ from ${phaseName} JSON: ${field}`,
+      );
+    }
+    if (needsNativeReceipt) {
+      const text = Buffer.concat(logChunks).toString("utf8");
+      nativeEvidence[phaseName] = validateReceipt(phaseName, text, selection);
+    }
+  }
+  return {
+    selection,
+    window: readJson(path.join(artifact, "window.json")),
+    phases: nativePhases,
+    nativeEvidence,
+    budget: {
+      original: readJson(path.join(artifact, "budget.txt")),
+      applied: readJson(path.join(artifact, "budget-applied.txt")),
+      restored: readJson(path.join(artifact, "budget-restored.txt")),
+    },
+  };
+}
+
 export async function collectSdkRun(directory, expected) {
   validateExpected(expected);
   const root = fs.realpathSync(directory);
@@ -610,120 +748,291 @@ export async function collectSdkRun(directory, expected) {
   );
   const entries = [];
   for (const name of wanted) {
-    const artifact = path.join(root, name);
-    const stat = fs.lstatSync(artifact);
-    requireFact(
-      stat.isDirectory() && !stat.isSymbolicLink(),
-      `Invalid artifact directory: ${name}`,
+    entries.push(
+      await readSdkArtifact(
+        path.join(root, name),
+        phases,
+        new Set(["key", "core", "extensions"]),
+        validateStripeReceipt,
+      ),
     );
-    let size = 0;
-    const nativePhases = {};
-    const selection = readJson(path.join(artifact, "selection.json"));
-    for (const file of fs.readdirSync(artifact)) {
-      const item = path.join(artifact, file);
-      const itemStat = fs.lstatSync(item);
+  }
+  return summarizeSdkRun(entries, expected);
+}
+
+function validateConsumerReceipt(name, text, selection) {
+  if (name === "key" || name === "extensions") {
+    return validateStripeReceipt(name, text, selection);
+  }
+  requireFact(
+    !/^\s*ELIFECYCLE\s+Command failed|^\[(?:lint|oxlint)(?::[^\]]+)?\] (?:failed|FAILED) \(exit /mu.test(
+      text,
+    ),
+    `Failed native consumer receipt in ${name}`,
+  );
+  if (name === "scripts") {
+    const frames = text.split(/\r?\n/u).filter((line) => line.startsWith("[ci-static:oxlint:"));
+    requireFact(
+      isCompleteStaticPhaseSuccess(frames.join("\n"), "oxlint", [
+        "config/tsconfig/oxlint.scripts.json",
+        "config/oxlint/resource-safety.json",
+      ]),
+      "Missing complete scripts lint evidence",
+    );
+    return;
+  }
+  const one = (pattern, label) => {
+    const matches = [...text.matchAll(pattern)];
+    requireFact(matches.length === 1, `Missing or ambiguous boundary ${label}`);
+    return matches[0];
+  };
+  one(/^extension package boundary check passed$/gmu, "completion");
+  if (name === "boundary-canary") {
+    one(/^mode: canary$/gmu, "canary mode");
+    one(/^compiled plugins: 0$/gmu, "canary compile count");
+    one(/^canary plugins: 1$/gmu, "negative canary count");
+    return { canaries: 1 };
+  }
+  one(/^mode: compile$/gmu, "compile mode");
+  const selected = Number(
+    one(/^(\d+) selected, 0 skipped\. full check outside pull_request\.$/gmu, "full selection")[1],
+  );
+  const compiled = Number(one(/^compiled plugins: (\d+)$/gmu, "compile count")[1]);
+  const packages = [...text.matchAll(/^\| ([\w.-]+) \| selected \|[^\n]+\|$/gmu)].map(
+    (match) => match[1],
+  );
+  requireFact(
+    selected > 0 &&
+      compiled === selected &&
+      packages.length === selected &&
+      new Set(packages).size === selected &&
+      !/^skipped plugins:/mu.test(text),
+    "Full boundary consumer did not compile every selected plugin",
+  );
+  one(/^canary plugins: 0$/gmu, "compile canary count");
+  return { packages: packages.toSorted(), compiled };
+}
+
+export function summarizeSdkConsumers(entries, expected) {
+  validateExpected(expected);
+  requireFact(
+    Array.isArray(entries) && entries.length === 5,
+    "SDK consumers require one producer and four consumers",
+  );
+  const wanted = new Map([
+    ["producer-seed", ["key", "prepare", "pack"]],
+    ["central-absent", ["key", "extensions", "scripts"]],
+    ["central-exact", ["key", "restore", "extensions", "scripts"]],
+    ["boundary-absent", ["key", "boundary-compile", "boundary-canary"]],
+    ["boundary-exact", ["key", "restore", "boundary-compile", "boundary-canary"]],
+  ]);
+  const validated = new Map();
+  let commonResources;
+  let cacheKey;
+  let output;
+  let boundaryPackages;
+  for (const entry of entries) {
+    const s = entry.selection;
+    requireFact(s?.schema === "openclaw-ci-sdk-consumer.v1", "Unknown SDK consumer schema");
+    for (const field of ["runId", "runAttempt", "workloadSha", "harnessSha", "variant"]) {
       requireFact(
-        itemStat.isFile() && !itemStat.isSymbolicLink(),
-        `Unexpected artifact entry: ${file}`,
+        s[field] === expected[field],
+        `Consumer ${field} does not match expected custody`,
       );
-      size += itemStat.size;
-      if (file.endsWith(".json") && file !== "selection.json" && file !== "window.json") {
-        const phaseName = file.slice(0, -5);
-        requireFact(phases.has(phaseName), `Unexpected phase JSON: ${file}`);
-        nativePhases[phaseName] = readJson(item);
-      }
     }
-    requireFact(size <= 64 * 1024 * 1024, `Artifact ${name} exceeds 64 MiB`);
-    for (const phaseName of Object.keys(nativePhases)) {
-      for (const suffix of ["log", "time"]) {
-        const evidenceStat = fs.lstatSync(path.join(artifact, `${phaseName}.${suffix}`));
-        requireFact(
-          evidenceStat.isFile() && !evidenceStat.isSymbolicLink() && evidenceStat.size > 0,
-          `Missing native ${phaseName}.${suffix} evidence`,
-        );
-      }
-      const measured = nativePhases[phaseName];
-      integer(measured.timeBytes, `${phaseName} time bytes`, 1);
-      integer(measured.logBytes, `${phaseName} log bytes`, 1);
+    const id = `${s.consumer}-${s.cohort}`;
+    const sequence = wanted.get(id);
+    requireFact(sequence && !validated.has(id), `Unexpected or duplicate consumer ${id}`);
+    const producer = s.consumer === "producer";
+    const sample = producer ? "sdk-producer-1" : `sdk-consumer-${id}`;
+    const stripe = s.consumer === "central" ? 6 : 1;
+    requireFact(
+      s.stripe === stripe &&
+        s.jobStatus === "success" &&
+        s.sdkFreshBeforeRestore === false &&
+        s.cacheHit === (s.cohort === "exact") &&
+        s.formatCheck === false,
+      `Failed or mismatched consumer ${id}`,
+    );
+    const prefix = `ci-sdk-benchmark-${expected.runId}-${expected.runAttempt}-${expected.workloadSha}-Linux-X64-native-sdk-v1-linux-x64-`;
+    requireFact(
+      typeof s.cacheKey === "string" &&
+        s.cacheKey.startsWith(prefix) &&
+        /^[a-f0-9]{64}-[a-f0-9]{64}$/u.test(s.cacheKey.slice(prefix.length)),
+      `Invalid consumer cache key in ${id}`,
+    );
+    cacheKey ??= s.cacheKey;
+    requireFact(cacheKey === s.cacheKey, "Consumer cache identities differ");
+    requireFact(digest.test(s.sdkOutputDigest), `Missing consumer output digest in ${id}`);
+    integer(s.sdkOutputFiles, "consumer SDK output count", 1);
+    const identity = `${s.sdkOutputDigest}:${s.sdkOutputFiles}`;
+    output ??= identity;
+    requireFact(output === identity, "Consumer SDK outputs differ");
+    const { windowInterval, hostCpu } = validateResourceWindow(
+      entry,
+      expected,
+      id,
+      sample,
+      producer ? "sdk-producer" : "sdk-consumer",
+    );
+    if (s.consumer === "boundary") {
       requireFact(
-        digest.test(measured.timeSha256) && digest.test(measured.logSha256),
-        `Missing raw file digests for ${phaseName}`,
+        windowInterval.end - windowInterval.start <= 40 * 60_000,
+        "Boundary consumer exceeded combined 40-minute budget",
       );
-      const timeBytes = fs.readFileSync(path.join(artifact, `${phaseName}.time`));
-      requireFact(
-        timeBytes.length === measured.timeBytes &&
-          createHash("sha256").update(timeBytes).digest("hex") === measured.timeSha256,
-        `Raw timing bytes differ from ${phaseName} JSON`,
-      );
-      const timing = parsePhaseTime(timeBytes.toString("utf8"), { requireClean: true });
-      for (const [field, value] of Object.entries(timing)) {
-        requireFact(
-          measured[field] === value,
-          `Raw timing differs from ${phaseName} JSON: ${field}`,
-        );
-      }
-      const logHash = createHash("sha256");
-      const needsNativeReceipt = ["key", "core", "extensions"].includes(phaseName);
-      const logChunks = [];
-      if (needsNativeReceipt) {
-        requireFact(
-          fs.statSync(path.join(artifact, `${phaseName}.log`)).size <= 16 * 1024 * 1024,
-          `Native receipt log exceeds parser bound: ${phaseName}`,
-        );
-      }
-      const log = fs.createReadStream(path.join(artifact, `${phaseName}.log`));
-      let logBytes = 0;
-      log.on("data", (chunk) => {
-        logBytes += chunk.length;
-        logHash.update(chunk);
-        if (needsNativeReceipt) {
-          logChunks.push(chunk);
-        }
-      });
-      let operations;
-      try {
-        operations = await countSdkOperations(createInterface({ input: log, crlfDelay: Infinity }));
-      } finally {
-        log.destroy();
-      }
-      requireFact(
-        logBytes === measured.logBytes && logHash.digest("hex") === measured.logSha256,
-        `Raw log bytes differ from ${phaseName} JSON`,
-      );
-      for (const [field, value] of Object.entries(operations)) {
-        requireFact(
-          JSON.stringify(measured[field]) === JSON.stringify(value),
-          `Raw SDK operations differ from ${phaseName} JSON: ${field}`,
-        );
-      }
-      if (needsNativeReceipt) {
-        const text = Buffer.concat(logChunks).toString("utf8");
-        if (phaseName === "key") {
-          requireNativeKey(text, selection);
-        } else {
-          requireFact(
-            isCompleteStaticPhaseSuccess(
-              text,
-              "oxlint",
-              phaseName === "core"
-                ? "config/tsconfig/oxlint.core.json"
-                : "extensions/tsconfig.json",
-            ),
-            `Missing complete successful native lint evidence in ${phaseName}`,
-          );
-        }
-      }
     }
-    entries.push({
-      selection,
-      window: readJson(path.join(artifact, "window.json")),
-      phases: nativePhases,
-      budget: {
-        original: readJson(path.join(artifact, "budget.txt")),
-        applied: readJson(path.join(artifact, "budget-applied.txt")),
-        restored: readJson(path.join(artifact, "budget-restored.txt")),
+    const recorded = Object.keys(entry.phases ?? {});
+    requireFact(
+      recorded.length === sequence.length && sequence.every((name) => recorded.includes(name)),
+      `Incomplete native consumer phases in ${id}`,
+    );
+    requireFact(
+      Object.keys(s.phaseOutcomes ?? {}).length === sequence.length &&
+        sequence.every((name) => s.phaseOutcomes[name] === "success"),
+      `Incomplete consumer outcomes in ${id}`,
+    );
+    const phaseIntervals = {};
+    let nativeCpuSeconds = 0;
+    let maxNativeProcessRssBytes = 0;
+    let maxNativeFamilyRssBytes = 0;
+    const emissions = [];
+    for (const name of sequence) {
+      const measured = validateNativePhase(
+        entry.phases[name],
+        name,
+        stripe,
+        sample,
+        expected,
+        windowInterval,
+        id,
+      );
+      commonResources ??= measured.resources;
+      requireFact(
+        JSON.stringify(commonResources) === JSON.stringify(measured.resources),
+        "Consumer resource inputs differ",
+      );
+      const prior = sequence.indexOf(name) - 1;
+      requireFact(
+        prior < 0 || phaseIntervals[sequence[prior]].end <= measured.times.start,
+        `Incorrect consumer phase order in ${id}`,
+      );
+      phaseIntervals[name] = measured.times;
+      nativeCpuSeconds += measured.cpuSeconds;
+      maxNativeProcessRssBytes = Math.max(maxNativeProcessRssBytes, measured.processRssBytes);
+      maxNativeFamilyRssBytes = Math.max(maxNativeFamilyRssBytes, measured.familyRssBytes);
+      emissions.push(...measured.emits);
+      if (name === "restore")
+        requireFact(
+          entry.phases[name].sdkRestores === 1,
+          "Consumer restore was not natively validated",
+        );
+    }
+    requireFact(
+      emissions.length === (s.cohort === "exact" ? 0 : 1),
+      `Unexpected SDK compilation in ${id}`,
+    );
+    validateCacheClients(
+      entry.window,
+      producer ? ["save"] : s.cohort === "exact" ? ["restore"] : [],
+      phaseIntervals,
+      windowInterval,
+      id,
+    );
+    if (s.consumer === "boundary") {
+      const proof = entry.nativeEvidence?.["boundary-compile"];
+      requireFact(
+        proof?.compiled > 0 && entry.nativeEvidence?.["boundary-canary"]?.canaries === 1,
+        "Missing full boundary evidence",
+      );
+      boundaryPackages ??= proof.packages;
+      requireFact(
+        JSON.stringify(boundaryPackages) === JSON.stringify(proof.packages),
+        "Boundary package inventories differ",
+      );
+    }
+    validated.set(id, {
+      interval: windowInterval,
+      metrics: {
+        elapsedSeconds: (windowInterval.end - windowInterval.start) / 1000,
+        nativeCpuSeconds,
+        hostActiveCpuSeconds: hostCpu.active,
+        hostStealSeconds: hostCpu.steal,
+        monitorCpuSeconds: entry.window.monitorCpuSeconds,
+        peakProcessRssBytes: entry.window.peakProcessRssBytes,
+        peakFamilyRssBytes: entry.window.peakFamilyRssBytes,
+        maxNativeProcessRssBytes,
+        maxNativeFamilyRssBytes,
+        sdkEmissions: emissions.length,
       },
     });
   }
-  return summarizeSdkRun(entries, expected);
+  const producer = validated.get("producer-seed");
+  requireFact(
+    [...validated].every(
+      ([id, value]) => id === "producer-seed" || producer.interval.end <= value.interval.start,
+    ),
+    "Consumer started before its producer completed",
+  );
+  return {
+    schema: "openclaw-ci-sdk-consumer-run-report.v1",
+    ...expected,
+    qualified: false,
+    qualificationNote:
+      "One producer and four consumers; paired performance acceptance remains required.",
+    resources: commonResources,
+    cacheKey,
+    sdkOutputDigest: output.split(":")[0],
+    sdkOutputFiles: Number(output.split(":")[1]),
+    boundaryPackages,
+    producer: producer.metrics,
+    consumers: Object.fromEntries(
+      ["central", "boundary"].map((name) => [
+        name,
+        Object.fromEntries(
+          ["absent", "exact"].map((cohort) => [cohort, validated.get(`${name}-${cohort}`).metrics]),
+        ),
+      ]),
+    ),
+  };
+}
+
+export async function collectSdkConsumers(directory, expected) {
+  validateExpected(expected);
+  requireFact(
+    !fs.lstatSync(directory).isSymbolicLink(),
+    "Consumer artifact root must not be a symbolic link",
+  );
+  const root = fs.realpathSync(directory);
+  const suffixes = [
+    "producer-1",
+    "consumer-central-absent",
+    "consumer-central-exact",
+    "consumer-boundary-absent",
+    "consumer-boundary-exact",
+  ];
+  const wanted = suffixes.map(
+    (name) => `sdk-consumer-benchmark-${expected.runId}-${expected.runAttempt}-${name}`,
+  );
+  const names = fs.readdirSync(root);
+  requireFact(
+    names.length === wanted.length && names.every((name) => wanted.includes(name)),
+    "SDK consumer directory requires exactly five artifacts",
+  );
+  const allowed = new Set([
+    "key",
+    "prepare",
+    "pack",
+    "restore",
+    "extensions",
+    "scripts",
+    "boundary-compile",
+    "boundary-canary",
+  ]);
+  const receipts = new Set(["key", "extensions", "scripts", "boundary-compile", "boundary-canary"]);
+  const entries = [];
+  for (const name of wanted)
+    entries.push(
+      await readSdkArtifact(path.join(root, name), allowed, receipts, validateConsumerReceipt),
+    );
+  return summarizeSdkConsumers(entries, expected);
 }

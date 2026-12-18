@@ -6,7 +6,9 @@ import path from "node:path";
 import { test } from "vitest";
 import {
   collectSdkRun,
+  collectSdkConsumers,
   sdkOutputIdentity,
+  summarizeSdkConsumers,
   summarizeSdkRun,
 } from "../../scripts/perf/ci-sdk-run-report.mjs";
 import { SDK_MEMORY_BYTES, SDK_RUNNER_GROUP } from "../../scripts/perf/ci-sdk-window-measure.mjs";
@@ -257,13 +259,124 @@ function requiredEntry(entries: ReturnType<typeof fixture>["entries"], index: nu
   return entry;
 }
 
+function consumerFixture() {
+  const { identity, entries } = fixture();
+  const template = requiredEntry(entries, 0);
+  const cases = [
+    ["producer", "seed", ["key", "prepare", "pack"]],
+    ["central", "absent", ["key", "extensions", "scripts"]],
+    ["central", "exact", ["key", "restore", "extensions", "scripts"]],
+    ["boundary", "absent", ["key", "boundary-compile", "boundary-canary"]],
+    ["boundary", "exact", ["key", "restore", "boundary-compile", "boundary-canary"]],
+  ] as const;
+  return {
+    identity,
+    entries: cases.map(([consumer, cohort, sequence], index) => {
+      const entry = structuredClone(template);
+      const stamp = (ms: number) => at(index * 1000 + ms);
+      const stripe = consumer === "central" ? 6 : 1;
+      const sample =
+        consumer === "producer" ? "sdk-producer-1" : `sdk-consumer-${consumer}-${cohort}`;
+      const phases = Object.fromEntries(
+        sequence.map((name, phaseIndex) => [
+          name,
+          {
+            ...requiredPhase(entry, "key"),
+            phase: name,
+            stripe,
+            sample,
+            startedAt: stamp(20 + phaseIndex * 100),
+            finishedAt: stamp(30 + phaseIndex * 100),
+            sdkRestores: name === "restore" ? 1 : 0,
+            sdkEmits: cohort !== "exact" && phaseIndex === 1 ? [15362] : [],
+          },
+        ]),
+      );
+      const operation = consumer === "producer" ? "save" : "restore";
+      entry.window.sample = sample;
+      entry.window.startedAt = stamp(10);
+      entry.window.finishedAt = stamp(900);
+      entry.window.cacheProcesses =
+        cohort === "absent"
+          ? []
+          : [
+              {
+                operation,
+                cgroup: `0::${SDK_RUNNER_GROUP}`,
+                pid: 101,
+                startTicks: "1000",
+                firstSeenAt: stamp(operation === "save" ? 240 : 40),
+                lastSeenAt: stamp(operation === "save" ? 250 : 50),
+              },
+            ];
+      entry.budget.original.sample = sample;
+      entry.budget.original.job = consumer === "producer" ? "sdk-producer" : "sdk-consumer";
+      return {
+        ...entry,
+        phases,
+        selection: {
+          ...entry.selection,
+          schema: "openclaw-ci-sdk-consumer.v1",
+          consumer,
+          cohort,
+          stripe,
+          cacheHit: cohort === "exact",
+          formatCheck: false,
+          startedAt: stamp(0),
+          finishedAt: stamp(950),
+          phaseOutcomes: Object.fromEntries(sequence.map((name) => [name, "success"])),
+        },
+        nativeEvidence: {
+          "boundary-compile": { compiled: 1, packages: ["fixture-plugin"] },
+          "boundary-canary": { canaries: 1 },
+        },
+      };
+    }),
+  };
+}
+
+test("requires a producer and all four fresh SDK consumer cases", () => {
+  const { identity, entries } = consumerFixture();
+  const report = summarizeSdkConsumers(entries, identity);
+  assert.equal(report.qualified, false);
+  assert.equal(report.producer.sdkEmissions, 1);
+  assert.equal(report.consumers.central.absent.sdkEmissions, 1);
+  assert.equal(report.consumers.boundary.exact.sdkEmissions, 0);
+  assert.deepEqual(report.boundaryPackages, ["fixture-plugin"]);
+  assert.throws(() => summarizeSdkConsumers(entries.slice(1), identity), /one producer and four/);
+  for (const mutate of [
+    (rows: typeof entries) => {
+      rows[1] = rows[0]!;
+    },
+    (rows: typeof entries) => {
+      rows[2]!.phases.restore!.sdkEmits = [1];
+    },
+    (rows: typeof entries) => {
+      rows[3]!.nativeEvidence["boundary-compile"].compiled = 0;
+    },
+    (rows: typeof entries) => {
+      rows[4]!.window.finishedAt = at(4000 + 40 * 60_000 + 11);
+      rows[4]!.selection.finishedAt = at(4000 + 40 * 60_000 + 50);
+    },
+  ]) {
+    const changed = structuredClone(entries);
+    mutate(changed);
+    assert.throws(() => summarizeSdkConsumers(changed, identity));
+  }
+});
+
 function requiredPhase(entry: ReturnType<typeof requiredEntry>, name: string) {
   const phase = entry.phases[name];
   assert.ok(phase, `Missing fixture phase ${name}`);
   return phase;
 }
 
-function nativeKeyRecord(selection: ReturnType<typeof requiredEntry>["selection"]) {
+function nativeKeyRecord(
+  selection: Pick<
+    ReturnType<typeof requiredEntry>["selection"],
+    "cacheKey" | "sdkFreshBeforeRestore"
+  >,
+) {
   const key = selection.cacheKey.slice(selection.cacheKey.indexOf("native-sdk-v1-"));
   return {
     "cache-key": key,
@@ -276,19 +389,30 @@ function nativeKeyRecord(selection: ReturnType<typeof requiredEntry>["selection"
 function nativeLintLog(name: string, stripe: number) {
   const stdout = JSON.stringify({ diagnostics: [], number_of_errors: 0, number_of_warnings: 0 });
   const id = `${name}-${stripe}`;
+  const configs =
+    name === "scripts"
+      ? ["config/tsconfig/oxlint.scripts.json", "config/oxlint/resource-safety.json"]
+      : [name === "core" ? "config/tsconfig/oxlint.core.json" : "extensions/tsconfig.json"];
   return [
-    stdout,
-    `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: `${id}:0`, config: name === "core" ? "config/tsconfig/oxlint.core.json" : "extensions/tsconfig.json", exitCode: 0, stdout, stderr: "" })}`,
-    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id, planned: 1, completed: 1, leaves: [`${id}:0`] })}`,
+    ...configs.flatMap((config, index) => [
+      stdout,
+      `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: `${id}:${index}`, config, exitCode: 0, stdout, stderr: "" })}`,
+    ]),
+    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id, planned: configs.length, completed: configs.length, leaves: configs.map((_, index) => `${id}:${index}`) })}`,
   ];
 }
 
-function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entries"]) {
+function writeArtifacts(
+  root: string,
+  entries: ReturnType<typeof fixture>["entries"] | ReturnType<typeof consumerFixture>["entries"],
+) {
   for (const entry of entries) {
     const s = entry.selection;
     const artifact = path.join(
       root,
-      `sdk-benchmark-${s.runId}-${s.runAttempt}-${s.cohort}-${s.stripe}`,
+      "consumer" in s
+        ? `sdk-consumer-benchmark-${s.runId}-${s.runAttempt}-${s.consumer === "producer" ? "producer-1" : `consumer-${s.consumer}-${s.cohort}`}`
+        : `sdk-benchmark-${s.runId}-${s.runAttempt}-${s.cohort}-${s.stripe}`,
     );
     mkdirSync(artifact);
     writeFileSync(path.join(artifact, "selection.json"), JSON.stringify(s));
@@ -302,11 +426,27 @@ function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entri
     }
     for (const [name, data] of Object.entries(entry.phases)) {
       const lines = [
-        ...(name === "core" || name === "extensions"
+        ...(name === "core" || name === "extensions" || name === "scripts"
           ? nativeLintLog(name, s.stripe)
           : name === "key"
             ? [JSON.stringify(nativeKeyRecord(s))]
-            : ["native command output"]),
+            : name === "boundary-compile"
+              ? [
+                  "1 selected, 0 skipped. full check outside pull_request.",
+                  "| fixture-plugin | selected | full check |",
+                  "extension package boundary check passed",
+                  "mode: compile",
+                  "compiled plugins: 1",
+                  "canary plugins: 0",
+                ]
+              : name === "boundary-canary"
+                ? [
+                    "extension package boundary check passed",
+                    "mode: canary",
+                    "compiled plugins: 0",
+                    "canary plugins: 1",
+                  ]
+                : ["native command output"]),
         ...data.sdkEmits.map((count) => `[plugin-sdk boundary dts] emitted ${count} files`),
         ...Array.from(
           { length: data.sdkFreshChecks },
@@ -351,6 +491,32 @@ function replaceRawFile(
     writeFileSync(file, JSON.stringify(receipt));
   }
 }
+
+test("consumer collection requires full compile and canary evidence despite successful phase exits", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "sdk-consumer-evidence-"));
+  try {
+    const { entries, identity } = consumerFixture();
+    writeArtifacts(root, entries);
+    const report = await collectSdkConsumers(root, identity);
+    assert.deepEqual(report.boundaryPackages, ["fixture-plugin"]);
+    assert.equal(report.consumers.boundary.exact.sdkEmissions, 0);
+    const artifact = path.join(
+      root,
+      `sdk-consumer-benchmark-${identity.runId}-1-consumer-boundary-exact`,
+    );
+    const log = readFileSync(path.join(artifact, "boundary-compile.log"), "utf8");
+    replaceRawFile(
+      artifact,
+      "boundary-compile",
+      "log",
+      log.replace("compiled plugins: 1", "compiled plugins: 0"),
+      true,
+    );
+    await assert.rejects(collectSdkConsumers(root, identity), /compile every selected plugin/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("aggregates complete runs while keeping RSS maxima distinct from CPU sums", () => {
   for (const variant of ["baseline", "candidate"]) {

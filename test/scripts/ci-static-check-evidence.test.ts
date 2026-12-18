@@ -5,14 +5,27 @@ import {
   parseStaticFailureReport,
 } from "../../scripts/lib/ci-static-check-evidence.mjs";
 
-function nativeLintSuccess() {
+function nativeLintSuccess(configs = ["extensions/tsconfig.json"]) {
   const stdout = JSON.stringify({ diagnostics: [], number_of_errors: 0, number_of_warnings: 0 });
   return [
-    stdout,
-    `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: "native:0", config: "extensions/tsconfig.json", exitCode: 0, stdout, stderr: "" })}`,
-    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id: "native", planned: 1, completed: 1, leaves: ["native:0"] })}`,
+    ...configs.flatMap((config, index) => [
+      stdout,
+      `[ci-static:oxlint:leaf] ${JSON.stringify({ version: 1, id: `native:${index}`, config, exitCode: 0, stdout, stderr: "" })}`,
+    ]),
+    `[ci-static:oxlint:completion] ${JSON.stringify({ version: 1, id: "native", planned: configs.length, completed: configs.length, leaves: configs.map((_, index) => `native:${index}`) })}`,
   ].join("\n");
 }
+
+it("requires both native scripts and resource-safety configs", () => {
+  const configs = ["config/tsconfig/oxlint.scripts.json", "config/oxlint/resource-safety.json"];
+  expect(isCompleteStaticPhaseSuccess(nativeLintSuccess(configs), "oxlint", configs)).toBe(true);
+  expect(
+    isCompleteStaticPhaseSuccess(nativeLintSuccess(configs.slice(0, 1)), "oxlint", configs),
+  ).toBe(false);
+  expect(
+    isCompleteStaticPhaseSuccess(nativeLintSuccess([...configs, "other.json"]), "oxlint", configs),
+  ).toBe(false);
+});
 
 it("validates actual native success frames without an emitted outer step", () => {
   expect(isCompleteStaticPhaseSuccess(nativeLintSuccess(), "oxlint")).toBe(true);

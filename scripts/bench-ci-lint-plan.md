@@ -14,7 +14,17 @@ The harness may live in another checkout; the current directory determines the
 workload and native process owner.
 
 Phases are `key`, `restore`, `prepare`, `pack`, `validate`, `core`, and
-`extensions`. The stripe must be 1–5. The sample name contains lowercase
+`extensions`. The five-stripe protocol uses stripes 1–5. Companion consumer
+measurements use `extensions 6` followed by `scripts 6` for central lint. The
+frozen scheduled plan assigns formatting to its docs job, so central lint has
+`FORMAT_CHECK=false`. `scripts` invokes
+`pnpm lint --only=scripts --threads=1`, preserving the additional lint guards.
+Full package-boundary measurements use `boundary-compile 1` followed by
+`boundary-canary 1`, through their native package scripts with a 40-minute
+phase ceiling. The owning job must still bound their combined execution to its
+40-minute budget. The owning CI environment must still select the full scope;
+these commands do not supply changed-path selectors or qualify those consumers.
+The sample name contains lowercase
 letters, digits, underscores, or hyphens. Each phase can run once per sample.
 The measured `restore` phase requires the native validated-restore receipt;
 a permissive cache rejection fails the benchmark. Do not add a second

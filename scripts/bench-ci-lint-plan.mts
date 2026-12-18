@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-if (process.argv[2] === "--sdk-output" || process.argv[2] === "--sdk-report") {
-  const { collectSdkRun, readSdkOutputIdentity } = await import("./perf/ci-sdk-run-report.mjs");
+if (["--sdk-output", "--sdk-report", "--sdk-consumer-report"].includes(process.argv[2] ?? "")) {
+  const { collectSdkRun, collectSdkConsumers, readSdkOutputIdentity } =
+    await import("./perf/ci-sdk-run-report.mjs");
   try {
     if (process.argv[2] === "--sdk-output") {
       if (process.argv.length !== 3) {
@@ -21,12 +22,15 @@ if (process.argv[2] === "--sdk-output" || process.argv[2] === "--sdk-report") {
         process.argv.slice(3);
       if (process.argv.length !== 9 || !directory) {
         throw new Error(
-          "Use --sdk-report <directory> <run-id> <attempt> <workload-sha> <harness-sha> <variant>",
+          "Use --sdk-report or --sdk-consumer-report <directory> <run-id> <attempt> <workload-sha> <harness-sha> <variant>",
         );
       }
       console.log(
         JSON.stringify(
-          await collectSdkRun(directory, { runId, runAttempt, workloadSha, harnessSha, variant }),
+          await (process.argv[2] === "--sdk-consumer-report" ? collectSdkConsumers : collectSdkRun)(
+            directory,
+            { runId, runAttempt, workloadSha, harnessSha, variant },
+          ),
           null,
           2,
         ),
