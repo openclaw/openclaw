@@ -79,6 +79,32 @@ it("selects the matching report on the active branch without rereading other dec
   expect(select()?.content).toBe("sibling");
 });
 
+it("snapshots matching custom sequences in branch order before replaying their bodies", () => {
+  const rows = [
+    { id: "root", parentId: null },
+    { id: "sibling", parentId: "root" },
+    { id: "selected", parentId: "root" },
+    { id: "unrelated", parentId: "selected" },
+    { id: "leaf", parentId: "unrelated" },
+  ];
+  const navigation = new TranscriptReportNavigation(
+    rows.map((row, seq) => ({
+      seq,
+      facts: {
+        kind: "canonical" as const,
+        hasParentId: true,
+        entry: { type: "custom" as const, ...row },
+      },
+    })),
+  );
+  const candidates = new Set([4, 2, 1, 0]);
+  const sequences = navigation.customBranchSequences("leaf", candidates);
+  candidates.clear();
+  expect(Array.from(sequences ?? [])).toEqual([0, 2, 4]);
+  expect(navigation.customBranchSequences("missing")).toBeUndefined();
+  expect(navigation.customBranchSequences(null)).toEqual([]);
+});
+
 it("folds each historical store snapshot before reading the next payload", () => {
   const navigation = new TranscriptReportNavigation(
     Array.from({ length: 3 }, (_, seq) => ({

@@ -5150,7 +5150,6 @@
 ["src/plugins/provider-auth-input.test.ts","../agents/model-auth-env.js","cf28df562fa336585659e12349f3197b82577e4ddbcffa33bcf824767165bc7c",1]
 ["src/plugins/provider-auth-method.test.ts","../infra/browser-open.js","e20bed7e085972b574b0f72d8d601f3fc48fe1c727026c1cc598271c4cfdc84d",1]
 ["src/plugins/provider-discovery.catalog-copy-work.test.ts","./provider-discovery.runtime.js","baf75e23134f1e851bd2d7a228ed9162b71f98fa344973f6cbeef4bfcf9e2dbe",1]
-["src/plugins/provider-discovery.runtime.test.ts","./plugin-setup-module.js","9cc181544cfb17b501069f5e6fc572ace19b8f347c898082348c00fe78fe6992",1]
 ["src/plugins/provider-discovery.runtime.test.ts","./providers.js","04340ae12f84e860da52a1c366f49b42998fe9d74865f2c124e0e8fe682ca321",1]
 ["src/plugins/provider-discovery.runtime.test.ts","./providers.runtime.js","7307753c09e4fae1404b762cca2891661949ad2949f34e25cca43117dc9bb605",1]
 ["src/plugins/provider-login-options.test.ts","./provider-auth-choices.js","902deb11e12cd4fba8eb347970f20265f3a582b850db04033318cf9f703cdad2",1]

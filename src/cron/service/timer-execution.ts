@@ -507,6 +507,7 @@ async function executeMainSessionCronJob(
     deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
@@ -618,13 +619,14 @@ async function executeDetachedCronJob(
     abortSignal,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });
 
   if (abortSignal?.aborted) {
-    return interrupted();
+    return { ...interrupted(), hadPotentialSideEffects: res.hadPotentialSideEffects };
   }
 
   return {
@@ -632,6 +634,7 @@ async function executeDetachedCronJob(
     error: res.error,
     errorClassification: res.errorClassification,
     executionStarted: res.executionStarted,
+    hadPotentialSideEffects: res.hadPotentialSideEffects,
     terminalAuthRecovery: res.terminalAuthRecovery,
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,

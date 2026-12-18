@@ -228,8 +228,18 @@ describe("session activity semantics", () => {
     const extra = row("agent:main:older-run", { id: "owner" }, 1, { hasActiveRun: true });
     const input = props({ rows: [extra, ...recent] });
     input.result!.totalCount = 101;
+    const footer = () => text(".activity-feed__main > .activity-feed__footer");
+    const empty = new Set<string>();
+    const has = vi.spyOn(empty, "has");
+    show({ ...input, runningExtras: empty });
+    expect(footer()).toBeUndefined();
+
     show({ ...input, runningExtras: new Set([JSON.stringify(["main", extra.key])]) });
-    expect(text(".activity-feed__main > .activity-feed__footer")).toBe("Showing 100 of 101");
+    expect(footer()).toBe("Showing 100 of 101");
+
+    show({ ...input, runningExtras: empty });
+    expect(footer()).toBeUndefined();
+    expect(has).not.toHaveBeenCalled();
   });
 
   it("lists agent-owned global sessions separately and notes a truncated running list", () => {

@@ -234,6 +234,8 @@ A required delivery failure is not an execution failure: the run records `status
 
 For inherited chat alerts (`announce`), OpenClaw asks the creating conversation to repair the first failure in a streak. The job name, definition, start time and error are untrusted data. `failureAlert: false` disables both repair and alerts. Explicit job-level destinations (`channel`, `to` or `accountId` in `job.failureAlert` or `job.delivery.failureDestination`) bypass repair. Changing only `after`, `cooldownMs`, `includeSkipped` or `mode` preserves it. Command jobs, `on-exit` and stream schedules, and jobs without a creating conversation alert directly.
 
+If an agent reports possible changes before failing, OpenClaw sends a plain warning instead of starting repair or retrying the occurrence. Check what changed before running it again.
+
 The agent uses the conversation's transcript, workspace, tool policy and reply route. It acts for the requester, retaining owner-only tools while the requester remains an owner. Otherwise it can only read automations visible to the conversation. Jobs without a recorded requester use the conversation owner's current access.
 
 The request stays private. A successful first repair is silent. The agent can update the job or fix a workspace file. It stays quiet during transient outages and asks if it needs help. For a terminal one-shot, it completes or reschedules outstanding work, asks for missing information or stays silent if the work is unnecessary.
