@@ -239,9 +239,17 @@ async function runMaintenance(request: MaintenanceCommand): Promise<unknown> {
       return null;
     case "rename":
       return await fs.rename(...request.args);
+    case "resolveWritePath": {
+      const { resolveMemoryWritePath } = await import("../memory-file-write.js");
+      return await resolveMemoryWritePath(...request.args);
+    }
     case "commitContent": {
       const { commitMemoryContent } = await import("../memory-file-write.js");
       return await commitMemoryContent(...request.args);
+    }
+    case "readDreams": {
+      const { readDreamsFile } = await import("../dreaming-dreams-file.js");
+      return await readDreamsFile(...request.args);
     }
     default:
       throw new Error("Unknown Memory maintenance operation");

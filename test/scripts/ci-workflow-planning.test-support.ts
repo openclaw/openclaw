@@ -320,7 +320,7 @@ export function createCiWorkflowPlanningFixtures(
     configuredProfile?: string;
     author?: string;
     starter?: string;
-    eventName: "pull_request" | "push" | "schedule" | "workflow_dispatch";
+    eventName: "pull_request" | "pull_request_target" | "push" | "schedule" | "workflow_dispatch";
     headRepository?: string;
     repository?: string;
     runAttempt?: number;

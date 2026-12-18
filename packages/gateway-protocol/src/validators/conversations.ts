@@ -246,10 +246,6 @@ export const validateChatPredictParams = createProtocolValidator(
   S.ChatPredictParamsSchema,
   Checks.isChatPredictParams,
 );
-export const validateChatDictationSupportParams = createProtocolValidator(
-  S.ChatDictationSupportParamsSchema,
-  Checks.isChatDictationSupportParams,
-);
 export const validateChatSendParams = createProtocolValidator(
   S.ChatSendParamsSchema,
   Checks.isChatSendParams,

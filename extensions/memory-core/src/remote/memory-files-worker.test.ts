@@ -8,7 +8,12 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
-import { commitMemoryContent, hashMemoryContent, readMemoryContent } from "../memory-file-write.js";
+import {
+  commitMemoryContent,
+  hashMemoryContent,
+  readMemoryContent,
+  resolveMemoryWritePath,
+} from "../memory-file-write.js";
 import { MemoryFileWatcher } from "../memory/file-watcher.js";
 import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import { serveMemoryFiles } from "./memory-files-worker.js";
@@ -64,14 +69,16 @@ it("reads a remote memory excerpt through the Gateway workspace", async () => {
 });
 
 it.runIf(process.platform !== "win32")(
-  "updates memory through the remote maintenance owner",
+  "preserves linked memory through the remote maintenance owner",
   async () => {
     const remote = fixture.state.workspaceDir;
     const gateway = path.join(remote, "gateway");
+    const target = path.join(remote, "notes.md");
     const memoryPath = path.join(remote, "MEMORY.md");
     const original = "# Remote memory\n";
     const content = `${original}- imported note\n`;
-    await fs.writeFile(memoryPath, original);
+    await fs.writeFile(target, original);
+    await fs.symlink(target, memoryPath);
     const files = createWorkspaceMemoryFileClient({
       workspaceDir: gateway,
       remoteWorkspaceDir: remote,
@@ -91,7 +98,11 @@ it.runIf(process.platform !== "win32")(
       }),
     );
 
-    const resolved = path.join(gateway, "MEMORY.md");
+    await fs.writeFile(path.join(remote, "DREAMS.md"), "Existing note.");
+    expect(await files.maintenance!.readDreams(path.join(gateway, "DREAMS.md"))).toBe(
+      "Existing note.",
+    );
+    const resolved = await resolveMemoryWritePath(path.join(gateway, "MEMORY.md"), gateway);
     expect(await readMemoryContent(resolved, gateway)).toBe(original);
     await commitMemoryContent({
       workspaceDir: gateway,
@@ -102,7 +113,8 @@ it.runIf(process.platform !== "win32")(
       tempPrefix: "MEMORY.md.test",
       allowInPlaceFallback: true,
     });
-    expect(await fs.readFile(memoryPath, "utf8")).toBe(content);
+    expect(await fs.readlink(memoryPath)).toBe(target);
+    expect(await fs.readFile(target, "utf8")).toBe(content);
     expect(unavailable).not.toHaveBeenCalled();
   },
 );
@@ -200,4 +212,13 @@ it.each(["end", "error"])("joins watcher and backpressured stdout on %s", async 
   } else {
     await expect(worker).rejects.toMatchObject({ errors: [failure] });
   }
+});
+
+it("preserves the malformed diary error code across the remote file protocol", async () => {
+  const dreamsPath = path.join(fixture.state.workspaceDir, "DREAMS.md");
+  await fs.writeFile(dreamsPath, Buffer.from([0xff]));
+  const { input, output, worker } = start(new PassThrough(), false);
+  input.end(JSON.stringify({ operation: "maintenance", method: "readDreams", args: [dreamsPath] }));
+  await worker;
+  expect(JSON.parse(String(output.read())).error.code).toBe("ERR_INVALID_UTF8");
 });

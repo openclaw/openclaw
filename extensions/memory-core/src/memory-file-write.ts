@@ -3,7 +3,11 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { sameFileIdentity, writeFileWindowFully } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  resolvePathPrefixSync,
+  sameFileIdentity,
+  writeFileWindowFully,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import type { MemoryWorkspaceFiles } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { sha256Hex as hashMemoryContent } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
@@ -13,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/security-runtime";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
+import { resolveWorkspaceCreationMode } from "./workspace-file-mode.js";
 
 type MemoryFileCommit = Parameters<
   NonNullable<MemoryWorkspaceFiles["maintenance"]>["commitContent"]
@@ -44,6 +49,53 @@ class MemoryAtomicPublicationError extends Error {
   }
 }
 
+export async function resolveMemoryWritePath(
+  filePath: string,
+  workspaceDir?: string,
+): Promise<string> {
+  const files = workspaceDir ? getMemoryWorkspaceMaintenance(workspaceDir) : undefined;
+  if (files) {
+    return await files.resolveWritePath(filePath);
+  }
+  if (workspaceDir) {
+    const workspacePath = await resolveLocalMemoryWritePath(workspaceDir);
+    if (path.resolve(filePath) === path.resolve(workspaceDir)) {
+      return workspacePath;
+    }
+    if (path.resolve(filePath) !== path.join(path.resolve(workspaceDir), "MEMORY.md")) {
+      throw new Error("Memory write must target the workspace's MEMORY.md.");
+    }
+    const writePath = path.join(workspacePath, "MEMORY.md");
+    await assertMemoryFileEntry(writePath);
+    return writePath;
+  }
+  return await resolveLocalMemoryWritePath(filePath);
+}
+
+async function resolveLocalMemoryWritePath(filePath: string): Promise<string> {
+  if (!process.versions.bun || process.platform === "win32") {
+    try {
+      return await fs.realpath(filePath);
+    } catch (error) {
+      if (extractErrorCode(error) !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
+  const { existingPath, unresolvedSegments } = resolvePathPrefixSync(filePath);
+  if (unresolvedSegments.length === 0) {
+    return existingPath;
+  }
+  if (unresolvedSegments.length !== 1) {
+    throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${filePath}'`), {
+      code: "ENOENT",
+      path: filePath,
+      syscall: "realpath",
+    });
+  }
+  return path.join(existingPath, unresolvedSegments[0]!);
+}
+
 async function assertMemoryFileEntry(filePath: string): Promise<void> {
   const stat = await fs.lstat(filePath).catch((error: unknown) => {
     if (extractErrorCode(error) === "ENOENT") {
@@ -54,11 +106,11 @@ async function assertMemoryFileEntry(filePath: string): Promise<void> {
   if (stat?.isSymbolicLink()) {
     const name = path.basename(filePath);
     throw new Error(
-      `Memory write cannot use a symlinked ${name}. Preserve the target's contents, replace the workspace link with a regular ${name}, and retry.`,
+      `Memory promotion cannot use a symlinked ${name}. Preserve the target's contents, replace the workspace link with a regular ${name}, and retry.`,
     );
   }
   if (stat && !stat.isFile()) {
-    throw new Error(`Memory write requires a regular file: ${filePath}`);
+    throw new Error(`Memory promotion requires a regular file: ${filePath}`);
   }
 }
 
@@ -185,6 +237,7 @@ export async function commitMemoryContent(
     await fs.unlink(params.filePath);
     return;
   }
+  const mode = resolveWorkspaceCreationMode(params.workspaceFileMode);
   const expectedHash = params.expectedHash;
   const replacementContent = params.content;
   const publication: {
@@ -195,7 +248,7 @@ export async function commitMemoryContent(
       filePath: params.filePath,
       content: params.content,
       dirMode: "preserve",
-      mode: 0o600,
+      mode,
       preserveExistingMode: true,
       tempPrefix: params.tempPrefix,
       syncTempFile: true,

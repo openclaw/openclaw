@@ -607,7 +607,9 @@ if (args[0] === 'pack') {
           npm_config_ignore_scripts: "true",
           npm_config_global: "true",
           npm_config_location: "global",
+          npm_config_dry_run: "true",
           npm_config_package_lock: "false",
+          npm_config_package_lock_only: "true",
           npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
@@ -646,6 +648,49 @@ if (args[0] === 'pack') {
       );
     },
   );
+
+  it.each([
+    ["pack-destination"],
+    ["dry-run"],
+    ["package-lock-only"],
+    ["pack-destination", "dry-run", "package-lock-only"],
+  ])("stages packages despite user npmrc %s", async (...settings) => {
+    const pkg = path.join(root, "pkg");
+    const externalDest = path.join(root, "external-pack");
+    const staging = path.join(root, "staging");
+    await Promise.all([pkg, externalDest, staging].map((dir) => fs.mkdir(dir)));
+    const sentinel = path.join(externalDest, "openclaw-2026.11.21.tgz");
+    const userconfig = path.join(root, ".npmrc");
+    const values: Record<string, string> = {
+      "pack-destination": externalDest.replaceAll("\\", "/"),
+      "dry-run": "true",
+      "package-lock-only": "true",
+    };
+    await Promise.all([
+      fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw","version":"2026.11.21"}'),
+      fs.writeFile(sentinel, "keep-existing"),
+      fs.writeFile(userconfig, settings.map((key) => `${key}=${values[key]}\n`).join("")),
+    ]);
+    const result = await preparePackage({
+      spec: pkg,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      timeoutMs: 10_000,
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        npm_config_userconfig: userconfig,
+        npm_config_offline: "true",
+        npm_config_cache: path.join(root, "cache"),
+      },
+    });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
+    expect(await fs.readdir(externalDest)).toEqual(["openclaw-2026.11.21.tgz"]);
+    expect(await fs.readFile(sentinel, "utf8")).toBe("keep-existing");
+  });
 });
 
 describe("Windows staging rename resilience", () => {

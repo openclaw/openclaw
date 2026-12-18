@@ -1593,27 +1593,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-.chat-dictation-receipt {
-  position: absolute;
-  inset-inline-end: 100%;
-  inset-block-start: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: var(--muted);
-  cursor: help;
-}
-
-.chat-dictation-receipt svg {
-  width: 1rem;
-  height: 1rem;
-}
-
 .chat-message-avatar-anchor {
   display: contents;
 }

@@ -4,12 +4,6 @@
 
 Run checks that execute candidate code in approved isolation, outside trusted admission/dispatch tooling.
 
-**Before dispatch**
-
-- Fresh validation through `pnpm ci:full-release` scans committed mock exports with trusted local tooling. Failure blocks dispatch for that candidate SHA. The helper does not run candidate code.
-- When dispatching directly without the helper, run `pnpm check:test-mock-exports --base <frozen-sha>` in an approved isolated exact-candidate checkout with frozen dependencies. FRV repeats the guard before child fanout.
-- `--skip-local-mock-preflight` logs the candidate SHA and defers only the local check to the hosted workflow. Build-only and retained requests are unchanged.
-
 **Before full matrix dispatch**
 
 - Run `pnpm ui:i18n:check` and `pnpm native:i18n:check` on frozen trusted target; bind both to exact SHA.

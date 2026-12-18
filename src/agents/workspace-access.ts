@@ -263,6 +263,7 @@ export function registerAgentWorkspaceAccess(
               listDirectory: guardMemoryCall(maintenance.listDirectory.bind(maintenance)),
               mkdir: guardMemoryCall(maintenance.mkdir.bind(maintenance)),
               rename: guardMemoryCall(maintenance.rename.bind(maintenance)),
+              resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
               async commitContent(params, assertOwner) {
                 assertMemoryCurrent();
                 await maintenance.commitContent(params, assertOwner);
@@ -278,6 +279,7 @@ export function registerAgentWorkspaceAccess(
                   );
                 }
               },
+              readDreams: guardMemoryCall(maintenance.readDreams.bind(maintenance)),
             }),
           }
         : {}),

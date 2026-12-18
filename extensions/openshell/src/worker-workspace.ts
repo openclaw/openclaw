@@ -99,6 +99,7 @@ export function prepareOpenShellAgentWorkspace(
       "USER.md",
       "BOOTSTRAP.md",
       "MEMORY.md",
+      "DREAMS.md",
       "memory",
       "memory/**",
       "skills",
