@@ -14,7 +14,7 @@ scenario:
     - Replies stay conversational instead of falling into tool or transport errors.
     - The report preserves the full transcript for later grading.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/report.ts

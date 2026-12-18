@@ -63,6 +63,22 @@ it.each([undefined, "fixture-local-password"])(
   },
 );
 
+it.each([false, true])(
+  "requests answer streaming capabilities only when observed (%s)",
+  async (observed) => {
+    const onEvent = vi.fn();
+    const client = await startClient(observed ? { onEvent } : {});
+    const options = rpc.Client.mock.calls[0]?.[0];
+    if (observed) {
+      expect(options).toMatchObject({ caps: ["chat-queue-status"], onEvent });
+    } else {
+      expect(options).not.toHaveProperty("caps");
+      expect(options).not.toHaveProperty("onEvent");
+    }
+    await client.stop();
+  },
+);
+
 it("retains only observed hello identity and clears it across disconnect and stop", async () => {
   const deviceIdentity = { deviceId: "device", publicKeyPem: "public", privateKeyPem: "private" };
   const client = await startClient({ deviceIdentity, scopes: [], logs: () => "" });

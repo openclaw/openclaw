@@ -7,6 +7,7 @@ export {
   resolveNodeRuntimeExecutableAsync,
 } from "../infra/node-runtime-executable.js";
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
+export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 export { splitCommandArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,
@@ -20,6 +21,7 @@ export {
   type SpawnResult,
 } from "../process/exec.js";
 export { withCommandProcessScope } from "../process/exec-spawn.js";
+export { trySpawnDetachedBrokerStdio, type StdioBrokerGeneration } from "../process/spawn-utils.js";
 export { prepareOomScoreAdjustedSpawn, spawnOomScoreAdjusted } from "../process/linux-oom-score.js";
 export type { OomScoreAdjustedSpawn, OomWrapOptions } from "../process/linux-oom-score.js";
 export { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";

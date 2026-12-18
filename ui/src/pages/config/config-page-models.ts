@@ -108,7 +108,7 @@ export function createConfigPageModels(options: {
     }
     const request = new AbortController();
     modelsRequest = request;
-    const read = loadModelCatalog(client, { agentId, preparedOnly: true, signal: request.signal })
+    const read = loadModelCatalog(client, { agentId, signal: request.signal })
       .then(({ models }) =>
         modelsRequest === request &&
         requestClient() === client &&

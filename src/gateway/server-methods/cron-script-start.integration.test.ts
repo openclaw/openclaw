@@ -287,23 +287,48 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             unlinkUserChannelIdentity(other.id, sender);
             linkUserChannelIdentity(profile.id, sender);
           }
-          await rpc(reduced, "cron.update", {
-            id: ordinary.id,
-            patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
-          });
+          await expect(
+            rpc(reduced, "cron.update", {
+              id: ordinary.id,
+              patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
+            }),
+          ).rejects.toThrow(/missing scope: operator.admin/);
           await expect(
             rpc(reduced, "cron.update", {
               id: ordinary.id,
               patch: { payload: { ...script, script: "await probe({}); return {changed:true};" } },
             }),
-          ).rejects.toThrow(/Your role on this Gateway does not allow it/);
+          ).rejects.toThrow(/missing scope: operator.admin/);
           await expect(
             rpc(reduced, "cron.update", {
               id: condition.id,
               patch: { trigger: { script: "await probe({}); return {fire:true};" } },
             }),
-          ).rejects.toThrow(/Your role on this Gateway does not allow it/);
-          await rpc(reduced, "cron.update", {
+          ).rejects.toThrow(/missing scope: operator.admin/);
+          config = {
+            ...config,
+            gateway: {
+              ...config.gateway,
+              roles: {
+                ...config.gateway?.roles,
+                definitions: {
+                  ...config.gateway?.roles?.definitions,
+                  author: {
+                    agents: "*",
+                    sessions: { others: "write" },
+                    scopes: ["operator.read", "operator.write"],
+                  },
+                },
+              },
+            },
+          };
+          setRuntimeConfigSnapshot(config);
+          const writer = ui(["operator.read", "operator.write"]);
+          await rpc(writer, "cron.update", {
+            id: ordinary.id,
+            patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
+          });
+          await rpc(writer, "cron.update", {
             id: ordinary.id,
             patch: {
               payload: {

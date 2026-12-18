@@ -11,7 +11,7 @@ import type { Worker } from "node:worker_threads";
 import type { WidgetScript, parseWidgetScript } from "../../src/canvas/widget-script-parse.js";
 import type { WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
 import { GatewayBenchWorkerProfiler } from "../lib/gateway-bench-worker-profile.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -154,11 +154,7 @@ async function measure(check: Check, inputs: string[]) {
       samplingIntervalBytes: 1024,
       includeCollectedObjects: true,
     });
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 1024);
   }
   const observations = [];
   const cpuBefore = process.cpuUsage();

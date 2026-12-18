@@ -22,7 +22,7 @@ import {
 } from "../../src/process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../src/shared/async-work-scope.js";
 import { createLazyPromiseLoader } from "../../src/shared/lazy-promise.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -141,11 +141,7 @@ try {
       if (sample === 0) {
         inspector.connect();
       }
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 16384,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 16384);
     }
     const cpu = process.threadCpuUsage();
     const started = performance.now();

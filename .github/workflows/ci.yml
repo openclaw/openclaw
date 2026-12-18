@@ -108,9 +108,9 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   IOS_SCREENSHOT_FASTLANE_VERSION: "2.241.2"
-  IOS_SCREENSHOT_NODE_VERSION: "24.22.1"
+  IOS_SCREENSHOT_NODE_VERSION: "24.24.0"
   IOS_SCREENSHOT_XCODE_VERSION: "Xcode 27.1 Build version 27A9275"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_TYPECHECKER: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && 'tsgo' || '' }}
 
 jobs:
@@ -830,6 +830,7 @@ jobs:
                   "scripts/lib/actions-artifact-archive.mjs",
                   "scripts/lib/plain-gh.mjs",
                   "scripts/lib/changed-path-facts.mjs",
+                  "scripts/lib/ci-test-observation-paths.mts",
                   "scripts/lib/ci-test-observations.mjs",
                   "scripts/lib/ci-ios-smoke-plan.mjs",
                   "scripts/lib/ci-node-test-capacity.mts",
@@ -1722,7 +1723,7 @@ jobs:
         id: node_setup
         if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: &ensure_node_run |
           set -euo pipefail
           source .ci-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -2585,7 +2586,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
           restore-test-caches: &restore_test_caches ${{ (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && 'true' || 'false' }}
@@ -2693,7 +2694,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: &trusted_first_attempt_dependency_cache ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
           restore-test-caches: *restore_test_caches
@@ -2919,7 +2920,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_first_attempt_dependency_cache
           build-all-cache-scope: full
@@ -2974,7 +2975,7 @@ jobs:
           FROZEN_TARGET: *frozen_target
           OPENCLAW_CAPTURE_UI_PROOF: ${{ github.event_name == 'workflow_dispatch' && inputs.capture_ui_proof && '1' || '0' }}
           OPENCLAW_UI_E2E_ARTIFACT_DIR: .artifacts/control-ui-e2e/real-gateway
-          OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: .artifacts/control-ui-e2e-timeouts/real-gateway-attempt-${{ github.run_attempt }}
+          OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: ${{ github.workspace }}/.artifacts/control-ui-e2e-timeouts/real-gateway-attempt-${{ github.run_attempt }}
           OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${{ matrix.test_groups_gzip_base64 }}
           OPENCLAW_UI_E2E_RUN_DESKTOP: ${{ matrix.run_desktop }}
           DESKTOP_PROOF_CHECKOUT_SHA: *checkout_sha
@@ -3079,6 +3080,7 @@ jobs:
           name: control-ui-real-gateway-timeout-${{ github.run_attempt }}-${{ matrix.shard }}
           path: |
             .artifacts/control-ui-e2e-timeouts/real-gateway-attempt-${{ github.run_attempt }}/failure-*/failure.public.json
+            .artifacts/control-ui-e2e-timeouts/real-gateway-attempt-${{ github.run_attempt }}/service-child-*.jsonl
           if-no-files-found: ignore
           retention-days: 7
 
@@ -3135,7 +3137,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
@@ -3351,7 +3353,7 @@ jobs:
               if [[ "$TASK" == "contracts-plugins-ci-routing" ]]; then
                 run_check plugin-contracts pnpm test:contracts:plugins
               fi
-              pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
+              pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.capacity.test.ts test/scripts/ci-workflow-planning.checks.test.ts test/scripts/ci-workflow-planning.platforms.test.ts test/scripts/ci-workflow-planning.selection.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
               ;;
             coercion-helpers)
               pnpm check:coercion-helpers
@@ -3809,7 +3811,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           build-all-cache-scope: full
 
@@ -3859,7 +3861,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
+          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
@@ -3951,7 +3953,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
+          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
@@ -4024,6 +4026,7 @@ jobs:
             scripts/ci-run-node-test-shard.mts
             scripts/lib/ci-node-test-groups-codec.mts
             scripts/lib/ci-test-output.mts
+            scripts/lib/ci-test-observation-paths.mts
             scripts/lib/ci-test-observations.mjs
             scripts/lib/direct-run.mjs
             scripts/lib/local-check-runtime.mts
@@ -5007,7 +5010,7 @@ jobs:
     timeout-minutes: 60
     env:
       # Node 24.20 fixes Windows scheduler shutdown.
-      NODE_VERSION: "24.22.1"
+      NODE_VERSION: "24.24.0"
       NODE_OPTIONS: --max-old-space-size=8192
       OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: 1
     defaults:
@@ -6929,7 +6932,7 @@ jobs:
         with:
           build-all-cache-scope: full
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_first_attempt_dependency_cache
 
