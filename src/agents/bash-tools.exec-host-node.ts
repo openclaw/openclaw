@@ -57,7 +57,6 @@ import {
 import type { AgentToolResult } from "./runtime/index.js";
 import { hasObservedExit } from "./shell-call-receipt.js";
 import { callGatewayTool } from "./tools/gateway.js";
-import { listNodes } from "./tools/nodes-utils.js";
 
 const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
 
@@ -81,12 +80,6 @@ export async function reviewPlacedNodeCommand(
     placementDispatch: NonNullable<ExecuteNodeHostCommandParams["placementDispatch"]>;
   },
 ): Promise<AgentToolResult<ExecToolDetails> | null> {
-  if (params.placementDispatch.deviceOnly) {
-    const node = (await listNodes({}, params.signal)).find((n) => n.nodeId === params.boundNode);
-    if (!node?.connected || !node.commands?.includes("system.run.prepare")) {
-      return null;
-    }
-  }
   return await reviewNodeHostCommand(params);
 }
 

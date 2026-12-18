@@ -16,6 +16,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { buildSystemRunPreparePayload } from "../test-utils/system-run-prepare-payload.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
+import { listNodes } from "./tools/nodes-utils.js";
 
 type ToolOptions = Parameters<typeof createExecToolImpl>[0];
 const createExecTool = (defaults?: ToolOptions) =>
@@ -741,6 +742,31 @@ describe("placed device sessions", () => {
       expect(node.runs).toEqual([]);
     },
   );
+
+  it("refuses a Full-access placed command the device can't review", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run"], connected: true, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    await expect(tool.execute("placed-no-review", { command: "echo ok" })).rejects.toThrow(
+      /needs its command review \(system\.run\.prepare\)/,
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("reviews a placed command on a device that allows only system.run.prepare", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: true, platform: "darwin" },
+    ]);
+    const node = nodeFixture();
+    mockApproval("allow-once", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    expectCompleted(await tool.execute("placed-prepare-only", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
 
   it("runs a device command approved after the tool returned in the placement", async () => {
     const node = nodeFixture();

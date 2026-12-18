@@ -616,7 +616,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             processContinuationAvailable: false,
             notifyOnExit: false,
             placementDispatch: {
-              deviceOnly: !gatewayReview,
               deferred: async () => {
                 const deferredRun = await runExecProcess({
                   command: params.command,
