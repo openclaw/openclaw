@@ -215,3 +215,44 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
     expect(fs.readFileSync(path.join(checkout, "package.json"), "utf8")).toBe(manifest);
   },
 );
+
+it.each([
+  ["restart enabled", true, null, "raw"],
+  ["explicit dev", false, "dev" as const, "raw"],
+  ["padded sha", true, null, "padded"],
+  ["blank sha", true, null, "blank"],
+] as const)("inspects --sha (%s) without changing gitPin", async (_n, shouldRestart, req, mode) => {
+  const { checkout, source } = createGitFixture(tempDirs.make("git-sha-preview-"));
+  commitFile(source, "package.json", '{"name":"openclaw","engines":{"node":">=999.0.0"}}');
+  const raw = git(source, "rev-parse", "HEAD");
+  const sha = mode === "padded" ? ` ${raw} ` : mode === "blank" ? "   " : raw;
+  commitFile(source, "package.json", '{"name":"openclaw","engines":{"node":">=24.0.0"}}');
+  git(source, "push", "origin", "main");
+  git(checkout, "fetch", "origin");
+  vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
+    service: undefined,
+    services: new Map(),
+    managedEnv: undefined,
+    contexts: [],
+  });
+  const preview = await preflightUpdateCommandSchemas({
+    root: checkout,
+    updateInstallKind: "git",
+    switchToGit: false,
+    shouldRestart,
+    updateStepTimeoutMs: 5000,
+    managedServiceRootRedirect: null,
+    requestedChannel: req,
+    channel: "dev",
+    opts: { dryRun: true, json: true, sha, ...(req ? { channel: req } : {}) },
+    refuseUpdate: () => Promise.reject(new Error("preview attempted mutation")),
+  });
+  const invalid = mode !== "raw";
+  expect(preview?.gitPin).toBeUndefined();
+  expect(preview?.preflightNotes.join("\n")).toContain(
+    invalid ? "Git target metadata is unavailable" : ">=999.0.0",
+  );
+  expect(preview?.preflightFailures.map((f) => f.reason)).toContain(
+    invalid ? "target-metadata-preflight" : "preflight-node-runtime-incompatible",
+  );
+});
