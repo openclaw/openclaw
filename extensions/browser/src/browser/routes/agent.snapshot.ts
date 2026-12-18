@@ -42,6 +42,7 @@ import {
   normalizeBrowserScreenshot,
   type ScreenshotCapture,
 } from "../screenshot.js";
+import { SensitiveSnapshotValues } from "../sensitive-field-values.js";
 import { resolveProfileHeadless } from "../server-context.availability.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import {
@@ -464,7 +465,9 @@ export function registerBrowserAgentSnapshotRoutes(
               signal,
               assertCurrentUrlAllowed,
             };
-            const snapshot = await takeChromeMcpSnapshot(operation);
+            const sensitive = new SensitiveSnapshotValues();
+            const maskedAnchorRefs = plan.urls ? new Set<string>() : undefined;
+            const snapshot = await takeChromeMcpSnapshot(operation, sensitive, maskedAnchorRefs);
             if (plan.format === "aria") {
               return jsonSnapshot(flattenChromeMcpSnapshotToAriaResult(snapshot, plan.limit));
             }
@@ -477,7 +480,8 @@ export function registerBrowserAgentSnapshotRoutes(
                   ...built,
                   snapshot: appendSnapshotUrls(
                     built.snapshot,
-                    await collectChromeMcpSnapshotUrls(operation),
+                    await collectChromeMcpSnapshotUrls(operation, maskedAnchorRefs),
+                    sensitive,
                   ),
                 }
               : built;
