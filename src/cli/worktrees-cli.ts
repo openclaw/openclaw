@@ -54,6 +54,21 @@ function mutateWorktree<T>(
     if (error instanceof WorktreeRecordNotFoundError) {
       throwExpectedCliError(error.message);
     }
+    if (method === "worktrees.remove") {
+      const { UnstagedWorkspacePathError } =
+        await import("../gateway/worker-environments/local-workspace-checkpoint.js");
+      if (error instanceof UnstagedWorkspacePathError) {
+        throw new ExpectedCliError({
+          message: error.message,
+          humanOutput:
+            "A file or folder name prevents removal. Your pending changes are kept.\n" +
+            "Rename the unsupported entry in the workspace, then retry removal.\n" +
+            "Learn more: https://docs.openclaw.ai/concepts/managed-worktrees#snapshots-cleanup-and-restore",
+          machineOutput: error.message,
+          cause: error,
+        });
+      }
+    }
     throw error;
   });
 }

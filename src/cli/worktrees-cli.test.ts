@@ -7,8 +7,10 @@ import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { UnstagedWorkspacePathError } from "../gateway/worker-environments/local-workspace-checkpoint.js";
+import { UnsafeWorkspaceManifestPathError } from "../gateway/worker-environments/workspace-manifest.js";
 import { defaultRuntime } from "../runtime.js";
-import { formatCliFailureLines } from "./failure-output.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
 afterEach(() => {
@@ -104,6 +106,24 @@ describe("worktrees cli", () => {
       expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
     },
   );
+  it("shows recovery guidance when a pending filename prevents removal", async () => {
+    setRuntimeConfigSnapshot({}, {});
+    const manifestError = new UnsafeWorkspaceManifestPathError();
+    vi.spyOn(owner, "remove").mockRejectedValue(
+      new UnstagedWorkspacePathError("refs/openclaw/worker-results/fixture", manifestError),
+    );
+    const error = await run(["remove", "worktree-id"]).catch((cause: unknown) => cause);
+    const output = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "worktrees", "remove", "worktree-id"],
+      env: {},
+    }).join("\n");
+    expect(output).toContain("Your pending changes are kept.");
+    expect(output).toContain("Rename the unsupported entry");
+    expect(output).toContain("Learn more: https://docs.openclaw.ai/concepts/managed-worktrees");
+    expect(formatCliJsonFailure(error).error.message).toBe(manifestError.message);
+  });
   it.each([
     ["remove", "--exact-state", "/missing-request", "--force"],
     ["remove", "--exact-state", "/missing-request", "--if-lossless"],
