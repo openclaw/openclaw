@@ -36,6 +36,7 @@ const targets: Array<{
   declarationImports?: readonly string[];
   lintRules?: readonly string[];
   additionalLintRules?: readonly string[];
+  shareSchemaFunctions?: boolean;
   entries: Array<{ name: string; schema: XSchema; type: string }>;
 }> = [
   {
@@ -86,6 +87,7 @@ const targets: Array<{
   },
   {
     outputBase: "src/plugins/computer-use-validators.generated",
+    shareSchemaFunctions: true,
     additionalLintRules: [
       "eslint/no-underscore-dangle",
       "eslint/curly",
@@ -124,15 +126,10 @@ const targets: Array<{
         schema: ScreenSnapshotResultSchema,
         type: 'import("./computer-use-schemas.js").ScreenSnapshotResult',
       },
-    ],
-  },
-  {
-    outputBase: "src/worker/node-computer-validator.generated",
-    entries: [
       {
         name: "isNodeWorkerComputerInput",
         schema: NodeWorkerComputerInputSchema,
-        type: 'import("./node-computer-schemas.js").NodeWorkerComputerInput',
+        type: 'import("../worker/node-computer-schemas.js").NodeWorkerComputerInput',
       },
     ],
   },
@@ -182,8 +179,13 @@ for (const {
   entries,
   lintRules,
   additionalLintRules,
+  shareSchemaFunctions,
 } of targets) {
-  const runtime = await compileStandaloneValidators(entries, { resolveDir: repoRoot });
+  const runtime = await compileStandaloneValidators(entries, {
+    resolveDir: repoRoot,
+    shareSchemaFunctions,
+    hoistSchemaFunctions: shareSchemaFunctions,
+  });
   const declaration = [
     ...declarationImports,
     ...entries.map(

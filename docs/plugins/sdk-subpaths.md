@@ -24,17 +24,17 @@ inventory of every internal runtime helper. Four files define the boundary:
   supported bundled facades, and plugin-owned public surfaces.
 
 After changing the entrypoint inventories, run `pnpm plugin-sdk:sync-exports`,
-then `pnpm plugin-sdk:check-exports`. The same registration command maintains
-package exports, private artifact exclusions in `package.json`'s `files`, and
-private workspace declaration aliases in
-`extensions/tsconfig.package-boundary.paths.json` and `extensions/xai/tsconfig.json`.
+then `pnpm plugin-sdk:check-exports`. The registration command maintains
+package exports and private artifact exclusions in `package.json`'s `files`.
 It owns literal flat `!dist/plugin-sdk/<name>.js` and `.d.ts` exclusions, including
 names with underscores, uppercase letters, dots, or Unicode, and removes obsolete
 exclusions when entries become public or are removed. Nested paths, glob or escape
-syntax, non-entrypoint metadata, and other file rules retain their order; unrelated
-mappings and XAI's intentional private-alias omissions are preserved.
-These local declaration aliases do not add types to JavaScript-only published
-SDK exports; test-only entries remain unexported.
+syntax, non-entrypoint metadata, and other file rules retain their order.
+
+Bundled plugin typechecks resolve SDK declarations through the workspace
+`openclaw/plugin-sdk/*` path. Registration adds individual private aliases only
+when that wildcard points elsewhere. Published JavaScript-only SDK exports keep
+their existing visibility, and test-only entries remain unexported.
 
 Maintainers audit the public export count with `pnpm plugin-sdk:surface` and
 the compatibility queue with `pnpm plugins:boundary-report:summary`.
