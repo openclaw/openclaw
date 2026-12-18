@@ -21,7 +21,7 @@ import { adopt, createVault, plainAccess, useTestTempDirs } from "./test-support
 
 const temp = useTestTempDirs();
 
-async function interruptedEdit() {
+async function interruptedEdit(withEvidence = false) {
   const stateDir = realpathSync(temp.make("knowledge-recovery-"));
   const { config } = await createVault(stateDir);
   const store = path.join(stateDir, "knowledge", "stores", config.vaultId);
@@ -35,7 +35,18 @@ async function interruptedEdit() {
   const writer = new KnowledgeStorage(settings, state);
   await writer.initialize(access);
   const input = draft();
-  const saved = await writer.save(input, access, "agent");
+  const source = "artifacts/source.txt";
+  if (withEvidence) {
+    mkdirSync(path.join(root, "private", "artifacts"), { recursive: true });
+    writeFileSync(path.join(root, "private", source), "Original");
+  }
+  const saved = await writer.save(
+    withEvidence
+      ? { ...input, attachments: [{ path: source, sha256: digest("Original") }] }
+      : input,
+    access,
+    "agent",
+  );
   const update = edit({ ...input, ...saved }, { body: "Revised after review.\n" });
   const interrupted = new KnowledgeStorage(settings, state, (stage) => {
     if (stage === "after-accept") {
@@ -135,6 +146,14 @@ it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"]
     expect(() => writer.assertReadable()).toThrow(/root identity changed/);
   },
 );
+
+it("preserves the accepted update when a previously tracked citation changes", async () => {
+  const { owner, review, root, writer } = await interruptedEdit(true);
+  const { hash } = recoverDevice(review, owner);
+  writeFileSync(path.join(root, "private", "artifacts/source.txt"), "Changed");
+  expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(/Evidence hash/);
+  expect(() => writer.assertReadable()).toThrow(/root identity changed/);
+});
 
 it.each(["checkpoint", "extra", "batch", "registry"])(
   "refuses a reviewed plan after a %s change",

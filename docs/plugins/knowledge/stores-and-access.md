@@ -331,6 +331,11 @@ confirm the original filesystem, subvolume and directory. Matching inode numbers
 alone cannot establish continuity. Never use this procedure to move a write to a
 copy or restore.
 
+This command supports a registered store at `knowledge/stores/<vaultId>` and an
+edit that changes only one existing record and `vault.json`. All cited files
+must still match. For inline sources that add files, batches, stores in other
+locations or partially installed edits, preserve the write for separate review.
+
 From a matching source checkout, select the Gateway's state directory and run
 the command as the store owner. It takes the Gateway's offline lock and opens
 only the named vault under that state directory. Use the original request,

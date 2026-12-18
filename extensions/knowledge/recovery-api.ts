@@ -11,6 +11,8 @@ import {
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { annotationEvidence } from "./src/annotations.js";
+import { EvidenceInspector } from "./src/evidence-files.js";
 import { stateSchema } from "./src/identity-store.js";
 import { Receipt } from "./src/mutation-contract.js";
 import { PublicationFiles } from "./src/publication-files.js";
@@ -145,6 +147,13 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   }
   for (const [name, raw] of Object.entries(plan.descriptors ?? {})) {
     requireMatch(files.read(`${row.scope}/${name}`) === raw, "source descriptor changed");
+  }
+  const inspector = new EvidenceInspector(path.join(files.root, row.scope));
+  for (const evidence of [
+    ...(record.metadata.evidence ?? []),
+    ...annotationEvidence(record.metadata),
+  ]) {
+    inspector.inspect(evidence);
   }
   requireMatch(JSON.stringify(plan) === row.plan, "unexpected plan encoding");
   return JSON.stringify({ ...plan, rootIdentity: review.to });
