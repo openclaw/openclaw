@@ -55,6 +55,8 @@ export function replayCompletionsToolCall(
       return { ...call, ...field };
     case "provider_specific_fields":
       return { ...call, provider_specific_fields: field };
+    default:
+      return call;
   }
 }
 
