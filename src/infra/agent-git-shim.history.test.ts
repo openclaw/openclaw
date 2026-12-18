@@ -474,6 +474,14 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     git(linked, ["switch", "--detach", parent]);
     await check(["switch", "-q", "-c", "quiet", head], "free");
     git(linked, ["switch", "--detach", parent]);
+    const trace = path.join(root, "unknown-start.json");
+    const invalid = await invoke(["switch", "-c", "invalid", "unknown-start"], linked, {
+      GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+      GIT_TRACE2_EVENT: trace,
+    });
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stderr).toContain("unknown-start");
+    expect(await fs.readFile(trace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
     await check(["switch", "-c", "implicit"], "free");
   }),
 );

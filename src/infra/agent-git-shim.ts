@@ -1112,14 +1112,6 @@ branch_start() {
   case $4 in ''|-*|HEAD|@|*..*|*[!a-zA-Z0-9_./-]*) return 1 ;; esac
   revision=$4^{commit}
 }
-leaves_detached_head() {
-  if ! detached_target "$@"; then
-    branch_start "$@" || return 1
-    # A branch or tag can name the current commit. Missing commits may arrive during preparation.
-    checkout_target=$(query_repository resolve "$@") || checkout_target=
-  fi
-  query_repository detached_move "$@"
-}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
   detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
@@ -1209,7 +1201,7 @@ if ! is_probe "$@"; then
     log_min_parents=
     log_max_parents=
     log_tips=
-    if leaves_detached_head "$@"; then wide_walk=1; fi
+    if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
     if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
@@ -1225,6 +1217,12 @@ if ! is_probe "$@"; then
       wide_walk=1
     else
       prepare_commits "$@" || exit 2
+    fi
+    # Preparation may have fetched the start commit. Leave unknown names to Git without waiting.
+    if branch_start "$@" && checkout_target=$(query_repository resolve "$@") &&
+        query_repository detached_move "$@" && shared_blobless_repository "$@"; then
+      ${SHARED_PACK_DEFAULTS}
+      pace_shared_walk "$@"
     fi
     if [ -n "$log_limit" ] && [ "$log_limit" -ge 0 ] 2>/dev/null; then
       if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
