@@ -531,17 +531,21 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     opts.respond(true, { pending: live.enrollment.pending(member?.accountId) });
     return;
   }
-  const { operationId, code } = params;
+  const { operationId, code, deny } = params;
   if (
     typeof operationId !== "string" ||
     typeof code !== "string" ||
-    Object.keys(params).length !== 2
+    (deny !== undefined && deny !== true) ||
+    Object.keys(params).length !== (deny === true ? 3 : 2)
   ) {
     refuse(opts, { code: "malformed", detail: "Confirm the matching device code" });
     return;
   }
   opts.respond(true, {
-    ok: await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, member),
+    ok:
+      deny === true
+        ? await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId)
+        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, member),
   });
 }
 

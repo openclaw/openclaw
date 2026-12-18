@@ -329,6 +329,30 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
   };
 }
 
+it("denies only the matching new member device and retires the challenge across restart", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { connection, asMember, recovery, open } = await setup();
+  asMember();
+  expect(await recovery.register("member")).toBe(true);
+  const { signer } = await createBrowserDevice(nativeMlDsa87);
+  const pending = (await recovery.prepare(connection, signer.keys, {
+    method: "approval",
+    peerKey: peer(73),
+  }))!;
+  const original = recovery.status();
+  expect(await recovery.deny({ ...pending, operationId: "different" }, () => {})).toBe(false);
+  expect(await recovery.deny(pending, () => {})).toBe(true);
+  expect(await recovery.deny(pending, () => {})).toBe(false);
+  expect(recovery.status()).toEqual(original);
+  await closeOpenClawStateDatabaseAsync();
+  const reopened = await open();
+  expect(reopened.current()?.client_trust?.subjects[1]).toMatchObject({
+    devices: [],
+    pending: null,
+  });
+});
 it("reopens a pending member request and atomically installs one pair and owner notice", async ({
   state,
 }) => {

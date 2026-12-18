@@ -66,6 +66,7 @@ it("requires both enrolled signatures for the exact current action, consumes onc
   };
   const consume = (auth: unknown) => approvals.consume(actor, method, params, auth);
   const signed = await sign();
+  trust = { ...trust, activity: { [peerKey]: 3600 } };
   const guard = await consume(signed);
   guard();
   await expect(consume(signed)).rejects.toThrow();

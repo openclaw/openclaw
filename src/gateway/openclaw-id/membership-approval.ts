@@ -98,7 +98,7 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
       requireApproval(trust && !trust.pendingReset && actor.peerKey);
       const item = plan(trust, actor, input);
       for (const [peer, entry] of pending) {
-        if (entry.statement.expiresAtMs <= Date.now() || entry.trust !== trust) {
+        if (entry.statement.expiresAtMs <= Date.now() || entry.trust.digest !== trust.digest) {
           pending.delete(peer);
         }
       }
@@ -117,9 +117,16 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
       const { statement, device, trust } = entry;
       pending.delete(statement.peerKey);
       const check = () => {
+        const current = read();
         requireApproval(
-          read() === trust &&
-            !trust.pendingReset &&
+          current &&
+            !current.pendingReset &&
+            current.digest === statement.digest &&
+            current.revision === statement.revision &&
+            current.binding.bindingDigest === statement.bindingDigest &&
+            current.subjects === trust.subjects &&
+            current.invites === trust.invites &&
+            current.nodes === trust.nodes &&
             statement.expiresAtMs > Date.now() &&
             actor.kind === statement.role &&
             (actor.kind === "owner" || actor.accountId === statement.accountId) &&

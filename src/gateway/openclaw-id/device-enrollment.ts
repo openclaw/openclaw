@@ -45,7 +45,7 @@ export function createDeviceEnrollment(inputs: {
   signer(): V2GatewaySigner | undefined;
   holder(): string | null;
   trust(): ClientTrust | undefined;
-  recovery: Pick<OpenClawIdAuthority["clientRecovery"], "prepare" | "complete">;
+  recovery: Pick<OpenClawIdAuthority["clientRecovery"], "prepare" | "complete" | "deny">;
   notify(): void;
 }) {
   const open = new Map<string, Enrollment>();
@@ -87,6 +87,28 @@ export function createDeviceEnrollment(inputs: {
   }
   return {
     pending,
+    async deny(operationId: string, code: string, guard: () => void, accountId?: string) {
+      const candidate = pending(accountId, operationId);
+      const entry = candidate && open.get(candidate.accountId);
+      if (!entry || entry.code !== code || !current(entry)) {
+        return false;
+      }
+      entry.completing = true;
+      try {
+        const denied = await inputs.recovery.deny(entry.request, () => {
+          guard();
+          if (!current(entry)) {
+            throw new Error("Device request expired");
+          }
+        });
+        if (denied) {
+          entry.result = false;
+        }
+        return denied;
+      } finally {
+        entry.completing = false;
+      }
+    },
     async approve(
       operationId: string,
       code: string,

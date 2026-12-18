@@ -100,7 +100,8 @@ extension OpenClawIDV2Channel {
     }
 
     private func checkDeviceApproval(params: JSON, target: JSON, revision: Int64, digest: String) throws {
-        let fields = try params.fields(["operationId", "code"])
+        let fields = try params.fields(["operationId", "code"], optional: ["deny"])
+        guard fields["deny"] == nil || fields["deny"] == .bool(true) else { throw Failure.notAdmitted }
         let review = try target.fields(["request", "code"])
         let request = try OpenClawIDV2Device.enrollmentFields(review["request"]!)
         try self.checkTarget(request)

@@ -26,6 +26,7 @@ type EnrollmentView =
   | "common.loading"
   | "openclawId.enrollmentEmpty"
   | "openclawId.enrollmentApproved"
+  | "openclawId.enrollmentDenied"
   | "openclawId.enrollmentReadError"
   | "openclawId.enrollmentApprovalError"
   | "openclawId.errorApprovalExpired";
@@ -64,11 +65,11 @@ export function showEnrollmentDialog({
         const expire = () => setView("openclawId.errorApprovalExpired");
         const expiry = createTimeout(expire);
         let active = false;
-        const update = async (device?: PendingDevice) => {
+        const update = async (device?: PendingDevice, deny = false) => {
           if (active || modal.settled || !current()) {
             return;
           }
-          if (device && (device !== pending() || !confirmed())) {
+          if (device && (device !== pending() || (!deny && !confirmed()))) {
             return;
           }
           expiry.cancel();
@@ -87,11 +88,16 @@ export function showEnrollmentDialog({
                 {
                   operationId: device.operationId,
                   code: device.code,
+                  ...(deny ? { deny: true } : {}),
                 },
               );
               if (!modal.settled && current()) {
                 setView(
-                  ok ? "openclawId.enrollmentApproved" : "openclawId.enrollmentApprovalError",
+                  ok
+                    ? deny
+                      ? "openclawId.enrollmentDenied"
+                      : "openclawId.enrollmentApproved"
+                    : "openclawId.enrollmentApprovalError",
                 );
               }
               return;
@@ -214,14 +220,23 @@ export function showEnrollmentDialog({
                 </Show>
                 <Show when={pending()} keyed>
                   {(device) => (
-                    <button
-                      type="button"
-                      class="btn primary"
-                      disabled={!confirmed()}
-                      onClick={() => void update(device)}
-                    >
-                      {t("openclawId.enrollmentApprove")}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        class="btn danger"
+                        onClick={() => void update(device, true)}
+                      >
+                        {t("openclawId.enrollmentDeny")}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn primary"
+                        disabled={!confirmed()}
+                        onClick={() => void update(device)}
+                      >
+                        {t("openclawId.enrollmentApprove")}
+                      </button>
+                    </>
                   )}
                 </Show>
               </openclaw-modal-actions>

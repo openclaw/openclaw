@@ -146,3 +146,21 @@ it("names the member account and never describes a member request as owner acces
     code: pending.code,
   });
 });
+
+it("denies the exact pending device without confirming a code match", async () => {
+  const pending = device();
+  const { request, result } = open(pending);
+  await shows(pending.code);
+  expect(checkbox()?.checked).toBe(false);
+  request.mockResolvedValueOnce({ ok: true });
+  click("Deny device");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+    deny: true,
+  });
+  await shows("Device request denied.");
+  expect(button("Approve device")).toBeUndefined();
+  click("Close");
+  await result;
+});

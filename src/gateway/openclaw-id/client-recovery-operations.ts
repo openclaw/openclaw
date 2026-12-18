@@ -591,6 +591,35 @@ export function createClientRecoveryOperations(owner: {
         return structuredClone(pending);
       });
     },
+    deny(request: ClientRecoveryRequest, guard: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        if (!current || !trust || trust.pendingReset || request.method !== "approval") {
+          return false;
+        }
+        const registered = registrationFor(trust.binding);
+        const index = trust.subjects.findIndex(
+          (s) => s.pending?.operationId === request.operationId,
+        );
+        const subject = trust.subjects[index];
+        if (
+          !registered ||
+          !subject ||
+          !isDeepStrictEqual(subject.pending, request) ||
+          Date.now() >= request.expiresAtMs
+        ) {
+          return false;
+        }
+        const subjects = trust.subjects.with(index, { ...subject, pending: null });
+        await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
+          guard();
+          assertSame(registered(), true);
+          assertSame(Date.now() < request.expiresAtMs, true);
+        });
+        return true;
+      });
+    },
     complete(
       connection: object,
       operationId: string,
