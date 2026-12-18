@@ -358,6 +358,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
+      if (cronUpdateNarrowsTrustedJob(jobToUpdate, patch, callerScope) !== narrowsTrustedJob) {
+        throw new TypeError(
+          "This automation changed while the update was pending. Read it again and retry.",
+        );
+      }
+      if (narrowsTrustedJob && !adoptPersonalOwner) {
+        assertTrustedJobNarrowingOwner(jobToUpdate, callerScope);
+      }
       const ownerRefusal = touchesToolRuntime
         ? resolveCronScopedToolOwnerRefusal({
             job: jobToUpdate,
@@ -405,14 +413,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         throw new TypeError(
           `Cannot authorize toolsAllow: ${toolsAllow.join(", ")}. Recreate the automation from a fresh authenticated owner turn to capture app authority.`,
         );
-      }
-      if (cronUpdateNarrowsTrustedJob(jobToUpdate, patch, callerScope) !== narrowsTrustedJob) {
-        throw new TypeError(
-          "This automation changed while the update was pending. Read it again and retry.",
-        );
-      }
-      if (narrowsTrustedJob && !adoptPersonalOwner) {
-        assertTrustedJobNarrowingOwner(jobToUpdate, callerScope);
       }
       const refusal = touchesToolRuntime
         ? resolveCronScopedToolEditRefusal({ job: jobToUpdate, nextJob, patch, callerScope })
