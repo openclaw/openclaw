@@ -196,7 +196,9 @@ still reach the model provider as part of the prompt.
 This opt-in enables [group participation](/concepts/decision-models#group-participation)
 and experimental conversational tool filtering in the built-in OpenClaw runtime.
 Other harnesses keep their normal tools. The switch does not select a provider,
-provision credentials, or download models.
+provision credentials, or download models. Other automatic
+consumers also require their own opt-in, such as Active Memory's
+[`escalationDecision`](/concepts/active-memory/enabling#decision-model-escalation).
 
 The switch and manually authored config use the same global Boolean:
 
