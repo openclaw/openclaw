@@ -9024,6 +9024,7 @@ struct ChatViewModelTests {
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
+        await waitForObservedState { vm.composerCapabilityCatalog.webSearchAvailable }
 
         #expect(await MainActor.run { !vm.composerWebSearchEnabled })
         await MainActor.run { vm.toggleComposerWebSearch() }
