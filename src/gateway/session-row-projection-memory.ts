@@ -119,7 +119,7 @@ export async function withMemorySessionRows<T>(
                   type: "session.history.bounded-tail",
                   input: {
                     sessionId: entry.sessionId,
-                    options: { maxBytes: 256 * 1024, maxMessages: 1, offset: 0, readOnly: true },
+                    options: { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
                   },
                 },
                 authority,
@@ -238,7 +238,11 @@ export async function withMemorySessionRows<T>(
                 databaseFacts: { ...facts, entry: current.entry },
                 relatedRows,
                 titleFields: title.fields,
-                terminalModel: selectSessionTerminalFallbackModel(entry, tail?.events[0]?.event),
+                terminalModel: selectSessionTerminalFallbackModel(
+                  entry,
+                  tail?.events ?? [],
+                  tail?.newestContiguousEventCount,
+                ),
               },
             });
           },

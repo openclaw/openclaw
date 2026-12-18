@@ -28,6 +28,8 @@ import {
   readDebugProxyChildUpstreamEnv,
   resolveEnabledDebugProxySettings,
 } from "../proxy-capture/env.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { claimDictationBody } from "./dictation-audio.js";
 import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
 import {
   formatProviderErrorPayload,
@@ -341,21 +343,30 @@ export function buildGuardedModelFetch(
       (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
     const baseSignal = baseInit?.signal ?? undefined;
     const timeoutSignal =
-      requestTimeoutMs === undefined ? undefined : AbortSignal.timeout(requestTimeoutMs);
+      requestTimeoutMs === undefined
+        ? undefined
+        : runInDetachedAsyncContext(() => AbortSignal.timeout(requestTimeoutMs));
     const localServiceSignal =
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    const dictation = claimDictationBody(model, baseInit);
+    if (dictation) {
+      options?.assertRewrittenBodySize?.(dictation.body.byteLength);
+    }
     const guardedFetchOptions = {
       url,
-      init: baseInit,
-      capture: {
-        meta: {
-          provider: model.provider,
-          api: model.api,
-          model: model.id,
-        },
-      },
+      init: dictation ? { ...baseInit, body: dictation.body } : baseInit,
+      ...(dictation ? { maxRedirects: 0 } : {}),
+      capture: dictation
+        ? (false as const)
+        : {
+            meta: {
+              provider: model.provider,
+              api: model.api,
+              model: model.id,
+            },
+          },
       dispatcherPolicy,
       ...(proxyEnv ? { proxyEnv } : {}),
       timeoutMs: requestTimeoutMs,
@@ -413,6 +424,16 @@ export function buildGuardedModelFetch(
       throw remediatedError;
     }
     let response = result.response;
+    if (dictation) {
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        await result.release().finally(() => localServiceLease?.release());
+        throw new Error(
+          "The answering provider rejected dictation audio. Send the transcript again as text.",
+        );
+      }
+      dictation.confirm();
+    }
     if (localServiceLease && !response.ok) {
       response = await withLocalServiceResponseDiagnostics(
         response,

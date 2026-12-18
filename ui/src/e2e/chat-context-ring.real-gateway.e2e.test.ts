@@ -21,7 +21,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const viewport = { width: 1280, height: 900 };
@@ -340,18 +340,11 @@ const firstPaint = (page: Page) =>
 
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startScriptedProvider>>;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Composer context ring through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startScriptedProvider();
@@ -410,7 +403,7 @@ const suite = createControlUiE2eSuite({
 });
 
 async function seedSession(key: string, label: string, pairs: number) {
-  const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+  const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
     key,
     agentId: "main",
     label,
@@ -507,7 +500,7 @@ suite.define(() => {
       for (const session of sessions) {
         await seedSession(session.key, session.label, session.pairs);
         provider.script.push({ kind: "text", text: `Ready in ${session.label}.`, input: 30_000 });
-        await client.request("chat.send", {
+        await getClient().request("chat.send", {
           sessionKey: session.key,
           message: "Get ready.",
           idempotencyKey: `ready-${session.key}`,
@@ -515,7 +508,7 @@ suite.define(() => {
         await expect
           .poll(
             async () => {
-              const history = await client.request<{ messages: unknown[] }>("chat.history", {
+              const history = await getClient().request<{ messages: unknown[] }>("chat.history", {
                 sessionKey: session.key,
                 limit: 4,
               });
@@ -531,7 +524,7 @@ suite.define(() => {
       await expect
         .poll(
           async () => {
-            const result = await client.request<{
+            const result = await getClient().request<{
               sessions: Array<{ key: string; hasContextWeight?: boolean; computing?: boolean }>;
             }>("sessions.usage", { range: "all", timeZone: "utc", key: sessions[0].key });
             const row = result.sessions.find((entry) => entry.key === sessions[0].key);

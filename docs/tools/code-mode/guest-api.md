@@ -137,8 +137,8 @@ if the program returns only a number. Returning or emitting a handle also
 exposes its metadata. An unused search result does not mark the cell. A local
 stdio MCP tool with `openWorldHint: false` is closed-world: reading its
 declaration leaves the cell unmarked when every tool in that declaration is
-closed-world and it has no shared server instructions. Once marked, later memory
-writes in that turn are untrusted.
+closed-world and it has no shared server instructions. Marking the cell taints
+the current turn.
 
 MCP handles call the namespace path with one object argument, including input
 defaults, policy, approvals, and native MCP results. Their `describe()` returns

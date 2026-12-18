@@ -288,7 +288,6 @@ describe("npm onboard channel agent assertions", () => {
       expect(result.status).toBe(0);
       expect(result.stderr).toBe("");
       expect(fs.existsSync(agentDir)).toBe(false);
-      expect(fs.existsSync(path.join(agentDir, "auth-profiles.json"))).toBe(false);
     } finally {
       fs.rmSync(tempDir, { force: true, recursive: true });
     }

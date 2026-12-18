@@ -1,16 +1,20 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { MAX_PAYLOAD_BYTES } from "../../../../packages/gateway-protocol/src/payload-limits.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictation.ts";
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { PCM16_WAV_HEADER_BYTES, pcm16WavHeader } from "../../lib/pcm-wav.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import {
   floatToG711Ulaw,
+  floatToPcm16,
   measureRealtimeTalkAudioFrame,
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
@@ -25,6 +29,67 @@ const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
 const DICTATION_FIRST_FRAME_SAMPLES = 256;
 const DICTATION_RELAY_PACKET_SAMPLES = 4096;
+
+export class DictationClip {
+  private frames: Uint8Array[] | undefined = [];
+  private length = 0;
+  private readonly stopListening: () => void;
+
+  constructor(
+    readonly consent: AbortSignal,
+    private readonly maxPayload = MAX_PAYLOAD_BYTES,
+  ) {
+    this.stopListening = listen(consent, "abort", this.discard, { once: true });
+  }
+
+  releaseSamples() {
+    this.frames = undefined;
+  }
+
+  readonly discard = () => {
+    this.releaseSamples();
+    this.length = 0;
+    this.stopListening();
+  };
+
+  append(samples: Float32Array) {
+    if (!this.frames || !samples.length) {
+      return;
+    }
+    this.length += samples.length * 2;
+    if (this.wavBase64Length > Math.min(this.maxPayload, MAX_PAYLOAD_BYTES)) {
+      this.releaseSamples();
+      return;
+    }
+    this.frames.push(floatToPcm16(samples));
+  }
+
+  get wavBase64Length() {
+    return this.length ? Math.ceil((PCM16_WAV_HEADER_BYTES + this.length) / 3) * 4 : 0;
+  }
+
+  get available() {
+    return Boolean(this.frames && this.length && !this.consent.aborted);
+  }
+
+  take() {
+    const frames = this.frames;
+    const length = this.length;
+    this.discard();
+    if (!frames || !length || this.consent.aborted) {
+      return undefined;
+    }
+    const header = pcm16WavHeader(DICTATION_SAMPLE_RATE_HZ, length);
+    const wav = new Uint8Array(header.length + length);
+    wav.set(header);
+    let offset = header.length;
+    for (const frame of frames) {
+      wav.set(frame, offset);
+      offset += frame.length;
+    }
+    return { wavBase64: bytesToBase64(wav) };
+  }
+}
 
 type DictationSessionResult = {
   sessionId: string;
@@ -216,6 +281,7 @@ export class ComposerDictationSession {
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
       fastFirstFrame?: boolean;
+      clip?: DictationClip;
       recovery?: ComposerDictationRecoveryTarget;
     },
   ) {
@@ -354,6 +420,7 @@ export class ComposerDictationSession {
         if (this.stopped || !samples.length) {
           return;
         }
+        this.options?.clip?.append(samples);
         if (firstFrame || !fastFirstFrame) {
           this.queueAudio(samples);
         } else {
@@ -391,6 +458,9 @@ export class ComposerDictationSession {
       this.gatewayDisconnected || this.failed ? this.transcriptSnapshot() : this.waitForLateFinal();
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
+    if (!text || this.gatewayDisconnected || this.failed || this.discarded) {
+      this.options?.clip?.discard();
+    }
     if (this.recoveryInterrupted) {
       return "";
     }
@@ -407,6 +477,7 @@ export class ComposerDictationSession {
   }
 
   async cancel(preserveRecovery = false): Promise<void> {
+    this.options?.clip?.discard();
     this.discarded = true;
     this.preserveRecovery = preserveRecovery;
     if (this.recoveryRecordingId && !preserveRecovery) {

@@ -348,6 +348,21 @@ describe("actual ClawRouter native memory embeddings", () => {
       fallback: "none",
       outputDimensionality: dimensions,
     });
+  it.each(["native", "manifest"])(
+    "keeps unqualified Titan Image offers off the %s route",
+    async (kind) => {
+      selected = ["aws-bedrock", "amazon.titan-embed-image-v1", "aws_bedrock.invoke", 1024];
+      routeKind = kind;
+      const { provider } = await create(options());
+      const onUsage = vi.fn();
+      await expect(provider!.embed("query", { inputType: "query", onUsage })).rejects.toThrow(
+        "no eligible",
+      );
+      expect(wires).toHaveLength(0);
+      expect(onUsage).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(cases)(
     "runs %s/%s through native and manifest memory consumers",
     async (id, model, format, dimensions) => {

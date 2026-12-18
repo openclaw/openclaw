@@ -99,7 +99,6 @@ function barnacleGithub(
   options: {
     maintainerLogins?: string[];
     removeLabelNotFound?: string[];
-    repositoryRoles?: Record<string, string>;
   } = {},
   context?: ReturnType<typeof barnacleContext> | ReturnType<typeof barnacleIssueContext>,
 ) {
@@ -107,12 +106,6 @@ function barnacleGithub(
     (options.maintainerLogins ?? []).map((login) => login.toLowerCase()),
   );
   const removeLabelNotFound = new Set(options.removeLabelNotFound ?? []);
-  const repositoryRoles = Object.fromEntries(
-    Object.entries(options.repositoryRoles ?? {}).map(([login, role]) => [
-      login.toLowerCase(),
-      role,
-    ]),
-  );
   const calls = {
     addLabels: [] as Array<{ issue_number: number; labels: string[] }>,
     createComment: [] as Array<{ issue_number: number; body: string }>,
@@ -201,10 +194,9 @@ function barnacleGithub(
         listReviewComments: async () => data([]),
       },
       repos: {
-        getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
-          const role = repositoryRoles[username.toLowerCase()] ?? "read";
-          return { data: { permission: role, role_name: role } };
-        },
+        getCollaboratorPermissionLevel: async () => ({
+          data: { permission: "read", role_name: "read" },
+        }),
       },
       teams: {
         getMembershipForUserInOrg: async ({ username }: { username: string }) => {

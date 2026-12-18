@@ -13,10 +13,12 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTranscriptCaptureAppends } from "./capture-appends.js";
 import { activeSessions } from "./capture-startup.js";
 import { transcriptLibraryTimezoneEntrypoint } from "./library-timezone-runtime.test-support.js";
@@ -89,6 +91,36 @@ function jsonLines(exported: { data: string }): Record<string, unknown>[] {
 }
 
 describe("transcript library SQLite reads", () => {
+  it("opens a restored meeting by its original selector without exported files", async () => {
+    const speech = [{ text: "We agreed to meet on Friday." }];
+    const source = await captured("design-review", speech);
+    await source.summary(source.target, speech);
+    const databasePath = (stateDir: string) =>
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+    const snapshots = createLocalSqliteSnapshotProvider({
+      repositoryPath: path.join(tempDirs.make("meeting-backup-"), "snapshots"),
+    });
+    const snapshot = await snapshots.create({
+      path: databasePath(source.stateDir),
+      identity: { role: "global" },
+    });
+    await source.store.appendUtteranceForSession(source.target, { text: "After the backup." });
+    expect((await source.list()).sessions).toMatchObject([{ utteranceCount: 2 }]);
+
+    const restored = fixture();
+    await snapshots.restoreFresh(snapshot.ref, databasePath(restored.stateDir));
+    expect((await restored.list()).sessions).toMatchObject([
+      { selector: source.selector, utteranceCount: 1 },
+    ]);
+    await expect(restored.get(source.selector, { includeUtterances: true })).resolves.toMatchObject(
+      {
+        utterances: speech,
+        summary: { overview: "We agreed to meet on Friday.", utteranceCount: 1 },
+      },
+    );
+    expect(fs.existsSync(path.join(restored.stateDir, "transcripts"))).toBe(false);
+  });
+
   it("retains meeting chronology when reopened in another process timezone", async ({ signal }) => {
     const stateDir = tempDirs.make("transcript-library-timezone-");
     const argv = resolveRuntimeWorkerArgv(

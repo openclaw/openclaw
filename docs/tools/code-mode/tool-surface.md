@@ -118,9 +118,19 @@ long cell background sooner and return a process handle.
 `exec` returns `completed` only when the guest has no pending work and the final
 value is JSON-compatible.
 
-Result text uses compact JSON. Text inside JSON strings keeps its whitespace.
-The TUI shows these results as literal text, so Markdown syntax and URLs do not
-render.
+If a completed cell called a tool but showed no result, check for effects before
+retrying; the warning does not mean the tool failed. Return or emit the receipt
+with `json()` to make the outcome visible.
+
+Completed and failed `exec` and `wait` results reach the model as plain text. A
+failure reads
+`exec failed (<code>, <phase> phase, no tools ran|tools may have run): <error>`,
+followed by any output produced before it. Syntax errors name the line and
+column, show a caret excerpt, and say when the program ends mid-statement. Only
+`waiting` results use compact JSON, so the model can read the `runId`. The full
+structured result, including `failurePhase`, `bridgeDispatchStarted`, and
+telemetry, stays in the tool result `details`. The TUI shows these results as
+literal text, so Markdown syntax and URLs do not render.
 
 ### Required results
 

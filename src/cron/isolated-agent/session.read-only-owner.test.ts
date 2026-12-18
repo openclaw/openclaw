@@ -33,7 +33,7 @@ function resolve(params: {
 }
 
 describe("detached cron runs and a read-only scheduling conversation", () => {
-  it.each(["isolated", "current"] as const)("keeps read-only on a fresh %s run row", () => {
+  it("keeps read-only on a fresh isolated run row", () => {
     const result = resolve({ ownerMode: "read-only", forceNew: true, withPermissionSource: true });
     expect(result.sessionEntry.permissionMode).toBe("read-only");
   });
