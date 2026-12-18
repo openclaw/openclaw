@@ -20,6 +20,7 @@ vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: createForumTopicMock }),
 }));
 
+import { resolveStoredBindingKey } from "./thread-bindings-store.js";
 import {
   acpHost,
   TELEGRAM_THREAD_BINDINGS_TEST_CFG,
@@ -147,9 +148,10 @@ describe("telegram thread bindings", () => {
             setRuntimeConfigSnapshot(config(false));
           }
           release.resolve();
-          await expect(pending).rejects.toThrow(
-            stage === "queued" ? /actions\.createForumTopic/ : /failed to bind/,
-          );
+          await expect(pending).rejects.toMatchObject({
+            message: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
+            retryable: false,
+          });
           expect(createForumTopicMock).toHaveBeenCalledTimes(stage === "queued" ? 0 : 1);
           expect(nativeCreates).toBe(0);
           expect(manager.getByConversationId("-100200300:topic:88")).toBeUndefined();
@@ -318,6 +320,43 @@ describe("telegram thread bindings", () => {
       other.getTelegramThreadBindingManager(params.accountId)?.getByConversationId("thread")
         ?.targetSessionKey,
     ).toBe("agent:main:subagent:child-shared");
+  });
+
+  it("requires a numeric forum for a new topic binding", async () => {
+    const accountId = "default";
+    const manager = await createManager({ accountId });
+    await expect(
+      bind(accountId, "agent:main:subagent:alias", {
+        conversation: conversationFor(accountId, "builds:topic:77"),
+        placement: "current",
+      }),
+    ).rejects.toThrow(/numeric Telegram forum ID/);
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
+  });
+
+  it("requires a numeric forum for a restored topic binding", async () => {
+    const accountId = "default";
+    const targetSessionKey = "agent:main:subagent:alias";
+    const conversationId = "telegram:@builds:77";
+    const binding = {
+      accountId,
+      conversationId,
+      targetSessionKey,
+      targetKind: "subagent" as const,
+      boundAt: Date.now(),
+      lastActivityAt: Date.now(),
+    };
+    await fixture.store.register(resolveStoredBindingKey(binding), binding);
+    const manager = await createManager({ accountId });
+    expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
+    expect.soft(manager.listBySessionKey(targetSessionKey)).toEqual([]);
+    expect(await storedBindings()).toEqual([binding]);
+    await bind(accountId, targetSessionKey, {
+      conversation: conversationFor(accountId, "-1002:topic:77"),
+      placement: "current",
+    });
+    expect(manager.listBindings()).toMatchObject([{ conversationId: "-1002:topic:77" }]);
   });
 
   it("records the private bot at bind time independently of caller metadata", async () => {
@@ -626,6 +665,21 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toMatchObject([
       { conversationId: "second", lastActivityAt: touchedAt },
     ]);
+  });
+
+  it("keeps an ordinary topic creation failure separate from a policy refusal", async () => {
+    const accountId = "default";
+    const manager = await createManager({ accountId });
+    createForumTopicMock.mockRejectedValueOnce(new Error("Telegram rejected the request"));
+    await expect(
+      bind(accountId, "agent:main:subagent:rejected", {
+        conversation: conversationFor(accountId, "-100200300"),
+        placement: "child",
+      }),
+    ).rejects.toThrow("failed to bind");
+    expect(createForumTopicMock).toHaveBeenCalledOnce();
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
   });
 
   it.each(["before-create", "after-create"] as const)("topic admission: %s", async (revokeAt) => {

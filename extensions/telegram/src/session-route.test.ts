@@ -263,6 +263,17 @@ describe("telegram session route", () => {
     });
   });
 
+  it("keeps an explicit username topic send separate from saved destinations", async () => {
+    const route = await resolveRoute("@builds:topic:77", {
+      resolvedTarget: { to: "@builds", kind: "group", source: "directory" },
+    });
+    expect(route).toMatchObject({
+      to: "telegram:@builds:topic:77",
+      threadId: 77,
+      recipientSessionExact: false,
+    });
+  });
+
   it("does not treat directory-resolved usernames as canonical session ids", async () => {
     const route = await resolveRoute("@team", {
       resolvedTarget: { to: "@team", kind: "group", source: "directory" },
@@ -748,6 +759,28 @@ describe("inspectTelegramConversationRouteOwner", () => {
     } finally {
       read.mockReset();
     }
+  });
+
+  it("requires a numeric forum for a saved topic even when its username is known", async () => {
+    const cfg = configured({ threadBindings: unbound });
+    const inspect = (target: string, peerId = target) =>
+      inspectTelegramConversationRouteOwner({
+        accountId: "default",
+        cfg,
+        conversation: { kind: "group", peerId, target, threadId: "77" },
+      });
+    expect.soft(await inspect("builds:topic:77")).toBeNull();
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "-1001", 77),
+      true,
+    );
+    resetPluginStateStoreForTests();
+    expect.soft(await inspect("-1001:topic:77")).toBeNull();
+    expect.soft(await inspect("telegram:@builds:topic:77")).toBeNull();
+    expect.soft(await inspect("builds:77", "-1002")).toBeNull();
+    expect.soft(await inspect("@builds")).toBeNull();
+    expect.soft(await inspect("-1002:topic:77")).toEqual(mainOwner);
+    expect.soft(await inspect("-1001:direct-topic:77")).toEqual(mainOwner);
   });
 
   it("excludes deleted topics from saved routes while preserving inboxes and other bots", async () => {

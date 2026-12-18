@@ -3,7 +3,10 @@ import {
   resolveThreadBindingLifecycle,
   unregisterSessionBindingAdapter,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -20,6 +23,7 @@ import { telegramTopicCreationBlock } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
+import { isNumericTelegramChatId } from "./targets.js";
 import {
   loadBindingsFromStore,
   persistBindingMutation,
@@ -69,6 +73,12 @@ type TelegramThreadBindingManagerParams = {
   prepareAcpSession?: Parameters<typeof reconcileTelegramAcpBindingsOnStartup>[0]["prepareSession"];
 };
 
+class TelegramTopicCreationDisabledError extends PlatformMessageNotDispatchedError {
+  constructor(message: string) {
+    super(message, { cause: undefined, retryable: false });
+  }
+}
+
 export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
 ): Promise<TelegramThreadBindingManager> {
@@ -112,7 +122,19 @@ async function initializeThreadBindingManager(
     DEFAULT_THREAD_BINDING_MAX_AGE_MS,
   );
 
+  function bindingTopicScope(conversationId: string) {
+    const address = telegramTargetForAccount(conversationId, accountId);
+    const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
+    return topic?.thread.scope === "forum" && !isNumericTelegramChatId(topic.chatId)
+      ? "unresolved-forum"
+      : topic?.thread.scope;
+  }
+
   for (const entry of await loadBindingsFromStore(runtime, accountId)) {
+    // A reassigned username must not restore a binding in a different forum.
+    if (bindingTopicScope(entry.conversationId) === "unresolved-forum") {
+      continue;
+    }
     const key = resolveBindingKey(entry);
     getThreadBindingsState().bindingsByAccountConversation.set(key, {
       ...entry,
@@ -320,13 +342,14 @@ async function initializeThreadBindingManager(
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
       };
-      const address =
+      const scope =
         prepared.placement !== "child" && prepared.conversation.channel === "telegram"
-          ? telegramTargetForAccount(prepared.conversation.conversationId, accountId)
+          ? bindingTopicScope(prepared.conversation.conversationId)
           : undefined;
-      const privateTopic =
-        address &&
-        parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm";
+      if (scope === "unresolved-forum") {
+        throw new Error("Use the numeric Telegram forum ID to bind a topic.");
+      }
+      const privateTopic = scope === "dm";
       const botUserId = privateTopic ? currentBotUserId() : undefined;
       return mutate(async () => {
         const assertCurrent = () => {
@@ -334,7 +357,7 @@ async function initializeThreadBindingManager(
           if (prepared.placement === "child") {
             const blocked = telegramTopicCreationBlock({ cfg: params.readConfig(), accountId });
             if (blocked) {
-              throw new Error(blocked);
+              throw new TelegramTopicCreationDisabledError(blocked);
             }
           }
           if (privateTopic && (!botUserId || botUserId !== currentBotUserId())) {
@@ -417,6 +440,9 @@ async function initializeThreadBindingManager(
             });
             nativeTopicCreated = true;
           } catch (err) {
+            if (err instanceof TelegramTopicCreationDisabledError) {
+              throw err;
+            }
             logVerbose(
               `telegram: child thread-binding failed for ${chatId}: ${formatErrorMessage(err)}`,
             );

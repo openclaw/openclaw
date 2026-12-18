@@ -35,6 +35,7 @@ type BuildTelegramMessageContextForTestParams = {
   options?: BuildTelegramMessageContextParams["options"];
   cfg?: Record<string, unknown>;
   accountId?: string;
+  configuredBotId?: number;
   buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
   historyLimit?: number;
   botApi?: Record<string, unknown>;
@@ -101,7 +102,9 @@ export async function buildTelegramMessageContextForTest(
           resolveSessionStorePathForTest(expect.getState().currentTestName),
           params.buildContext,
         );
+  const me = { id: params.configuredBotId ?? 7, username: "bot" };
   return await buildTelegramMessageContext({
+    explicitBotUserId: params.configuredBotId === undefined ? me.id : undefined,
     primaryCtx: {
       message: {
         message_id: 1,
@@ -110,7 +113,7 @@ export async function buildTelegramMessageContextForTest(
         from: { id: 42, first_name: "Alice" },
         ...params.message,
       },
-      me: { id: 7, username: "bot" },
+      me,
     } as never,
     allMedia: params.allMedia ?? [],
     replyChain: params.replyChain ?? [],
