@@ -1,6 +1,13 @@
+import { createHmac } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { isAbsolute } from "node:path";
+import {
+  gitCoauthorOrganizationPolicy,
+  normalizeGitCoauthorEmail,
+  normalizeGitCoauthorName,
+  OCE_GIT_COAUTHOR_POLICY,
+} from "../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
@@ -56,12 +63,53 @@ export function disposeGatewayDelegationCredentials(): void {
   credentials.clear();
 }
 
+type VerifiedAccountProfile = Readonly<{ email: string; name?: string }>;
+
 export type GatewayDelegation = Readonly<{
   identity: DelegatedUserIdentity;
+  accountProfile?: VerifiedAccountProfile;
   scopes: readonly string[];
   credentialFile: string;
   isCurrent: () => boolean;
 }>;
+
+function verifyAccountProfile(
+  assertion: string | string[] | undefined,
+  subject: string,
+  key: string,
+): VerifiedAccountProfile | undefined {
+  const envelope =
+    typeof assertion === "string"
+      ? /^v1\.([A-Za-z0-9_-]{1,1400})\.([0-9a-f]{64})$/u.exec(assertion)
+      : null;
+  const payload = envelope?.[1];
+  const mac = envelope?.[2];
+  if (!payload || !mac) {
+    return undefined;
+  }
+  const expected = createHmac("sha256", Buffer.from(key, "hex"))
+    .update(JSON.stringify([OCE_GIT_COAUTHOR_POLICY, subject, payload]))
+    .digest("hex");
+  if (!safeEqualSecret(mac, expected)) {
+    return undefined;
+  }
+  try {
+    const decoded: unknown = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(payload, "base64url")),
+    );
+    if (!Array.isArray(decoded) || decoded.length !== 2) {
+      return undefined;
+    }
+    const email = normalizeGitCoauthorEmail(decoded[1]);
+    if (!email) {
+      return undefined;
+    }
+    const name = normalizeGitCoauthorName(decoded[0]);
+    return name && name.toLowerCase() !== email ? { name, email } : { email };
+  } catch {
+    return undefined;
+  }
+}
 
 export function hasGatewayDelegationClaim(req?: IncomingMessage, userHeader?: string): boolean {
   return Boolean(
@@ -98,8 +146,14 @@ export function authorizeGatewayDelegation(
   }
   const generation = owner.generation;
   const identity: DelegatedUserIdentity = { authority: delegatedProfileAuthority, subject: user };
+  const mapping = config.gitCoauthor;
+  const accountProfile =
+    mapping && gitCoauthorOrganizationPolicy(config.userHeader, mapping) === OCE_GIT_COAUTHOR_POLICY
+      ? verifyAccountProfile(req.headers["x-occ-git-coauthor-assertion"], user, owner.value)
+      : undefined;
   return Object.freeze({
     identity,
+    ...(accountProfile ? { accountProfile: Object.freeze(accountProfile) } : {}),
     scopes: Object.freeze([scope]),
     credentialFile: delegation.credentialFile,
     isCurrent: () => owner.generation === generation && owner.value !== undefined,

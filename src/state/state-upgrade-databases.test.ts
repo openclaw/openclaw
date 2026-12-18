@@ -6,8 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import {
+  isAgentDatabaseCorruptionRefusal,
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import { seedLegacyAgentFixture } from "./openclaw-agent-db.test-support.js";
 import {
@@ -152,6 +158,56 @@ it("inspects current stores on ordinary boot without allocating a private whole-
   expect(prepare).not.toHaveBeenCalled();
 });
 
+function seedCorruptAgentStore(prefix: string) {
+  const root = dirs.make(prefix);
+  const env = { OPENCLAW_STATE_DIR: root };
+  const healthy = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  const corrupt = path.join(root, "agents", "beta", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(healthy), { recursive: true });
+  fs.mkdirSync(path.dirname(corrupt), { recursive: true });
+  {
+    using db = new DatabaseSync(healthy);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+  }
+  fs.writeFileSync(corrupt, Buffer.alloc(8192, 0x5a));
+  return { root, env, healthy, corrupt };
+}
+
+it("keeps update discovery strict for a corrupt agent store", async () => {
+  const { root, env, corrupt } = seedCorruptAgentStore("state-boundary-strict-");
+  await expect(discoverDatabases(root, {}, env)).rejects.toThrow(
+    `Cannot inspect database ${corrupt}. Run openclaw doctor with the current version before retrying the update.`,
+  );
+  await expect(preflightStateUpgrade(env, {})).rejects.toThrow(
+    `Cannot inspect database ${corrupt}`,
+  );
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+});
+
+it("skips a corrupt agent store at Gateway start with one typed refusal", async () => {
+  const { root, env, healthy, corrupt } = seedCorruptAgentStore("state-boundary-corrupt-");
+  const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const corruptOpens = () => opens.mock.calls.filter(([file]) => file === corrupt).length;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { targets } = await discoverDatabases(root, {}, env, { skipCorruptAgentStores: true });
+    expect(targets.map((target) => target.path)).toContain(healthy);
+    expect(targets.map((target) => target.path)).not.toContain(corrupt);
+    expect(corruptOpens()).toBe(1);
+  }
+  const refusals = listAgentDatabaseAdmissionRefusals({ env });
+  expect(refusals).toEqual([
+    expect.objectContaining({
+      agentId: "beta",
+      reason: expect.stringContaining(`database ${corrupt} is corrupt`),
+      repairHint: expect.stringContaining(
+        "openclaw doctor --session-sqlite recover --session-sqlite-agent beta",
+      ),
+    }),
+  ]);
+  expect(isAgentDatabaseCorruptionRefusal(refusals[0]!)).toBe(true);
+  expect(readAgentDatabaseCorruption(corrupt)?.refusal).toBe(refusals[0]);
+});
+
 function openCurrentStores(root: string, sql: string) {
   function open(id: string) {
     const file =
@@ -175,6 +231,24 @@ function openCurrentStores(root: string, sql: string) {
     expected: new Map(catalogs.map(({ file, version }) => [file, version])),
   };
 }
+
+it("skips a corrupt legacy main auth source at Gateway start beside a fresh agent", async () => {
+  const root = dirs.make("state-boundary-legacy-main-corrupt-");
+  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  state.db
+    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+    .run(JSON.stringify({ location: "legacy-main" }));
+  stores.forEach((db) => db.close());
+  fs.writeFileSync(main.file, Buffer.alloc(4096, "X"));
+  const env = { OPENCLAW_STATE_DIR: root };
+  const config = { agents: { entries: { main: {}, pending: {} } } };
+  await expect(discoverDatabases(root, config, env)).rejects.toThrow("Cannot inspect database");
+  const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  expect(targets.map((target) => target.path)).not.toContain(main.file);
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
+    expect.objectContaining({ agentId: "main" }),
+  ]);
+});
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
   const root = dirs.make("state-boundary-in-place-");

@@ -40,6 +40,7 @@ const {
   tempDirs,
   runCiManifestFixture,
   runBundledManifest,
+  planningContext,
   readJsonOutput,
   installCollectChecks,
   runCiGateFixture,
@@ -296,9 +297,7 @@ describe("ci workflow guards", () => {
     ] as const) {
       const selected = coreRestores.filter((step: WorkflowStep) =>
         evaluateWorkflowCondition(expectDefined(step.if, "SDK restore condition"), {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request"),
           matrix: { requires_sdk_declarations: needsSdk, lint_selection_json: selection },
           preflightOutputs: {
             shared_sdk_declarations: sharing,
@@ -323,9 +322,7 @@ describe("ci workflow guards", () => {
     for (const enabled of ["true", "false"]) {
       const selected = restoreSteps.filter((step: WorkflowStep) =>
         evaluateWorkflowCondition(expectDefined(step.if, "SDK restore condition"), {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request"),
           preflightOutputs: { shared_sdk_declarations: enabled },
         }),
       );
@@ -475,10 +472,8 @@ describe("ci workflow guards", () => {
       expect(saveIndex).toBeGreaterThan(lintIndex);
     }
     const sdkContext: Parameters<typeof evaluateWorkflowExpression>[1] = {
-      eventName: "schedule",
-      repository: "openclaw/openclaw",
+      ...planningContext("schedule"),
       ref: "refs/heads/main",
-      runAttempt: 1,
       runnerEnvironment: "github-hosted",
       matrix: { stripe: 1 },
       preflightOutputs: {
@@ -536,10 +531,8 @@ describe("ci workflow guards", () => {
       additionalJob.steps.indexOf(runStep),
     );
     const writer: Parameters<typeof evaluateWorkflowExpression>[1] = {
-      eventName: "schedule",
-      repository: "openclaw/openclaw",
+      ...planningContext("schedule"),
       ref: "refs/heads/main",
-      runAttempt: 1,
       matrix: { group: "extension-package-boundary" },
       preflightOutputs: {
         candidate_trust: "main",
@@ -713,10 +706,8 @@ describe("ci workflow guards", () => {
       ] as const) {
         expect(
           evaluateWorkflowCondition(ensureRevisionStep.if, {
-            eventName,
+            ...planningContext(eventName),
             matrix: { group },
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
           }),
           `${revision} preparation for ${eventName}/${group}`,
         ).toBe(eligible);
@@ -771,10 +762,8 @@ describe("ci workflow guards", () => {
       usesCompatibilityTooling,
     ] of cases) {
       const context = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         steps: { checkout_ref: { outputs: { sha: checkoutRevision } } },
         preflightOutputs: { checkout_revision: checkoutRevision },
         targetRef,
@@ -940,11 +929,9 @@ describe("ci workflow guards", () => {
         "Save hosted SDK boundary cache",
       );
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName: testCase.options.eventName,
+        ...planningContext(testCase.options.eventName),
         releaseGate: "releaseGate" in testCase.options && testCase.options.releaseGate,
-        repository: "openclaw/openclaw",
         ref,
-        runAttempt: 1,
         matrix: { group: "extension-package-boundary" },
         preflightOutputs: {
           candidate_trust: result.outputs.trust!,
@@ -1381,9 +1368,7 @@ describe("ci workflow guards", () => {
           for (const frozen of [false, true]) {
             expect(
               evaluateWorkflowCondition(run.if ?? "true", {
-                eventName: "pull_request",
-                repository: "openclaw/openclaw",
-                runAttempt: 1,
+                ...planningContext("pull_request"),
                 frozenTarget: frozen,
                 matrix: { task, stripe: 1 },
                 preflightOutputs: { cache_mode: cacheMode, central_lint_selection_json: "{}" },
@@ -1503,9 +1488,7 @@ describe("ci workflow guards", () => {
     expect(result.emittedBaseIsCommit).toBe(true);
     const ci = readCiWorkflow();
     const context = {
-      eventName: "schedule" as const,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
+      ...planningContext("schedule"),
       matrix: { task: "bundled-protocol" },
       preflightOutputs: {
         diff_base_revision: expectDefined(result.outputs.sha, "scheduled diff base"),
@@ -1705,10 +1688,8 @@ describe("ci workflow guards", () => {
       const setup = requiredWorkflowStep(job.steps, "Setup pinned Bun test runtime");
       expect(
         evaluateWorkflowCondition(setup.if, {
-          eventName: "workflow_dispatch",
-          repository: "openclaw/openclaw",
+          ...planningContext("workflow_dispatch"),
           matrix: row,
-          runAttempt: 1,
         }),
       ).toBe(requiresBun);
     },
@@ -1759,9 +1740,7 @@ describe("ci workflow guards", () => {
       expect(
         evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME, {
           matrix: row,
-          repository: "openclaw/openclaw",
-          eventName: "workflow_dispatch",
-          runAttempt: 1,
+          ...planningContext("workflow_dispatch"),
         }),
       ).toBe(row.test_runtime);
     }
@@ -1860,10 +1839,8 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.ui_test_runtime_policy).toBe(uiPolicy);
       const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
+        ...planningContext(eventName),
         matrix: rows[0],
-        runAttempt: 1,
       };
       const setup = requiredWorkflowStep(job.steps, "Setup Node environment");
       const run = requiredWorkflowStep(job.steps, "Run Node test shard");
@@ -1918,10 +1895,8 @@ describe("ci workflow guards", () => {
     );
     expect(
       evaluateWorkflowCondition(step.if, {
-        eventName: "pull_request",
-        repository: "openclaw/openclaw",
+        ...planningContext("pull_request"),
         matrix: { task: "startup-corpus" },
-        runAttempt: 1,
         preflightOutputs: { ...manifest.outputs, checkout_revision: revision },
       }),
     ).toBe(false);
@@ -2021,10 +1996,8 @@ describe("ci workflow guards", () => {
       );
       expect(
         evaluateWorkflowCondition(step.if, {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
+          ...planningContext("pull_request"),
           matrix: { task: "startup-corpus" },
-          runAttempt: 1,
           preflightOutputs: {
             startup_corpus_node_revision: revision,
             checkout_revision: "a".repeat(40),
@@ -2058,12 +2031,10 @@ describe("ci workflow guards", () => {
         step.run?.includes(file) &&
         (!step.if ||
           evaluateWorkflowCondition(step.if, {
-            eventName: "push",
-            repository: "openclaw/openclaw",
+            ...planningContext("push"),
             ref: "refs/heads/main",
             matrix: { task: "startup-corpus" },
             runCheck: true,
-            runAttempt: 1,
           })),
     );
     expect(nodeOwners.length + extraOwners.length, file).toBe(1);
@@ -2924,9 +2895,7 @@ describe("extension lint PR admission", () => {
       const steps = readCiWorkflow().jobs["check-plan"].steps;
       const ensureBase = requiredWorkflowStep(steps, "Ensure extension lint comparison base");
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName,
-        runAttempt: 1,
-        repository: "openclaw/openclaw",
+        ...planningContext(eventName),
         githubEvent: { pull_request: { base: { ref: "main" } } },
         preflightOutputs: {
           ...manifest.outputs,

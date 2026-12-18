@@ -37,7 +37,7 @@ const { startClaimedGateway } = requireHost(
 const { acquireTestPortBlock } = requireHost(
   "../test-utils/port-claims.ts",
 ) as typeof import("../test-utils/port-claims.js");
-const { clearConfigCache, clearRuntimeConfigSnapshot } = requireHost(
+const { clearRuntimeConfigSnapshot } = requireHost(
   "../config/config.ts",
 ) as typeof import("../config/config.js");
 const { clearSessionStoreCacheForTest } = requireHost(
@@ -72,7 +72,6 @@ async function startNativeGatewayWithClient(
     await fs.writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
     const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     server = await startClaimedGateway(claim, () =>

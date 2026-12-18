@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { validatePluginSchemaValue } from "./schema-validator.js";
@@ -25,7 +26,7 @@ export function resolvePluginConfigEnablement(params: {
     origin: manifest.origin,
     schema: manifest.configSchema,
     cacheKey: manifest.schemaCacheKey ?? manifest.manifestPath,
-    value: hasConfig ? settings : {},
+    value: omitRetiredDreamingConfig(manifest, hasConfig ? settings : {}),
     applyDefaults: true,
   });
   if (result.ok) {
