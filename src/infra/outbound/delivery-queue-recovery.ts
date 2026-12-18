@@ -438,7 +438,7 @@ async function runReconciledSentCommitHooks(params: {
 }
 
 async function resolveCompletedOwnerBeforeRecovery(
-  opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
+  opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner; replayDenied: boolean },
   stateContext: DeliveryQueueStateContext,
 ): Promise<"continue" | "recovered" | "failed" | "moved-to-failed"> {
   const completion = opts.entry.deliveryCompletion;
@@ -461,7 +461,11 @@ async function resolveCompletedOwnerBeforeRecovery(
     opts.log.warn(`Delivery entry ${opts.entry.id} ${errMsg}`);
     return "failed";
   }
-  if (operation.state === "prepared" || operation.state === "queued") {
+  if (
+    operation.state === "prepared" ||
+    operation.state === "queued" ||
+    (operation.state === "stale" && opts.replayDenied)
+  ) {
     return "continue";
   }
   if (operation.state === "unknown") {
@@ -515,28 +519,16 @@ async function resolveCompletedOwnerBeforeRecovery(
 }
 
 async function drainQueuedEntry(
-  opts: EntryRecoveryOptions,
+  opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
 ): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
-  const { entry } = opts;
+  const { entry, owner } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
     : opts.deliver;
-  const owner = createQueuedDeliveryOwner(
-    {
-      queueId: entry.id,
-      stateDir: opts.stateDir,
-      expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
-    },
-    stateContext,
-  );
   const maxRetries = resolveMaxRetries(entry);
   let replay: UnknownSendReplay | undefined;
-  const ownerState = await resolveCompletedOwnerBeforeRecovery({ ...opts, owner }, stateContext);
-  if (ownerState !== "continue") {
-    return ownerState;
-  }
   if (needsUnknownSendReconciliation(entry)) {
     const reconciliation =
       entry.legacyUnknownSendReconciliation ??
@@ -1013,83 +1005,13 @@ type QueuedRecoveryContext =
       selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
     };
 
-async function processQueuedRecovery(
+async function waitForQueuedReplay(
   opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
   stateContext: DeliveryQueueStateContext,
-  internalDeliver?: InternalRecoveryDeliver,
-): Promise<"continue" | "stop"> {
+  label: string,
+): Promise<"ready" | "continue" | "stop"> {
   const { entry, log } = opts;
-  if (opts.shouldContinue?.() === false) {
-    return "stop";
-  }
-  const label =
-    context.kind === "startup" ? `Delivery ${entry.id}` : `${context.logLabel}: entry ${entry.id}`;
-  if (entry.settlement) {
-    await settleQueuedFailure({ ...opts, error: entry.settlement.error }, stateContext);
-    return "continue";
-  }
-  if (!shouldInspectQueuedDelivery(entry, Date.now())) {
-    if (context.kind === "startup") {
-      log.info(`Recovery skipped for delivery ${entry.id}: active platform owner`);
-    }
-    return "continue";
-  }
-  const resolveAdmission = await prepareDeferredDeliveryAdmission(
-    {
-      cfg: opts.cfg,
-      channel: entry.channel,
-      to: entry.to,
-      accountId: entry.accountId,
-      threadId: entry.threadId,
-      phase: "recovery",
-      queued: {
-        sessionKey: entry.session?.key,
-        deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
-        hasRequester: Boolean(
-          entry.session?.requesterSenderId ||
-          (entry.session?.requesterAccountId &&
-            entry.session.requesterAccountId === entry.accountId),
-        ),
-        // Most channels only check the destination. Project the batch only
-        // when the original payload is required for the recovery decision.
-        get entries() {
-          return acceptedPreparedOutboundEntries(entry.preparedBatch).map(
-            ({ payload, replyHookChanged, messageHookChanged }) => ({
-              payload,
-              replyHookChanged,
-              messageHookChanged,
-            }),
-          );
-        },
-      },
-    },
-    {
-      agentId: entry.session?.agentId,
-      assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
-    },
-  );
-  if (opts.shouldContinue?.() === false) {
-    return "stop";
-  }
-  const admission = resolveAdmission();
-  if (admission.status !== "allowed") {
-    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
-    const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
-    if (settled === "already-gone") {
-      log.info(
-        `${logLabel}: entry ${entry.id} changed ownership before admission failure was persisted`,
-      );
-    } else {
-      if (context.kind === "startup") {
-        context.summary.failed += 1;
-      }
-      log.warn(
-        `${logLabel}: entry ${entry.id} permanently rejected before recovery: ${admission.reason}`,
-      );
-    }
-    return "continue";
-  }
   const decision =
     context.kind === "drain" ? context.selectEntry(entry, Date.now()) : { match: true };
   if (!decision.match) {
@@ -1138,35 +1060,140 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const result = await drainQueuedEntry(
+  return "ready";
+}
+
+async function processQueuedRecovery(
+  opts: EntryRecoveryOptions,
+  context: QueuedRecoveryContext,
+  stateContext: DeliveryQueueStateContext,
+  internalDeliver?: InternalRecoveryDeliver,
+): Promise<"continue" | "stop"> {
+  const { entry, log } = opts;
+  if (opts.shouldContinue?.() === false) {
+    return "stop";
+  }
+  const label =
+    context.kind === "startup" ? `Delivery ${entry.id}` : `${context.logLabel}: entry ${entry.id}`;
+  if (entry.settlement) {
+    await settleQueuedFailure({ ...opts, error: entry.settlement.error }, stateContext);
+    return "continue";
+  }
+  if (!shouldInspectQueuedDelivery(entry, Date.now())) {
+    if (context.kind === "startup") {
+      log.info(`Recovery skipped for delivery ${entry.id}: active platform owner`);
+    }
+    return "continue";
+  }
+  const resolveAdmission = await prepareDeferredDeliveryAdmission(
     {
-      ...opts,
-      onRecovered: (recovered) => {
-        if (context.kind === "startup") {
-          context.summary.recovered += 1;
-          log.info(`Recovered delivery ${recovered.id} on ${recovered.channel}`);
-        } else {
-          log.info(`${context.logLabel}: drained delivery ${recovered.id} on ${recovered.channel}`);
-        }
-      },
-      onFailed: (failed, error) => {
-        if (context.kind === "startup") {
-          context.summary.failed += 1;
-        }
-        if (isPermanentDeliveryError(error)) {
-          log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
-        } else {
-          log.warn(
-            context.kind === "startup"
-              ? `Retry failed for delivery ${failed.id}: ${error}`
-              : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
+      cfg: opts.cfg,
+      channel: entry.channel,
+      to: entry.to,
+      accountId: entry.accountId,
+      threadId: entry.threadId,
+      phase: "recovery",
+      queued: {
+        sessionKey: entry.session?.key,
+        conversationType: entry.session?.conversationType,
+        deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
+        hasRequester: Boolean(
+          entry.session?.requesterSenderId ||
+          (entry.session?.requesterAccountId &&
+            entry.session.requesterAccountId === entry.accountId),
+        ),
+        // Most channels only check the destination. Project the batch only
+        // when the original payload is required for the recovery decision.
+        get entries() {
+          return acceptedPreparedOutboundEntries(entry.preparedBatch).map(
+            ({ payload, replyHookChanged, messageHookChanged }) => ({
+              payload,
+              replyHookChanged,
+              messageHookChanged,
+            }),
           );
-        }
+        },
       },
     },
-    stateContext,
-    internalDeliver,
+    {
+      agentId: entry.session?.agentId,
+      assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
+    },
   );
+  if (opts.shouldContinue?.() === false) {
+    return "stop";
+  }
+  const admission = resolveAdmission();
+  if (admission.status === "allowed") {
+    const schedule = await waitForQueuedReplay(opts, context, stateContext, label);
+    if (schedule !== "ready") {
+      return schedule;
+    }
+  }
+  // Admission controls another platform attempt. A completed owner still
+  // needs its original outcome acknowledged, even when replay is forbidden.
+  const owner = createQueuedDeliveryOwner(
+    {
+      queueId: entry.id,
+      stateDir: opts.stateDir,
+      expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
+    },
+    stateContext,
+  );
+  const recovery: EntryRecoveryOptions & { owner: QueuedDeliveryOwner } = {
+    ...opts,
+    owner,
+    onRecovered: (recovered) => {
+      if (context.kind === "startup") {
+        context.summary.recovered += 1;
+        log.info(`Recovered delivery ${recovered.id} on ${recovered.channel}`);
+      } else {
+        log.info(`${context.logLabel}: drained delivery ${recovered.id} on ${recovered.channel}`);
+      }
+    },
+    onFailed: (failed, error) => {
+      if (context.kind === "startup") {
+        context.summary.failed += 1;
+      }
+      if (isPermanentDeliveryError(error)) {
+        log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
+      } else {
+        log.warn(
+          context.kind === "startup"
+            ? `Retry failed for delivery ${failed.id}: ${error}`
+            : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
+        );
+      }
+    },
+  };
+  const ownerState = await resolveCompletedOwnerBeforeRecovery(
+    { ...recovery, replayDenied: admission.status !== "allowed" },
+    stateContext,
+  );
+  if (opts.shouldContinue?.() === false) {
+    return "stop";
+  }
+  if (ownerState !== "continue") {
+    return "continue";
+  }
+  if (admission.status !== "allowed") {
+    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
+    const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
+    if (settled === "already-gone") {
+      log.info(
+        `${logLabel}: entry ${entry.id} changed ownership before admission failure was persisted`,
+      );
+    } else {
+      if (context.kind === "startup") {
+        context.summary.failed += 1;
+      }
+      log.warn(
+        `${logLabel}: entry ${entry.id} permanently rejected before recovery: ${admission.reason}`,
+      );
+    }
+    return "continue";
+  }
+  const result = await drainQueuedEntry(recovery, stateContext, internalDeliver);
   return result === "stopped" ? "stop" : "continue";
 }
 

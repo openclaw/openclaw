@@ -863,6 +863,8 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       { kind: "reply stripped header", hook: "strip", blocked: true },
       { kind: "message stripped header", hook: "trim", blocked: true },
       { kind: "ordinary reply" },
+      { kind: "scheduled rewrite", hook: "strip", scheduled: true },
+      { kind: "scheduled footer", hook: "footer", scheduled: true },
       { kind: "other session" },
       { kind: "inbound footer", hook: "footer", requester: { requesterAccountId: "default" } },
       { kind: "routed rewrite", hook: "replace", requester: { requesterSenderId: "42" } },
@@ -871,7 +873,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       { kind: "current recap", current: true },
     ])(
       "checks a saved forum fork before Telegram recovery ($kind)",
-      async ({ kind, hook, blocked, requester, current }) => {
+      async ({ kind, hook, blocked, requester, current, scheduled }) => {
         const account = actionCfg.channels!.telegram!;
         const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
         const key =
@@ -925,7 +927,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         const entries = await queueForRecovery(payload, {
           to: "-1001:topic:89",
           threadId: "89",
-          session: { key, agentId: "main", conversationType: "group", ...requester },
+          session: {
+            key,
+            agentId: "main",
+            ...(scheduled
+              ? {}
+              : ({ conversationType: "group", conversationKind: "group" } as const)),
+            ...requester,
+          },
         });
         expect(entries).toMatchObject([
           {
@@ -945,6 +954,10 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             },
           },
         ]);
+        if (scheduled) {
+          expect(entries[0]?.session).not.toHaveProperty("conversationType");
+          expect(entries[0]?.session).not.toHaveProperty("conversationKind");
+        }
         if (!current) {
           restorePreBindingBatch(entries[0]?.id);
         }
