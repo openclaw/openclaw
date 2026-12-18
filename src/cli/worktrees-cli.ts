@@ -58,13 +58,14 @@ function mutateWorktree<T>(
       const { UnstagedWorkspacePathError } =
         await import("../gateway/worker-environments/local-workspace-checkpoint.js");
       if (error instanceof UnstagedWorkspacePathError) {
+        const { formatCliOperatorError } = await import("./failure-output.js");
         throw new ExpectedCliError({
           message: error.message,
           humanOutput:
             "A file or folder name prevents removal. Your pending changes are kept.\n" +
             "Rename the unsupported entry in the workspace, then retry removal.\n" +
             "Learn more: https://docs.openclaw.ai/concepts/managed-worktrees#snapshots-cleanup-and-restore",
-          machineOutput: error.message,
+          machineOutput: formatCliOperatorError(error),
           cause: error,
         });
       }
