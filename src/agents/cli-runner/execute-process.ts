@@ -394,6 +394,7 @@ export async function executeCliProcess(params: {
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
+  let pluginResponded = false;
   let terminalInterruption: CliTerminalInterruption | undefined;
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
@@ -410,10 +411,10 @@ export async function executeCliProcess(params: {
   try {
     if (params.nodePlacement) {
       await context.preparedBackend.prepareCredentialUse?.();
-      params.onPromptSubmitted?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
         onDispatch: onLaunch,
+        onDispatched: params.onPromptSubmitted,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",
@@ -443,7 +444,6 @@ export async function executeCliProcess(params: {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
           onLaunch?.();
-          params.onPromptSubmitted?.();
           return execute(request);
         },
         executionCommand: params.executionCommand,
@@ -460,6 +460,11 @@ export async function executeCliProcess(params: {
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         parsedTerminalCount: getClaudeTerminalCount,
         consumeStdout: (chunk) => {
+          // The backend's first record shows the prompt reached it.
+          if (!pluginResponded) {
+            pluginResponded = true;
+            params.onPromptSubmitted?.();
+          }
           consumeStdout(chunk);
           const errorText = streamingParser?.getErrorText();
           if (errorText) {
