@@ -96,6 +96,10 @@
       "label": "Auto-Recall",
       "help": "Automatically inject relevant memories into context"
     },
+    "ownerOnly": {
+      "label": "Owner Only",
+      "help": "Use stored memories only in the owner's direct chats. Off: group, channel and other chats can also recall and forget them."
+    },
     "captureMaxChars": {
       "label": "Capture Max Chars",
       "help": "Maximum text length accepted by memory_store and eligible for auto-capture",
@@ -153,6 +157,7 @@
       "order": 40,
       "properties": [
         "autoRecall",
+        "ownerOnly",
         "recallMaxChars"
       ]
     }
@@ -191,6 +196,9 @@
         "type": "boolean"
       },
       "autoRecall": {
+        "type": "boolean"
+      },
+      "ownerOnly": {
         "type": "boolean"
       },
       "captureMaxChars": {
