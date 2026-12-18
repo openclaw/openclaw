@@ -176,7 +176,22 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("admits Discord messages by current role after browser linking without granting commands or permanent pairing", async () => {
+async function linkDiscordAccount(signal: AbortSignal) {
+  const completed = createDeferred();
+  const exchangeIdentity = exchange.getMockImplementation()!;
+  exchange.mockImplementationOnce(async (params) => {
+    completed.resolve(waitForAbortSignal(params.signal));
+    return exchangeIdentity(params);
+  });
+  const flow = await start();
+  expect(callback(flow, cookie)).toBe(200);
+  await withinTest(completed.promise, signal);
+  expect((await terminal(flow)).status).toBe("linked");
+}
+
+it("admits Discord messages by current role after browser linking without granting commands or permanent pairing", async ({
+  signal,
+}) => {
   const senderId = "123456789012345678";
   const message = ingressMessage("discord", "agent:main:discord:dm:alice", senderId);
   const { ingress } = createHostIngressFixture("discord", {}, { getRuntimeConfig: () => config });
@@ -213,9 +228,7 @@ it("admits Discord messages by current role after browser linking without granti
   config = policy(["maintainer"]);
   expect((await check()).senderAccess.decision).toBe("pairing");
   config = {};
-  const flow = await start();
-  expect(callback(flow, cookie)).toBe(200);
-  expect((await terminal(flow)).status).toBe("linked");
+  await linkDiscordAccount(signal);
   expect((await check()).senderAccess.decision).toBe("pairing");
   config = policy(["maintainer"]);
   const allowed = await check();
@@ -403,12 +416,6 @@ it("reports and disconnects saved identities without loading an unconfigured cha
 it("allows a configured bundled adapter to link before its channel runtime is registered", async ({
   signal,
 }) => {
-  const completed = createDeferred();
-  const exchangeIdentity = exchange.getMockImplementation()!;
-  exchange.mockImplementationOnce(async (params) => {
-    completed.resolve(waitForAbortSignal(params.signal));
-    return exchangeIdentity(params);
-  });
   const plugin = getLoadedChannelPlugin("discord")!;
   setActivePluginRegistry(createTestRegistry([]));
   config = { channels: { discord: {} } };
@@ -418,10 +425,7 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   expect((await rpc(alice, { action: "status", channelId: "discord" }))[1]).toMatchObject({
     accounts: [{ accountId: "default", available: true }],
   });
-  const flow = await start();
-  expect(callback(flow, cookie)).toBe(200);
-  await withinTest(completed.promise, signal);
-  expect((await terminal(flow)).status).toBe("linked");
+  await linkDiscordAccount(signal);
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toHaveLength(1);
 });
 
