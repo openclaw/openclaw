@@ -12,7 +12,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadExactSessionEntryFromStoreReadOnly } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
@@ -352,16 +352,13 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           agentId: target.agentId,
           storePath: sourceTarget.storePath,
           // Sharing reads omit execution facts (runtime pin, harness, thinking, auth source).
-          entry: (() => {
-            const execution = loadExactSessionEntryFromStoreReadOnly({
-              agentId: target.agentId,
-              sessionKey: target.sessionKey,
-              storePath: sourceTarget.storePath,
-            })?.entry;
-            return execution?.sessionId === initialSharingTarget?.entry?.sessionId
-              ? execution
-              : undefined;
-          })(),
+          entry: await readSessionEntryReadOnlyInWorker({
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            storePath: sourceTarget.storePath,
+          }).then((execution) =>
+            execution?.sessionId === initialSharingTarget?.entry?.sessionId ? execution : undefined,
+          ),
           question,
           ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),

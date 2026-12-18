@@ -291,6 +291,9 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     );
     const assertSourceCurrent = runParams.preparedRunAdmission?.assertSourceCurrent;
     assert(assertSourceCurrent, "Expected the real prepared source assertion");
+    // History and search tools read only this session, acting as the asking operator.
+    expect(runParams.sessionReadScopeKey).toBe(sessionKey);
+    expect(runParams.preparedRunAdmission?.readOperatorAuthority?.()).toBeDefined();
     if (pause) {
       entered.resolve();
       await resume.promise;

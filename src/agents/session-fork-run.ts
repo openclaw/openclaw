@@ -111,6 +111,10 @@ type SessionForkRunParams = SessionForkTurnInput & {
   currentContext?: boolean;
   prompt: string;
   readOnly?: boolean;
+  /** Session history and search tools read only the source session. */
+  sourceReadsOnly?: true;
+  /** The person whose request started the fork; downstream Gateway tools act as them. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   tools: readonly string[];
   /** Subset of `tools` the parent request need not list for the fork to replay it. */
   optionalTools?: readonly string[];
@@ -702,6 +706,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     },
     assertSourceCurrent,
     executionGrant: { permissionMode },
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   const entry = await readSessionEntryReadOnlyInWorker({
     agentId,
@@ -757,6 +762,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       sessionKey: forkSession.sessionKey,
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
+      ...(params.sourceReadsOnly ? { sessionReadScopeKey: sessionKey } : {}),
       ...sessionConversationFacts(entry),
       ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
       ...params.requester,
@@ -866,6 +872,7 @@ export async function forkSessionLatestTurn<T>(
     entryId?: string;
     prompt: string;
     readOnly?: boolean;
+    sourceReadsOnly?: true;
     tools: readonly string[];
     optionalTools?: readonly string[];
     requester?: SessionForkRequester;
@@ -1004,6 +1011,8 @@ export async function forkSessionLatestTurn<T>(
           resolveEffectiveSessionReadOnly({
             participationCeiling: input.operatorAuthority?.participationCeiling,
           }),
+        ...(input.sourceReadsOnly ? { sourceReadsOnly: true } : {}),
+        ...(input.operatorAuthority ? { operatorAuthority: input.operatorAuthority } : {}),
         images: input.images,
         onBlockReply: input.onBlockReply,
         blockReplyChunking: input.blockReplyChunking,

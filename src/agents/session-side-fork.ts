@@ -194,7 +194,8 @@ export async function runSessionSideFork(
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
-      ...(params.readOnly ? { readOnly: true } : {}),
+      // Side chat answers about the selected session; its history tools read only that session.
+      ...(params.readOnly ? { readOnly: true, sourceReadsOnly: true } : {}),
       requester: params.requester,
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
