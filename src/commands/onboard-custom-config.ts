@@ -485,15 +485,12 @@ export async function discoverCustomApiModelIds(params: {
     if (result.kind === "unreachable") {
       return undefined;
     }
+    const { selectLiveCatalogRows } =
+      await import("../plugin-sdk/provider-catalog-live-normalize.internal.js");
     return result.kind === "success"
-      ? [
-          ...new Set(
-            result.rows.flatMap(({ model }) => {
-              const id = normalizeOptionalString(model.id);
-              return id ? [id] : [];
-            }),
-          ),
-        ]
+      ? selectLiveCatalogRows(result.rows)
+          .filter(({ chat }) => chat !== false)
+          .map(({ id }) => id)
       : [];
   } catch {
     return [];
