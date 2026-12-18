@@ -60,7 +60,7 @@ export function resolveFallbackCandidateRun(
     candidateRun = {
       ...run,
       provider,
-      model,
+      model: probe.fallbackModel,
       authProfileId: probe.fallbackAuthProfileId,
     };
     if (probe.fallbackAuthProfileIdSource) {

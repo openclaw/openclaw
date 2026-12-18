@@ -135,6 +135,7 @@ it.each([
   { topology: "different-provider", compatible: false },
   { topology: "different-provider", compatible: true },
   { topology: "same-provider", compatible: false },
+  { topology: "probe-peer", compatible: false },
 ])(
   "materializes linked reply auth at the $topology model endpoint (compatible=$compatible)",
   async ({ topology, compatible }) => {
@@ -230,6 +231,15 @@ it.each([
           authProfileOverride: selected,
           authProfileOverrideSource: "user-link",
         };
+        if (topology === "probe-peer") {
+          Object.assign(entry, {
+            providerOverride: routed,
+            modelOverride: "primary",
+            modelOverrideSource: "auto",
+            modelOverrideFallbackOriginProvider: primary,
+            modelOverrideFallbackOriginModel: "primary",
+          });
+        }
         const originalEntry = structuredClone(entry);
         const followup = createFollowupRun({
           provider: primary,
@@ -241,6 +251,17 @@ it.each([
           sessionKey: "agent:main:reply-linked-model-endpoint",
           authProfileId: selected,
           authProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
+          autoFallbackPrimaryProbe:
+            topology === "probe-peer"
+              ? {
+                  provider: primary,
+                  model: "primary",
+                  fallbackProvider: routed,
+                  fallbackModel: "primary",
+                  fallbackAuthProfileId: selected,
+                  fallbackAuthProfileIdSource: "user",
+                }
+              : undefined,
           thinkingCatalog: [
             { provider: primary, id: "primary", input: ["text"] },
             { provider: routed, id: "backup", input: ["text"] },
