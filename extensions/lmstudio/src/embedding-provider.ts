@@ -292,7 +292,10 @@ export async function createLmstudioEmbeddingProvider(
       async () => await preloadModel(undefined, true),
     );
     requestedInstanceId = initial?.requestedInstanceId;
-  } else if (model.includes("@")) {
+  } else if (!remoteBaseUrl || model.includes("@")) {
+    // A native instance can have any name. List once without loading it.
+    // Explicit remote endpoints may expose only embeddings, so keep
+    // discovery there limited to the existing variant lookup.
     try {
       await withLocalServiceLease(undefined, async () => {
         const discovered = await fetchLmstudioModels({
@@ -320,7 +323,7 @@ export async function createLmstudioEmbeddingProvider(
         }
       });
     } catch (error) {
-      log.debug("lmstudio embedding variant discovery failed; using requested model", {
+      log.debug("lmstudio embedding model discovery failed; using requested model", {
         baseUrl,
         model,
         error: formatErrorMessage(error),

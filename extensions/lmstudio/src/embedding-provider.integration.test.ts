@@ -278,7 +278,13 @@ it.each([undefined, 256, 512])(
   async (dimensions) => {
     const requests: Array<{ url?: string; body: unknown }> = [];
     const nativeVector = Array.from({ length: 768 }, () => 0.5);
+    let listings = 0;
     const handler: RequestListener = (request, response) => {
+      if (request.url === "/api/v1/models") {
+        listings++;
+        json(response, { models: [serverModel] });
+        return;
+      }
       let body = "";
       request.setEncoding("utf8");
       request.on("data", (chunk: string) => {
@@ -308,6 +314,7 @@ it.each([undefined, 256, 512])(
       await expect(provider.embed("query", { inputType: "query" })).resolves.toEqual(nativeVector);
       await expect(provider.embedBatch(["first document"])).resolves.toEqual([nativeVector]);
       await expect(provider.embedBatch(["second document"])).resolves.toEqual([nativeVector]);
+      expect(listings).toBe(1);
       expect(requests).toEqual([
         { url: "/v1/embeddings", body: { model: MODEL, input: ["query"] } },
         { url: "/v1/embeddings", body: { model: MODEL, input: ["first document"] } },
@@ -407,10 +414,13 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "keeps the original embedding model across instance reassignment (preload: %s)",
-  async (preload) => {
-    const target = preload ? "Desk" : "embedding@desk";
+it.each([
+  { preload: true, target: "Desk" },
+  { preload: false, target: "embedding@desk" },
+  { preload: false, target: "Desk" },
+])(
+  "keeps the original embedding model across instance reassignment ($target, preload=$preload)",
+  async ({ preload, target }) => {
     let moved = false;
     const sent: unknown[] = [];
     const handler: RequestListener = (request, response) => {
@@ -455,6 +465,44 @@ it.each([true, false])(
         ["/v1/embeddings", preload ? target : MODEL],
         ["/v1/embeddings", preload ? "sibling" : MODEL],
       ]);
+    });
+  },
+);
+
+it.each([false, true])(
+  "keeps literal keys with preload disabled (native list available: %s)",
+  async (available) => {
+    const requests: string[] = [];
+    const handler: RequestListener = (req, res) => {
+      requests.push(req.url ?? "");
+      if (req.url === "/api/v1/models") {
+        json(
+          res,
+          available
+            ? {
+                models: [
+                  { ...serverModel, key: "other", loaded_instances: [instance(MODEL, 2048)] },
+                  serverModel,
+                ],
+              }
+            : { error: "No native API" },
+          available ? 200 : 404,
+        );
+        return;
+      }
+      req.resume();
+      req.once("end", () => json(res, { data: [{ index: 0, embedding: [1, 0] }] }));
+    };
+    await withServer(handler, async (origin) => {
+      const { provider, client, requestedInstanceId } = await createProvider({
+        baseUrl: `${origin}/v1`,
+        models: [],
+        params: { preload: false },
+      });
+      expect([provider.model, client.model]).toEqual([MODEL, MODEL]);
+      expect(requestedInstanceId).toBeUndefined();
+      await provider.embed("query");
+      expect(requests).toEqual(["/api/v1/models", "/v1/embeddings"]);
     });
   },
 );
