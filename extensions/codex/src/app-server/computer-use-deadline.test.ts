@@ -69,7 +69,6 @@ it.each([
     } else {
       const firstWrite = await harness.waitForWrite(0);
       expect(JSON.parse(firstWrite).method).toBe("experimentalFeature/enablement/set");
-      // A written mutation may await process retirement after its request deadline.
       void request.mock.results[0]?.value.then(settled, settled);
     }
     await vi.advanceTimersByTimeAsync(budget - 1);

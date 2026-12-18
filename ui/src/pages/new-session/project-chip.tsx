@@ -23,7 +23,6 @@ export type ProjectChipProps = {
 };
 
 export function ProjectChip(props: ProjectChipProps) {
-  // A chosen device folder shows its own name; an empty path shows the choice.
   const fallback = () => <ProjectFolderIcon />;
   const label = () => {
     const deviceFolder = props.params.place.deviceFolder;

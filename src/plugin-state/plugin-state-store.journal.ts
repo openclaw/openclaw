@@ -55,7 +55,6 @@ function serializeJournalValue(value: unknown): string {
   });
 }
 
-/** Capture caller data before worker admission; allocation owns the sequence field. */
 export function preparePluginStateJournalValue(value: Record<string, unknown>): string {
   if (!isRecord(value) || Object.hasOwn(value, "sequence")) {
     throw journalValueErrors.invalid(
@@ -79,7 +78,6 @@ function readCursorSequence(valueJson: string): number | undefined {
   }
 }
 
-/** The worker owns the transaction containing allocation, both writes, and retention. */
 export function registerPluginStateSequencedJournalEntryInDatabase(
   store: PluginStateDatabase,
   params: PluginStateSequencedJournalParams,
@@ -99,7 +97,6 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
   deleteExpiredPluginStateEntries(store.db, now, journalScope);
   const cursor = selectPluginStateEntry(store.db, { ...cursorScope, key: params.cursorKey, now });
   const cursorSequence = cursor ? readCursorSequence(cursor.value_json) : undefined;
-  // Cursor eviction must not let an admitted append reuse a retained sequence.
   const tail = selectPluginStateEntriesInKeyRange(store.db, {
     ...journalScope,
     ...params.journalKeyRange,

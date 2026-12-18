@@ -48,8 +48,6 @@ function prepareSlackConversationRouteOwner(
   if (!target || target.kind !== (direct ? "user" : "channel")) {
     return { kind: "terminal", owner: null };
   }
-  // Qualified targets remain durable Enterprise evidence after monitor teardown. Only an
-  // unqualified target is ambiguous while installation identity is temporarily degraded.
   const targetIsEnterprise = Boolean(target.teamId);
   if (!targetIsEnterprise && (installationKind === "degraded" || !installationKind)) {
     return { kind: "terminal", owner: { kind: "unavailable" } };

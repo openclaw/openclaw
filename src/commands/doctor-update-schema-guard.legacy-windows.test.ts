@@ -70,7 +70,6 @@ async function inspectDoctor(scenario: Scenario) {
       fs.unlinkSync(snapshotPath);
       return true;
     };
-    // Use a closed private copy; native directory creation is proved separately.
     vi.spyOn(sqliteSnapshot, "prepareSqliteReadOnlyLocation").mockImplementation(async () => {
       fs.copyFileSync(databasePath, snapshotPath);
       return {
@@ -79,8 +78,6 @@ async function inspectDoctor(scenario: Scenario) {
         cleanupAsync: async () => cleanup(),
       };
     });
-    // These are prepared preflight facts, not a synthetic migration or a claim
-    // that the current test database has the shipped schema's full layout.
     const schemas = pendingSchema(databasePath, scenario.databaseKind ?? "state", 17, 19);
     vi.spyOn(databasePreflight, "prepareDoctorDatabasePreflight").mockResolvedValue(schemas);
     vi.spyOn(packageRoot, "resolveOpenClawPackageRoot").mockResolvedValue(null);
@@ -131,7 +128,6 @@ it.each(refusalScenarios)(
       updaterVersion: "2026.9.4",
       message: expect.stringContaining("The blocked schema change was not applied"),
     });
-    // The shipped canary retains only 40 lines, each truncated to its last 512 characters.
     const parentOutput = formatCliFailureLines({
       title: "CLI failed",
       error,

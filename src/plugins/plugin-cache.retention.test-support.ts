@@ -69,7 +69,6 @@ function captureCaller(rootDir: string, scenario: string) {
       apply(target, thisArg, args) {
         if (!grew) {
           grew = true;
-          // Grow after the checked open, exercising the real bounded-read cause chain.
           fs.appendFileSync(path.join(rootDir, "file.json"), "more bytes");
         }
         return Reflect.apply(target, thisArg, args);

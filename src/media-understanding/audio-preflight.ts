@@ -1,7 +1,5 @@
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import { formatAudioTranscripts } from "../../packages/media-understanding-common/src/format.js";
-// Audio preflight transcribes voice notes before mention checks and optionally
-// echoes the transcript back to the source chat.
 import type { RuntimeMsgContext as MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
@@ -27,18 +25,12 @@ type AudioPreflightParams = {
   activeModel?: ActiveMediaModel;
 };
 
-/**
- * Transcribes the first audio attachment BEFORE mention checking.
- * This allows voice notes to be processed in group chats with requireMention: true.
- * Returns the transcript or undefined if transcription fails or no audio is found.
- */
 export async function transcribeFirstAudio(
   params: AudioPreflightParams,
 ): Promise<string | undefined> {
   return transcribeAudio(params, true);
 }
 
-/** Transcribes the configured audio selection before an internal user turn is staged. */
 export async function transcribeAudioAttachments(
   params: AudioPreflightParams,
 ): Promise<string | undefined> {
@@ -91,8 +83,6 @@ async function transcribeAudio(
       await cache.cleanup();
     }
     if (!firstOnly) {
-      // Retain selected and dropped indexes even without usable speech: the
-      // later media pass must not repeat this completed selection budget.
       ctx.MediaUnderstandingDecisions = [
         ...(ctx.MediaUnderstandingDecisions ?? []),
         result.decision,
@@ -122,8 +112,6 @@ async function transcribeAudio(
       });
     }
 
-    // Persist transcription state on the matching fact so later normalization
-    // cannot shift or lose it through a parallel index list.
     for (const output of audioOutputs) {
       const index = firstOnly ? firstAudio.index : output.attachmentIndex;
       const fact = facts[index];
@@ -135,7 +123,6 @@ async function transcribeAudio(
 
     return transcript;
   } catch (err) {
-    // Preflight cannot block message handling; mention checks can still run on text-only input.
     if (shouldLogVerbose()) {
       logVerbose(`audio-preflight: transcription failed: ${String(err)}`);
     }

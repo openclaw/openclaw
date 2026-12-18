@@ -23,6 +23,7 @@ export type PlacementRecoveryDeps = {
     | "get"
     | "destroy"
     | "reclaim"
+    | "recoverDisconnectedNode"
     | "fenceWorkerTurnForRecovery"
     | "ensureRetainedRunning"
     | "startTunnel"

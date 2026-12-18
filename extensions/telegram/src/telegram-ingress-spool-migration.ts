@@ -129,7 +129,6 @@ function parseSource(source: SpoolSource, bytes: Buffer): ChannelIngressLegacyEn
   if (!isRecord(value.update) || value.update.update_id !== value.updateId) {
     throw new Error("update payload does not match its spool ID");
   }
-  // Unprocessed updates older than 24 hours are sacrificed rather than replaying stale instructions.
   if (legacyTimestamp(receivedAt, value) < Date.now() - LEGACY_UPDATE_MAX_AGE_MS) {
     return {
       id: source.id,
@@ -159,7 +158,6 @@ export const telegramIngressSpoolMigration = {
     { path: path.join(stateDir, "telegram"), kind: "directory" },
     { path: path.join(stateDir, "state", "openclaw.sqlite"), kind: "sqlite" },
   ],
-  // Already-imported work drains immediately; accept rare stale pending rows rather than add a sweep.
   async detectLegacyState({ stateDir }) {
     const sources = await listSpoolSources(stateDir);
     return sources.length
@@ -203,7 +201,6 @@ export const telegramIngressSpoolMigration = {
           entries.push(parseSource(source, backup.bytes));
         }
         const pending = entries.filter((entry) => entry.status === "pending");
-        // Published failures suppress pending crash leftovers, including newly classified stale entries.
         const failed =
           entries.find((_, index) => sources[index]!.failed) ??
           entries.find((entry) => entry.status === "failed");
@@ -251,7 +248,6 @@ export const telegramIngressSpoolMigration = {
             });
             removedSources++;
           } catch (error) {
-            // Only verified cleanup debt is advisory; source drift and lost authority still refuse.
             access.assertCurrent();
             backup.assertBackupUnchanged();
             backup.assertUnchanged();

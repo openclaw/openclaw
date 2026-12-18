@@ -218,10 +218,9 @@ Flow shape (PKCE):
 3. try to capture the callback on `http://localhost:1455/auth/callback` (the
    callback host defaults to `localhost` and only accepts loopback hosts;
    override with `OPENCLAW_OAUTH_CALLBACK_HOST`)
-4. if you can paste a code before the callback lands (or you are
-   remote/headless and the callback can't bind), paste the redirect URL/code
-   instead - manual paste races the browser callback and whichever completes
-   first wins
+4. at the same time, ask for the redirect URL/code: a browser on another
+   computer (or a callback that can't bind) finishes by pasting it. The paste
+   races the browser callback and whichever completes first wins
 5. exchange the code at `https://auth.openai.com/oauth/token`
 6. extract `accountId` from the access token and store `{ access, refresh, expires, accountId }`
 
@@ -245,6 +244,13 @@ Profiles store an `expires` timestamp. At runtime:
 
 The refresh flow is automatic; you generally do not need to manage tokens manually.
 
+Auth health distinguishes access-token expiry from the end of your sign-in:
+
+- Automatically renewable OAuth stays healthy even when its access token expires. If an embedded request gets a temporary authentication error for a superseded access token, the refreshed token stays available. A permanent account rejection can still disable the profile.
+- If the provider supplies a refresh-grant expiry, status and Doctor warn within 24 hours of that date. Sign in again by the displayed date. The account is expired when the grant ends.
+- OAuth without automatic refresh and static tokens still use their access-token expiry.
+- A permanent refresh failure reports `refresh_failed` and requires you to sign in again, even without a known grant expiry.
+
 ## Multiple accounts (profiles) + routing
 
 Three patterns:
@@ -263,7 +269,15 @@ Then configure auth per-agent (wizard) and route chats to the right agent.
 ### 2) Advanced: multiple profiles in one agent
 
 The auth profile store supports multiple profile IDs for the same provider.
-Pick which one is used:
+When an interactive CLI login or **Settings → Models** adds a second account
+for the same provider, OpenClaw offers an optional name such as **Work**.
+Press Enter to keep the suggested label, or enter your own. Skipping the name
+does not remove the saved sign-in. Older clients and non-interactive CLI
+sign-ins skip the prompt. Reconnecting keeps the saved name when
+OpenClaw can identify the same account. Chat `/login` adds accounts without
+asking for a name.
+
+Pick which profile is used:
 
 - globally via config ordering (`auth.order`)
 - per-session via `/model ...@<profileId> -s`

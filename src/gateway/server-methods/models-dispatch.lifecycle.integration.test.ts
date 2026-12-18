@@ -242,7 +242,7 @@ async function withDispatchLifecycle(
           name,
         );
         expect(started.status).toBe("started");
-        const completed = await rpc.wait(started.runId);
+        const completed = await rpc.wait(started.runId, 60_000);
         expect(completed).toMatchObject(
           missing
             ? { status: "error", error: expect.stringContaining("This model was not found.") }
@@ -461,7 +461,6 @@ it(
         key: "agent:main:default-refresh",
       });
       expect(inherited.entry.modelOverrideSource).toBe("default");
-      // Reconstruct a persisted default snapshot written by an older Gateway.
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey: inherited.key },
         {

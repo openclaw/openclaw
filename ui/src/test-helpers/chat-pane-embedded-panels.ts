@@ -19,7 +19,7 @@ import { createPageState } from "../pages/chat/chat-state-page.ts";
 import { createChatProps } from "../pages/chat/chat-view.test-helpers.ts";
 import "../pages/chat/components/chat-detail-panel.tsx";
 import "../pages/chat/components/chat-files-panel.tsx";
-import { createSessionWorkspaceProps } from "../pages/chat/components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "../pages/chat/components/chat-session-workspace-panel.ts";
 import "../pages/chat/components/chat-sidebar-region.runtime.tsx";
 import {
   isSidebarSlotVisible,

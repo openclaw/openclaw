@@ -1,18 +1,11 @@
-/**
- * Public path barrel for auth-profile stores.
- * Import through this file for canonical SQLite display and lock paths.
- */
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { resolveUserPath } from "../../utils.js";
-import {
-  resolveOAuthRefreshLockPath,
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveOAuthRefreshLockPath, resolveSharedAuthStorePath } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { withAuthProfileReaderCleanup } from "./reader-cleanup.js";
 import { prepareAgentAuthProfileRowsRead } from "./sqlite-read.js";
@@ -55,7 +48,6 @@ export function resolveAuthStorePathForDisplay(agentDir?: string): string {
   return normalizeDisplayPath(selected ?? resolveSharedAuthStorePath());
 }
 
-/** Resolve the selected auth store's display path without host-thread SQLite. */
 export async function resolveAuthStorePathForDisplayAsync(
   agentDir?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -94,7 +86,6 @@ export async function resolveAuthStorePathForDisplayAsync(
   );
 }
 
-/** Private model preparation checks its caller authority once before consuming the label. */
 export async function withPreparedAuthStorePathForDisplay<T>(
   agentDir: string | undefined,
   env: NodeJS.ProcessEnv,
@@ -111,5 +102,4 @@ export function resolveAuthStatePathForDisplay(agentDir?: string): string {
   return resolveAuthStorePathForDisplay(agentDir);
 }
 
-/** Retained terminology for the selected auth store's async display path. */
 export const resolveAuthStatePathForDisplayAsync = resolveAuthStorePathForDisplayAsync;

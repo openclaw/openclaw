@@ -1,7 +1,3 @@
-// Automatic skill diet: in auto mode, the daily Workshop maintenance pass shrinks one
-// oversized learned skill. Branch-only sections move verbatim into references/, the
-// rest is tightened, and a separate reviewer must confirm that no rule was lost or weakened
-// before one versioned write publishes the result.
 import path from "node:path";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -32,14 +28,12 @@ import {
   viewWorkshopSkill,
   WorkshopWriteError,
 } from "./library.js";
-import { readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
+import { getWorkshopRuntime, workshopLog } from "./runtime.js";
 import { MAX_BODY_BYTES } from "./skill-lint.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
-/** One agent's skill, for reads through the plugin's skill authoring runtime. */
 type DietSkillTarget = { config: OpenClawConfig; agentId: string; skillName: string };
 
-/** A diet must cut SKILL.md to at most this share of its size, or the rewrite is not worth its risk. */
 const MAX_SIZE_RATIO = 0.8;
 const DAY_MS = 24 * 60 * 60_000;
 const COMPLETION_TIMEOUT_MS = 5 * 60_000;
@@ -48,7 +42,6 @@ const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
 const REFERENCE_PATH = /^references\/[a-z0-9][a-z0-9-]{0,62}\.md$/;
 const MARKDOWN_LINK = /\]\(([^)\s]+)\)/g;
 const EXTERNAL_LINK = /^(?:[a-z][a-z0-9+.-]*:|#|\/)/i;
-// Titled inline links and reference-style definitions are not re-pointed when text moves.
 const UNMOVABLE_LINK = /\]\([^)\s]+\s+["'(]|^ {0,3}\[[^\]]+\]:\s*\S/m;
 
 export type SkillDietComplete = (request: {
@@ -67,7 +60,6 @@ class SkillDietRejected extends Error {
 
 const kib = (text: string) => (Buffer.byteLength(text) / 1024).toFixed(1);
 
-/** Lines of a markdown text, each marked when it is a fence line or inside fenced code. */
 function* markdownLines(text: string): Generator<{ line: string; fenced: boolean }> {
   let fence: string | undefined;
   for (const line of text.split("\n")) {
@@ -79,7 +71,6 @@ function* markdownLines(text: string): Generator<{ line: string; fenced: boolean
   }
 }
 
-/** Splits a body at top-level `## ` headings, ignoring headings inside fenced code. */
 function splitSkillSections(body: string): Section[] {
   const sections: Section[] = [];
   let current: { heading: string; lines: string[] } | undefined;
@@ -101,7 +92,6 @@ function splitSkillSections(body: string): Section[] {
   return sections;
 }
 
-/** Re-points relative links in text moved from the skill root into `references/`. */
 function relinkForReferences(text: string): string {
   return text.replace(MARKDOWN_LINK, (match, target: string) => {
     if (EXTERNAL_LINK.test(target)) {
@@ -113,7 +103,6 @@ function relinkForReferences(text: string): string {
   });
 }
 
-/** Absolute targets of the relative links in one file of the skill. */
 function linkTargets(skillDir: string, filePath: string, text: string): string[] {
   return [...text.matchAll(MARKDOWN_LINK)]
     .map((match) => match[1] ?? "")
@@ -135,7 +124,6 @@ function decodeLinkPart(part: string): string {
   }
 }
 
-/** GitHub-style anchors of a markdown file's headings; repeated headings get -1, -2, … */
 function headingAnchors(text: string): Set<string> {
   const anchors = new Set<string>();
   const seen = new Map<string, number>();
@@ -205,7 +193,6 @@ function parseAudit(text: string): AuditFinding[] {
   }
   return findings.map((finding: unknown) => {
     const record = asNonArrayRecord(finding);
-    // A finding still counts when the reviewer returns a field in another JSON shape.
     const [rule, problem, detail] = [record.rule, record.problem, record.detail].map(
       (value) => readStringValue(value) ?? JSON.stringify(value ?? ""),
     );
@@ -213,17 +200,11 @@ function parseAudit(text: string): AuditFinding[] {
   });
 }
 
-/**
- * Builds the next skill from a plan and checks everything that needs no model: moved sections
- * are copied verbatim, every link resolves, every new reference is linked from SKILL.md, the
- * result is materially smaller, and each file passes the normal Workshop validation.
- */
 function buildCandidate(params: {
   config: OpenClawConfig;
   name: string;
   skillDir: string;
   liveFiles: readonly string[];
-  /** Existing support Markdown files, which may link into SKILL.md headings. */
   liveReferences: ReadonlyArray<readonly [string, string]>;
   frontmatter: string;
   liveSkillMd: string;
@@ -242,13 +223,11 @@ function buildCandidate(params: {
       throw new SkillDietRejected(`reference ${reference.file} already exists`);
     }
     const parts = reference.sections.map((named) => {
-      // Models sometimes repeat the heading marks; the heading text names the section.
       const heading = named.replace(/^#+\s*/, "").trim();
       const section = params.sections.find((entry) => entry.heading === heading);
       if (!section || moved.has(heading)) {
         throw new SkillDietRejected(`section "${heading}" is unknown or moved twice`);
       }
-      // An in-page link's target depends on the file it sits in; moving it could silently retarget it.
       if (section.text.includes("](#")) {
         throw new SkillDietRejected(`section "${heading}" has in-page links and cannot move`);
       }
@@ -280,8 +259,6 @@ function buildCandidate(params: {
       `SKILL.md would shrink only ${kib(params.liveSkillMd)} → ${kib(skillMd)} KB`,
     );
   }
-  // Links into the skill must hit a file of the next skill; links out of it must already exist
-  // in the live SKILL.md, so a rewrite cannot invent a path.
   const inside = (target: string) => target.startsWith(params.skillDir + path.sep);
   const bundle = new Set(
     [...params.liveFiles, ...references.keys()].map((file) => path.resolve(params.skillDir, file)),
@@ -299,9 +276,6 @@ function buildCandidate(params: {
       }
     }
   }
-  // Every anchor into a Markdown file of the next skill (SKILL.md, a new reference, or an
-  // existing one), from any file of the skill, must land on a heading of that file. A skill
-  // whose links were already broken is left undieted.
   const anchorsAt = new Map(
     [...params.liveReferences, ...files].map(([file, content]) => [
       path.resolve(params.skillDir, file),
@@ -384,7 +358,6 @@ async function audit(
   );
 }
 
-/** The skill's Markdown support files with their contents, in listing order. */
 async function readSupportMarkdown(
   target: DietSkillTarget,
   files: readonly string[],
@@ -394,7 +367,6 @@ async function readSupportMarkdown(
     try {
       markdown.push([file, (await readSkillFile({ ...target, filePath: file })) ?? ""]);
     } catch (error) {
-      // The listing includes Markdown outside the support directories, which the read refuses.
       if (error instanceof SkillAuthoringError && error.code === "invalid_path") {
         throw new SkillDietRejected(`${file}: ${error.message}`);
       }
@@ -404,10 +376,6 @@ async function readSupportMarkdown(
   return markdown;
 }
 
-/**
- * Writes the next skill in one versioned change. The candidate was validated against the live
- * file list, SKILL.md and Markdown support files; any change to them meanwhile refuses the diet.
- */
 async function publishDiet(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -442,7 +410,6 @@ async function publishDiet(params: {
   );
 }
 
-/** Diets one learned skill. Returns the change, or undefined when the diet was not safe to apply. */
 async function dietWorkshopSkill(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -486,7 +453,6 @@ async function dietWorkshopSkill(params: {
     let candidate = build(plan.skill, plan.references);
     let findings = await audit(complete, liveSkillMd, candidate);
     if (findings.length > 0) {
-      // One repair pass: the findings go back to the writer; the moved sections stay fixed.
       const repaired = parseJsonObject(
         await complete({
           systemPrompt: `${DIET_RULES}\n\n${REPAIR_OUTPUT}`,
@@ -497,7 +463,6 @@ async function dietWorkshopSkill(params: {
       findings = await audit(complete, liveSkillMd, candidate);
     }
     if (findings.length > 0) {
-      // The findings quote skill text, which stays out of Gateway logs.
       throw new SkillDietRejected(`reviewer still found ${findings.length} problem(s)`);
     }
     const moved = plan.references.reduce(
@@ -526,12 +491,6 @@ async function dietWorkshopSkill(params: {
   }
 }
 
-/**
- * Picks today's skill: oversized skills that have not changed for a day, in name order, rotated
- * by calendar day. The rotation needs no stored state and keeps a skill that cannot be dieted
- * from blocking the rest: it costs one attempt every N days, where N is the number of oversized
- * skills.
- */
 async function selectSkillForDiet(
   config: OpenClawConfig,
   agentId: string,
@@ -539,7 +498,6 @@ async function selectSkillForDiet(
 ): Promise<string | undefined> {
   const oversized: string[] = [];
   for (const skill of await listWorkshopSkills(config, agentId)) {
-    // A skill edited within the last day may be mid-use or mid-lesson; leave it to settle.
     if (skill.updatedAtMs > nowMs - DAY_MS) {
       continue;
     }
@@ -553,7 +511,6 @@ async function selectSkillForDiet(
   return oversized[Math.floor(nowMs / DAY_MS) % oversized.length];
 }
 
-/** One diet model call on the agent's primary model: no tools, no transcript. */
 async function createSkillDietCompletion(
   config: OpenClawConfig,
   agentId: string,
@@ -579,7 +536,6 @@ async function createSkillDietCompletion(
     ).text;
 }
 
-/** Diets at most one skill for the agent; part of the daily auto-mode maintenance pass. */
 export async function runWorkshopSkillDiet(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -592,9 +548,9 @@ export async function runWorkshopSkillDiet(params: {
   if (!name) {
     return undefined;
   }
-  // The pass was admitted under the turn's config; the operator may have left auto mode since.
+  const readCurrentConfig = getWorkshopRuntime().config.current;
   const assertLive = () => {
-    if (resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode !== "auto") {
+    if (resolveSkillWorkshopConfig(readCurrentConfig()).autonomous.mode !== "auto") {
       throw new WorkshopWriteError("Learning is no longer in auto mode.");
     }
   };

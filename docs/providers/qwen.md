@@ -193,15 +193,8 @@ configuration takes precedence; use the matching plan and regional key.
 
 </Tabs>
 
-## Retired Qwen Portal authentication
-
-The `qwen-oauth` Portal provider and its legacy OAuth flow have been removed.
-Portal tokens are not interchangeable with Qwen Cloud or DashScope API keys.
-Using the current Qwen plugin requires fresh API-key authentication for the
-chosen endpoint and updated model configuration. Follow
-[Install plugin](/providers/qwen#install-plugin) and
-[Getting started](/providers/qwen#getting-started); existing Portal credentials
-are not converted automatically.
+Qwen Portal (`qwen-oauth`) tokens do not work as Qwen Cloud or DashScope API
+keys and are not converted; create a new API key and follow the steps above.
 
 ## Plan types and endpoints
 

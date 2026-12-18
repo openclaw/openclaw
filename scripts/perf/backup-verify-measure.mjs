@@ -1,8 +1,4 @@
 import { execFileSync } from "node:child_process";
-// Instrument a disposable qaRuntime build, then preload this file for real CLI phase timing.
-// node scripts/perf/backup-verify-measure.mjs instrument dist
-// BACKUP_MEASUREMENT=/absolute/result.jsonl node --import ./scripts/perf/backup-verify-measure.mjs openclaw.mjs backup ...
-// Optional BACKUP_MEASURE_GZIP_CONCURRENCY=4 compares the existing libuv path on the same host.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -99,8 +95,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     globalThis.backupMeasureGzipConcurrency = concurrency;
   }
-  // macOS resourceUsage.fsRead is always zero. An optional proc_pid_rusage helper
-  // reports physical disk bytes; archiveReadBytes separately counts logical input.
   const disk = () =>
     process.env.BACKUP_MEASURE_RUSAGE
       ? JSON.parse(

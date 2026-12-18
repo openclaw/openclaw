@@ -63,7 +63,6 @@ export async function writeStore(
   for (const [sessionKey, entry] of Object.entries(data)) {
     await replaceSessionEntry({ agentId, sessionKey, storePath }, entry);
   }
-  // Disk-budget scans inspect suffixed database owners; join them before handing off the fixture.
   await drainSessionDiskBudgetWorkers();
   await closeOpenClawAgentDatabaseByPathAsync(databasePath);
   return databasePath;

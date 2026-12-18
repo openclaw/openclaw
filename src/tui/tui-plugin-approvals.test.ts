@@ -112,6 +112,34 @@ describe("TUI plugin approvals", () => {
     expect(harness.addSystem).toHaveBeenLastCalledWith("plugin approval: allowed once");
   });
 
+  it.each([false, true])(
+    "shows a participant call's arguments verbatim and allows it (truncated=%s)",
+    async (truncated) => {
+      const harness = createHarness();
+      const full = '{\n  "path": "notes.txt",\n  "content": "hello  world\u202e\t"\n}';
+      harness.request({
+        title: "Allow Carol to use write?",
+        detail: truncated ? '{\n  "path": "notes.txt",\n  "content": "hel…[truncated]' : full,
+        ...(truncated ? { hasReviewEvidence: true } : {}),
+      });
+      const prompt = expectDefined(harness.openOverlay.mock.calls[0]?.[0], "prompt");
+      let rendered = stripAnsi(harness.render());
+      for (let page = 0; page < 3; page += 1) {
+        prompt.handleInput?.("\u001b[6~");
+        rendered += stripAnsi(harness.render());
+      }
+      expect(rendered).toContain('  "path": "notes.txt",');
+      expect(rendered).toContain(
+        truncated ? '  "content": "hel…[truncated]' : '  "content": "hello  world\\u202e\\u0009"',
+      );
+      expect(rendered.includes("Full arguments in the Control UI.")).toBe(truncated);
+      expect(harness.selectors[0]?.items.map((item) => item.value)).toEqual(["allow-once", "deny"]);
+      harness.allow();
+      harness.allow();
+      await harness.expectAllowed();
+    },
+  );
+
   it("ignores other sessions and restores matching pending approvals after connect", async () => {
     const harness = createHarness();
     harness.request({ agentId: "other", sessionKey: "agent:other:main" }, { id: "plugin:other" });
@@ -317,6 +345,32 @@ describe("TUI plugin approvals", () => {
 
     expect(vi.getTimerCount()).toBe(0);
     expect(harness.closeOverlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels a participant session grant as Allow for this session", async () => {
+    const harness = createHarness();
+    harness.request({
+      title: "Allow Carol to use write?",
+      scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      allowedDecisions: ["allow-once", "allow-always", "deny"],
+    });
+    expect(harness.selectors[0]?.items.map((item) => item.label)).toEqual([
+      "Allow once",
+      "Allow for this session",
+      "Deny",
+    ]);
+    const choice = { value: "allow-always", label: "Allow for this session" };
+    harness.selectors[0]?.onSelectionChange?.(choice);
+    harness.selectors[0]?.onSelect?.(choice);
+    harness.selectors[0]?.onSelect?.(choice);
+    await vi.waitFor(() =>
+      expect(harness.resolvePluginApproval).toHaveBeenCalledWith("plugin:skill-1", "allow-always"),
+    );
+    await vi.waitFor(() =>
+      expect(harness.addSystem).toHaveBeenLastCalledWith(
+        "plugin approval: allowed for this session",
+      ),
+    );
   });
 
   it.each(["success", "stale", "failure"])(

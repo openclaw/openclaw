@@ -22,6 +22,10 @@ import {
   type resolveAssistantMediaPolicy,
   type AssistantMediaTicketPayload,
 } from "./assistant-media-policy.js";
+import {
+  deviceFolderHomeReference,
+  resolveDeviceFolderMediaSource,
+} from "./control-ui-assistant-media-device-folder.js";
 import { respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
 
 type AssistantMediaAvailability =
@@ -51,9 +55,7 @@ export async function respondAssistantMediaReadFailure(
     try {
       await publishResponse(() => respondPlainText(res, 410, SCRATCH_EXPIRED_MESSAGE));
       return;
-    } catch {
-      // Expiry disclosure still requires the current session and message authority.
-    }
+    } catch {}
   }
   respondNotFound(res);
 }
@@ -79,11 +81,22 @@ export function normalizeAssistantMediaSource(source: string): string | null {
 type AssistantMediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
 type AssistantMediaFile = NonNullable<AssistantMediaTicketPayload["file"]>;
 
-/** Keep relative sandbox references in their namespace for reads, association and tickets. */
 export function resolveAssistantMediaSource(
   source: string,
   policy: AssistantMediaPolicy,
 ): string | null {
+  const home = policy.deviceFolder
+    ? deviceFolderHomeReference(source, policy.deviceFolder)
+    : undefined;
+  if (home) {
+    return home;
+  }
+  if (policy.deviceFolder && !/^[a-z][a-z0-9+.-]+:/iu.test(source)) {
+    const devicePaths = path.posix.isAbsolute(policy.deviceFolder.path) ? path.posix : path.win32;
+    return devicePaths.isAbsolute(source)
+      ? source
+      : resolveDeviceFolderMediaSource(source, policy.deviceFolder);
+  }
   if (path.isAbsolute(source) || /^[a-z][a-z0-9+.-]*:/iu.test(source)) {
     return source;
   }
@@ -187,11 +200,9 @@ export async function openAssistantMedia(
       if (allowance === true || sameAssistantMediaFile(candidate, allowance)) {
         file = candidate;
       } else if (policy.workspaceOnly) {
-        // Replacing an allowed image loses the grant; offer the same explicit choice again.
         throw new LocalMediaAccessError("path-not-allowed", "Outside allowed folders");
       }
     }
-    // Validate the descriptor target too: a symlink may change between containment and open.
     if (!outsideRoots) {
       await assertLocalMediaAllowed(opened.realPath, localRoots);
     }
@@ -203,7 +214,6 @@ export async function openAssistantMedia(
     const mimeType = startsWithSvgRootElement(buffer.toString("utf8"))
       ? "image/svg+xml"
       : await detectMime({ buffer, ...(outsideRoots ? {} : { filePath: reference.path }) });
-    // Host-wide reads authorize actual image bytes, never a filename's extension.
     if (outsideRoots && kindFromMime(mimeType) !== "image") {
       throw new LocalMediaAccessError("unsupported-media-type", "Not an image");
     }
@@ -237,7 +247,6 @@ export async function resolveAssistantMediaAvailability(
       allowance,
       assertCurrent,
     );
-    // The inspection owner reopens and verifies this identity after queue admission.
     await opened[Symbol.asyncDispose]();
     const mediaKind = kindFromMime(mimeType);
     const playbackMetadata =

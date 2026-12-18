@@ -5,7 +5,6 @@ const { sendWidget, records } = vi.hoisted(() => ({
   records: new Map<string, unknown>(),
 }));
 
-// Keep real outbound preparation and the sent-widget store; replace only network and runtime edges.
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   getTelegramRuntime: () => ({

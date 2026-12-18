@@ -9,7 +9,6 @@ function canonicalPath(parent, key) {
   return `${parent}[${JSON.stringify(key)}]`;
 }
 
-// This intentionally sorts JSON-like values without validating JSON.
 export function sortJsonValueKeys(value) {
   if (Array.isArray(value)) {
     return value.map(sortJsonValueKeys);

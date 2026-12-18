@@ -110,7 +110,7 @@ describe("Google Live Video Talk", () => {
       const { start, ws } = await beginTransport(transport);
       expect(getUserMedia).toHaveBeenCalledOnce();
       expect(onVideoStream).not.toHaveBeenCalled();
-      await transport.setVideoEnabled(true);
+      await transport.setVideoEnabled!(true);
       ws.emitOpen();
       ws.emitJson({ setupComplete: {} });
       await expect(start).resolves.toBe("ready");
@@ -176,7 +176,7 @@ describe("Google Live Video Talk", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(countVideoMessages()).toBe(2);
 
-      await transport.setVideoEnabled(false);
+      await transport.setVideoEnabled!(false);
       expect(videoStop).toHaveBeenCalledOnce();
       expect(audioStop).not.toHaveBeenCalled();
       await expectDescribeView(ws, "call-ended-camera", { ok: false, error: "camera is off" });
@@ -205,7 +205,7 @@ describe("Google Live Video Talk", () => {
     });
     const transport = await createTransport({ onVideoStream });
     const ws = await startTransport(transport);
-    await transport.setVideoEnabled(true);
+    await transport.setVideoEnabled!(true);
 
     expect(() => transport.stop()).toThrow("stream callback failed");
     expect(audioStop).toHaveBeenCalledOnce();
@@ -239,9 +239,9 @@ describe("Google Live Video Talk", () => {
       const transport = await createTransport({ onVideoStream, onStatus }, "front");
 
       const ws = await startTransport(transport);
-      await transport.setVideoEnabled(true);
+      await transport.setVideoEnabled!(true);
       await vi.advanceTimersByTimeAsync(0);
-      await transport.switchCamera("back");
+      await transport.switchCamera!("back");
       await vi.advanceTimersByTimeAsync(0);
 
       expect(getUserMedia).toHaveBeenNthCalledWith(2, {
@@ -283,7 +283,7 @@ describe("Google Live Video Talk", () => {
 
     const { start, ws } = await beginTransport(transport);
     onStatus.mockClear();
-    await transport.setVideoEnabled(true);
+    await transport.setVideoEnabled!(true);
     ws.emitOpen();
     const rejected = expect(start).rejects.toThrow("Realtime connection timed out after 30000ms");
     await vi.advanceTimersByTimeAsync(30_000);

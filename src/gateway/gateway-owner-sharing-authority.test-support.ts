@@ -90,7 +90,6 @@ export async function proveOwnerSharingThroughCli(options: {
             "--params",
             JSON.stringify(params),
             "--json",
-            // Transport and CLI ownership must outlive the server's agent.wait deadline.
             "--timeout",
             String(options.waitMs + 5_000),
           ],
@@ -99,7 +98,6 @@ export async function proveOwnerSharingThroughCli(options: {
         expect(result.code, result.stderr).toBe(0);
         return JSON.parse(result.stdout) as T;
       };
-      // Production CLI selects scopes and identity; the fixture supplies neither.
       const accepted = await cli<{ runId: string; status: string }>("chat.send", {
         sessionKey,
         message: options.prompt,

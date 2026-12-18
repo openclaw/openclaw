@@ -1,4 +1,3 @@
-// Browser tests cover evaluate source normalization.
 import { describe, expect, it } from "vitest";
 import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
 

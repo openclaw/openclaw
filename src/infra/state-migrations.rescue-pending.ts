@@ -1,4 +1,3 @@
-// Doctor-only cleanup for retired system-agent rescue approval directories.
 import fs from "node:fs";
 import path from "node:path";
 import type { LegacyRescuePendingDetection, MigrationMessages } from "./state-migrations.types.js";
@@ -21,7 +20,6 @@ function isSafeLegacyOwnerDirectory(stateDir: string, sourcePath: string): boole
   }
 }
 
-/** Detect retired security capabilities only during an explicit doctor run. */
 export function detectLegacyRescuePending(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -35,7 +33,6 @@ export function detectLegacyRescuePending(params: {
   };
 }
 
-/** Discard retired one-shot capabilities; importing them could reactivate stale writes. */
 export function discardLegacyRescuePending(params: {
   detected: LegacyRescuePendingDetection;
   stateDir: string;
@@ -46,8 +43,6 @@ export function discardLegacyRescuePending(params: {
 
   const removed: string[] = [];
   const warnings: string[] = [];
-  // Recompute fixed owner paths instead of trusting paths carried through a
-  // stale detection result; doctor must never turn detection data into rm authority.
   for (const sourcePath of resolveLegacyRescuePendingPaths(params.stateDir)) {
     if (!fs.existsSync(sourcePath)) {
       continue;

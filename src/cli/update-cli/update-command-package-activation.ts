@@ -13,7 +13,6 @@ import {
 import type { PackageInstallUpdateParams } from "./update-command-package.js";
 import { UpdateCommandPendingRecoveryFailure } from "./update-command-result.js";
 
-/** Package admission must not open history or launch diagnostics on a retained operation. */
 export function assertUpdatePackageActivationAdmission(
   root: string,
   options?: Parameters<typeof assertNoPendingPackageActivation>[1] & { serviceRoot?: string },
@@ -44,7 +43,6 @@ export function assertUpdatePackageActivationAdmission(
       { cause },
     );
   }
-  // A retained publication still owns the service installation when the CLI updates another root.
   if (options?.serviceRoot && options.serviceRoot !== root) {
     assertUpdatePackageActivationAdmission(options.serviceRoot, {
       continuation: options.continuation,
@@ -53,7 +51,6 @@ export function assertUpdatePackageActivationAdmission(
   }
 }
 
-/** Own interruption settlement for the package root before target metadata can block. */
 export async function admitUpdatePackageRoot(
   executor: UpdateCommandExecutor,
   root: string,

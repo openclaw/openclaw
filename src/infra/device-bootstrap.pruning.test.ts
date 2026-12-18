@@ -77,7 +77,6 @@ it("refreshes the host expiry cache after a worker write and prunes at its deadl
       await clock.advanceTo(expiresAtMs - 1);
       expect(readRetainedSetupIds()).toEqual([{ setup_id: setupId }]);
       await clock.advanceTo(expiresAtMs);
-      // The status reader also prunes; inspect storage before invoking it.
       expect(readRetainedSetupIds()).toEqual([]);
       await expect(completion()).resolves.toBeNull();
       await scheduler.stop();

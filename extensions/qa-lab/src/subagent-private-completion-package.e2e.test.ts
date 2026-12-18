@@ -171,7 +171,6 @@ async function observeChat(gateway: QaGatewayChild, events: unknown[]) {
   return client;
 }
 
-// Package acceptance supplies one attested candidate; ordinary test runs do not download releases.
 describe.skipIf(!candidateTarball)("private completion installed-package compatibility", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -314,8 +313,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       });
     }
 
-    // Tool arguments remain normal operator-visible transcript context. This
-    // checks reply text/media, not confidentiality from the parent-session UI.
     function replies(messages: unknown[]) {
       return messages
         .filter(isRecord)
@@ -367,8 +364,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
     }
 
     function capturedReplies(sessionKey: string, since = 0) {
-      // This admin observer also receives child-session transcript events. The
-      // private handoff controls publication to the parent, not child inspection.
       return events
         .slice(since)
         .filter(isRecord)
@@ -482,7 +477,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         30_000,
         100,
       );
-      // A positive live event qualifies the observation interval after startup.
       await waitForQaTransportCondition(
         () =>
           events
@@ -628,8 +622,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       const backupPath = path.join(prefix, "pre-upgrade.tar.gz");
       let upgradedIdentity: Awaited<ReturnType<typeof install>> | undefined;
       await restartState(async () => {
-        // QA's source mount is outside the backup assets and is unused by this
-        // installed-package proof. Remove only that exact fixture-owned link.
         const repoLink = path.join(gateway.workspaceDir, "repo");
         expect((await lstat(repoLink)).isSymbolicLink()).toBe(true);
         expect(await readlink(repoLink)).toBe(repoRoot);
@@ -653,8 +645,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
           schemaVersion: 19,
         });
         upgradedIdentity = await install(candidateTarball!);
-        // The target Doctor owns its declared schema upgrade; a released
-        // schema-19 build cannot reopen that upgraded database.
         await runInstalled(["doctor", "--fix", "--non-interactive"]);
         assertSchema(candidateAgentSchemaVersion, candidateSharedSchemaVersion);
       });
@@ -668,8 +658,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         processingReceipts: privateState.receipts.length,
       });
 
-      // Subagent execution has its own lane. Hold unrelated Main work so private
-      // admission is durable while its parent has not begun consuming the result.
       const pendingSession = "agent:qa:package-pending-private";
       heldProvider.arm();
       const kickoff = await send(
@@ -862,8 +850,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         for (const [index, asset] of assets.entries()) {
           const destination = String(asset.sourcePath);
           expect(destinations.has(destination)).toBe(true);
-          // Activate verified assets at their original absolute roots. Merely
-          // changing STATE_DIR leaves configured agent/workspace roots stale.
           await rename(destination, path.join(prefix, `post-upgrade-asset-${index}`));
           await rename(path.join(target, String(asset.archivePath)), destination);
         }
@@ -883,8 +869,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         observedOrdinaryReply: true,
       });
 
-      // Isolate the feature's registry wire format from the unrelated schema-20
-      // boundary. Only this captured envelope is copied into release-owned data.
       const probeParent = capturedRow.requester_session_key;
       const probeChild = capturedRow.child_session_key;
       await gateway.call("sessions.create", { key: probeParent });
@@ -987,7 +971,6 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
 
       let reopenedIdentity: Awaited<ReturnType<typeof install>> | undefined;
       await restartState(async () => {
-        // Remove only the synthetic probe if the old writer left it intact.
         const db = new DatabaseSync(stateDb);
         try {
           db.prepare("DELETE FROM subagent_runs WHERE run_id = ?").run(capturedRow.run_id);

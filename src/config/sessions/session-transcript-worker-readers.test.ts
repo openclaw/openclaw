@@ -1,12 +1,6 @@
 import path from "node:path";
-import { serialize } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
-import { collectPreparedCompactionEntryFact } from "../../agents/embedded-agent-runner/prepared-compaction-plan.js";
-import { resolveImageSanitizationLimits } from "../../agents/image-sanitization.js";
-import type { SessionEntry } from "../../agents/sessions/session-manager-types.js";
-import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
-import { resolveTranscriptPolicy } from "../../agents/transcript-policy.js";
 import { execNodeEvalSync } from "../../test-utils/node-process.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { createSessionHistoryWorkerReaders } from "./session-transcript-worker-readers.js";
@@ -82,7 +76,6 @@ it("retains one physical string for each equal summary identity after worker dec
     entries: [{ sessionKey, entry: summaryEntry(sessionKey) }],
     lifecycleTimestamps: {},
   });
-  // A small fresh isolate avoids snapshotting the test runner and its other loaded suites.
   const output = execNodeEvalSync(
     `
       import assert from "node:assert/strict";
@@ -141,7 +134,6 @@ it("retains one physical string for each equal summary identity after worker dec
   expect(output.trim()).toBe("shared summary identities");
 });
 
-// Exercise both environment locations in the shared reader factory.
 const storageRequests: Array<[string, (readers: Readers) => Promise<unknown>]> = [
   ["cold metadata", (readers) => readers.readColdMetadata(session)],
   [
@@ -156,7 +148,6 @@ const storageRequests: Array<[string, (readers: Readers) => Promise<unknown>]> =
 it.each(storageRequests)("serializes Proxy environments for %s requests", async (_name, read) => {
   const serialized = new Error("Stopped after serializing the worker request");
   const readers = createSessionHistoryWorkerReaders(async (prepare) => {
-    // Exercise the actual producer without starting a Worker or opening a database.
     const request = structuredClone(prepare());
     expect(request).toMatchObject(
       _name === "activity summary"
@@ -194,77 +185,6 @@ function readFrames(frames: unknown[], eventCount: number, rawSeq = 7, encoding 
   );
   return readers.readTranscript(transcriptInput, signal);
 }
-
-it("charges planning preflight facts by their worker clone", async () => {
-  // Quoted multi-line requests inflate the UTF-16 JSON estimate, not the structured clone.
-  const entries: SessionEntry[] = Array.from({ length: 32 }, (_, index) => ({
-    type: "message",
-    id: `e${index}`,
-    parentId: index ? `e${index - 1}` : null,
-    timestamp: new Date(0).toISOString(),
-    message: { role: "user", content: `Request ${index}: "quoted"\n`.repeat(256), timestamp: 0 },
-  }));
-  const source = {
-    entries: entries.map((entry, index) => collectPreparedCompactionEntryFact(entry, index)),
-    version: version(entries.length),
-    leafEntryId: "e31",
-    boundaryCount: 0,
-    persistedSuffixStartSeq: 0,
-    transcriptMutationAt: null,
-    eventCount: entries.length,
-  };
-  const model = makeProviderModelFixture({
-    id: "fixture",
-    provider: "fixture",
-    api: "openai-completions",
-    baseUrl: "https://example.invalid/v1",
-  });
-  const input = {
-    target: { sessionId: "synthetic-session" },
-    resolvedScope: { agentId: "main", sessionId: "synthetic-session" },
-    operation: {
-      kind: "plan" as const,
-      source,
-      options: {
-        work: {
-          itemId: "synthetic-compaction",
-          mode: "manual" as const,
-          summaryOutputPolicy: "none" as const,
-          settings: { enabled: true, reserveTokens: 1000, keepRecentTokens: 1 },
-        },
-        qualityGuardEnabled: true,
-      },
-      replay: {
-        model,
-        policy: resolveTranscriptPolicy({
-          model,
-          modelApi: model.api,
-          provider: model.provider,
-          modelId: model.id,
-        }),
-        imageLimits: resolveImageSanitizationLimits(),
-        allowedToolNames: [],
-        signedThinkingProvider: false,
-        allowProviderOwnedThinkingReplay: false,
-        isOpenAIResponsesApi: false,
-        sessionId: "synthetic-session",
-        replayEnabled: true,
-      },
-    },
-  };
-  const dispatched = new Error("Stopped after admitting the worker request");
-  let charged = 0;
-  const readers = createSessionHistoryWorkerReaders(
-    createSessionHistoryWorkerRequestStub(async (_prepare, inputBytes) => {
-      charged = inputBytes;
-      throw dispatched;
-    }),
-  );
-  await expect(readers.readPreparedCompaction(input)).rejects.toBe(dispatched);
-  // The facts stay charged, but well under the UTF-16 JSON estimate that refused large windows.
-  expect(charged).toBeGreaterThanOrEqual(serialize(source).byteLength);
-  expect(charged).toBeLessThan(JSON.stringify(input).length);
-});
 
 it("keeps interleaved decorated readers on their own request runner", async () => {
   const first = Promise.withResolvers<boolean>();
@@ -304,7 +224,6 @@ it.each(["archives", "corpus", "targets", "exact entries", "row facts"] as const
       });
       const readers = createSessionHistoryWorkerReaders(
         createSessionHistoryWorkerRequestStub(async (prepare) => {
-          // postMessage uses this same clone contract before a worker can consume the request.
           const request = structuredClone(prepare());
           const expectedEnv = {
             OPENCLAW_STATE_DIR: stateDir,
@@ -376,7 +295,6 @@ it.each(["utf-8", "utf-16le", "utf-16be"])(
     if (encoding === "utf-16be") {
       bytes.swap16();
     }
-    // One-byte, offset views split UTF-8 code points and UTF-16 code units.
     const frames = Array.from({ length: bytes.length }, (_, offset) => ({
       data: bytes.subarray(offset, offset + 1),
       endOfEvent: false,

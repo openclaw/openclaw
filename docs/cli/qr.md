@@ -33,6 +33,10 @@ openclaw devices approve <requestId>
 
 The printed approval commands preserve the active profile or container context.
 
+The QR image and setup code are short-lived bearer credentials. OpenClaw writes
+them directly to stdout, outside its file logs. Share them only with the device
+you intend to pair.
+
 ## Options
 
 - `--remote`: prefer `gateway.remote.url` and remote credentials; fall back to Tailscale Serve/Funnel when the remote URL is unset. Ignores `device-pair` plugin `publicUrl`; explicit `--url` or `--public-url` still takes precedence.
@@ -64,6 +68,15 @@ the limited profile because a network observer could capture and race the bearer
 bootstrap token. Configure `wss://` or Tailscale Serve, then generate a new code
 to get full access.
 
+## Gateway certificate
+
+For a direct TLS connection to a running local Gateway, `openclaw qr` checks
+that the Gateway serves the configured certificate before printing a code. If
+you replaced the certificate and key while automatic reload was off, the old
+certificate is still in use. Restart the Gateway when you're ready to use the
+replacement, then run `openclaw qr` again. When the Gateway is stopped, the CLI
+can still prepare a code using the configured certificate.
+
 ## Gateway URL resolution
 
 Mobile pairing rejects Tailscale/public `ws://` gateway URLs: use Tailscale Serve/Funnel or a `wss://` gateway URL for those. Private LAN addresses and `.local` Bonjour hosts remain supported over plain `ws://`, with limited operator access as described above.
@@ -82,13 +95,19 @@ Unless `--url` or `--public-url` is supplied, `--remote` requires either
 `gateway.remote.url` or `gateway.tailscale.mode=serve|funnel` before URL resolution
 runs. `gateway.publicOrigin` alone does not satisfy that prerequisite.
 
-URL selection preserves existing routes: an explicit pairing override, a
-preferred remote URL, Tailscale Serve/Funnel, a non-preferred remote URL, then
-bind-derived addresses. For local QR setup, `gateway.publicOrigin` is the final
-fallback before the loopback-only error. Without `--remote`, the configured
-`plugins.entries.device-pair.config.publicUrl` supplies the override.
-Unlike QR setup, [cloud enrollment](/gateway/cloud-workers) explicitly asks the
-same resolver to prefer public ingress over discovery for fresh cloud workers.
+When `gateway.roles.default` is set, full and limited phone setup codes prefer
+a non-loopback `gateway.publicOrigin` so the app can sign in through the
+Gateway's identity proxy. A loopback origin points back at the phone and stays
+last in the discovery order. Node join codes and voice-node codes keep their
+configured pairing route. Explicit `--url`, `--public-url`, and `--remote`
+selections take precedence.
+
+Otherwise, local QR setup checks `plugins.entries.device-pair.config.publicUrl`,
+Tailscale Serve/Funnel, `gateway.remote.url`, and bind-derived addresses in order.
+It uses `gateway.publicOrigin` as the final fallback. For a bind-derived address,
+the QR command uses the running local Gateway's port (including a foreground
+`--port` override), or the configured port if the Gateway is stopped. An explicit
+`OPENCLAW_GATEWAY_PORT` in the QR shell still takes precedence.
 
 QR setup, join codes, and cloud enrollment preserve context paths in fully
 qualified URLs. The device-pair plugin's `/pair` command retains its historical
@@ -111,10 +130,14 @@ When no CLI auth override is passed, local gateway auth SecretRefs resolve as fo
 
 ## Auth resolution (`--remote`)
 
-If effectively active remote credentials are configured as SecretRefs and neither `--token` nor `--password` is passed, the command resolves them from the active gateway snapshot. If the gateway is unavailable, the command fails fast.
+When `gateway.remote.url` is configured, `--remote` asks that Gateway to issue the setup code. The CLI must be authorized to administer it. `--url` and `--public-url` change the address printed for the phone, not where the CLI sends its credentials. If the remote Gateway refuses the request or is offline, no setup code is printed.
+
+For a configured remote Gateway, the CLI uses `--token` or `--password`, or resolves the `gateway.remote` credentials from its own configuration. It does not send the local Gateway’s credentials to the remote address.
+
+When there is no configured remote URL, the existing Tailscale Serve/Funnel flow resolves active remote SecretRefs from the active Gateway snapshot.
 
 <Note>
-This command path requires a gateway that supports the `secrets.resolve` RPC method. Older gateways return an unknown-method error.
+The configured remote Gateway must support `device.pair.setupCode`. Snapshot-based SecretRef resolution requires `secrets.resolve`.
 </Note>
 
 ## Related

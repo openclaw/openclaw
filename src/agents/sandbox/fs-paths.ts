@@ -54,7 +54,6 @@ export function buildSandboxFsMounts(
   }));
 }
 
-/** Prepare one run's mount/provenance projection on the skills filesystem worker. */
 export function resolveSandboxFsPreparation(input: {
   sandbox: Omit<SandboxFsBridgeContext, "backend" | "fsPreparation">;
   skillUsagePaths: SkillUsagePath[];
@@ -96,7 +95,6 @@ export function resolveSandboxFsPreparation(input: {
   return { mounts, readOnlyWorkspaceSkillMounts, protectedSkills };
 }
 
-/** Select a read-only copy whose original source is also protected from guest writes. */
 function resolveProtectedSandboxDirectory(
   sandbox: SandboxFsBridgeContext,
   mounts: SandboxFsMount[],
@@ -116,7 +114,6 @@ function resolveProtectedSandboxDirectory(
       containerOnlyMounts,
     });
   } catch {
-    // Unmapped or container-only sources cannot establish installation provenance.
     return null;
   }
   const source = resolveSandboxHostPathViaExistingAncestor(hostDirectory);
@@ -134,8 +131,6 @@ function resolveProtectedSandboxDirectory(
         return false;
       }
       const alias = path.posix.join(mount.containerRoot, ...relative.split(path.sep));
-      // The normal writable workspace is safe when its protected child wins here;
-      // a second visible writable mapping still permits replacement of the source.
       return (
         resolveSandboxFsMount(mounts, alias, containerOnlyMounts, {
           containerOnlyAsUnmapped: true,
@@ -204,8 +199,6 @@ export function resolveSandboxFsPathWithMounts(params: {
   containerOnlyMounts?: readonly string[];
 }): SandboxResolvedFsPath {
   const mountsByContainer = params.mounts.toSorted(compareMountsByContainerPath);
-  // The default workspace is an input alias, not a readable host mount. It wins
-  // exact host-root ties so a second bind cannot redirect cwd-relative inputs.
   const workspaceAlias: SandboxFsMount = {
     hostRoot: path.resolve(params.defaultWorkspaceRoot),
     containerRoot: params.defaultContainerRoot,
@@ -225,8 +218,6 @@ export function resolveSandboxFsPathWithMounts(params: {
   const inputPosix = normalizePosixInput(normalizeSandboxInputPath(input));
 
   if (path.posix.isAbsolute(inputPosix)) {
-    // Host-absolute inputs can live beneath a container-only /tmp. Only claim
-    // a container input here when a host-backed mount provides its namespace.
     const containerMount = mountsByContainer.find((mount) =>
       isPathInsideContainerRoot(mount.containerRoot, inputPosix),
     );
@@ -309,9 +300,6 @@ function resolveMountedContainerPath(
 }
 
 function compareMountsByContainerPath(a: SandboxFsMount, b: SandboxFsMount): number {
-  // Keep resolver ordering aligned with docker mount precedence for default
-  // workspace mounts, but never let bridge policy classify protected skills
-  // as writable.
   return (
     b.containerRoot.length - a.containerRoot.length ||
     MOUNT_SOURCE_PRIORITY[b.source] - MOUNT_SOURCE_PRIORITY[a.source]
@@ -366,8 +354,6 @@ function findMountByHostPath(
   mount: SandboxFsMount;
   relativeHostPath: string;
 } | null {
-  // Preserve explicit input spelling before resolving source aliases. A longer
-  // canonical source must not steal cwd from a symlinked workspace input root.
   const lexical = mounts.find((mount) => isPathInside(mount.hostRoot, path.resolve(target)));
   if (lexical) {
     return { mount: lexical, relativeHostPath: path.relative(lexical.hostRoot, target) };
@@ -384,8 +370,6 @@ function findMountByHostPath(
 function relativePathInsideHost(root: string, target: string): string | null {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(path.resolve(root));
   const resolvedTarget = path.resolve(target);
-  // Preserve the final path segment so pre-existing symlink leaves are validated
-  // by the dedicated symlink guard later in the bridge flow.
   const canonicalTargetParent = resolveSandboxHostPathViaExistingAncestor(
     path.dirname(resolvedTarget),
   );
@@ -405,6 +389,5 @@ function mountedHostPathToContainer(params: {
 }
 
 function normalizePosixInput(value: string): string {
-  // Convert native separators, not literal backslashes in POSIX filenames.
   return value.split(path.sep).join(path.posix.sep);
 }

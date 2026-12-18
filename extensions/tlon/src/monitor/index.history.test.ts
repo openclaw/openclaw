@@ -136,6 +136,40 @@ describe("monitorTlonProvider summary delivery", () => {
     }, nest);
   });
 
+  it.each(["thread", "citation"])(
+    "forwards the question when only the %s context asks for a summary",
+    async (source) => {
+      await withMonitor(async () => {
+        const question = "~zod which day?";
+        const previous = messageEssay("~bus", "catch me up");
+        sseClientMock.scry.mockImplementation(async (path) => {
+          if (path.endsWith("/replies/newest/20.json")) {
+            return [{ memo: previous }];
+          }
+          return path.endsWith("/posts/post/12345.json") ? { essay: previous } : [];
+        });
+        const memo = messageEssay("~nec", question);
+        const essay = messageEssay("~nec", [
+          { block: { cite: { chan: { nest: channelNest, where: "/msg/~bus/12345" } } } },
+          { inline: [question] },
+        ]);
+        const reply = {
+          id: "5678",
+          "r-reply": { set: { memo, seal: { "parent-id": "1234" } } },
+        };
+        const post = { id: "1234", "r-post": source === "thread" ? { reply } : { set: { essay } } };
+        await getSubscription("channels").event({ nest: channelNest, response: { post } });
+
+        expect(sseClientMock.scry).not.toHaveBeenCalledWith(historyPath);
+        expect(sseClientMock.poke).not.toHaveBeenCalled();
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+        const body = inboundRuntimeMock.buildContext.mock.calls[0]?.[0].message.bodyForAgent;
+        expect(body).toContain("catch me up");
+        expect(body).toContain("which day?");
+      });
+    },
+  );
+
   it("keeps DM summary on normal dispatch without history or notices", async () => {
     await withMonitor(async (receive) => {
       await receive(summaryRequest, false);

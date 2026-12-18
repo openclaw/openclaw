@@ -27,9 +27,7 @@ export function createPluginStateErrorReporter(
   return (error: unknown): void => {
     try {
       getRuntime()?.logging.getChildLogger({ plugin, feature }).warn(message, formatError(error));
-    } catch {
-      // State fallback must remain available even when logger setup or formatting fails.
-    }
+    } catch {}
   };
 }
 
@@ -63,7 +61,6 @@ export type {
   PluginBlobStoreWithReceipts,
 } from "../plugin-state/plugin-blob-store.js";
 
-/** Pin an owner-published read for a final effect guard; custom stores retain their own reader. */
 export async function preparePluginStateRead<T>(
   store: PluginStateKeyedStore<T>,
   key: string,
@@ -78,9 +75,6 @@ export async function preparePluginStateRead<T>(
   );
 }
 
-/** Validate committed ownership and every possible pending value without exposing a stale read.
- * The predicate must be pure and synchronous. Release with the effect owner's custody.
- */
 export async function preparePluginStateGuard<T>(
   store: PluginStateKeyedStore<T>,
   key: string,
@@ -122,7 +116,6 @@ async function preparePluginStateEntry(
   return facts;
 }
 
-/** Deny pending or unknown owner writes before a retained synchronous effect guard reads. */
 export function assertPluginStateReadAvailable<T>(store: PluginStateKeyedStore<T>): void {
   capturePluginStateNativeBindingStore(store)?.assertReadable();
 }

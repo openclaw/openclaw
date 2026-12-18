@@ -1,4 +1,3 @@
-// Maintenance preserve providers protect runtime-owned sessions from pruning/capping.
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
@@ -6,6 +5,7 @@ import {
   collectSessionControllerTargets,
   collectSessionMutationIdentities,
 } from "../../sessions/session-controller.lifecycle.js";
+import { prepareUnfinishedGitHubPublicationKeys } from "../../state/github-publication-session-lifecycles.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -19,15 +19,14 @@ import type { SessionEntry } from "./types.js";
 
 type PreparedSessionMaintenancePreserveKeys = {
   capture(): Iterable<string> | undefined;
-  /** True while the provider cannot yet name every key it protects. */
   isPending?(): boolean;
   refreshCandidates?(sessionKeys: readonly string[]): Iterable<string> | undefined;
-  /** Release prepared source custody; this must not throw. */
   dispose(): void;
 };
 
 type PrepareSessionMaintenancePreserveKeys = (options: {
   native?: boolean;
+  env?: NodeJS.ProcessEnv;
 }) => Promise<PreparedSessionMaintenancePreserveKeys>;
 
 export type PreparedSessionMaintenancePreservation = {
@@ -44,7 +43,6 @@ export type PreparedSessionMaintenancePreservation = {
 
 const preserveKeysProviders = new Set<{ prepare: PrepareSessionMaintenancePreserveKeys }>();
 
-/** Registers a provider for session maintenance preserve keys. */
 export function registerSessionMaintenancePreserveKeysProvider(
   prepare: PrepareSessionMaintenancePreserveKeys,
 ): () => void {
@@ -55,7 +53,19 @@ export function registerSessionMaintenancePreserveKeysProvider(
   };
 }
 
-/** Resolves store keys owned by active work, including aliases sharing a backing session id. */
+registerSessionMaintenancePreserveKeysProvider(async ({ env }) => {
+  const publication = await prepareUnfinishedGitHubPublicationKeys(env);
+  return {
+    capture() {
+      if (!publication.isCurrent()) {
+        throw new SqliteSessionMutationConflictError("unfinished GitHub publications changed");
+      }
+      return publication.sessionKeys;
+    },
+    dispose() {},
+  };
+});
+
 export function collectActiveSessionWorkAdmissionKeys(params: {
   storePath: string;
   store: Record<string, SessionEntry>;
@@ -66,13 +76,14 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
   return keys.size > 0 ? keys : undefined;
 }
 
-/** Prepare storage-backed providers before workers acquire their transaction permit. */
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
   options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
+  storePaths: Iterable<string> = [storePath],
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
-  const personalPins = await preparePersonalSessionPins({ env: target?.env ?? options.env });
+  const env = target?.env ?? options.env;
+  const personalPins = await preparePersonalSessionPins({ env });
   const registrations = [...preserveKeysProviders];
   const prepared: PreparedSessionMaintenancePreserveKeys[] = [];
   let disposed = false;
@@ -98,7 +109,7 @@ export async function prepareSessionMaintenancePreservation(
   };
   try {
     for (const registration of registrations) {
-      prepared.push(await registration.prepare(options));
+      prepared.push(await registration.prepare({ ...options, env }));
       assertProvidersCurrent();
     }
     const capture = (
@@ -127,12 +138,20 @@ export async function prepareSessionMaintenancePreservation(
         addSessionMaintenancePreserveKeys(keys, values);
       }
       assertProvidersCurrent();
+      const work = new Set<string>();
+      const lifecycle = new Set<string>();
+      for (const scope of storePaths) {
+        for (const id of collectSessionControllerTargets(undefined, scope).get(scope) ?? []) {
+          work.add(id);
+        }
+        for (const id of collectSessionMutationIdentities(scope)) {
+          lifecycle.add(id);
+        }
+      }
       return {
         providerKeys: [...keys].toSorted(),
-        workIdentities: [
-          ...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? []),
-        ].toSorted(),
-        lifecycleIdentities: collectSessionMutationIdentities(storePath),
+        workIdentities: [...work].toSorted(),
+        lifecycleIdentities: [...lifecycle].toSorted(),
         ...(archivingDeferred ? { archivingDeferred: true as const } : {}),
       };
     };
@@ -147,7 +166,6 @@ export async function prepareSessionMaintenancePreservation(
   }
 }
 
-/** Collects runtime, active-work, and lifecycle keys protected from automatic maintenance. */
 export async function collectSessionMaintenancePreserveKeysForStore(params: {
   storePath: string;
   store: Record<string, SessionEntry>;

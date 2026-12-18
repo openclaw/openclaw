@@ -39,7 +39,6 @@ export function parseCodexCatalogTranscriptPage(value: unknown): TranscriptPage 
   return transcriptPageSchema.parse(value);
 }
 
-/** Enrich local and released-node source pages once, without changing their rows or cursor. */
 export function projectCodexCatalogTranscriptPageForDisplay(page: TranscriptPage): TranscriptPage {
   const projected: TranscriptPage = {
     ...page,
@@ -48,11 +47,9 @@ export function projectCodexCatalogTranscriptPageForDisplay(page: TranscriptPage
       if (!native) {
         return item;
       }
-      // The source owns bounded text and identity; display facts do not replace them.
       return { ...item, ...codexCatalogDisplayFacts(native) };
     }),
   };
-  // Released nodes already chose their cursor. Never remove their source rows.
   return fitDisplayInputsToNodeTransport(projected) ? projected : page;
 }
 
@@ -71,8 +68,6 @@ function projectTranscriptPage(
 }
 
 function pageFitsNodeTransport(page: TranscriptPage): boolean {
-  // node.invoke carries JSON inside payloadJSON. Bound that representation before sending,
-  // while retaining the full native raw item for non-UI consumers.
   return (
     Buffer.byteLength(JSON.stringify({ payloadJSON: JSON.stringify(page) }), "utf8") <=
     MAX_TRANSCRIPT_PAGE_BYTES
@@ -83,8 +78,6 @@ function fitDisplayInputsToNodeTransport(page: TranscriptPage): boolean {
   if (pageFitsNodeTransport(page)) {
     return true;
   }
-  // Inputs duplicate native raw fields; optional presentation must not evict
-  // source history or make a previously readable single item unreadable.
   for (const item of page.items) {
     if (item.toolDetails !== undefined) {
       delete item.toolDetails;
@@ -135,7 +128,6 @@ function decodeTurnItemCursor(cursor?: string): { turnCursor?: string; itemId?: 
   return { turnCursor: value[0], itemId: value[1] };
 }
 
-/** Legacy stores expose only turn cursors; an item identity preserves paging across appends. */
 export async function readLegacyCodexTranscriptPage(
   readTurns: ReadTurns,
   request: TranscriptRequest,
@@ -184,7 +176,6 @@ export async function readLegacyCodexTranscriptPage(
   return bounded;
 }
 
-/** Uses the native store's item cursor whenever that store supports item history. */
 export async function readCodexCatalogTranscriptPage(
   control: CodexSessionCatalogControl,
   request: TranscriptRequest,
@@ -211,7 +202,6 @@ export async function readCodexCatalogTranscriptPage(
     if (fittingCount < 1) {
       throw new Error("Codex chat history item exceeds the safe response size");
     }
-    // The native cursor must describe exactly the delivered entries. Never slice and retain it.
     limit = fittingCount;
   }
 }

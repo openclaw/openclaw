@@ -1,3 +1,4 @@
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   withSystemAgentTemplateGateway,
   type SystemAgentTemplateGateway,
@@ -11,7 +12,6 @@ import {
 } from "./templates-add.js";
 import type { GatewayRequestHandler } from "./types.js";
 
-/** Keep Template effects on the requesting administrator, including after approval. */
 export function withSystemAgentTemplateRequests(
   handler: GatewayRequestHandler,
 ): GatewayRequestHandler {
@@ -31,7 +31,13 @@ export function withSystemAgentTemplateRequests(
         );
       }
     };
+    const caller = getGatewayToolCallerIdentity();
     const gateway: SystemAgentTemplateGateway = {
+      ...(caller?.sessionFullAccessConsent &&
+      caller.fullPermission !== false &&
+      caller.assertAutoApproveChangesCurrent
+        ? { sessionFullAccessConsent: true as const }
+        : {}),
       review: async (params) => {
         assertCurrent();
         const result = await planTemplateAddForRequest({ ...options, params }).catch(

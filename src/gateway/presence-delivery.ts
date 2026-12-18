@@ -18,7 +18,6 @@ export function createPresenceReset(
   presence: SystemPresence[],
   version: number,
 ): PresenceReset {
-  // Projection preserves source ordering; only watched-session fields change.
   return { reset: true, version, presence, keys: source.map(getSystemPresenceKey) };
 }
 
@@ -28,8 +27,6 @@ export type PresenceDelivery = {
   mode: "delta" | "reset";
 };
 
-// Source and projected rosters are immutable publication snapshots. Weak keys end
-// preparation with that publication and never retain a recipient's old baselines.
 const publications = new WeakMap<
   SystemPresence[],
   {
@@ -59,7 +56,6 @@ export function createPresenceBroadcast(
   if (!prepare) {
     throw new Error("presence recipient projection unavailable");
   }
-  // The publisher freezes its plain wrapper. Other inputs retain per-send source reads.
   const ownedPayload =
     Object.isFrozen(payload) &&
     Reflect.ownKeys(payload).length === 1 &&
@@ -67,7 +63,6 @@ export function createPresenceBroadcast(
   const project = prepare(payload.presence);
   let fragments: Map<SystemPresence[], Buffer> | undefined;
   return (client: GatewayWsClient, stateVersion?: { presence?: number }) => {
-    // Read the source before checking the recipient's current session authority.
     const projected = ownedPayload ? undefined : { ...payload, presence: project(client) };
     const presence = projected?.presence ?? project(client);
     const version = acceptsPresenceDeltas(client) ? stateVersion?.presence : undefined;
@@ -86,7 +81,6 @@ export function createPresenceBroadcast(
   };
 }
 
-/** Prepare from the live recipient projection; commit only after socket.send accepts the frame. */
 export function preparePresenceDelivery(
   client: GatewayWsClient,
   source: SystemPresence[],
@@ -135,7 +129,6 @@ export function preparePresenceDelivery(
       if (!before) {
         delta.upsert.push({ key, presence: row });
       } else if (before !== row) {
-        // Compare the projected wire fields; undefined is omitted by JSON.
         const previousFields: Record<string, unknown> = before;
         const currentFields: Record<string, unknown> = row;
         const set: Partial<SystemPresence> = {};
@@ -162,8 +155,6 @@ export function preparePresenceDelivery(
     const deltaJSON = JSON.stringify(delta);
     const deltaBytes = Buffer.byteLength(deltaJSON);
     const reset = audience.reset;
-    // Every projected row contains at least these two wire fields. Small deltas
-    // can win without serializing the roster just to measure its reset size.
     if (
       deltaBytes < presence.length * '{"ts":0,"text":""}'.length ||
       deltaBytes <

@@ -4,7 +4,6 @@ import { isMainThread, threadId } from "node:worker_threads";
 
 const redactionPerformance = channel("openclaw.redaction");
 
-/** The capture subscriber receives counts and synchronous CPU time, never text or patterns. */
 export function startRedactionMeasurement(operation: "text" | "log-record") {
   if (!redactionPerformance.hasSubscribers) {
     return undefined;

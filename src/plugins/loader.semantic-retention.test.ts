@@ -91,7 +91,6 @@ it.each(["manifest", "config"] as const)(
         },
       },
     };
-    // Gateway replacement first plans without modules, then registers the candidate.
     for (const loadModules of [false, true]) {
       const next = loadOpenClawPlugins({ ...reordered, loadModules });
       registries.push(next);
@@ -110,7 +109,6 @@ it.each(["manifest", "config"] as const)(
       });
       expect(respond).toHaveBeenCalledWith(true, "available", undefined, undefined);
     }
-    // An ordered setting or real manifest value still invalidates registration.
     const changed = loadOpenClawPlugins({
       ...reordered,
       loadModules: false,
@@ -175,7 +173,6 @@ it("retains an untracked plugin across Control UI rebuilds, not declaration chan
     );
   };
   const load = (loadModules = true, previousRegistry = registries.at(-1)) => {
-    // Each reload reads fresh disk metadata, as the Gateway's plugin operation does.
     const cache = createPluginCache();
     caches.push(cache);
     const registry = withPluginCache(cache, () =>
@@ -214,13 +211,11 @@ it("retains an untracked plugin across Control UI rebuilds, not declaration chan
   const handler = initial.gatewayHandlers["ui-retention.probe"];
   assert(record && handler);
   writeManifest("build-b");
-  // Gateway replacement plans without modules, then registers against the same published registry.
   for (const loadModules of [false, true]) {
     const next = load(loadModules, initial);
     expect.soft(next.plugins.find((entry) => entry.id === plugin.id)).toBe(record);
     expect.soft(next.gatewayHandlers["ui-retention.probe"]).toBe(handler);
   }
-  // Declaration presence decides whether the browser catalog serves the record at all.
   let current = record;
   for (const build of [undefined, "build-c"]) {
     writeManifest(build);

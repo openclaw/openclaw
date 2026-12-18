@@ -1,5 +1,3 @@
-// Signed requests to Discovery: the Gateway signs with K_gw, owner/member devices with D.
-// No bearer secrets for Gateways; possession of the registered key is the credential.
 import {
   base64urlToBytes,
   bytesToBase64url,
@@ -18,18 +16,14 @@ import {
   type IrohEndpointKey,
 } from "../keys.js";
 
-/** Request header carrying the signature. */
 export const DISCOVERY_SIGNATURE_HEADER = "openclaw-signature";
-/** Accepted clock skew for signed requests, seconds. */
 export const DISCOVERY_SIGNATURE_MAX_SKEW = 300;
 
 const REQUEST_DOMAIN = "openclaw/discovery-request/v1\0";
 const PEER_KEY_PROOF_DOMAIN = "openclaw/peer-key-proof/v1\0";
 
-/** The parts of an HTTP request covered by the signature. `path` includes the query string. */
 export type SignedRequestParts = { method: string; path: string; body: Uint8Array; ts: number };
 
-/** Signing input: domain || JCS({ body_sha256, method, path, ts }). */
 export async function discoveryRequestSigningInput(parts: SignedRequestParts): Promise<Bytes> {
   const digest = bytesToHex(await sha256(parts.body));
   return concatBytes(
@@ -45,7 +39,6 @@ export async function discoveryRequestSigningInput(parts: SignedRequestParts): P
   );
 }
 
-/** Returns the `OpenClaw-Signature` header value: `keyid=<ed25519:hex>,ts=<unix>,sig=<base64url>`. */
 export async function signDiscoveryRequest(
   parts: SignedRequestParts,
   signer: StatementSigner,
@@ -54,17 +47,10 @@ export async function signDiscoveryRequest(
   return `keyid=${formatEd25519PublicKey(signer.publicKey)},ts=${parts.ts},sig=${bytesToBase64url(sig)}`;
 }
 
-/** Result of {@link verifyDiscoveryRequest}. */
 export type RequestSignatureCheck =
   | { ok: true; keyid: Ed25519PublicKey }
   | { ok: false; code: "unauthorized"; detail: string };
 
-/**
- * Verifies a signed request. The caller then checks that `keyid` is the key it expects
- * (the claw's registered K_gw, a bound device D, or node W represented as ed25519:).
- * Replays inside the skew window are possible; endpoints that change state are idempotent
- * or sequence-checked.
- */
 export async function verifyDiscoveryRequest(
   parts: Omit<SignedRequestParts, "ts">,
   header: string | null,
@@ -82,7 +68,6 @@ export async function verifyDiscoveryRequest(
     return { ok: false, code: "unauthorized", detail: "stale or invalid signature" };
   }
   const input = await discoveryRequestSigningInput({ ...parts, ts });
-  // The signature is untrusted: a noncanonical encoding fails here, inside the refusal.
   let verified: boolean;
   try {
     verified = await verifyEd25519(rawPublicKey(keyid), input, base64urlToBytes(sigText));
@@ -95,7 +80,6 @@ export async function verifyDiscoveryRequest(
   return { ok: true, keyid };
 }
 
-/** What a device proves when it binds a peer key W to its account at Discovery. */
 export type PeerKeyProofParts = {
   account_id: string;
   device_pub: Ed25519PublicKey;
@@ -103,12 +87,10 @@ export type PeerKeyProofParts = {
   ts: number;
 };
 
-/** Signing input for the W possession proof (signed with the iroh secret key, which is Ed25519). */
 export function peerKeyProofInput(parts: PeerKeyProofParts): Bytes {
   return concatBytes(utf8(PEER_KEY_PROOF_DOMAIN), utf8(canonicalize(parts)));
 }
 
-/** Verifies a W possession proof (base64url signature by the peer key). */
 export async function verifyPeerKeyProof(
   parts: PeerKeyProofParts,
   proof: string,

@@ -10,7 +10,6 @@ export type PluginCompatRecord<Code extends string = string> = {
     | "provider"
     | "sdk"
     | "setup";
-  // Untouched #164265 records still carry these retired inventory fields.
   introduced?: string;
   deprecated?: string;
   warningStarts?: string;

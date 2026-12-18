@@ -92,10 +92,6 @@ export async function prepareSessionPatchExecutionPermissionChange(
             sessionId: params.existingEntry.sessionId,
           })
         : { ok: true as const };
-    if (!permission.ok) {
-      authority.release();
-      return permission;
-    }
     return {
       ...permission,
       validate: () => validatePermissionAuthority() ?? validate?.(),
@@ -117,7 +113,6 @@ export async function prepareSessionPatchSandboxChange(
   return () => validateSessionPatchSandboxChange(params);
 }
 
-/** Check authority and idle execution at the synchronous write boundary. */
 function validateSessionPatchSandboxChange(params: {
   client: GatewayClient | null;
   context: SessionWorkerPlacementContext;
@@ -146,7 +141,8 @@ function validateSessionPatchSandboxChange(params: {
     grantingConsent &&
     (!params.existingEntry ||
       params.patch.expectedSessionId !== params.existingEntry.sessionId ||
-      params.patch.expectedLifecycleRevision !== params.existingEntry.lifecycleRevision)
+      (params.patch.expectedLifecycleRevision ?? null) !==
+        (params.existingEntry.lifecycleRevision ?? null))
   ) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,

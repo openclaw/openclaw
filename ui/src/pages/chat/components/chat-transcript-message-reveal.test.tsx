@@ -85,7 +85,6 @@ it.each([
       renderRows(rows);
       await commitLayout();
       bubbles = [...container.querySelectorAll(".chat-bubble")];
-      // A projected predecessor stays outside the flow until its native size arrives.
       expect(bubbles[0]!.classList.contains("chat-bubble--reply-target")).toBe(false);
       emitTranscriptResize(bubbles[0]!.closest(".chat-virtual-row")!, 800, 100);
       await commitLayout();
@@ -142,12 +141,14 @@ it("waits for a parked reply row to enter the active range before reading its ge
     const measure = vi.fn(() => new DOMRect(0, 0, 800, 600));
     target.getBoundingClientRect = measure;
     virtualRow.dataset.preparedRow = "true";
+    virtualRow.style.opacity = "0";
     expect(transcript.revealMessage("first")).toBe(true);
     await commitLayout();
     expect(measure).not.toHaveBeenCalled();
     expect(target.classList.contains("chat-bubble--reply-target")).toBe(false);
 
     delete virtualRow.dataset.preparedRow;
+    virtualRow.style.opacity = "";
     renderRows(rows);
     await commitLayout();
     expect(measure).toHaveBeenCalled();

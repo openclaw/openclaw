@@ -17,6 +17,7 @@ export type CrabboxLeaseLifetime = {
   expiresAtMs?: number;
   idleTimeoutMs?: number;
   maxLifetimeMs?: number;
+  defaultLifetimeMs?: number;
   runtimeExtension?: boolean;
   extension?: string;
   createdAtMs?: number;
@@ -47,6 +48,7 @@ export function parseCrabboxLeaseLifetime(value: Record<string, unknown>): Crabb
       parseCrabboxDurationMs(value.idleTimeout) ?? positiveSeconds(value.idleTimeoutSeconds),
     maxLifetimeMs:
       parseCrabboxDurationMs(value.maxLifetime) ?? positiveSeconds(policy.maxTTLSeconds),
+    defaultLifetimeMs: positiveSeconds(policy.defaultTTLSeconds),
     runtimeExtension:
       typeof policy.runtimeExtension === "boolean" ? policy.runtimeExtension : undefined,
     extension: nonEmptyString(policy.extension),

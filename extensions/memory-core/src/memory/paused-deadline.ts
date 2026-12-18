@@ -14,7 +14,6 @@ export function createPausedDeadline(params: {
   control?: MemorySearchDeadlineControl;
   expire: () => void;
 }) {
-  // setTimeout is monotonic. A wall-clock jump must not consume or invent pause budget.
   const now = () => performance.now();
   let remainingMs = params.timeoutMs;
   let segmentStartedAt = now();
@@ -41,7 +40,6 @@ export function createPausedDeadline(params: {
         timer = undefined;
       }
       remainingMs = Math.max(0, remainingMs - (now() - segmentStartedAt));
-      // An already-consumed budget cannot gain time by entering an exempt phase.
       if (remainingMs === 0) {
         params.expire();
       }
@@ -68,9 +66,7 @@ export function createPausedDeadline(params: {
 export async function runEmbeddingOperationWithTimeout<T>(params: {
   timeoutMs: number;
   message: string;
-  /** Caller-owned cancellation, merged with the per-call watchdog abort. */
   signal?: AbortSignal;
-  /** Managed readiness pauses this watchdog, while caller cancellation stays active. */
   deadlineControl?: MemorySearchDeadlineControl;
   run: (signal: AbortSignal) => Promise<T>;
 }): Promise<T> {
@@ -99,7 +95,6 @@ export async function runEmbeddingOperationWithTimeout<T>(params: {
     const operation = params.run(signal);
     const result = await Promise.race([operation, timeout.promise]);
     params.signal?.throwIfAborted();
-    // An overdue watchdog can run after provider success following an event-loop stall.
     if (deadline.isExpired()) {
       controller.abort(timeoutError);
       throw timeoutError;

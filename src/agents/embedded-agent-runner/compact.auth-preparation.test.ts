@@ -8,6 +8,8 @@ import {
   clearRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "../auth-profiles/runtime-snapshots.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import {
   contextEngineCompactMock,
@@ -103,7 +105,7 @@ it.each(["lookup", "hook", "allowed"] as const)(
         model: "gpt-primary",
         trigger: "budget",
         abortSignal: controller.signal,
-        config: { agents: { defaults: { compaction: { model: "openai/gpt-primary" } } } },
+        config: {},
       }),
     );
     expect(getApiKeyForModelMock).toHaveBeenCalled();
@@ -195,16 +197,14 @@ it.each(["direct", "queued"] as const)(
     vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
     const params = {
       ...baseParams,
-      provider: "openai",
-      model: "gpt-primary",
+      provider: "summary",
+      model: "compact-model",
       trigger: "budget" as const,
       forcePreflight: true,
-      preflightRequired: true,
       config: {
         agents: {
           defaults: {
-            model: { primary: "openai/gpt-primary", fallbacks: ["openai/gpt-fallback"] },
-            compaction: { model: "summary/compact-model" },
+            model: { primary: "summary/compact-model", fallbacks: ["openai/gpt-fallback"] },
           },
         },
       },
@@ -232,22 +232,40 @@ it.each(["direct", "queued"] as const)(
   },
 );
 
-it("compacts through the configured fallback when the primary profile is cooling down", async () => {
+it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async (mode) => {
+  const sameRoute = mode !== "cross-provider";
+  const sessionPin = mode === "user-pin";
+  const backupProvider = sameRoute ? "primary" : "backup";
+  const backupProfileId = sameRoute ? "primary:backup" : "backup:default";
   const baseParams = await prepareCompactionParams();
   const agentDir = join(baseParams.workspaceDir, "agent");
-  const authStore = {
-    version: 1 as const,
+  const authStore: AuthProfileStore = {
+    version: 1,
     profiles: {
       "primary:default": createApiKeyCredential("primary", "test-primary-key"),
-      "backup:default": createApiKeyCredential("backup", "test-backup-key"),
+      [backupProfileId]: createApiKeyCredential(backupProvider, "test-backup-key"),
     },
-    usageStats: {
-      "primary:default": {
-        cooldownUntil: Date.now() + 3_600_000,
-        cooldownReason: "rate_limit" as const,
-      },
-    },
+    order: { primary: ["primary:default"] },
+    usageStats: sessionPin
+      ? {}
+      : {
+          "primary:default": {
+            cooldownUntil: Date.now() + 3_600_000,
+            cooldownReason: "rate_limit",
+          },
+        },
   };
+  const runtimeAuthPlan = sameRoute
+    ? prepareAgentRuntimeAuth({
+        provider: "primary",
+        modelId: "model",
+        harnessId: "openclaw",
+        sessionAuthProfileId: sessionPin ? "primary:default" : undefined,
+        sessionAuthProfileSource: sessionPin ? "user" : undefined,
+        authProfileStore: { ...authStore, usageStats: {} },
+        env: {},
+      }).plan
+    : undefined;
   prepareSharedAuthStoreOwnershipForNative();
   setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
   onTestFinished(() => {
@@ -258,6 +276,9 @@ it("compacts through the configured fallback when the primary profile is cooling
     info: { ownsCompaction: false },
     compact: vi.fn(delegateCompactionToRuntime),
   });
+  if (sessionPin) {
+    sessionCompactImpl.mockRejectedValueOnce(new Error("404 The model `model` does not exist"));
+  }
 
   const result = await runOwnedCompaction(() =>
     compactEmbeddedAgentSession({
@@ -265,21 +286,35 @@ it("compacts through the configured fallback when the primary profile is cooling
       agentDir,
       provider: "primary",
       model: "model",
+      authProfileId: sessionPin ? "primary:default" : undefined,
+      authProfileIdSource: sessionPin ? "user" : undefined,
+      runtimeAuthPlan,
       trigger: "budget",
-      forcePreflight: true,
-      preflightRequired: true,
-      preflightCompactionTrigger: "transcript_bytes",
       config: {
         agents: {
-          defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
+          defaults: {
+            model: {
+              primary: "primary/model",
+              fallbacks: [
+                sessionPin
+                  ? "primary/larger@primary:backup"
+                  : sameRoute
+                    ? "primary/model@primary:backup"
+                    : "backup/model",
+              ],
+            },
+          },
         },
       },
     }),
   );
 
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
-  expect(sessionCompactImpl).toHaveBeenCalledOnce();
-  expect(getApiKeyForModelMock).toHaveBeenCalledWith(
-    expect.objectContaining({ profileId: "backup:default" }),
+  expect(sessionCompactImpl).toHaveBeenCalledTimes(sessionPin ? 2 : 1);
+  expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      profileId: sessionPin ? "primary:default" : backupProfileId,
+      model: expect.objectContaining({ id: sessionPin ? "larger" : "model" }),
+    }),
   );
 });

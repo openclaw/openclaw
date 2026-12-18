@@ -79,7 +79,6 @@ it("cancels oversized provider response streams before buffering them fully", as
   });
   await expectFailure(openAiGuard(async () => streamed.response).classify(request));
   expect(streamed.wasCanceled()).toBe(true);
-  // Four 64 KiB chunks fit; allow the overflow chunk plus one queued chunk.
   expect(streamed.getReadCount()).toBeLessThanOrEqual(6);
 });
 

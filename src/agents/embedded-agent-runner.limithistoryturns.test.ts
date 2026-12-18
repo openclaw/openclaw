@@ -31,6 +31,29 @@ describe("limitHistoryTurns", () => {
     }
   });
 
+  it("keeps a quoted scheduler notice with the user turn it precedes", () => {
+    const prior = makeTurns(1);
+    const notice = castAgentMessage({
+      role: "user",
+      synthetic: true,
+      content: [{ type: "text", text: "Scheduler notice shown to the user" }],
+      timestamp: 2,
+    });
+    const reply = { role: "user" as const, content: "Fix it", timestamp: 3 };
+    const answer = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Resumed." }],
+      timestamp: 4,
+    });
+    const messages = [...prior, notice, reply, answer];
+    expect(limitHistoryTurns(messages, 1)).toBe(messages);
+    const followUp = { role: "user" as const, content: "And the other one?", timestamp: 5 };
+    expect(limitHistoryTurns([...messages, followUp], 1)).toEqual([followUp]);
+    expect(limitHistoryTurns([...makeTurns(1), ...messages, followUp], 2)).toEqual([
+      ...messages.slice(2),
+      followUp,
+    ]);
+  });
+
   it("keeps summary-only history", () => {
     const messages = [
       castAgentMessage({

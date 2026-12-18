@@ -1,4 +1,3 @@
-// Subagent delivery-state tests cover current registry record normalization.
 import { describe, expect, it } from "vitest";
 import {
   completeRequesterSettleWakeState,
@@ -6,7 +5,7 @@ import {
 } from "./subagent-delivery-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-function baseRun(overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
+function baseRun(overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
   return {
     runId: "run-1",
     childSessionKey: "agent:main:subagent:child",

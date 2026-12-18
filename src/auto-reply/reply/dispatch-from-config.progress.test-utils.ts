@@ -1,4 +1,3 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { MsgContext } from "../templating.js";
@@ -42,6 +41,7 @@ beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   const verboseConfig = withVerboseDefault(emptyConfig);
   const createDirectCtx = (overrides: Partial<MsgContext> = {}) =>
@@ -54,7 +54,6 @@ describe("dispatchReplyFromConfig", () => {
   ] as const)(
     "delivers admitted run verbosity $override instead of stored $stored",
     async ({ stored, override, expected }) => {
-      setNoAbort();
       sessionStoreMocks.currentEntry = {
         sessionId: "session",
         updatedAt: 0,
@@ -85,7 +84,6 @@ describe("dispatchReplyFromConfig", () => {
   );
 
   it("clears an earlier admitted verbosity override for an inherited queued run", async () => {
-    setNoAbort();
     await using session = await createDispatchVerboseSession(
       "agent:main:telegram:direct:U1",
       "off",
@@ -115,7 +113,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps verbose commentary in the channel draft when that draft owns progress", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
     const onItemEvent = vi.fn();
@@ -164,7 +161,6 @@ describe("dispatchReplyFromConfig", () => {
   ] as const)(
     "routes $surface commentary through one owner with verbose $verboseLevel",
     async ({ surface, verboseLevel, nextVerboseLevel, durableCommentary }) => {
-      setNoAbort();
       sessionStoreMocks.currentEntry = {
         verboseLevel,
       };
@@ -253,7 +249,6 @@ describe("dispatchReplyFromConfig", () => {
   ] as const)(
     "threads $name session-stable source delivery mode to reply runs",
     async ({ cfg, expectedUserRequestMode, expectedStableMode }) => {
-      setNoAbort();
       const dispatcher = createDispatcher();
       type CapturedReplyOptions = GetReplyOptions & {
         sessionPromptSourceReplyDeliveryMode?: GetReplyOptions["sourceReplyDeliveryMode"];
@@ -307,7 +302,6 @@ describe("dispatchReplyFromConfig", () => {
   );
 
   it("forwards channel-owned room-event progress callbacks while source delivery is suppressed", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -375,7 +369,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards direct native progress callbacks while verbose is off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
@@ -433,7 +426,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers tool summaries in forum topic sessions when verbose is enabled", async () => {
-    setNoAbort();
     const cfg = withVerboseDefault(automaticGroupReplyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -455,7 +447,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers native tool summaries and tool media", async () => {
-    setNoAbort();
     const cfg = verboseConfig;
     const dispatcher = createDispatcher();
     const ctx = createDirectCtx({ CommandSource: "native" });
@@ -484,7 +475,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("bypasses final TTS for status notices", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
@@ -507,7 +497,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("renders the first plan update as a status notice without generic working statuses", async () => {
-    setNoAbort();
     const cfg = verboseConfig;
     const dispatcher = createDispatcher();
     const ctx = createDirectCtx();
@@ -533,7 +522,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps prepared notes in drafts and the generic receipt in verbose notices", async () => {
-    setNoAbort();
     const cfg = withVerboseDefault(emptyConfig);
     const dispatcher = createDispatcher();
     await dispatchReplyFromConfig({
@@ -558,7 +546,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("sends only one plan status notice per reply run", async () => {
-    setNoAbort();
     const cfg = verboseConfig;
     const dispatcher = createDispatcher();
     const ctx = createDirectCtx();
@@ -589,7 +576,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers Slack non-DM verbose progress when verbose is enabled", async () => {
-    setNoAbort();
     const cfg = {
       ...emptyConfig,
       messages: automaticGroupReplyConfig.messages,
@@ -629,7 +615,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses plan notices when session verbose is off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = verboseConfig;
     const dispatcher = createDispatcher();
@@ -657,7 +642,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses text-only tool summaries when preview tool-progress suppression is enabled", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = createDirectCtx();
@@ -680,7 +664,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps failed tools compact when preview tool-progress suppression is enabled", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const onCommandOutput = vi.fn();
     const cfg = emptyConfig;
@@ -730,7 +713,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps message-tool-only failed tool output compact in normal verbose mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const onCommandOutput = vi.fn();
     const cfg = emptyConfig;
@@ -777,7 +759,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("hides message-tool-only error text without a progress callback", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
@@ -805,7 +786,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows message-tool-only failed tool output in verbose full mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "full" });
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
@@ -838,7 +818,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards failed command progress in regular verbose mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const onCommandOutput = vi.fn();
@@ -871,7 +850,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("preserves declined failed progress callback results", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const onCommandOutput = vi.fn(async () => false as const);
@@ -915,7 +893,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards failed group tool progress in regular verbose mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const onItemEvent = vi.fn();
@@ -952,7 +929,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps earlier failed progress hidden when verbose turns on later", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "off" });
     const dispatcher = createDispatcher();
     const onCommandOutput = vi.fn();
@@ -988,7 +964,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers text-only tool summaries when verbose overrides preview suppression", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
@@ -1012,7 +987,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps channel-hidden tool progress suppressed when verbose is enabled", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
     const onToolResult = vi.fn(() => false);
@@ -1048,4 +1022,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

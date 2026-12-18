@@ -24,7 +24,7 @@ import {
   type inspectSessionBindingByConversation,
   prepareSessionBindingInspections,
 } from "../infra/outbound/session-binding-service.js";
-import { getGlobalPluginRegistry } from "../plugins/hook-runner-global.js";
+import { hasActivePluginClaimOwner } from "../plugins/hook-runner-global.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { normalizeRouteBindingId } from "../routing/binding-scope.js";
@@ -45,14 +45,6 @@ type ConversationRouteCandidate = Pick<
 type ConversationRouteEligibility = "eligible" | "denied" | "unavailable";
 
 type RouteOwnerResolution = { kind: "available"; agentId?: string } | { kind: "unavailable" };
-
-function hasActivePluginClaimOwner(pluginId: string): boolean {
-  return (
-    getGlobalPluginRegistry()?.typedHooks.some(
-      (hook) => hook.pluginId === pluginId && hook.hookName === "inbound_claim",
-    ) === true
-  );
-}
 
 type PluginRouteOwnerResolver = NonNullable<
   ChannelMessagingAdapter["resolveConversationRouteOwner"]
@@ -185,9 +177,6 @@ function bindingPeerCouldMatchConversation(
   binding: ReturnType<typeof listRouteBindings>[number],
   conversation: ConversationRouteCandidate,
 ): boolean {
-  // Before routePeer persistence, migration derived peerId from the delivery target, so topic
-  // rows retain their parent chat there. Current child peers always carry observed parent context.
-  // Treating every same-kind peer as a possible parent would let unrelated bindings deny valid routes.
   const peer = binding.match.peer;
   if (!peer) {
     return true;
@@ -258,7 +247,6 @@ function finishRouteEligibility(
     : "eligible";
 }
 
-/** Prepare native reads once; effect callbacks only consume owner-held facts and receipt invalidation. */
 export async function prepareConversationRouteEligibilitiesForAgent(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -270,10 +258,32 @@ export async function prepareConversationRouteEligibilitiesForAgent(params: {
     conversation,
   }));
   const releases: Array<() => void> = [];
+  let eligibilityPhase: object | undefined;
   const inspectBindings = async (refs: Parameters<typeof prepareSessionBindingInspections>[0]) => {
     const snapshot = await prepareSessionBindingInspections(refs);
     releases.push(snapshot.dispose);
-    return () => snapshot.inspect();
+    let cached: ReturnType<typeof snapshot.inspect> | undefined;
+    let cachedPhase: object | undefined;
+    return () => {
+      if (eligibilityPhase && cached && cachedPhase === eligibilityPhase) {
+        return cached;
+      }
+      const inspected = snapshot.inspect();
+      if (eligibilityPhase) {
+        cached = inspected;
+        cachedPhase = eligibilityPhase;
+      }
+      return inspected;
+    };
+  };
+  const readEligibilityPhase = <T>(read: () => T): T => {
+    const previous = eligibilityPhase;
+    eligibilityPhase = {};
+    try {
+      return read();
+    } finally {
+      eligibilityPhase = previous;
+    }
   };
   try {
     const groups = new Map<
@@ -313,46 +323,54 @@ export async function prepareConversationRouteEligibilitiesForAgent(params: {
       }
       indexes.forEach((index, position) => resolvers.set(index, selected[position]!));
     }
-    const prepared = inputs.map((input, index) => {
-      const resolver = resolvers.get(index);
-      const owner = resolvePluginRouteOwner(input.config, input.conversation, resolver);
-      if (owner) {
-        return { kind: "plugin" as const, resolver };
-      }
-      const route = resolveConfiguredRouteOwner(
-        input.config,
-        input.conversation,
-        input.conversation.routeContext,
-      );
-      return route
-        ? {
-            kind: "binding" as const,
-            ...prepareGenericRoute({ ...input, route, context: input.conversation.routeContext }),
-          }
-        : { kind: "denied" as const };
-    });
+    const prepared = readEligibilityPhase(() =>
+      inputs.map((input, index) => {
+        const resolver = resolvers.get(index);
+        const owner = resolvePluginRouteOwner(input.config, input.conversation, resolver);
+        if (owner) {
+          return { kind: "plugin" as const, resolver };
+        }
+        const route = resolveConfiguredRouteOwner(
+          input.config,
+          input.conversation,
+          input.conversation.routeContext,
+        );
+        return route
+          ? {
+              kind: "binding" as const,
+              ...prepareGenericRoute({
+                ...input,
+                route,
+                context: input.conversation.routeContext,
+              }),
+            }
+          : { kind: "denied" as const };
+      }),
+    );
     const inspect = await inspectBindings(
       prepared.flatMap((entry) => (entry.kind === "binding" ? [entry.conversation] : [])),
     );
     return {
       read(): ConversationRouteEligibility[] {
-        for (const { channel, plugin } of plugins) {
-          if (channel && getLoadedChannelPlugin(channel) !== plugin) {
-            throw new Error("Conversation route owner changed. Retry the request.");
+        return readEligibilityPhase(() => {
+          for (const { channel, plugin } of plugins) {
+            if (channel && getLoadedChannelPlugin(channel) !== plugin) {
+              throw new Error("Conversation route owner changed. Retry the request.");
+            }
           }
-        }
-        const inspections = inspect();
-        let position = 0;
-        return prepared.map((entry, index) => {
-          if (entry.kind === "denied") {
-            return "denied";
-          }
-          const input = inputs[index]!;
-          const owner =
-            entry.kind === "plugin"
-              ? resolvePluginRouteOwner(input.config, input.conversation, entry.resolver)
-              : resolveInspectedGenericRouteOwner(entry.route, inspections[position++]!);
-          return owner ? finishRouteEligibility(input, owner) : "unavailable";
+          const inspections = inspect();
+          let position = 0;
+          return prepared.map((entry, index) => {
+            if (entry.kind === "denied") {
+              return "denied";
+            }
+            const input = inputs[index]!;
+            const owner =
+              entry.kind === "plugin"
+                ? resolvePluginRouteOwner(input.config, input.conversation, entry.resolver)
+                : resolveInspectedGenericRouteOwner(entry.route, inspections[position++]!);
+            return owner ? finishRouteEligibility(input, owner) : "unavailable";
+          });
         });
       },
       dispose() {

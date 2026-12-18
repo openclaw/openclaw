@@ -81,6 +81,26 @@ function packagedRunner() {
   ]);
 }
 
+it.each([
+  { label: "inline whitespace", text: `head${" ".repeat(2048)}tail`, aggregated: undefined },
+  { label: "bare carriage returns", text: `head${"\r".repeat(2048)}tail`, aggregated: undefined },
+  { label: "large output", text: "synthetic row\n".repeat(20_000), aggregated: undefined },
+  { label: "aggregated whitespace", text: raw, aggregated: `head${" ".repeat(2048)}tail` },
+])("keeps $label out of the packaged reducer", async ({ text, aggregated }) => {
+  const original = {
+    content: [{ type: "text" as const, text }],
+    details: { status: "completed", exitCode: 0, aggregated },
+  };
+  const actual = await packagedRunner().applyToolResultMiddleware({
+    toolCallId: "tokenjuice-input-budget",
+    toolName: aggregated ? "gateway_exec" : "exec",
+    args: { command: "synthetic-build", workdir: tempDirs.make("tokenjuice-input-budget-") },
+    result: original,
+    isError: false,
+  });
+  expect(actual).toBe(original);
+});
+
 it("preserves the original result when the packaged reducer hits a malformed project rule", async () => {
   const workdir = tempDirs.make("tokenjuice-malformed-rule-");
   const rules = path.join(workdir, ".tokenjuice", "rules");
@@ -112,7 +132,7 @@ it.each([
     details: {
       status: "completed",
       exitCode: 0,
-      fullOutputPath: "/workspace/tokenjuice/full-output.txt",
+      spill: { path: "/workspace/tokenjuice/full-output.txt" },
     },
   },
 ])("keeps the host's original $label out of the packaged reducer", async ({ details, suffix }) => {

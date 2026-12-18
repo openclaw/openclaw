@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createOpenClawIdAuthority } from "./authority.js";
-import type { StoredClaw } from "./claw-store.js";
 import { linkedClaw, memoryStore, serviceFor, TEST_K_SRV } from "./openclaw-id.test-support.js";
 
-// The K_srv getter each tunnel child (re)start reads, as the service passes it.
 const runtime = vi.hoisted(() => ({
   boundEndpointKey: undefined as (() => string | undefined) | undefined,
 }));
@@ -34,8 +32,10 @@ describe("tunnel child restarts for a linked claw", () => {
         }
         return claw.store.read();
       },
-      write: async (next: StoredClaw) => {
-        await claw.store.write(next);
+      write: async (
+        ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof claw.store.write>
+      ) => {
+        await claw.store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
         if (uncertain) {
           throw new Error("acknowledgement lost");
         }
@@ -53,7 +53,6 @@ describe("tunnel child restarts for a linked claw", () => {
       uncertain = true;
       await expect(authority.recordDiscovery({ mailbox_cursor: "x" })).rejects.toThrow("uncertain");
       expect(authority.current()).toBeUndefined();
-      // Never the unlinked start, which would create or accept any endpoint key.
       expect(runtime.boundEndpointKey?.()).toBe(TEST_K_SRV);
     } finally {
       await service.stop();
@@ -94,10 +93,11 @@ describe("tunnel child restarts for a linked claw", () => {
           }
           return store.read();
         },
-        write: async (next: StoredClaw) => {
-          await store.write(next);
+        write: async (
+          ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof store.write>
+        ) => {
+          await store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
           if (uncertain) {
-            // Persistence completed, but the caller still sees the pre-write cached record.
             pinBeforeAcknowledgement = runtime.boundEndpointKey?.();
             throw new Error("acknowledgement lost");
           }

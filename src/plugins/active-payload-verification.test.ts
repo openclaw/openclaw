@@ -59,7 +59,6 @@ describe("filterRecordsToActive", () => {
   });
 
   it("retains a disabled trusted-source-linked official npm install (mirroring syncOfficialPluginInstalls policy)", () => {
-    // Trusted official installs stay authoritative even when disabled.
     const records = {
       codex: {
         source: "npm" as const,

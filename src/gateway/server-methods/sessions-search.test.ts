@@ -1,5 +1,3 @@
-/** Gateway session-search validation and agent-scoping tests. */
-
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";

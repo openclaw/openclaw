@@ -1,4 +1,5 @@
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
+import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
@@ -10,7 +11,10 @@ import type {
   ResponsesThinkingBlock,
   TextBlockReference,
 } from "./openai-responses-stream-terminal-internal.js";
-import type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
+import type {
+  OpenAIResponsesStreamEvent,
+  ResponsesStreamOptions,
+} from "./openai-responses-stream-types-internal.js";
 import { detachPartialSnapshot } from "./openai-transport-shared.js";
 
 export type ResponsesStreamOutputSlot<TMessage, TToolCall> =
@@ -49,13 +53,20 @@ type ResponsesOutputState = {
 
 export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTracker>;
 
-// Long hidden reasoning may emit only bookkeeping; Codex treats every SSE event as liveness.
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
-export function createResponsesOutputTracker(params: {
-  output: Pick<AssistantMessage, "content">;
-  canRetryIdentityConflict?: () => boolean;
-}) {
+export function createResponsesOutputTracker(
+  message: Pick<AssistantMessage, "content">,
+  options?: Pick<ResponsesStreamOptions, "canRetryIdentityConflict" | "onProviderToolResult">,
+) {
+  let observedSearches: Set<string> | undefined;
+  const observeCompletedSearch = (id: string): void => {
+    if (!options?.onProviderToolResult || !id || observedSearches?.has(id)) {
+      return;
+    }
+    (observedSearches ??= new Set()).add(id);
+    options.onProviderToolResult({ toolName: "web_search", resultContentSource: "network" });
+  };
   const outputs = new Map<string | number, ResponsesOutputState>();
   let currentEventType = "unknown";
   let providerToolObserved = false;
@@ -102,11 +113,11 @@ export function createResponsesOutputTracker(params: {
         ),
         eventType: currentEventType,
         retrySafe:
-          params.canRetryIdentityConflict?.() === true &&
+          options?.canRetryIdentityConflict?.() === true &&
           !providerToolObserved &&
           !visibleTextEmitted &&
           terminalAllowsRetry &&
-          !params.output.content.some((block) => block.type === "text" && block.text.length > 0),
+          !message.content.some((block) => block.type === "text" && block.text.length > 0),
       });
     }
     return output;
@@ -115,7 +126,6 @@ export function createResponsesOutputTracker(params: {
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {
         push(event) {
-          // A later snapshot can clear text that has already reached the consumer.
           visibleTextEmitted ||=
             (event.type === "text_delta" && event.delta.length > 0) ||
             (event.type === "text_end" && event.content.length > 0);
@@ -128,19 +138,34 @@ export function createResponsesOutputTracker(params: {
       outputSlots: Pick<ReturnType<typeof createResponsesOutputSlotTracker>, "resolveOutputItem">,
     ): boolean {
       currentEventType = event.type;
-      // An earlier conflict cannot establish whether a later terminal will reject the response.
       terminalAllowsRetry = false;
       if (
         event.type === "response.output_item.added" ||
         event.type === "response.output_item.done"
       ) {
         providerToolObserved ||= isResponsesProviderTool(event.item);
-      } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if (
+          event.type === "response.output_item.done" &&
+          event.item.type === "web_search_call" &&
+          event.item.status === "completed"
+        ) {
+          observeCompletedSearch(event.item.id);
+        }
+      } else if (event.type === "response.web_search_call.completed") {
+        providerToolObserved = true;
+        observeCompletedSearch(event.item_id);
+      } else if (
+        event.type === "response.completed" ||
+        event.type === "response.incomplete" ||
+        event.type === "response.failed"
+      ) {
         let terminalHasRefusal = false;
         for (const item of event.response.output ?? []) {
           providerToolObserved ||= isResponsesProviderTool(item);
-          terminalHasRefusal ||=
-            item.type === "message" && (item.content ?? []).some((part) => part.type === "refusal");
+          if (item.type === "web_search_call" && item.status === "completed") {
+            observeCompletedSearch(item.id);
+          }
+          terminalHasRefusal ||= isRefusalMessageItem(item);
         }
         terminalAllowsRetry =
           event.type === "response.completed" &&
@@ -149,8 +174,6 @@ export function createResponsesOutputTracker(params: {
           event.response.incomplete_details == null &&
           !terminalHasRefusal;
       }
-      // Physical activity always preserves liveness; only advancing output
-      // resets progress. Peek must not preempt the reducer's identity validators.
       if (event.type.endsWith(".delta") && "delta" in event) {
         return typeof event.delta === "string" && event.delta.length > 0;
       }
@@ -183,7 +206,6 @@ export function createResponsesOutputTracker(params: {
       };
       Object.assign(output, { contentIndex, completed });
       if (completedProse !== undefined) {
-        // Collapsed message items share a public block, not their completed prose.
         output.completedProse = completedProse;
       }
       if (item.call_id) {
@@ -193,8 +215,6 @@ export function createResponsesOutputTracker(params: {
         output.outputIndex = outputIndex;
         outputs.set(outputIndex, output);
       }
-      // Output positions survive encrypted ID rotation. Aliases retain the
-      // supported unindexed stream contract without owning lifecycle state.
       const key = identity(item);
       if (key !== undefined) {
         outputs.set(key, output);
@@ -212,14 +232,12 @@ export function appendResponsesPendingTextDelta<
   const offset = slot.pendingText?.length ?? 0;
   slot.pendingText = `${slot.pendingText ?? ""}${delta}`;
   const priorText = slot.collapseCandidate?.rendered.prose ?? "";
-  // Earlier deltas already matched; only compare the new overlap with the prior item.
   if (
     offset >= priorText.length ||
     priorText.startsWith(delta.slice(0, priorText.length - offset), offset)
   ) {
     return;
   }
-  // Divergence means this is a distinct message; materialize its withheld delta.
   materialize(slot);
 }
 
@@ -269,7 +287,6 @@ export function createResponsesOutputSlotTracker<TSlot extends { type: string }>
       return readResponsesOutputIndex(event) === undefined ? undefined : this.get(event);
     },
     values(): TSlot[] {
-      // Unindexed slots follow indexed slots regardless of admission order.
       const indexed = [...slots].filter(([index]) => index !== undefined).map(([, slot]) => slot);
       const unindexed = slots.get(undefined);
       return [...new Set([...indexed, ...(unindexed ? [unindexed] : [])])];

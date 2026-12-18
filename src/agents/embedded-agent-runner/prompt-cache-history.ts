@@ -6,8 +6,13 @@ import type { Message } from "../../llm/types.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 
 export const MAX_HISTORY_DIFF_FIELDS = 8;
-// Persistence-only metadata is absent from provider messages; content is hashed separately.
-const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set(["content", "__openclaw", "display", "provenance"]);
+const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set([
+  "content",
+  "__openclaw",
+  "display",
+  "provenance",
+  "idempotencyKey",
+]);
 
 export type PromptHistoryFingerprint = {
   role: string;
@@ -29,7 +34,6 @@ type RecordFingerprint =
       message?: { content: Message["content"]; fingerprint: PromptHistoryFingerprint };
     }
   | { digest: string; layout: string; packed: string; immutable: true };
-// Primitive revisions avoid rehashing retained text; nested values remain mutable.
 const recordFingerprints = new WeakMap<object, RecordFingerprint>();
 const immutableValueFingerprints = new WeakMap<object, string>();
 export const messageFingerprints = new WeakMap<Message, PromptHistoryFingerprint>();
@@ -48,7 +52,6 @@ function fingerprintValue(value: unknown): string {
 }
 
 function fingerprintText(value: string): string {
-  // UTF-8 replaces lone surrogates; escape those without serializing ordinary prompt text.
   return value.isWellFormed()
     ? `t${hash("sha256", value, "latin1")}`
     : `e${hash("sha256", stableStringify(value), "latin1")}`;
@@ -89,7 +92,6 @@ function fingerprintRecord(
       if (!primitive) {
         delete primitives[key];
       } else if (key === "__proto__") {
-        // Revision keys are data, including the legacy prototype setter name.
         Object.defineProperty(primitives, key, { value, writable: true, configurable: true });
       } else {
         primitives[key] = value;
@@ -111,7 +113,6 @@ function fingerprintRecord(
     ? hash("sha256", stableStringify(Object.fromEntries(fields)), "latin1")
     : previous!.digest;
   fields ??= previous!.fields;
-  // Sealed records never check primitive revisions again. Retain only diagnostic bytes.
   const fingerprint: RecordFingerprint = immutable
     ? {
         digest,
@@ -124,18 +125,24 @@ function fingerprintRecord(
   return fingerprint;
 }
 
+export function sameHistoryFingerprint(
+  a: PromptHistoryFingerprint,
+  b: PromptHistoryFingerprint,
+): boolean {
+  return (
+    a === b ||
+    (a.identityLength === b.identityLength &&
+      a.packed.startsWith(b.packed.slice(0, b.identityLength)))
+  );
+}
+
 export function fingerprintMessage(
   message: Message,
   previous?: PromptHistoryFingerprint,
 ): PromptHistoryFingerprint {
   const cached = messageFingerprints.get(message);
   if (cached) {
-    if (
-      previous &&
-      previous !== cached &&
-      previous.identityLength === cached.identityLength &&
-      previous.packed.startsWith(cached.packed.slice(0, cached.identityLength))
-    ) {
+    if (previous && previous !== cached && sameHistoryFingerprint(previous, cached)) {
       messageFingerprints.set(message, previous);
       return previous;
     }
@@ -144,8 +151,6 @@ export function fingerprintMessage(
   const immutableMessage = isOwnedTranscriptPayload(message) || isDeeplyFrozenPlainData(message);
   const { content } = message;
   const envelope = fingerprintRecord(message, MESSAGE_ENVELOPE_OMITTED_FIELDS);
-  // The record owner replaces this revision when any envelope field changes.
-  // Only immutable content may reuse it; mutable SDK content still needs inspection.
   const retained = !envelope.immutable && envelope.message;
   if (
     !immutableMessage &&
@@ -164,7 +169,6 @@ export function fingerprintMessage(
   let blocks: string[];
   let fingerprints: RecordFingerprint[] = [];
   if (typeof content === "string") {
-    // Transcript messages own text memos; diagnostics retain only weak references.
     const previousMemo = previous?.stringBlock?.deref() ?? stringFingerprints.get(message);
     const memo =
       previousMemo?.value === content
@@ -175,7 +179,6 @@ export function fingerprintMessage(
     blocks = [memo.digest];
   } else {
     stringFingerprints.delete(message);
-    // Append normalization owns the content root and freezes every descendant.
     fingerprints = content.map((block) => fingerprintRecord(block, undefined, immutableContent));
     blocks = fingerprints.map(({ digest }) => digest);
   }
@@ -188,9 +191,6 @@ export function fingerprintMessage(
     fingerprint = {
       role: message.role,
       identityLength: identity.length,
-      // Flat Latin-1 strings retain full SHA-256 bytes without per-hash objects.
-      // The identity prefix precedes fixed-width, domain-tagged field hashes.
-      // Join flattens; template concatenation would retain cons-string cells per message.
       layout: [
         "[",
         records
@@ -211,7 +211,6 @@ export function fingerprintMessage(
   }
   if (immutableMessage) {
     messageFingerprints.set(message, fingerprint);
-    // Content records may still be reused by other, mutable envelopes.
     recordFingerprints.delete(message);
   } else if (!envelope.immutable) {
     envelope.message = immutableContent ? { content, fingerprint } : undefined;
@@ -219,11 +218,9 @@ export function fingerprintMessage(
   return fingerprint;
 }
 
-// Known fields retain stable markers; other diagnostics name bounded keys, never values.
 const HISTORY_ENVELOPE_FIELDS = new Set([
   "role",
   "timestamp",
-  "idempotencyKey",
   "usage",
   "api",
   "provider",
@@ -260,8 +257,6 @@ function describeHistoryField(key: string, known: ReadonlySet<string>) {
 }
 
 function unpackHistoryFingerprint(fingerprint: PromptHistoryFingerprint) {
-  // One kind byte and a 32-byte envelope digest precede the ordered content hashes.
-  // Text and field hashes also carry a one-byte domain tag.
   const contentKind = fingerprint.packed[0] === "t" ? "string" : "blocks";
   const blocks: string[] = [];
   const width = contentKind === "string" ? 33 : 32;
@@ -283,7 +278,6 @@ function unpackHistoryFingerprint(fingerprint: PromptHistoryFingerprint) {
   return { contentKind, blocks, envelopeFields: fields[0]!, blockFields: fields.slice(1) };
 }
 
-/** Names the bounded fields that differ between two fingerprints, never their values. */
 export function describeHistoryChange(
   previousFingerprint: PromptHistoryFingerprint,
   nextFingerprint: PromptHistoryFingerprint | undefined,

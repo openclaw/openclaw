@@ -3,14 +3,13 @@ const RELEASE_VALIDATION_INTENTS = Object.freeze({
   "release-stable": Object.freeze({ profile: "stable", publishable: true, soak: true }),
   "main-daily": Object.freeze({ profile: "beta", publishable: false, soak: false }),
   "main-weekly": Object.freeze({ profile: "full", publishable: false, soak: true }),
-  "diagnostic-full": Object.freeze({ profile: "full", publishable: false, soak: true }),
+  "postpublish-full": Object.freeze({ profile: "full", publishable: false, soak: true }),
 });
 
 const PURPOSE_INTENTS = Object.freeze({
   "beta-publish": Object.freeze(["release-beta"]),
   "stable-publish": Object.freeze(["release-stable"]),
-  diagnostic: Object.freeze(["diagnostic-full"]),
-  "postpublish-confidence": Object.freeze(["diagnostic-full"]),
+  "postpublish-confidence": Object.freeze(["postpublish-full"]),
   "main-qualification": Object.freeze(["main-daily", "main-weekly"]),
 });
 

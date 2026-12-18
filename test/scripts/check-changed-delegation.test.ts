@@ -31,6 +31,20 @@ afterEach(() => {
 });
 
 describe("changed-check remote execution", () => {
+  it("stops local commands after unjoined process cleanup", async () => {
+    vi.stubEnv("CI", "");
+    vi.stubEnv("GITHUB_ACTIONS", "");
+    vi.stubEnv("OPENCLAW_TESTBOX", "");
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const error = Object.assign(new Error("fixture cleanup failed"), {
+      processTreeState: "indeterminate",
+    });
+    runManagedCommand.mockRejectedValueOnce(error);
+
+    await expect(main(["--staged", "--", "README.md"])).rejects.toBe(error);
+    expect(runManagedCommand).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     "[crabbox] no ready provider for workload=ci-fast\n",
     'request failed: Get "https://backend.blacksmith.example/testbox": context deadline exceeded\n',

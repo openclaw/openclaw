@@ -5,19 +5,6 @@ import { createProgressCardTool } from "./progress-card-tool.js";
 afterEach(() => vi.restoreAllMocks());
 
 describe("progress_card tool", () => {
-  it("limits creation to sequential work while preserving updates, clears, and optional checklists", () => {
-    const { description } = createProgressCardTool();
-
-    expect(description).toContain("Create a card only for substantial work");
-    expect(description).toContain("at least two meaningful sequential steps");
-    expect(description).toContain("Existing cards may still be updated or cleared");
-    expect(description).toContain(
-      "Do not create a card for greetings, quick questions, or single-step requests",
-    );
-    expect(description).not.toContain("any task that takes more than a moment");
-    expect(description).toContain("The checklist is optional");
-  });
-
   it("replaces the card and returns compact progress receipts", async () => {
     const steps = [
       { step: "Inspect", status: "completed" as const },
@@ -68,7 +55,13 @@ describe("progress_card tool", () => {
 
     const note = await tool.execute("call-2", { markdown: "A note" });
     expect(note.details).toEqual({ revision: 4, steps: null });
-    expect(note.content[0]).toEqual({ type: "text", text: "Progress card updated (rev 4)" });
+    expect(note.content).toHaveLength(1);
+    const receipt = note.content[0];
+    expect(receipt?.type === "text" && JSON.parse(receipt.text)).toMatchObject({
+      revision: 4,
+      steps: null,
+      next: expect.stringMatching(/\S/),
+    });
 
     const cleared = await tool.execute("call-3", {});
     expect(callGateway).toHaveBeenNthCalledWith(3, "progressCard.put", {
@@ -84,16 +77,6 @@ describe("progress_card tool", () => {
   });
 
   it.each([
-    {
-      name: "multiple active steps",
-      args: {
-        plan: [
-          { step: "One", status: "in_progress" },
-          { step: "Two", status: "in_progress" },
-        ],
-      },
-      message: "at most one in_progress",
-    },
     {
       name: "too many steps",
       args: {

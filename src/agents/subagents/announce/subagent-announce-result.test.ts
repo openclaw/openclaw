@@ -240,7 +240,6 @@ describe("exact-run announcement results", () => {
                 : "transcript identity changed during announcement",
             );
       await started.promise;
-      // Let the first child's continuation finish while the second remains held.
       if (batch) {
         await Promise.resolve();
       }

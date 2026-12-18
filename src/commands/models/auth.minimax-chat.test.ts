@@ -36,8 +36,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// The commands project uses forks so these regressions exercise real credential persistence.
-// Authority is checked once when /login starts (root AGENTS.md); this proves one save per completion.
 it("saves an allowed chat login completion once", () =>
   withOpenClawTestState({ label: "minimax-chat-login", applyEnv: true }, async (state) => {
     const registry = createEmptyPluginRegistry();
@@ -85,7 +83,6 @@ it("saves an allowed chat login completion once", () =>
         getProviderLoginConfig: () => initial,
         onBlockReply: async ({ text }) => {
           messages.push(text ?? "");
-          // A failed browser-button delivery falls back to the device code.
           if (
             text?.includes("https://account.minimax.io/verify") &&
             text.startsWith("Sign in with MiniMax")

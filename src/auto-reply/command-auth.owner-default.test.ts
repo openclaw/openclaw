@@ -78,6 +78,24 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
     ],
     ["owner match", discordConfig(["456"]), sender("456"), { senderIsOwner: true }],
     [
+      "account-qualified owner match",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "PRIMARY" }),
+      { senderIsOwner: true },
+    ],
+    [
+      "account-qualified owner excludes another account",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: false },
+    ],
+    [
+      "global owner still spans accounts",
+      discordConfig(["discord:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: true },
+    ],
+    [
       "wildcard is not ownership",
       discordConfig(["*"]),
       sender("anyone"),
@@ -136,7 +154,6 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
   });
 });
 
-// Same principal, same owner answer on every channel: admission's owner principal decides.
 describe("command owner comes from admission", () => {
   const imessageOwner = "+15551234567";
   const cfg: OpenClawConfig = {
@@ -156,7 +173,6 @@ describe("command owner comes from admission", () => {
     SenderId: senderId,
     ChatType: "direct",
   });
-  // Host ingress binds the owner it admitted for an asserted iMessage sender.
   const admittedAtIngress = (ctx: MsgContext) => {
     bindCommandOwnerAuthority(ctx, { isCurrent: () => true });
     return ctx;

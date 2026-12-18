@@ -94,9 +94,7 @@ function checkAutomatically(cfg: OpenClawConfig) {
     activeWorkInspectors: idleActiveWorkInspectors(),
   });
 }
-function mockAutoUpdate(
-  implementation: typeof autoRun.runAutoUpdateCommand = async () => ({ status: "handoff" }),
-) {
+function mockAutoUpdate(implementation: typeof autoRun.runAutoUpdateCommand) {
   return vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation(implementation);
 }
 function createTestUpdateCheck(params: {

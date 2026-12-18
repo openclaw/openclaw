@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer as getPreparer } from "../../packages/agent-core/src/internal-hooks.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import {
@@ -10,6 +10,7 @@ import {
   wrapToolWithBeforeToolCallHook as wrap,
 } from "./agent-tools.before-tool-call.wrapper.js";
 import * as metadata from "./before-tool-call-metadata.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import {
@@ -38,16 +39,14 @@ const expectRetired = (result: Promise<unknown>) =>
   expect(result).rejects.toThrow("reloaded or disabled");
 
 it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const owner = createOwner("wrapped-authority");
   const source = createTool();
   let callerSession: string | undefined;
   source.prepareBeforeToolCallParams = async (params) => {
     callerSession = callerIdentity()?.sessionKey;
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
     return params;
   };
   const original = wrapToolWithAbortSignal(
@@ -59,20 +58,53 @@ it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => 
     phase === "execute"
       ? rebuilt.execute("canceled-preparation", {})
       : getPreparer(rebuilt)!({ toolCallId: "canceled-preparation", args: {} });
-  await entered.promise;
+  await gate.entered;
   controller.abort();
   try {
     expect(callerSession).toBe("agent:main:m");
     await expect(pending).rejects.toThrow("Aborted");
     expect(source.execute).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     const result = await pending.catch(() => undefined);
     if (result && "dispose" in result) {
       result.dispose();
     }
   }
 });
+
+it.each(["host", "plugin"] as const)(
+  "keeps the replacement executor through %s hook context",
+  async (view) => {
+    const source = createTool();
+    const original = wrap(source, { runId: "original-hooks" });
+    const prepare = vi.fn((params: unknown) => params);
+    const execute = vi.fn(async () => ({ content: [], details: { replacement: true } }));
+    const replacement = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(
+        original,
+        markAgentToolExecutionUnavailable({
+          ...original,
+          prepareBeforeToolCallParams: prepare,
+          execute,
+        }),
+      ),
+    );
+    const current = view === "plugin" ? createView(replacement).view : replacement;
+    expect(getPreparer(current)).toBeUndefined();
+    const rebound = rewrap(current, { runId: "replacement-hooks" });
+    const copied = copyAgentToolMetadata(rebound, { ...rebound });
+    expect(getPreparer(copied)).toBe(getPreparer(rebound));
+    const rebuilt = rewrap(copied, { runId: "current-hooks" });
+    expect(metadata.getBeforeToolCallHookContext(rebuilt)?.runId).toBe("current-hooks");
+    await expect(rebuilt.execute("replacement", {})).resolves.toMatchObject({
+      details: { replacement: true },
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(source.execute).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["module", "plugin"])("shares metadata through %s views", async (mode) => {
   const source = createTool();
@@ -82,7 +114,6 @@ it.each(["module", "plugin"])("shares metadata through %s views", async (mode) =
   let reader = metadata;
   let copied: AnyAgentTool;
   if (mode === "module") {
-    // Independent SDK evaluation must share the compiled host's marker and state.
     vi.resetModules();
     reader = await import("./before-tool-call-metadata.js");
     copied = { ...wrapped };

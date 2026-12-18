@@ -10,8 +10,6 @@ import { makeSnapshot } from "./config-write.test-support.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 describe("runtime config load retries", () => {
-  // Solid effects re-ensure config on a later microtask after each publication;
-  // the cap keeps a regression from spinning the test forever.
   function reensureOnPublish(
     runtimeConfig: { subscribe: (listener: () => void) => () => void },
     ensure: () => Promise<void>,
@@ -97,7 +95,6 @@ describe("runtime config load retries", () => {
         await ensure().catch(() => undefined);
         expect(request).toHaveBeenCalledTimes(2);
 
-        // An explicit refresh is the user's retry and never waits for the cooldown.
         await (kind === "display" ? runtimeConfig.refreshDisplay() : runtimeConfig.refresh()).catch(
           () => undefined,
         );

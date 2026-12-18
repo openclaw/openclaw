@@ -8,6 +8,7 @@ import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.ui.awaitSessionStatusExpiry
 import ai.openclaw.app.ui.nextSessionPin
+import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -27,6 +28,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implements
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -105,28 +108,31 @@ class ChatControllerSessionWakeRecoveryTest {
       assertFalse(peerSnoozes("new").isSnoozed(after))
     }
 
+  // Give the real controller Robolectric's clock without replacing any controller methods.
+  @Implements(ChatController::class, isInAndroidSdk = false)
+  class ClockControlledChatController
+
   @Test
+  @Config(shadows = [ClockControlledChatController::class])
   fun menuSnoozeSavesTheChosenHandsetTimeInGatewayTime() =
     runTest {
-      val before = System.currentTimeMillis()
-      val serverNow = before - 300_000L
+      val serverNow = 1_000_000L
+      val handsetNow = serverNow + 300_000L
+      SystemClock.setCurrentTimeMillis(handsetNow)
       val controller = loadPage(serverNow)
-      val after = System.currentTimeMillis()
+      val chosen = handsetNow + 3_600_000L
+      val elapsed = 60_000L
+      SystemClock.setCurrentTimeMillis(handsetNow + elapsed)
+      gateway.respondWith("sessions.list", """{"ts":${serverNow + elapsed},"sessions":[{"key":"recent"}]}""")
       gateway.respondWith("sessions.patch", "{}")
-      val chosen = after + 3_600_000L
       assertTrue(controller.patchSession(ChatSessionPatch(key = "recent", ownerAgentId = "main", expectedSessionId = "recent-id", snoozedUntil = chosen)))
       val patch = json.parseToJsonElement(requireNotNull(gateway.calls.last { it.method == "sessions.patch" }.paramsJson)).jsonObject
       val sent = requireNotNull(patch["snoozedUntil"]?.toString()?.toLong())
       // The handset is five minutes fast, so the Gateway deadline is five minutes earlier.
-      assertTrue(sent in (chosen - (after - serverNow))..(chosen - (before - serverNow)))
+      assertEquals(serverNow + 3_600_000L, sent)
       controller.handleGatewayEvent("sessions.changed", """{"agentId":"main","session":{"key":"recent","snoozedUntil":$sent}}""")
-      val wake =
-        requireNotNull(
-          controller.sessions.value
-            .single { it.key == "recent" }
-            .localSnoozeWakeMs,
-        )
-      assertTrue("the label shows the chosen time", wake in (chosen - (after - before))..(chosen + (after - before)))
+      val row = controller.sessions.value.single { it.key == "recent" }
+      assertEquals("the label shows the chosen time", chosen, row.localSnoozeWakeMs)
     }
 
   @Test

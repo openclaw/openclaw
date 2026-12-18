@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { isIncompleteTerminalAssistantTurn } from "./incomplete-turn-classification.js";
 import {
   resolveSettledToolBatchEvidence,
@@ -15,10 +16,10 @@ import {
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const CONTINUATION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 
 function continuation(
-  attemptOverrides: Partial<EmbeddedRunAttemptResult> = {},
+  attemptOverrides: Partial<EmbeddedRunAttemptResult>,
   overrides: Partial<
     Omit<Parameters<typeof resolveSettledToolTerminalContinuation>[0], "attempt">
   > = {},
@@ -79,7 +80,7 @@ function failedToolInput(
   };
 }
 
-function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
+function emptyStop(overrides: Partial<EmbeddedRunAttemptResult>) {
   const assistant = textAssistant();
   return {
     assistantTexts: [],
@@ -90,6 +91,8 @@ function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
     ...overrides,
   };
 }
+
+const helper = { runId: "run-child", childSessionKey: "agent:main:subagent:child" };
 
 describe("runEmbeddedAgent incomplete-turn safety", () => {
   it("marks incomplete-turn retries as replay-invalid abandoned runs", () => {
@@ -290,9 +293,7 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
       });
 
       expect(instruction?.instruction).toContain(CONTINUATION);
-      expect(instruction?.instruction).toContain(
-        "If a tool failed, say so; never claim completion or success.",
-      );
+      expect(instruction?.instruction).toContain(TOOL_FAILURE_INSTRUCTION);
     },
   );
 
@@ -383,18 +384,37 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
     ["async tool", { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] }],
     [
-      "accepted child",
-      {
-        acceptedSessionSpawns: [
-          { runId: "run-child", childSessionKey: "agent:main:subagent:child" },
-        ],
-      },
+      "a child that will announce its result",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: true }] },
     ],
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
     ["pending client tool", { clientToolCalls: [{ name: "pending", params: {} }] }],
     ["yielded turn", { yieldDetected: true }],
     ["delivered approval", { didSendDeterministicApprovalPrompt: true }],
   ])("does not finalize a failed terminal tool with %s (#118274)", (_label, overrides) => {
     expect(continuation({ ...failedToolInput(), ...overrides })).toBeNull();
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a collected helper", { acceptedSessionSpawns: [helper] }],
+    [
+      "a helper that owes nothing further",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: false }] },
+    ],
+  ])("asks for a final reply after an empty stop that follows %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toMatchObject({
+      disableTools: true,
+    });
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
+    [
+      "a helper that will announce its result",
+      { acceptedSessionSpawns: [helper, { ...helper, expectsCompletionMessage: true }] },
+    ],
+  ])("does not ask for a final reply after an empty stop with %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toBeNull();
   });
 
   it.each([

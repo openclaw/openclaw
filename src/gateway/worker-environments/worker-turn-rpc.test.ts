@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, vi } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
+import {
+  getActiveAgentRunDelegatedAuthority,
+  releaseAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { DB as StateDatabase } from "../../state/openclaw-state-db.generated.js";
@@ -15,6 +20,8 @@ import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { publishWorkerEnvironmentFixture } from "./placement-test-fixtures.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
+import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js";
+import { createWorkerModelObserver } from "./worker-model-observer.js";
 import {
   bindClaimOwner,
   claimAdmission,
@@ -74,6 +81,70 @@ function abortingInference(onSignal: (signal: AbortSignal) => void) {
 
 describe("worker environment service", () => {
   support.setupWorkerEnvironmentServiceSuite();
+
+  const modelCallId = "00112233-4455-4677-8899-aabbccddeeff";
+
+  it("admits the cancellation report while the exact approved claim drains", async () => {
+    const h = await support.placementHarness("worker-observations", "turn-session");
+    const observeModel = vi.fn();
+    h.bindCapabilities({
+      observeModel,
+      toolSurface: createWorkerGatewayToolRuntime({
+        assertCurrent: () => {},
+        signal: new AbortController().signal,
+        prepare: async () => assert.fail("No tools"),
+      }),
+      admitTurn: async (_req, assertCurrent, recordApproval) => {
+        assertCurrent();
+        recordApproval();
+        return { outcome: "allow", baseLeafId: null };
+      },
+    });
+    const runEpoch = h.identity.ownerEpoch;
+    const event = { modelCallId, occurredAtMs: 1 };
+    const report = (stage: "started" | "cancelled", epoch = runEpoch) =>
+      h.workerService.observeModel(h.identity, { ...event, runEpoch: epoch, stage });
+    expect((await report("started")).ok).toBe(false);
+    expect((await report("cancelled")).ok).toBe(false);
+    await h.workerService.admitTurn(h.identity, {
+      runEpoch,
+      prompt: "hello",
+      systemPrompt: "",
+      messages: [],
+    });
+    expect((await report("started", runEpoch + 1)).ok).toBe(false);
+    expect((await report("started")).ok).toBe(true);
+    const instance = await h.source.run((owner) => owner.operationalRunInstance);
+    const authority = getActiveAgentRunDelegatedAuthority(instance);
+    assert(authority);
+    expect(releaseAgentRunDelegatedAuthority(authority)).toBe(true);
+    expect((await report("started")).ok).toBe(false);
+    expect((await report("cancelled", runEpoch + 1)).ok).toBe(false);
+    expect((await report("cancelled")).ok).toBe(true);
+    h.releaseSource();
+    expect((await report("started")).ok).toBe(false);
+    expect((await report("cancelled")).ok).toBe(false);
+    expect(observeModel).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds skewed or backdated worker model observation timestamps to gateway time", () => {
+    const now = 1_700_000_500_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
+    onTestFinished(() => nowSpy.mockRestore());
+    const events = channel("openclaw.worker.model");
+    const published: unknown[] = [];
+    const sub = (event: unknown) => published.push(event);
+    events.subscribe(sub);
+    onTestFinished(() => events.unsubscribe(sub));
+    const target = { sessionId: "s", runId: "r", provider: "openai", model: "gpt" };
+    const observe = createWorkerModelObserver(target);
+    assert(observe);
+    for (const occurredAtMs of [now - 10_000, now + 10_000, 0, now - 300_001, now + 60_001]) {
+      observe({ runEpoch: 1, modelCallId, stage: "started", occurredAtMs });
+    }
+    const expected = [now - 10_000, now + 10_000, now, now, now];
+    expect(published).toMatchObject(expected.map((occurredAtMs) => ({ occurredAtMs })));
+  });
 
   it("admits only a gateway-preclaimed worker placement and fences later requests", async () => {
     const environmentId = "worker-placement-fence";

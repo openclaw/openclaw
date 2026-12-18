@@ -41,11 +41,9 @@ import { createTalkRealtimeRunControlOwner, createTalkRunCancel } from "./realti
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
-import { isTalkVoiceSessionReplacing } from "./voice-selection.js";
 
 const owners = new Map<string, GatewayControlOwner>();
 const pendingOwners = new Set<GatewayControlOwner>();
-// Preserve the call's active-plus-eight-waiting admission bound; the controller owns order.
 const MAX_ACCEPTED_TALK_CONSULTS = 9;
 
 export function createTalkClientGatewayControlOwner(
@@ -73,12 +71,13 @@ export function createTalkClientGatewayControlOwner(
   >();
   const warn = (message: string) => params.context.logGateway.warn(message);
   const talkPayload = () => ({ voiceSessionId: params.voiceSessionId });
+  const brain = params.controlSource === "none" ? "none" : "agent-consult";
   const harness = createRealtimeVoiceSessionHarness({
     talk: {
       sessionId: params.voiceSessionId,
       mode: "realtime",
       transport: "webrtc",
-      brain: "agent-consult",
+      brain,
       provider: params.providerId,
     },
     talkPayloads: {
@@ -115,13 +114,10 @@ export function createTalkClientGatewayControlOwner(
     args: unknown,
     sourceInput: SessionControllerInput,
   ) => {
-    // The reserved input's signal joins this call's controller and session Stop.
     const consultSignal = sourceInput.abortSignal;
     assertActive();
     consultSignal.throwIfAborted();
     await params.flushTranscript();
-    // Admit in the same continuation as the liveness check: another await
-    // would let flush-completion teardown close the owner before the run starts.
     assertActive();
     consultSignal.throwIfAborted();
     return runner(args, consultSignal, assertActive, "tool-call", sourceInput);
@@ -130,8 +126,6 @@ export function createTalkClientGatewayControlOwner(
     assertActive();
     consultSignal.throwIfAborted();
     await transcriptReadiness.wait(consultSignal);
-    // Keep accepted work detached, but reject pending admission if either owner
-    // changed while transcript writes were draining.
     assertActive();
     consultSignal.throwIfAborted();
   };
@@ -262,11 +256,7 @@ export function createTalkClientGatewayControlOwner(
       const consultId = Symbol("provider-consult");
       const controller = new AbortController();
       const delegatedSignal = AbortSignal.any([consultSignal, controller.signal]);
-      // Spoken controls see both kinds of consult. Transport detachment still
-      // leaves accepted provider work under its own cancellation owner.
       consultControllers.set(consultId, { controller, closeDisposition: "detach" });
-      // A retained final outlives this consult promise, so every append must
-      // revalidate the exact Gateway owner immediately before provider I/O.
       const ownerBoundRequesterFinal = requesterFinal
         ? {
             append: (text: string) => {
@@ -302,8 +292,6 @@ export function createTalkClientGatewayControlOwner(
       }
     },
     {
-      // Completion ownership extends beyond the released callback promise, so
-      // only controllers that consume the matching claims may opt into it.
       adoptCompletionClaims: () => {
         completionClaimsAdopted = true;
       },
@@ -320,7 +308,7 @@ export function createTalkClientGatewayControlOwner(
   );
 
   const handleToolCall = (event: RealtimeVoiceToolCallEvent): void => {
-    if (signal.aborted) {
+    if (brain === "none" || signal.aborted) {
       return;
     }
     if (event.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
@@ -350,7 +338,6 @@ export function createTalkClientGatewayControlOwner(
           }),
           adapter: { signal: controller.signal },
         });
-        // Provider callbacks can arrive outside the originating RPC's async scope.
         bindGatewayContextResolver(input, params.context.resolveGatewayContext);
         return input;
       };
@@ -420,6 +407,7 @@ export function createTalkClientGatewayControlOwner(
   };
 
   const owner: GatewayControlOwner = {
+    brain,
     signal,
     connId: params.connId,
     sessionTarget: params.sessionTarget,
@@ -435,7 +423,6 @@ export function createTalkClientGatewayControlOwner(
         throw new Error("Realtime voice speech control is not ready");
       }
       const previous = retainedExactSpeechTexts;
-      // Retain before dispatch because a provider can echo synchronously.
       retainedExactSpeechTexts = [...previous, text].slice(-8);
       try {
         commands.sendUserMessage(
@@ -483,7 +470,6 @@ export function createTalkClientGatewayControlOwner(
               return runControl.handleDelegationInput!(
                 text,
                 (message) => {
-                  // The call owns this reply even when cancellation ended its backing task.
                   assertActive();
                   respond(message);
                 },
@@ -557,20 +543,10 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
-      const preserveRuns =
-        options?.preserveRuns ??
-        isTalkVoiceSessionReplacing(
-          params.voiceSessionId,
-          params.connId,
-          params.sessionTarget.agentId,
-        );
+      const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
-      // Disconnect and restart must still join retired transports while teardown drains.
       pendingOwners.add(owner);
-      // Fence admission synchronously, then defer teardown so provider callbacks
-      // can re-enter close after the closing promise has been assigned.
       closing = (params.withCloseSettlement ?? ((run) => run()))(() => {
-        // Provider callbacks can arrive in their original async context after close.
         appendTranscript = AsyncLocalStorage.bind(params.appendTranscript);
         return Promise.resolve()
           .then(async () => {
@@ -590,13 +566,11 @@ export function createTalkClientGatewayControlOwner(
               .finally(() => {
                 acceptingProviderTranscripts = false;
               });
-            // A voice-change consult awaits its replacement; its own run admission keeps it alive.
             const controlCleanup = Promise.allSettled([
               runControl.close(),
               preserveRuns ? undefined : Promise.all(consults),
             ]);
             const [providerResult] = await Promise.allSettled([providerClose, controlCleanup]);
-            // Provider shutdown can append final speech; its complete write prefix owns this barrier.
             const [transcriptResult] = await Promise.allSettled([params.flushTranscript()]);
             if (!options?.preserveLogicalSession) {
               await params.closeLogicalSession();
@@ -612,15 +586,12 @@ export function createTalkClientGatewayControlOwner(
             pendingOwners.delete(owner);
           });
       });
-      // preserveRuns keeps accepted work alive, not a retired transport's presentation authority.
       params.runAgentConsult.revokeRequesterFinal?.();
       lifetime.abort(new Error("Realtime voice session closed"));
       transcriptReadiness.close();
       return closing;
     },
   };
-  // Track creation before the provider resolves. Replacement activates only after
-  // startup succeeds, so a failed new transport cannot evict the current one.
   owner.assertOpen();
   pendingOwners.add(owner);
   registerTalkConnectionCleanup(params.connId, "browser-control", async () => {
@@ -637,6 +608,12 @@ export function createTalkClientGatewayControlOwner(
     await Promise.all(pendingCloses);
   });
   return owner;
+}
+
+export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): void {
+  if (owners.get(voiceSessionId)?.brain === "none") {
+    throw new Error("This operation requires an agent-backed Talk session");
+  }
 }
 
 export function sendTalkClientGatewayControlSpeech(params: {

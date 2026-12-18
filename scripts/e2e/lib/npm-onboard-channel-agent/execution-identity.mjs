@@ -1,4 +1,3 @@
-// Installed-package identity proof; reads only the scenario's isolated audit state.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +20,6 @@ export function readIdentityRows(stateDir) {
     ) {
       return [];
     }
-    // Two rows suffice to reject cross-test contamination or duplicate admission.
     return db
       .prepare("SELECT context_json FROM execution_identity_contexts LIMIT 2")
       .all()

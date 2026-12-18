@@ -2,7 +2,6 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyEd25519SignatureBytes } from "../../../../src/infra/ed25519-signature.ts";
 
-// RFC 8032 section 7.1: independent seed, public-key and signature fixtures.
 const fixtures = [
   {
     seed: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",

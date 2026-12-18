@@ -1,4 +1,3 @@
-// Command secret target import tests cover lazy import safety for secret target metadata.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 
@@ -65,6 +64,41 @@ describe("command secret targets module import", () => {
       vi.doUnmock("../channels/plugins/read-only.js");
       vi.doUnmock("../plugins/web-fetch-providers.runtime.js");
       vi.doUnmock("../plugins/web-search-providers.runtime.js");
+    }
+  });
+
+  it("resolves model credentials without loading the web-tool runtime", async () => {
+    // mock-isolation: A model-only command must not initialize the web provider runtime.
+    vi.doMock("../secrets/runtime-web-tools.js", () => {
+      throw new Error("Model credential resolution loaded the web runtime");
+    });
+    vi.stubEnv("OPENCLAW_TEST_MODEL_KEY", "fixture-model-key");
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    try {
+      const { resolveCommandSecretRefsViaGateway } = await import("./command-secret-gateway.js");
+      const { getModelsCommandSecretTargetIds } = await import("./model-secret-targets.js");
+      const result = await resolveCommandSecretRefsViaGateway({
+        config: {
+          models: {
+            providers: {
+              fixture: {
+                baseUrl: "https://provider.example/v1",
+                apiKey: { source: "env", provider: "default", id: "OPENCLAW_TEST_MODEL_KEY" },
+                models: [],
+              },
+            },
+          },
+        },
+        commandName: "infer model run",
+        targetIds: getModelsCommandSecretTargetIds(),
+        localGatewayAbsent: true,
+      });
+      expect(result.resolvedConfig.models?.providers?.fixture?.apiKey).toBe("fixture-model-key");
+      expect(result.hadUnresolvedTargets).toBe(false);
+    } finally {
+      vi.doUnmock("../secrets/runtime-web-tools.js");
+      vi.unstubAllEnvs();
     }
   });
 

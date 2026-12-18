@@ -6,7 +6,6 @@ import type { QaTransportAdapter } from "./qa-transport.js";
 
 type FlowPreparation = Parameters<NonNullable<QaTransportAdapter["prepareFlow"]>>[0];
 
-/** Crabline supplies the native event; this adapter owns delivery to the prepared Gateway. */
 export function createCrablineSlackIngress(signingSecret: string) {
   const lifecycle = new AbortController();
   let pending = Promise.resolve();
@@ -33,7 +32,6 @@ export function createCrablineSlackIngress(signingSecret: string) {
       const signal = flowSignal
         ? AbortSignal.any([lifecycle.signal, flowSignal])
         : lifecycle.signal;
-      // Serialize event creation through acknowledgement, never through the model turn.
       const delivery = pending.then(async () => {
         signal.throwIfAborted();
         const { event, value } = await createEvent(signal);

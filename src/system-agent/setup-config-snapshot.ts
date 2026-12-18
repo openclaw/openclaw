@@ -5,9 +5,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { shortenHomePath } from "../utils.js";
 import { isReservedSystemAgentId } from "./agent-id.js";
 
-/** Config-only diagnostic shared by setup admission and agent capability guidance. */
 export function describeSystemAgentConfigConflict(config: OpenClawConfig): string | undefined {
-  // The managed execution roster is not an authored user-agent collision.
   const sourceConfig = getRuntimeConfigCapture(config)?.source ?? config;
   const reservedAgent = listAgentEntries(sourceConfig).find((entry) =>
     isReservedSystemAgentId(entry.id),

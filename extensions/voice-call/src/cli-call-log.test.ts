@@ -185,6 +185,14 @@ it.each([
   expect(text()).not.toContain('{"event":"fir\n');
 });
 
+it("reports a missing custom latency log without printing a summary", async () => {
+  const missing = path.join(workspace.dir, "missing.jsonl");
+  await expect(command("latency", "--file", missing)).rejects.toThrow(
+    `Voice-call log not found: ${missing}`,
+  );
+  expect(text()).toBe("");
+});
+
 it("keeps latency selection, envelopes, malformed JSON and final EOF semantics", async () => {
   fs.writeFileSync(
     file,

@@ -10,7 +10,6 @@ export function resolveMSTeamsEffectiveTextChunkLimit(configuredLimit?: number):
     : MSTEAMS_TEXT_CHUNK_LIMIT;
 }
 
-// Discovery and the lazy sender share the same limits and delivery contract.
 export const msteamsOutboundConfig = {
   deliveryMode: "direct",
   chunker: chunkTextForOutbound,

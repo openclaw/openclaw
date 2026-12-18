@@ -19,7 +19,6 @@ export function hasLlamaServerAuthorizationHeader(headers: unknown): boolean {
   );
 }
 
-/** The host recognizes bundled markers; this external plugin owns its discovery marker. */
 export function resolveLlamaServerRequestApiKey(
   server: LlamaServerIdentity,
   resolved: string | undefined,

@@ -88,8 +88,6 @@ describe("Gateway Active Memory", () => {
               const body = JSON.parse(raw) as {
                 input?: Array<{ type?: string; output?: unknown }>;
               };
-              // Route by the helper's prompt, not request order: empty-turn recovery
-              // can make several provider calls before the main turn starts.
               if (raw.includes("You are a memory search agent.")) {
                 for (const item of body.input ?? []) {
                   if (item.type === "function_call_output") {
@@ -104,14 +102,11 @@ describe("Gateway Active Memory", () => {
                     type: "function_call",
                     id: "fc_memory_get",
                     call_id: "call_memory_get",
-                    // The default recall surface dispatches the configured memory tool through discovery.
                     name: "dispatch_action",
                     arguments: JSON.stringify({ id: "memory_get", args: { path: "MEMORY.md" } }),
                     status: "completed",
                   });
                 } else {
-                  // Exhaust the real incomplete-turn recovery after the real tool
-                  // read; do not synthesize a runner result or a plugin failure.
                   completeResponse(response);
                 }
                 return;
@@ -269,7 +264,6 @@ describe("Gateway Active Memory", () => {
           }
           signal.throwIfAborted();
           const request = createFixtureRequest(client, signal);
-          // Interactive chat supplies the finalized turn tool authority that recall requires.
           const accepted = await request<{ runId: string; status: string }>("chat.send", {
             sessionKey,
             message: "What do I usually have for lunch?",

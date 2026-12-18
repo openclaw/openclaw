@@ -14,8 +14,6 @@ export function isTalkAgentConsultFinalMessage(message: unknown): boolean {
   );
 }
 
-// Spoken transcripts own the final Chat answer. Keep the consult's answer in
-// audit/model history without hiding tool work, progress, or interrupted replies.
 export const prepareTalkAgentConsultTranscript: PrepareAssistantTranscriptMessage = (message) =>
   projectAgentHarnessTranscriptMessageForDisplay({
     hidden: isTalkAgentConsultFinalMessage(message),

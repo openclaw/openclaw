@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runFinalConfigValidationHealth } from "./doctor-config-validation-findings.js";
 import { hasActiveGatewayExecCredential } from "./doctor-gateway-exec-credential.js";
 import {
+  prepareCoreHealthFindingNote,
   runBundledHealthFindingNote,
   runCoreHealthFindingNote,
 } from "./doctor-health-contribution-core.js";
@@ -39,6 +40,7 @@ import {
   recordDoctorHealthWarnings,
   renderStructuredHealthFindings,
   createDoctorHealthContribution,
+  createDoctorReportContribution,
 } from "./doctor-health-contribution.js";
 import {
   checkSystemdLingerRepairPending,
@@ -77,8 +79,6 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     }
     return status.pluginVersionRestartReadiness;
   } catch {
-    // The core Gateway health check owns general collection failures. Without status we
-    // cannot establish that a managed service and version-bound plugin make this check apply.
     return undefined;
   }
 }
@@ -100,7 +100,6 @@ async function runHeartbeatRetirementHealth(ctx: DoctorHealthFlowContext): Promi
   await maybeMigrateHeartbeatCadenceToCron(heartbeatRetirementInputs(ctx));
 }
 
-/** Both heartbeat contributions run the same retirement; the second finds the first's result. */
 async function checkHeartbeatRetirementContributionPending(ctx: DoctorHealthFlowContext) {
   const { checkHeartbeatRetirementPending } =
     await import("../commands/doctor-heartbeat-retirement.js");
@@ -121,6 +120,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runGatewayServicesHealth,
     }),
     createDoctorHealthContribution("doctor:host-desktop", "Host desktop", {
+      updateWork: { kind: "standalone" },
       healthChecks: {
         description: "Gateway-host desktop enablement, reachability, and RFB security state.",
         defaultEnabled: false,
@@ -229,38 +229,45 @@ export function resolveFinalDoctorHealthContributions(params: {
     ),
     createDoctorHealthContribution("doctor:security", "Security", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "agent" },
       healthCheckIds: ["core/doctor/security"],
       run: runSecurityHealth,
     }),
     createDoctorHealthContribution("doctor:web-fetch-proxy", "Web fetch proxy", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       run: runWebFetchProxyHealth,
     }),
     createDoctorHealthContribution("doctor:bundle-lsp-env", "Bundle LSP environment", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "agent" },
       run: runBundleLspEnvHealth,
     }),
     createDoctorHealthContribution("doctor:github-projects", "GitHub projects", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "standalone" },
       run: runGitHubProjectHealth,
     }),
     createDoctorHealthContribution("doctor:browser", "Browser", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthCheckIds: ["core/doctor/browser"],
       run: runBrowserHealth,
     }),
     createDoctorHealthContribution("doctor:oauth-tls", "OAuth TLS", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       healthCheckIds: ["core/doctor/oauth-tls"],
       run: runOpenAIOAuthTlsHealth,
     }),
     createDoctorHealthContribution("doctor:hooks-model", "Hooks model", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       healthCheckIds: ["core/doctor/hooks-model"],
       async run(ctx) {
@@ -282,6 +289,7 @@ export function resolveFinalDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:legacy-output-cap", "Saved model output caps", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       healthCheckIds: ["core/doctor/legacy-output-cap"],
       run: (ctx) =>
@@ -293,23 +301,33 @@ export function resolveFinalDoctorHealthContributions(params: {
       [
         ["model-references", "Model references", "agent"],
         ["acp-agent-model", "ACP agent model", "agent"],
-        ["provider-catalog-projection", "Provider catalog projection", "run"],
+        [
+          "provider-catalog-projection",
+          "Provider catalog projection",
+          "run",
+          "doctor:database-engine",
+        ],
         ["local-audio-acceleration", "Local audio acceleration", "run"],
-        ["runtime-tool-schemas", "Runtime tool schemas", "agent"],
+        ["runtime-tool-schemas", "Runtime tool schemas", "agent", "doctor:database-engine"],
       ] as const
-    ).map(([name, label, scope]) =>
-      createDoctorHealthContribution(`doctor:${name}`, label, {
-        pending: "diagnostic-only",
-        updateWork: { kind: "inspection", scope },
-        healthCheckIds: [`core/doctor/${name}`],
-        run: (ctx) => runCoreHealthFindingNote(ctx, `core/doctor/${name}`),
-      }),
+    ).map(([name, label, scope, during]) =>
+      createDoctorReportContribution(
+        `doctor:${name}`,
+        label,
+        {
+          updateWork: { kind: "inspection", scope },
+          healthCheckIds: [`core/doctor/${name}`],
+        },
+        during,
+        (ctx) => prepareCoreHealthFindingNote(ctx, `core/doctor/${name}`),
+      ),
     ),
     createDoctorHealthContribution(
       "doctor:skill-workshop-tool-policy",
       "Skill Workshop tool policy",
       {
         pending: "diagnostic-only",
+        placement: "after-restart",
         updateWork: { kind: "inspection", scope: "agent" },
         run: (ctx) => runBundledHealthFindingNote(ctx, "skill-workshop/tool-policy"),
       },
@@ -323,28 +341,32 @@ export function resolveFinalDoctorHealthContributions(params: {
       pending: checkSystemdLingerRepairPending,
       run: runSystemdLingerHealth,
     }),
-    createDoctorHealthContribution("doctor:workspace-status", "Workspace status", {
-      pending: "diagnostic-only",
-      updateWork: { kind: "inspection", scope: "agent" },
-      healthChecks: {
-        description: "Workspace plugin/status diagnostics are exposed as findings.",
-        defaultEnabled: false,
-        async detect(ctx) {
-          const { collectWorkspaceStatusHealthFindings } =
-            await import("../commands/doctor-workspace-status.js");
-          const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
-            cfg: ctx.cfg,
-            options: { nonInteractive: true, allowExec: ctx.allowExecSecretRefs === true },
-          });
-          const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
-            .runWithPluginMetadataSnapshot;
-          return collectWorkspaceStatusHealthFindings(ctx.cfg, {
-            pluginVersionReadiness,
-            ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
-          });
+    createDoctorReportContribution(
+      "doctor:workspace-status",
+      "Workspace status",
+      {
+        updateWork: { kind: "inspection", scope: "agent" },
+        healthChecks: {
+          description: "Workspace plugin/status diagnostics are exposed as findings.",
+          defaultEnabled: false,
+          async detect(ctx) {
+            const { collectWorkspaceStatusHealthFindings } =
+              await import("../commands/doctor-workspace-status.js");
+            const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
+              cfg: ctx.cfg,
+              options: { nonInteractive: true, allowExec: ctx.allowExecSecretRefs === true },
+            });
+            const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
+              .runWithPluginMetadataSnapshot;
+            return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              pluginVersionReadiness,
+              ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
+            });
+          },
         },
       },
-      async run(ctx) {
+      "doctor:db-bloat",
+      async (ctx) => {
         const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
           cfg: ctx.cfg,
           options: ctx.options,
@@ -357,12 +379,15 @@ export function resolveFinalDoctorHealthContributions(params: {
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
             : {}),
         });
-        recordDoctorHealthWarnings(ctx, findings);
-        renderStructuredHealthFindings(ctx, findings);
+        return () => {
+          recordDoctorHealthWarnings(ctx, findings);
+          renderStructuredHealthFindings(ctx, findings);
+        };
       },
-    }),
+    ),
     createDoctorHealthContribution("doctor:workspace-alias", "Workspace alias", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthChecks: {
         description:
           "Persisted workspace aliases must resolve to the resolved target that owns their stored state.",
@@ -419,6 +444,7 @@ export function resolveFinalDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:bootstrap-size", "Bootstrap size", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/bootstrap-size"],
       async run(ctx) {
@@ -426,25 +452,13 @@ export function resolveFinalDoctorHealthContributions(params: {
         await noteBootstrapFileSize(ctx.cfg);
       },
     }),
-    createDoctorHealthContribution("doctor:memory-provenance", "Memory provenance", {
+    createDoctorHealthContribution("doctor:memory-quarantine-removed", "Memory quarantine", {
       pending: "diagnostic-only",
-      healthChecks: {
-        description:
-          "Root MEMORY.md and USER.md with untrusted provenance are excluded from automatic context.",
-        defaultEnabled: true,
-        async detect(ctx) {
-          const { collectMemoryProvenanceExclusionFindings } =
-            await import("../commands/doctor-memory-provenance.js");
-          return collectMemoryProvenanceExclusionFindings(ctx.cfg);
-        },
-      },
+      placement: "after-restart",
       async run(ctx) {
-        const { collectMemoryProvenanceExclusionFindings } =
-          await import("../commands/doctor-memory-provenance.js");
-        renderStructuredHealthFindings(
-          ctx,
-          await collectMemoryProvenanceExclusionFindings(ctx.cfg),
-        );
+        const { noteRemovedMemoryQuarantine } =
+          await import("../commands/doctor-memory-quarantine-removed.js");
+        await noteRemovedMemoryQuarantine(ctx.env);
       },
     }),
     createDoctorHealthContribution(
@@ -539,6 +553,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       },
     ),
     createDoctorHealthContribution("doctor:shell-completion", "Shell completion", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/shell-completion"],
       async pending(ctx) {
         const { checkShellCompletionRepairPending } =
@@ -554,6 +569,7 @@ export function resolveFinalDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:whatsapp-responsiveness", "WhatsApp responsiveness", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       healthChecks: {
         description: "Gateway pressure and local TUI observations when WhatsApp is enabled.",
@@ -602,6 +618,7 @@ export function resolveFinalDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:device-pairing", "Device pairing", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthChecks: {
         description: "Device pairing requests and stale device-auth records are findings.",
         defaultEnabled: false,
@@ -618,6 +635,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runDevicePairingHealth,
     }),
     createDoctorHealthContribution("doctor:gateway-daemon", "Gateway daemon", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/gateway-daemon"],
       pending: (ctx) => (repairsGatewayDaemon(ctx) ? "work" : "none"),
       run: runGatewayDaemonHealth,
@@ -636,6 +654,7 @@ export function resolveFinalDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:workspace-suggestions", "Workspace suggestions", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/workspace-suggestions"],
       async run(ctx) {

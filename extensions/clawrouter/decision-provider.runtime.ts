@@ -26,8 +26,6 @@ export async function evaluateClawRouterDecision(
     return { status: "unavailable", reason: "unsupported-input" };
   }
   const root = normalizeClawRouterRootUrl(context.model.baseUrl);
-  // Eligibility is checked with this call's effective key and transport. Do not
-  // share grants or in-flight requests across agent authorities or endpoints.
   const grant = await evaluateDecisionHttp(context, {
     provider: "clawrouter",
     baseUrl: root,

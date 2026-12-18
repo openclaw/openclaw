@@ -1,5 +1,6 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
+  endsWithSilentReplyLine,
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../agent-run-terminal-reply.js";
@@ -10,7 +11,7 @@ import {
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { resolveReplyExpectation } from "../reply-completion.js";
+import { isOptionalTopLevelSettleWake, resolveReplyExpectation } from "../reply-completion.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function resolveCliSourceReplyMirror(params: {
@@ -41,7 +42,6 @@ export function resolveCliSourceReplyMirror(params: {
   });
   const delivered =
     payloads.length > 0 ||
-    // External source sends have receipts but no internal-UI mirror body.
     (evidence.didDeliverSourceReplyViaMessageTool === true &&
       (runParams.sourceReplyDeliveryMode === "message_tool_only" ||
         hasCompletedSourceReplyDeliveryEvidence(evidence)));
@@ -55,7 +55,24 @@ export function resolveCliSourceReplyMirror(params: {
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
-  const prepared = prepareAgentRunTerminalReply({ rawText });
+  const prepared =
+    isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
+      ? { text: "", terminalReply: { disposition: "silent" as const } }
+      : prepareAgentRunTerminalReply({ rawText });
+  const earlierParts =
+    prepared.terminalReply.disposition === "silent" && output.answerTextParts
+      ? (output.textParts ?? []).map((part, index) => {
+          const earlier = prepareAgentRunTerminalReply({ rawText: part });
+          return output.answerTextParts?.includes(index) &&
+            earlier.terminalReply.disposition === "visible"
+            ? earlier.text
+            : "";
+        })
+      : [];
+  const earlierText = earlierParts.filter(Boolean).join("\n");
+  const terminalReply = earlierText
+    ? sanitizeAgentRunTerminalReply(earlierText)
+    : prepared.terminalReply;
   let sourceReplyMirror = resolveCliSourceReplyMirror({
     evidence: output,
     runParams: context.params,
@@ -69,14 +86,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const replyExpectation = resolveReplyExpectation(context.params);
   if (
     (replyExpectation === "result-required" && !completedFinalSource) ||
-    // Progress completes an optional turn; a required turn still needs its visible final.
     (replyExpectation === "required" &&
       explicitFinalSource === false &&
-      prepared.terminalReply.disposition === "visible")
+      terminalReply.disposition === "visible")
   ) {
     sourceReplyMirror = { payloads: [], delivered: false };
   }
-  // A delivery receipt without a mirrored body must not replace authored silence with empty output.
   if (sourceReplyMirror.visibleText !== undefined) {
     const text = sourceReplyMirror.visibleText;
     return {
@@ -84,6 +99,15 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text,
       terminalReply: sanitizeAgentRunTerminalReply(text),
+    };
+  }
+  if (earlierText) {
+    return {
+      sourceReplyMirror,
+      completedFinalSource,
+      text: earlierText,
+      textParts: earlierParts,
+      terminalReply,
     };
   }
   const finalText =
@@ -101,12 +125,18 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     prepared.text === rawText
       ? output.text
       : finalText;
+  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
     completedFinalSource,
     text,
-    // The final model message alone, transformed; `text` keeps earlier narration for delivery.
-    ...(prepared.terminalReply.disposition === "visible" ? { finalMessageText: finalText } : {}),
+    textParts: text === output.text ? output.textParts : undefined,
+    finalMessageText,
+    nativeFinalText:
+      finalMessageText ??
+      (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
+        ? output.text
+        : undefined),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)
@@ -114,7 +144,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   };
 }
 
-/** A final source send completes the reply; later work and private results still need an outcome. */
 export function shouldSuppressCliAutomaticFinal(
   output: CliOutput,
   runParams: RunCliAgentParams,

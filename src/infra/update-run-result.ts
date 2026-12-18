@@ -17,10 +17,8 @@ export type UpdateRunResult = {
   mode: "git" | "pnpm" | "bun" | "npm" | "unknown";
   root?: string;
   reason?: string;
-  /** The executing owner's terminal failure; steps also retain superseded attempts. */
   failedStep?: UpdateStepResult;
   gitRuntime?: GitRuntimeArtifactIdentity;
-  /** The preparation owner verified that completion needs no runtime regeneration. */
   sourceRuntimePrepared?: boolean;
   before?: UpdateRunRecord["before"];
   after?: UpdateRunRecord["after"] & { upstreamRef?: string };

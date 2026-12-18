@@ -47,7 +47,6 @@ CREATE TABLE memory_session_tombstones (
 );
 `;
 
-// This fixture isolates the forget owner's atomic commit from publication and search orchestration.
 describe.skipIf(!connection)("PostgreSQL memory forget transaction", () => {
   let root: string;
   let anchor: DatabaseSync;

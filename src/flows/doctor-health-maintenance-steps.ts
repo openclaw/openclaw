@@ -7,18 +7,16 @@ import { DOCTOR_SQLITE_NOCOW_REPAIR_ENV } from "../commands/doctor/shared/update
 import type { DoctorProgressMeasure } from "../infra/doctor-progress.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withSqliteSnapshotFailureScope } from "../infra/sqlite-error-diagnostics.js";
+import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 
 type DoctorMaintenance = NonNullable<Awaited<ReturnType<typeof beginDoctorMaintenance>>>;
 
-/**
- * The last steps inside the stop. They check what the repairs left before the Gateway
- * starts: external config it would refuse, database and workspace readiness (whose
- * migration-backup bookkeeping needs maintenance custody), and boot-failure history it
- * would otherwise act on. Returns undefined when external config refuses startup.
- */
 export async function runDoctorStartupReadinessSteps(params: {
   ctx: DoctorHealthFlowContext;
   runtime: RuntimeEnv;
@@ -39,7 +37,6 @@ export async function runDoctorStartupReadinessSteps(params: {
   }
   const { assertDoctorMaintenanceReady } =
     await import("../commands/doctor-maintenance-inspection.js");
-  // The readiness assertions only read; the step writes when it completes migration backups.
   await traceDoctorMaintenancePending("maintenance-ready", async () => {
     const { checkDoctorMigrationBackupsPending } =
       await import("../commands/doctor-migration-backup-artifacts.js");
@@ -69,7 +66,6 @@ export async function runDoctorStartupReadinessSteps(params: {
       import("../commands/doctor-live-store-pending.js"),
       import("../state/openclaw-state-db.paths.js"),
     ]);
-  // Boot lifecycle records live in the state database.
   await traceDoctorMaintenancePending("boot-lifecycle", () =>
     decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], async () =>
       (await countRepairableGatewayMaintenanceStartupFailures()) > 0 ? "work" : "none",
@@ -79,7 +75,6 @@ export async function runDoctorStartupReadinessSteps(params: {
   return { sqliteReclamationAgents };
 }
 
-/** Store rewrites that run after the checks, still under maintenance custody. */
 export async function runDoctorPostCheckMaintenance(params: {
   maintenance: DoctorMaintenance;
   ctx: DoctorHealthFlowContext;
@@ -115,10 +110,6 @@ export async function runDoctorPostCheckMaintenance(params: {
   }
 }
 
-/**
- * Work that needs no Gateway stop. It runs before the stop, beside the serving Gateway, so
- * a failure here is reported and never blocks the repairs that need the stop.
- */
 export async function runDoctorPreStopMaintenance(params: {
   runtime: RuntimeEnv;
   measure: DoctorProgressMeasure;
@@ -134,5 +125,89 @@ export async function runDoctorPreStopMaintenance(params: {
     );
   } catch (error) {
     params.runtime.error(formatErrorMessage(error));
+  }
+}
+
+async function runDoctorAfterRestartSteps(params: {
+  ctx: DoctorHealthFlowContext | undefined;
+  measure: DoctorProgressMeasure;
+  failed: boolean;
+}): Promise<void> {
+  const { ctx } = params;
+  if (!ctx?.afterRestartContributions?.length) {
+    return;
+  }
+  const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
+  const { runDoctorAfterRestartContributions } = await import("./doctor-health-contributions.js");
+  try {
+    await params.measure("doctor.after-restart-diagnostics", () =>
+      withSqliteSnapshotFailureScope(() =>
+        withCommandProcessScope(
+          () =>
+            withSqliteReadOnlyWorkerScope(
+              () => runDoctorAfterRestartContributions(ctx),
+              signal ? { signal, deadlineOwnedByCaller: false } : undefined,
+            ),
+          signal,
+        ),
+      ),
+    );
+  } catch (error) {
+    if (!params.failed) {
+      throw error;
+    }
+    ctx.runtime.error(
+      `Doctor could not run its diagnostics after the failed Gateway restore: ${formatErrorMessage(error)}`,
+    );
+  }
+}
+
+export async function finishDoctorMaintenanceThenDiagnose(params: {
+  ctx: DoctorHealthFlowContext | undefined;
+  completed: DoctorHealthFlowContext | undefined;
+  maintenance: DoctorMaintenance;
+  interactiveRepair: boolean;
+  measure: DoctorProgressMeasure;
+  failure?: unknown;
+}): Promise<void> {
+  const { completed, maintenance, failure } = params;
+  let failed = failure !== undefined;
+  try {
+    await params.measure("doctor.maintenance.finish", () =>
+      maintenance.finish(
+        completed?.cfg,
+        completed
+          ? async (nextConfig) => {
+              const { writeDoctorGatewayConfig } =
+                await import("./doctor-health-contribution-runners.gateway.js");
+              return writeDoctorGatewayConfig(completed, nextConfig);
+            }
+          : undefined,
+        failure,
+      ),
+    );
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    await runDoctorAfterRestartSteps({ ctx: params.ctx, measure: params.measure, failed });
+  }
+  if (
+    !failed &&
+    params.interactiveRepair &&
+    completed &&
+    completed.cfg.gateway?.mode !== "remote" &&
+    maintenance.serviceUpdateVerdict?.kind === "owned"
+  ) {
+    if (!maintenance.serviceUpdateVerdict.requiresInstallRootRefresh) {
+      const { offerToStartDisabledMacGateway } =
+        await import("../commands/doctor-platform-notes.js");
+      await offerToStartDisabledMacGateway(completed.prompter);
+    }
+    if (maintenance.gatewayRestartVerified && !completed.prompter.repairMode.updateInProgress) {
+      const { maybeScanExtraGatewayServices } =
+        await import("../commands/doctor-gateway-services.js");
+      await maybeScanExtraGatewayServices(completed.options, completed.runtime, completed.prompter);
+    }
   }
 }

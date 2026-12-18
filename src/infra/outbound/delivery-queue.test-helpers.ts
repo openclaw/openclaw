@@ -46,7 +46,6 @@ export async function prepareConversationDelivery(
   message: string,
   routeFingerprint: string,
 ) {
-  // Keep session/routing modules out of storage-only fixtures' module graphs.
   const { upsertSessionEntryCore } = await import("../../config/sessions/session-accessor.js");
   const { beginConversationDeliveryOperation } =
     await import("../../config/sessions/conversation-delivery-store.js");
@@ -111,7 +110,6 @@ export async function createQueueMedia(stateDir: string, suffix: string, content
   return artifact;
 }
 
-// Clock-controlled kernel cases stay in one realm; facade tests exercise real worker leases.
 export function claimDeliveryQueueEntryForTest(
   params: Parameters<typeof claimDeliveryQueueEntryPlatformSendInDatabase>[1] & {
     stateDir: string;
@@ -132,7 +130,6 @@ export async function loadPendingDeliveries(stateDir?: string): Promise<QueuedDe
   return loadDeliveryQueueEntries(OUTBOUND_DELIVERY_QUEUE_NAME, stateDir) as QueuedDelivery[];
 }
 
-/** Installs Vitest hooks that provide a fresh delivery-queue state dir per case. */
 export function installDeliveryQueueTmpDirHooks(): { readonly tmpDir: () => string } {
   let tmpDir = "";
   const dirs = useSessionStoreTempDirs(afterAll, "openclaw-dq-suite-");

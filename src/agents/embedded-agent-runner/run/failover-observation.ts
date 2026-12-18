@@ -16,6 +16,7 @@ type FailoverDecisionLoggerInput = {
     | "continue_normal";
   runId?: string;
   rawError?: string;
+  errorCode?: string;
   failoverReason: FailoverReason | null;
   profileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
@@ -34,7 +35,6 @@ type FailoverDecisionLoggerInput = {
 
 type FailoverDecisionLoggerBase = Omit<FailoverDecisionLoggerInput, "decision" | "status">;
 
-/** Capture sanitized attempt context before the decision and status are known. */
 export function createFailoverDecisionLogger(
   base: FailoverDecisionLoggerBase,
 ): (
@@ -59,12 +59,12 @@ export function createFailoverDecisionLogger(
   const sourceChanged = safeSourceProvider !== safeProvider || safeSourceModel !== safeModel;
   return (decision, extra) => {
     const level = decision === "continue_normal" ? "debug" : "warn";
-    // Keep normal continuation in diagnostics; avoid per-decision formatting
-    // and log transport when neither sink requests those diagnostics.
     if (level === "debug" && !log.isEnabled(level)) {
       return;
     }
-    const observedError = buildApiErrorObservationFields(normalizedBase.rawError);
+    const observedError = buildApiErrorObservationFields(normalizedBase.rawError, {
+      code: normalizedBase.errorCode,
+    });
     const retryCount = extra?.retryCount ?? normalizedBase.retryCount;
     const profileRotationCount = extra?.profileRotationCount ?? normalizedBase.profileRotationCount;
     log[level]("embedded run failover decision", {

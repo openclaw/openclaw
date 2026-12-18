@@ -340,6 +340,20 @@ it.each([
   },
 );
 
+it("keeps an archived missed checkpoint in the compact report without inventing boots", () => {
+  const { summary, captured } = runtimeScenario();
+  captured.cells.codex.status = "fail";
+  captured.cells.codex.details =
+    "Pending restart checkpoint not observed; checkpoint=2 nativeWait=unconfirmed";
+  expect(buildQaRuntimeParityReport({ summary }).scenarios[0]?.codexRestartTrace).toEqual({
+    checkpoint: "checkpoint=2 nativeWait=unconfirmed",
+    turn: "unknown",
+    gatewayRestarts: null,
+  });
+  captured.cells.codex.details += " PRIVATE";
+  expect(buildQaRuntimeParityReport({ summary }).scenarios[0]?.codexRestartTrace).toBeUndefined();
+});
+
 it("reports missing runtime timing as unavailable instead of zero", () => {
   const report = buildQaRuntimeParityReport({
     summary: { scenarios: [{ name: "Missing runtime capture", status: "fail" }] },

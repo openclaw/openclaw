@@ -19,7 +19,8 @@ import type {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createChatRunState, type ChatRunState } from "../server-chat-state.js";
-import type { GatewayRequestHandler, RespondFn } from "./types.js";
+import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
+import type { GatewayRequestContext, GatewayRequestHandler, RespondFn } from "./types.js";
 
 type TestChatRunRecord = ReturnType<ChatRunState["getOrCreate"]>;
 
@@ -98,7 +99,6 @@ export function createActiveRun(
   const ref = { input, adapter };
   testSources.add(ref);
   if (!params.queued) {
-    // Admit through the mailbox's physical store owner before attaching the operation.
     let started = false;
     const admission = claimSessionControllerTask(input, (claim) => {
       started = true;
@@ -110,7 +110,6 @@ export function createActiveRun(
         mailboxClaim: claim,
         target: input.target,
       });
-      // Stop must join producer cleanup rather than treating abort as settlement.
       void new Promise<void>((resolve) => {
         input.abortSignal.addEventListener("abort", () => resolve(), { once: true });
       }).finally(() => {
@@ -161,8 +160,6 @@ export function createChatAbortContext(
     logGateway: { info: vi.fn(), warn: vi.fn() },
     ...contextOverrides,
   } as unknown as ChatAbortTestContext;
-  // Synthetic registrations retire through the real index owner only after the
-  // producer's exact source receipt, preserving replacements and foreign runs.
   for (const [runId, ref] of rpcSourceTesting) {
     const remove = () => rpcSourceTesting.deleteExpected(runId, ref);
     void ref.input.settlement.promise.then(remove, remove);
@@ -193,4 +190,19 @@ export async function invokeChatAbortHandler(params: {
     isWebchatConnect: () => false,
   });
   return respond;
+}
+
+export function armTestProducer(context: ChatAbortTestContext, runId: string, entry: RpcSourceRef) {
+  const completed = new Promise<unknown>((resolve) => {
+    entry.input.abortSignal.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  const trackExecution =
+    (context.trackExecution as GatewayRequestContext["trackExecution"] | undefined) ??
+    (async (run) => await run());
+  armAbortedPartialFallback({
+    context: { ...context, trackExecution } as never,
+    runId,
+    entry,
+    producer: { abortSignal: entry.input.abortSignal, completed },
+  });
 }

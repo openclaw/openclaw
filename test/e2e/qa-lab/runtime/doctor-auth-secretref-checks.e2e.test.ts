@@ -10,8 +10,6 @@ import { createOpenClawTestInstance } from "../../../helpers/openclaw-test-insta
 type GatewayToken = NonNullable<NonNullable<OpenClawConfig["gateway"]>["auth"]>["token"];
 const DOCTOR_CLI_TIMEOUT_MS = 120_000;
 const DOCTOR_CLI_CALL_COUNT = 6;
-// Entry-point preparation can precede the first CLI timeout; reserve one more
-// command budget for instance and config setup across the scenario.
 const DOCTOR_SCENARIO_TIMEOUT_MS = DOCTOR_CLI_TIMEOUT_MS * (DOCTOR_CLI_CALL_COUNT + 2);
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -19,7 +17,6 @@ afterEach(async () => {
   cleanup = undefined;
 });
 
-// Windows ACL diagnostics have focused coverage; this proves the portable CLI flow.
 it.skipIf(process.platform === "win32")(
   "preserves SecretRef ownership while proving resolution, fallback, exec gating, and token generation",
   { timeout: DOCTOR_SCENARIO_TIMEOUT_MS },
@@ -53,7 +50,6 @@ it.skipIf(process.platform === "win32")(
         configPath: instance.configPath,
         homedir: () => instance.homeDir,
       });
-      // Keep Doctor-authored fields so the next scenario is not a config-clobber recovery.
       await io.writeConfigFile({ ...(await io.readSourceConfigBestEffort()), ...config });
     }
 

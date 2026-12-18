@@ -16,6 +16,7 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
@@ -58,7 +59,6 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
     path.join(tempDir, "sessions.json"),
     "session-computer-use",
   );
-  // Protocol events drive these cases; cold startup must not spend the execution budget.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: {
@@ -69,7 +69,6 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
       },
     },
   });
-  // The keyed router only accepts turn-scoped requests once the turn is bound.
   await run.waitForTurnAccepted();
   const result = await elicitation.handleServerRequest({
     id: "request-elicitation-1",
@@ -94,3 +93,48 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
   abortController.abort("user_cancelled");
   expect(readAttemptTerminal(await run).promptError).toBeNull();
 });
+
+it.each([false, true])(
+  "gates Computer Use readiness on the native tool surface (sandboxed: %s)",
+  async (sandboxed) => {
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "plugin/list" || method === "plugin/installed"
+        ? { marketplaces: [], marketplaceLoadErrors: [] }
+        : method === "mcpServerStatus/list"
+          ? { data: [], nextCursor: null }
+          : undefined,
+    );
+    const abortController = new AbortController();
+    const params = createTestParams();
+    params.abortSignal = abortController.signal;
+    if (sandboxed) {
+      params.sandbox = createSandboxContext({});
+    }
+    await attachSqliteSessionTarget(
+      params,
+      path.join(tempDir, "sessions.json"),
+      "session-computer-use-sandbox",
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: { computerUse: { enabled: true, marketplaceName: "openai-bundled" } },
+    });
+    const computerUseMethods = () =>
+      harness.requests
+        .map(({ method }) => method)
+        .filter((method) => method.startsWith("plugin/") || method === "mcpServerStatus/list");
+    if (!sandboxed) {
+      await expect(run).rejects.toMatchObject({
+        name: "AgentHarnessPreflightError",
+        message: expect.stringContaining("Codex Computer Use readiness failed"),
+      });
+      expect(computerUseMethods()).not.toEqual([]);
+      expect(harness.requests.some(({ method }) => method === "thread/start")).toBe(false);
+      return;
+    }
+    await run.waitForTurnAccepted();
+    expect(computerUseMethods()).toEqual([]);
+    abortController.abort("user_cancelled");
+    expect(readAttemptTerminal(await run).promptError).toBeNull();
+  },
+);

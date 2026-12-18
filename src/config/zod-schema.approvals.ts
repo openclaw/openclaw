@@ -19,7 +19,6 @@ const ExecApprovalForwardingSchema = z
   })
   .optional();
 
-// Raw IDs are scoped by the authenticated Slack account at the decision boundary.
 const SlackPluginApproverSchema = z.string().regex(/^(?:team:T[A-Z0-9]+:user:)?[UW][A-Z0-9]+$/i);
 
 const PluginSlackApproversSchema = z.strictObject({

@@ -126,6 +126,7 @@ export default defineSingleProviderPluginEntry({
           }
         : undefined;
     },
+    resolveRequestOutputTokens: (_model, options) => options.maxTokens,
     createStreamFn:
       () =>
       async (...args) =>
@@ -133,7 +134,6 @@ export default defineSingleProviderPluginEntry({
     buildReplayPolicy: () => ({
       sanitizeToolCallIds: false,
       preserveSignatures: true,
-      appendOnlyRuntimeContext: true,
       dropThinkingBlocks: false,
       dropReasoningFromHistory: false,
     }),

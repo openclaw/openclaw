@@ -12,6 +12,7 @@ import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-e
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { readAgentDatabaseCorruption } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
   compatible,
@@ -25,6 +26,7 @@ import {
   rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import {
   assertOpenClawDatabasesReady,
   preflightOpenClawStateDatabasePath,
@@ -35,6 +37,7 @@ import {
   snapshotPreflightSourceManifest,
   snapshotSourceFamily,
 } from "./openclaw-database-preflight.test-support.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import {
   CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS,
   CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -83,7 +86,10 @@ it("keeps restart discovery off the caller thread and observes changed retained-
   const { statePath, ready, agent: openAgent } = createState();
   const agent = openAgent("retained");
   closeDatabases();
-  execSql(agent.path, `PRAGMA user_version = ${supportedVersions.agent + 1};`);
+  {
+    using database = openRawDatabase(agent.path);
+    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+  }
   {
     using database = openRawDatabase(statePath);
     database
@@ -101,7 +107,6 @@ it("keeps restart discovery off the caller thread and observes changed retained-
     }
     const callerSql: string[] = [];
     const observer = observeHostDataSql((sql, database) => {
-      // Snapshot staging locks retain their native owner; payload inspection must move.
       if (database && path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]) {
         callerSql.push(sql);
       }
@@ -157,9 +162,8 @@ it("refuses a configured legacy agent database without mutating its WAL or creat
   fixture.agent("main", agentPath);
   closeDatabases();
   using writer = openRawDatabase(agentPath);
-  writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15; UPDATE schema_meta SET schema_version = 15;",
-  );
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  stampAgentSchemaForTest(writer, "main", 15);
   const config = { session: { store: path.join(stateDir, "custom", "sessions.json") } };
   const before = snapshotPreflightSourceManifest(stateDir, agentPath);
   await expect(fixture.ready(config)).rejects.toBeInstanceOf(
@@ -350,6 +354,25 @@ it("checks every registered owner before permitting Gateway restart", async () =
     /Gateway refused restart.*belongs to agent main; requested agent ops/s,
   );
 });
+
+it("skips a corrupt agent store only for callers that opt in, never for reset or setup", async () => {
+  const fixture = createState();
+  const agentPath = fixture.agent("beta").path;
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(agentPath);
+  fs.writeFileSync(agentPath, "not a sqlite database".repeat(256));
+  const resetShape = { preserveSourceArtifacts: true, configuredAgentDatabaseCandidatePaths: [] };
+
+  const strict = await fixture.inspect(resetShape, "runtime");
+  expect(strict.agentRefusals ?? []).toEqual([]);
+  expect(strict.indeterminate).toEqual([failureRow("agent", agentPath, expect.anything())]);
+  expect(readAgentDatabaseCorruption(agentPath)).toBeUndefined();
+
+  const gateway = await fixture.inspect({ ...resetShape, skipCorruptAgentStores: true }, "runtime");
+  expect(gateway.indeterminate).toEqual([]);
+  expect(gateway.agentRefusals).toEqual([expect.objectContaining({ agentId: "beta" })]);
+});
+
 it("reports a failed agent registry query as indeterminate", async () => {
   const { statePath, inspect } = createState();
   execSql(statePath, "DROP TABLE agent_databases; CREATE TABLE agent_databases (bad TEXT) STRICT;");
@@ -519,8 +542,6 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
   let catalog;
   {
     using writer = openRawDatabase(pathname);
-    // Raw catalog equality needs a post-cutover reference, not fresh CREATE
-    // spelling: SQLite quotes table names after the legitimate rename cycle.
     for (const table of [
       ...TEMPLATE_STATE_TABLE_RENAMES.map(([, current]) => current),
       "agent_provenance",
@@ -543,7 +564,6 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
       VALUES ('interrupted-child', 'agent:main:subagent:child', 'agent:main:main', 1, ?)`)
       .run(payload);
   }
-  // A prior process's file must acquire fresh physical admission, not cached version facts.
   fs.renameSync(pathname, `${pathname}.v24`);
   fs.copyFileSync(`${pathname}.v24`, pathname);
   await withStateMigrationBackupForTest({ env: fixture.env }, () => fixture.state());
@@ -636,9 +656,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec("PRAGMA journal_mode=DELETE; PRAGMA wal_autocheckpoint=0;");
-  writer
-    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
-    .run();
   rejectSnapshot(agentPath, "No space for a full agent database snapshot", true);
   const config = { agents: { entries: { worker: {} } } };
   const ready = (operation: "doctor" | "gateway-restart" | "gateway-startup") =>
@@ -663,7 +680,11 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   } finally {
     writer.exec("ROLLBACK;");
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};`);
+  const newerVersion = supportedVersions.agent + 1;
+  stampAgentSchemaForTest(writer, "worker", newerVersion);
+  writer
+    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
+    .run();
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       await inspect(verifyCurrentSchemaShape),
@@ -671,15 +692,19 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
     ).toMatchObject({
       incompatible: [
         {
-          ...versionRow("agent", agentPath, supportedVersions.agent + 1),
+          ...versionRow("agent", agentPath, newerVersion),
           writerAppVersion: "inspection-fixture",
         },
       ],
       indeterminate: [],
     });
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent};`);
-  writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
+  stampAgentSchemaForTest(
+    writer,
+    "foreign",
+    supportedVersions.agent,
+    agentReaderFloor(undefined, supportedVersions.agent),
+  );
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       (await inspect(verifyCurrentSchemaShape)).agentRefusals,
@@ -803,8 +828,8 @@ it("keeps every same-version additive column bare and canonical", () => {
   if (typeof authorizationIndex !== "string") {
     throw new Error("Canonical channel authorization index is missing");
   }
-  // A schema predating the authorization columns also predates their index.
   database.exec("DROP INDEX idx_user_profile_identities_authorization;");
+  database.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
   for (const { columnName, dataType, tableName } of CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
     expectBareColumn(database, tableName, columnName, dataType);
     database.exec(`ALTER TABLE "${tableName}" DROP COLUMN "${columnName}";`);

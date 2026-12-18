@@ -1,4 +1,3 @@
-/** Shared classification for an ended model turn whose parent task is still waiting. */
 type AgentLifecycleParentStateEvent = {
   phase?: unknown;
   yielded?: unknown;

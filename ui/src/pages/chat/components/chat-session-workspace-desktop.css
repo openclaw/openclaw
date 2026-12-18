@@ -138,7 +138,6 @@
   text-align: start;
 }
 
-/* Grid view: square tiles that fill the panel width; a tile is a one-column row. */
 .workspace-desktop__session-scroll--grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));

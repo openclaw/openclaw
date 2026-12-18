@@ -1,4 +1,3 @@
-// Memory Core plugin module owns the remembered refusal of an implicit embeddings endpoint.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type {
   MemoryEmbeddingProvider,
@@ -29,16 +28,10 @@ export type MemoryEmbeddingBootstrapDebug = NonNullable<
   MemorySearchRuntimeDebug["embeddingBootstrap"]
 >;
 
-/**
- * An implicit (unset or auto) embedding provider probes its endpoint with the first real
- * request. "No embeddings route" (404/405/501) is remembered for that endpoint in the
- * published index; auth, rate and server errors only last until the next probe window.
- */
 export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOps {
   protected abstract readonly providerRequirement: MemoryEmbeddingProviderRequirement;
   protected activeBackgroundCleanup = new Set<Promise<void>>();
   private statusEmbeddingRefusal?: string;
-  /** The endpoint the configured provider calls, from its last refusal check. */
   private checkedEndpoint?: MemoryEmbeddingEndpoint;
   protected abstract markEmbeddingBootstrapFailure(err: unknown): MemoryEmbeddingBootstrapDebug;
   protected abstract refreshEmbeddingBootstrapFailure(
@@ -47,7 +40,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   protected abstract ensureProviderInitialized(): Promise<void>;
   protected abstract retireProvider(provider: MemoryEmbeddingProvider | null): Promise<void>;
 
-  /** A recorded refusal fails the provider like a missing credential: no embedding calls. */
   protected refusalCheckedProviderFactory(recheck?: boolean): MemoryManagerProviderFactory {
     return async (adapter, create) => {
       const result = await this.createProvider(adapter, create);
@@ -60,11 +52,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     };
   }
 
-  /**
-   * The remote endpoint an implicit (unset or auto) provider calls, from its cache identity.
-   * With a configured fallback, a refusal is not remembered: each process tries the primary
-   * and its failure hands off to the fallback, as before.
-   */
   private implicitEmbeddingEndpoint(cacheKeyData: unknown): MemoryEmbeddingEndpoint | undefined {
     return this.providerRequirement.mode === "optional" &&
       (!this.settings.fallback || this.settings.fallback === "none") &&
@@ -73,7 +60,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       : undefined;
   }
 
-  /** The refusal belongs to the published index, never to a reindex shadow. */
   private writeEmbeddingRefusal(refusal: MemoryEmbeddingRefusal | null): Promise<unknown> {
     const published = this.publishedDatabase;
     return published.settlePublication(() =>
@@ -115,7 +101,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     this.activeBackgroundCleanup.add(write);
   }
 
-  /** A remembered refusal for the endpoint this provider would call; a changed endpoint forgets it. */
   private async recordedEmbeddingRefusal(
     runtime: MemoryEmbeddingProviderRuntime | undefined,
     recheck = false,
@@ -137,11 +122,9 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     return undefined;
   }
 
-  /** An explicit check that reached the refused endpoint clears its remembered refusal. */
   protected async forgetEmbeddingRefusal(): Promise<void> {
     const published = this.publishedDatabase;
     const refusal = published.facts.embeddingRefusal;
-    // A healthy fallback says nothing about the primary endpoint that refused.
     const probed = this.implicitEmbeddingEndpoint(this.providerRuntime?.cacheKeyData);
     if (
       refusal &&
@@ -153,7 +136,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     }
   }
 
-  /** Probes that only describe readiness treat a recorded refusal as unavailable, not fatal. */
   protected async ensureProviderInitializedOrRefused(): Promise<void> {
     try {
       await this.ensureProviderInitialized();
@@ -165,11 +147,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     }
   }
 
-  /**
-   * Only the provider's own identity says whether a recorded refusal covers today's endpoint.
-   * Creating the provider sends no request; a covered endpoint stays refused. A writable
-   * manager skips this: its explicit probe re-checks the endpoint and clears the record.
-   */
   protected async withStatusRefusalIdentity<T extends { embeddingRefusal?: unknown }>(
     snapshot: T,
   ): Promise<T> {
@@ -179,11 +156,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     return snapshot;
   }
 
-  /**
-   * Status reads the stored refusal. It applies only while the configured provider still calls
-   * that implicit endpoint; a read-only status probe reports it instead of a success it cannot
-   * record (`memory status --index` re-checks and clears).
-   */
   protected projectStatusEmbeddingRefusal(
     refusal: MemoryEmbeddingRefusal | null | undefined,
   ): string | undefined {

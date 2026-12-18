@@ -14,8 +14,6 @@ import {
   resolveServiceRepairPolicy,
 } from "./doctor-service-repair-policy.js";
 
-// Canonical units are excluded from findExtraGatewayServices. Inspect both scopes
-// directly, and remove only a redundant user unit after verifying the system owner.
 export async function maybeResolveDuelingSystemdGatewayScopes(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
@@ -44,7 +42,6 @@ export async function maybeResolveDuelingSystemdGatewayScopes(
     "Dueling gateway services detected",
   );
 
-  // A staged, disabled, failed, or uncheckable system unit cannot replace a working user Gateway.
   const systemOwnsGateway = await isSystemUnitActiveAndEnabled(process.env, system.unitName).catch(
     () => false,
   );
@@ -137,7 +134,6 @@ export async function maybeResolveDuelingSystemdGatewayScopes(
     return;
   }
 
-  // Removing the confirmed unit does not authorize cleanup of another alias.
   const remaining = await findSystemdGatewayInstallation(process.env, {
     requireLoaded: true,
   }).catch(() => null);

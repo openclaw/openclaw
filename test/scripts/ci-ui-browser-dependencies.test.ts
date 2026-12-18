@@ -15,18 +15,77 @@ import * as workflow from "./ci-workflow.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.each([
-  "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",
-  "ui/src/e2e/tooltip-first-activation.e2e.test.ts",
-  "ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts",
-  "ui/src/e2e/logs-scroll.e2e.test.ts",
-  "ui/src/e2e/chat-composer-picker-layout.e2e.test.ts",
-  "ui/src/e2e/chat-history-reading-stability.e2e.test.ts",
-  "ui/src/e2e/chat-loading-animation-retention.e2e.test.ts",
-])("installs WebKit only for the shard owning %s", (suite) => {
+  ["ffmpeg ffprobe", "", 0, 0],
+  ["", "ffmpeg ffprobe", 0, 0],
+  ["ffprobe", "", 0, 1],
+  ["ffmpeg", "", 0, 1],
+  ["", "ffmpeg ffprobe", 100, 100],
+] as const)(
+  "requires both media tools using only Ubuntu (present: %s, installed: %s, update: %s)",
+  (present, installed, updateStatus, status) => {
+    const root = tempDirs.make("openclaw-media-tools-");
+    const aptSource = path.join(root, "sources.list.d/ubuntu.sources");
+    const disabledSources = path.join(root, "openclaw-ui-media-apt-sourceparts-disabled");
+    mkdirSync(path.dirname(aptSource));
+    writeFileSync(aptSource, "Types: deb\n");
+    const tools = (names: string) => names.split(" ").filter(Boolean);
+    for (const name of tools(present)) {
+      workflow.writeExecutable(path.join(root, name), ["#!/bin/bash", "exit 0"]);
+    }
+    const result = workflow.runWorkflowShellScript(
+      `PATH=${workflow.quoteShell(root)}
+       sudo() {
+         if [[ "$*" != "apt-get -o Dir::Etc::sourcelist=$APT_SOURCE -o Dir::Etc::sourceparts=$APT_SOURCE_PARTS "* ]]; then
+           echo "403 unrelated image repository" >&2
+           return 100
+         fi
+         shift 5
+         echo "$*" >&2
+         case "$*" in
+           "update --no-list-cleanup") return 0 ;;
+           "update --no-list-cleanup --error-on=any") return "$UPDATE_STATUS" ;;
+           "install -y --no-install-recommends ffmpeg")
+             for name in $INSTALL; do /bin/ln -s /bin/bash "$PATH/$name"; done ;;
+           *) return 86 ;;
+         esac
+       }
+       ${readFileSync("scripts/ci-install-ui-media.sh", "utf8").replaceAll("/etc/apt/", root + path.sep)}`,
+      {
+        env: {
+          ...process.env,
+          RUNNER_TEMP: root,
+          APT_SOURCE: aptSource,
+          APT_SOURCE_PARTS: disabledSources,
+          INSTALL: installed,
+          UPDATE_STATUS: String(updateStatus),
+        },
+        linuxWorkflow: true,
+      },
+    );
+    expect(result.status, result.stderr).toBe(status);
+    const aptCommands =
+      present === "ffmpeg ffprobe" ? [] : ["update --no-list-cleanup --error-on=any"];
+    if (aptCommands.length && updateStatus === 0) {
+      aptCommands.push("install -y --no-install-recommends ffmpeg");
+    }
+    expect(result.stderr.trim().split("\n").filter(Boolean)).toEqual(aptCommands);
+  },
+);
+
+it("installs WebKit once when its suites fit together and splits a WebKit-only selection", () => {
+  const suites = [
+    "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",
+    "ui/src/e2e/tooltip-first-activation.e2e.test.ts",
+    "ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts",
+    "ui/src/e2e/logs-scroll.e2e.test.ts",
+    "ui/src/e2e/chat-composer-picker-layout.e2e.test.ts",
+    "ui/src/e2e/chat-history-reading-stability.e2e.test.ts",
+    "ui/src/e2e/chat-loading-animation-retention.e2e.test.ts",
+  ];
   const root = tempDirs.make("openclaw-ui-browser-dependencies-");
   const local = (file: string) => path.join(root, file);
   const read = (file: string) => readFileSync(local(file), "utf8");
-  const sibling = "ui/src/e2e/sibling.e2e.test.ts";
+  const siblings = suites.map((_, index) => `ui/src/e2e/sibling-${index}.e2e.test.ts`);
   const fixture = (file: string, content: string) => {
     mkdirSync(path.dirname(local(file)), { recursive: true });
     writeFileSync(local(file), content);
@@ -41,7 +100,7 @@ it.each([
   );
   fixture("apt/sources.list.d/ubuntu.sources", "Types: deb\n");
   symlinkSync(path.resolve("node_modules"), local("node_modules"), "junction");
-  for (const file of [suite, sibling]) {
+  for (const file of [...suites, ...siblings]) {
     fixture(file, 'throw new Error("Discovery must not execute test bodies");\n');
   }
   const source = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
@@ -50,6 +109,7 @@ it.each([
     `import { UiE2eSequencer } from ${source("test/vitest/vitest.ui-e2e.sequencer.ts")};
 import { loadPatternListFromEnv } from ${source("test/vitest/vitest.pattern-file.ts")};
 export default { test: {
+  fsModuleCache: false,
   include: loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE") ?? ["ui/src/**/*.e2e.test.ts"],
   maxWorkers: 2, sequence: { sequencer: UiE2eSequencer },
 } };\n`,
@@ -65,7 +125,6 @@ export default { test: {
     ],
     ["playwright", 'printf "playwright %s\\n" "$*" >> "$UI_BROWSER_INSTALLS"'],
     ["node", 'printf "%s\\n" "$@" > "$UI_BROWSER_ARGS"'],
-    // Keep the install's apt drop-in and mirror edits away from the host.
     ["id", "echo 1000"],
     [
       "sudo",
@@ -108,8 +167,23 @@ export default { test: {
       "",
     ].join("\n"),
   );
+  const browserInstalls = () =>
+    read("installs")
+      .split("\n")
+      .filter((line) => line === "--dir ui exec playwright install webkit");
+  for (const suite of suites) {
+    writeFileSync(local("installs"), "");
+    run(1, [suite]);
+    expect(browserInstalls(), suite).toHaveLength(1);
+  }
+
   writeFileSync(local("installs"), "");
-  run(1, [sibling]);
+  run(1, suites);
+  run(2, suites);
+  expect(browserInstalls()).toHaveLength(2);
+
+  writeFileSync(local("installs"), "");
+  run(1, siblings);
   expect(read("installs")).toBe("");
 });
 
@@ -132,7 +206,6 @@ it.each([
   const actionPath = ".github/actions/setup-playwright-webkit/action.yml";
   expect(checkout.with?.ref).toBe("${{ inputs.workflow_sha }}");
   expect(checkout.with?.repository).toBe("${{ inputs.workflow_repository }}");
-  // Materialize only files admitted by Q's sparse checkout, not the selected target.
   const sparse = String(checkout.with?.["sparse-checkout"]).trim().split("\n");
   if (sparse.some((entry) => actionPath.startsWith(entry.slice(1)))) {
     const destination = local(path.join(String(checkout.with?.path), actionPath));
@@ -175,7 +248,6 @@ it.each([
       "apt-get",
       [
         'sources="$CASE_ROOT/apt/apt.conf.d/99openclaw-webkit-sources"',
-        // A third-party image repository rejects updates unless APT selects only Ubuntu.
         'grep -Fq "Dir::Etc::sourcelist \\"$CASE_ROOT/apt/sources.list.d/ubuntu.sources\\";" "$sources" &&',
         'grep -Fq "Dir::Etc::sourceparts \\"$RUNNER_TEMP/openclaw-webkit-apt-sourceparts-disabled\\";" "$sources" || { echo "403 unrelated image repository" >&2; exit 100; }',
         '[ "$1" != indextargets ] || printf "%s\\n" "mirror+file:$CASE_ROOT/apt/$MIRROR_FILE/" "https://packages.invalid/" "mirror+file:$CASE_ROOT/apt/$MIRROR_FILE/"',
@@ -215,7 +287,6 @@ it.each([
     "  *) exit 86 ;;",
     "esac",
   ]);
-  // Relocate only apt's filesystem boundary; execute the routed Q installer unchanged.
   const script = install.run ?? workflow.readPlaywrightWebkitInstall(install, root);
   const result = workflow.runWorkflowShellScript(
     script.replaceAll("/etc/apt/", local("apt") + path.sep),

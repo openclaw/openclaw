@@ -8,6 +8,7 @@ import {
   attachModelProviderLocalService,
   stopManagedProviderLocalServices,
 } from "./provider-local-service.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { registerProviderStreamForModel } from "./provider-stream.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -88,6 +89,32 @@ describe("provider stream lifecycle registration", () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     await stopManagedProviderLocalServices();
+  });
+
+  it("keeps the managed reply limit when a proxy selects the fallback stream", async () => {
+    vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
+    const model = attachModelProviderRequestTransport(
+      makeProviderModelFixture({
+        api: "openai-completions",
+        provider: "fixture",
+        id: "local",
+        baseUrl: "https://fixture.invalid/v1",
+        maxTokens: 3_000,
+        contextTokens: 8_000,
+      }),
+      { proxy: { mode: "env-proxy" } },
+    );
+    const stream = registerProviderStreamForModel({ model });
+    expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+      maxTokens: 1_200,
+      contextWindow: 7_999,
+    });
+    vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
+    const wrapped = registerProviderStreamForModel({ model, wrapProviderStream: true });
+    expect(await wrapped?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+      maxTokens: undefined,
+      contextWindow: 7_999,
+    });
   });
 
   it.each([undefined, new Error("preset reload failed")])(

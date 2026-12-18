@@ -1,4 +1,3 @@
-// Shared bounded file readers for release E2E assertion scripts.
 import fs from "node:fs";
 import { readTextFileTail, textFileContains as fileContainsText } from "./text-file-utils.mjs";
 

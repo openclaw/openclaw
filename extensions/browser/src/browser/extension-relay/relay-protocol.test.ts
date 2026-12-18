@@ -43,7 +43,6 @@ describe("parseExtensionMessage", () => {
     expect(parse(42)).toBeNull();
   });
 
-  // Reject malformed fields before the bridge's synchronous dispatch dereferences them.
   it("rejects frames with malformed payload fields", () => {
     const cases: unknown[] = [
       { ...validHello, tabs: null },

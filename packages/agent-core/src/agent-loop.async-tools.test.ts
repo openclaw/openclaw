@@ -30,6 +30,7 @@ import { runAgentLoop } from "./agent-loop.js";
 import * as fixtures from "./agent-loop.test-support.js";
 import { streamAgentResponse } from "./agent-stream-response.js";
 import { Agent } from "./agent.js";
+import { RepetitionWatch } from "./repetition-guard.js";
 import { distinctRecordOutputs, variedRows } from "./repetition-guard.test-fixtures.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
 import type { AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "./types.js";
@@ -417,7 +418,6 @@ it("persists async calls before admission and keeps the live answer visible thro
   await wait(textUpdated.promise);
   expect(agent.state.streamingMessage).toMatchObject({ role: "assistant", content: [text] });
   pushCall(response, ordinary, 2, assistant([source, text, ordinary]));
-  // Let the queued ordinary call reach the scheduler before checking it stayed deferred.
   await setImmediate();
   expect(ordinaryExecute).not.toHaveBeenCalled();
   expect(events.find(isTextDelta)).toMatchObject({
@@ -485,7 +485,6 @@ it.each(["aborted", "output-limit"] as const)(
       gate.resolve();
     }
     await wait(waitForMessage((m) => m.role === "assistant" && m.stopReason === stopReason));
-    // Give finalization a turn to expose a missing persistence await while the gate is held.
     await setImmediate();
     expect(events.at(-1)?.type).not.toBe("agent_end");
     gate.resolve();
@@ -531,8 +530,6 @@ it.each([
     const claimYield = vi.fn(
       createRequesterYieldCallback({
         requesterAgentId: "diagnostic",
-        // This loop fixture owns a runtime completion; native child admission
-        // is covered at the requester boundary, not inferred from a fake key.
         claimYieldCompletion: () => true,
       }),
     );
@@ -564,7 +561,6 @@ it.each([
     const { persisted, run, waitForMessage } = runFixture({
       tools: [lookup, yieldTool],
       config: {
-        // Mirror the production session hook that classifies structured tool errors.
         afterToolCall: async ({ result }) => ({ isError: isToolResultError(result) }),
       },
       signal: controller.signal,
@@ -632,7 +628,7 @@ describe("repetition stop at the stream owner", () => {
     });
   }
 
-  async function runResponse(content: AssistantMessage["content"], enabled = true, mode = "text") {
+  async function runResponse(content: AssistantMessage["content"], mode = "text") {
     const terminalOnly = mode === "terminal" || mode === "replaced terminal";
     const initialText = mode.startsWith("replaced")
       ? variedRows.slice(0, loop.length + 1)
@@ -679,7 +675,6 @@ describe("repetition stop at the stream owner", () => {
     const { run, events } = fixtures.captureToolLoop({
       prompt: fixtures.user(),
       tools: [],
-      config: { repetitionGuard: () => enabled },
       streamFn,
     });
     return { result: await run, events, requests };
@@ -705,7 +700,7 @@ describe("repetition stop at the stream owner", () => {
       ...prefix,
       kind === "thinking" ? { type: "thinking", thinking: loop } : { type: "text", text: loop },
     ];
-    const response = await runResponse(content, true, kind);
+    const response = await runResponse(content, kind);
     const expected: AssistantMessage["content"] = [...prefix, { type: "text", text: marker }];
     expectResponse(response, expected, true);
     if (kind.startsWith("replaced")) {
@@ -724,9 +719,74 @@ describe("repetition stop at the stream owner", () => {
     expect(JSON.stringify(replay)).toContain(marker);
   });
 
-  it("leaves the same response untouched when the policy is off", async () => {
-    const content: AssistantMessage["content"] = [{ type: "text", text: loop }];
-    expectResponse(await runResponse(content, false), content);
+  it("watches a queued reasoning stream exactly once, in linear work", async () => {
+    const prefix = "QUEUED_REASONING:";
+    const chunks = Array.from(
+      { length: 2048 },
+      (_, index) =>
+        `${index === 0 ? prefix : ""}step ${index} ${index * 7919}`.padEnd(63, ".") + "\n",
+    );
+    const thinking = chunks.join("");
+    const content: AssistantMessage["content"] = [{ type: "thinking", thinking }];
+    const prefixWork = vi.spyOn(String.prototype, "startsWith");
+    const watched = vi.spyOn(RepetitionWatch.prototype, "feed");
+    try {
+      const response = await fixtures.captureToolLoop({
+        prompt: fixtures.user(),
+        tools: [],
+        streamFn: () => {
+          const message = fixtures.makeAssistantMessage(content);
+          return fixtures.reply(message, [
+            { type: "start", partial: message },
+            ...chunks.map((delta) => ({
+              type: "thinking_delta" as const,
+              contentIndex: 0,
+              delta,
+              partial: message,
+            })),
+          ]);
+        },
+      }).run;
+      expect(response.at(-1)).toMatchObject({ stopReason: "stop", content });
+      let compared = 0;
+      for (const [index, [search]] of prefixWork.mock.calls.entries()) {
+        const text = String(prefixWork.mock.contexts[index]);
+        if (text.slice(0, prefix.length) === prefix && search.length > prefix.length) {
+          compared += search.length;
+        }
+      }
+      expect(compared).toBeLessThan(thinking.length * 4);
+      expect(watched.mock.calls.map(([text]) => text).join("")).toBe(thinking);
+    } finally {
+      prefixWork.mockRestore();
+      watched.mockRestore();
+    }
+  });
+
+  it("quarantines a same-length rewrite that a delta event carries", async () => {
+    const head = variedRows.slice(0, 20_000);
+    const tail = variedRows.slice(20_000, loop.length);
+    const rewritten = fixtures.makeAssistantMessage([{ type: "thinking", thinking: loop }]);
+    const { run, events } = fixtures.captureToolLoop({
+      prompt: fixtures.user(),
+      tools: [],
+      streamFn: () =>
+        fixtures.reply(rewritten, [
+          { type: "start", partial: fixtures.makeAssistantMessage([]) },
+          {
+            type: "thinking_delta",
+            contentIndex: 0,
+            delta: head,
+            partial: fixtures.makeAssistantMessage([{ type: "thinking", thinking: head }]),
+          },
+          { type: "thinking_delta", contentIndex: 0, delta: tail, partial: rewritten },
+        ]),
+    });
+    expectResponse(
+      { result: await run, events, requests: 1 },
+      [{ type: "text", text: marker }],
+      true,
+    );
   });
 
   it.each(["unadmitted snapshot", "delta", "error snapshot"])(
@@ -766,7 +826,6 @@ describe("repetition stop at the stream owner", () => {
           },
           fixtures.makeTool("discarded", executed),
         ],
-        config: { repetitionGuard: () => true },
         onEvent: (event) => {
           if (
             event.type === "message_end" &&

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// P authenticates the operator request; Q supplies immutable policy data, never code.
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,7 +78,6 @@ function json(raw, label) {
   return JSON.parse(String(raw));
 }
 
-// Same synchronous args adapter as release-tooling-identity; ZIP calls preserve bytes.
 export function runQualificationAdmissionGh(inputArgs) {
   const args = [...inputArgs];
   if (args[0] === "api") {
@@ -104,7 +102,6 @@ export function runQualificationAdmissionGh(inputArgs) {
   try {
     return execPlainGh([...args, "--allow-escape-sequences"], options);
   } catch (error) {
-    // Older GitHub CLIs predate terminal-output sanitization and this option.
     if (
       !String(error?.stderr)
         .split(/\r?\n/u)
@@ -157,7 +154,6 @@ export function semanticQualificationInputs(inputs) {
   );
   const envelope = json(wire.trusted_workflow_json, "qualification source envelope");
   requireValue(isRecord(envelope), "Qualification source envelope must be an object");
-  // Only the self-referential locator is excluded, not intent, lanes or Q identity.
   delete envelope.qualificationAdmission;
   wire.trusted_workflow_json = canonical(envelope);
   return canonicalizeJsonValue(wire);
@@ -165,10 +161,6 @@ export function semanticQualificationInputs(inputs) {
 
 function qualificationInputsMatch(requestInputs, observedInputs) {
   const observed = semanticQualificationInputs(observedInputs);
-  // GitHub omits optional workflow_dispatch string inputs whose submitted
-  // value is empty from the child run's inputs context. Preserve the complete
-  // admitted request, then restore only those authenticated empty values for
-  // comparison with the effective child-run input shape.
   for (const [key, value] of Object.entries(requestInputs)) {
     if (value === "" && !Object.hasOwn(observed, key)) {
       observed[key] = value;
@@ -286,7 +278,6 @@ export function verifyReleaseQualificationOperators(repository, actor, triggerin
     return principal;
   };
   const operator = verify(identity);
-  // One live grant proves both roles only when their validated identities agree.
   return {
     operator,
     triggeringOperator: isDeepStrictEqual(identity, triggeringIdentity)
@@ -321,7 +312,6 @@ function readSource(repository, sha, path, runGh) {
 }
 
 function validateWorkflowInputs(source, inputs) {
-  // Share the pre-install scalar declaration parser. Unknown YAML fails closed.
   const text = source.toString("utf8");
   const defaults = releaseChildDispatchInputs(text, []);
   requireValue(
@@ -416,8 +406,6 @@ function verifyProducer(producer, runGh, completed) {
   };
 }
 
-// Recovery uses the same protected P and human-operator authority as admission.
-// It does not grant authority to the original Q run or replace its admission.
 export function verifyReleaseRecoveryProducer({
   producer,
   completed = true,
@@ -485,10 +473,11 @@ function verifyProducerContract(producer, runGh) {
       /^ {2}admit_qualification:$/mu.test(source),
     "P does not declare the qualification admission contract",
   );
+  return {
+    packageOnlySupported: /^ {2}RELEASE_PACKAGE_ONLY_CANDIDATE_CONTRACT: "1"$/mu.test(source),
+  };
 }
 
-// Supporting evidence describes the old target only. Its exact reviewed bytes
-// authorize a not-run disposition; they never qualify the new candidate.
 function validateQualificationExemptionEvidence(exemption, runGh, downloadArchive = runGh) {
   const evidence = exemption.supportingEvidence;
   const expected = {
@@ -585,7 +574,13 @@ function validateQualificationExemptionEvidence(exemption, runGh, downloadArchiv
         job.run_attempt === evidence.runAttempt &&
         job.head_sha === evidence.targetSha &&
         (["success", "skipped", "neutral"].includes(job.conclusion) ||
-          (job.name === "Kova mock provider performance" && job.conclusion === "failure")),
+          (job.conclusion === "failure" &&
+            receipt.jobs.some(
+              (recorded) =>
+                recorded.name === job.name &&
+                recorded.conclusion === job.conclusion &&
+                recorded.url === job.html_url,
+            ))),
     ) &&
       receipt.jobs.every(
         (recorded) =>
@@ -614,7 +609,6 @@ function validateQualificationExemptionEvidence(exemption, runGh, downloadArchiv
       parent.head_repository?.full_name === REPOSITORY,
     "Historical exemption source parent changed",
   );
-  // A rerun during acquisition must not replace the reviewed failed attempt.
   const current = api(REPOSITORY, runPath, runGh);
   validateActionsArtifactBinding({ expected, artifactMetadata: metadata, workflowRun: current });
   requireValue(current.conclusion === "failure", "Historical exemption attempt changed");
@@ -633,9 +627,6 @@ export function produceQualificationAdmission({
     initial.run.display_title === "Qualification Admission " + request.requestId,
     "Admission request differs from its workflow dispatch title",
   );
-  // P authenticates the operator-selected immutable Q, including off-main tooling.
-  // Read Q only from the canonical repository; the dispatch owner separately binds
-  // its exact release-ci transport before execution. This grants no publication authority.
   const workflow = readSource(
     request.repository,
     request.qualificationSha,
@@ -866,8 +857,6 @@ function admissionDescriptorProducer(descriptor, repository) {
   return producer;
 }
 
-// Recheck only live authority after the caller has authenticated the immutable
-// receipt. Raw or caller-authored receipt JSON is not an authentication path.
 export function revalidateQualificationAdmissionAuthority({
   descriptor,
   admission,
@@ -885,8 +874,6 @@ export function revalidateQualificationAdmissionAuthority({
     "actions/runs/" + producer.runId + "/attempts/" + producer.runAttempt + "/jobs?per_page=100",
     runGh,
   );
-  // Finish with the exact P route, original attempt, and current operator grants;
-  // no immutable source or archive is reacquired between this check and the write.
   const current = verifyProducer(producer, runGh, true);
   validateArtifact(descriptor, metadata, current.run, jobs);
   requireValue(
@@ -916,7 +903,7 @@ function readQualificationAdmission(
   );
   const producer = admissionDescriptorProducer(descriptor, repository);
   const { artifactId, artifactDigest, artifactSizeBytes } = descriptor;
-  verifyProducerContract(producer, runGh);
+  const capabilities = verifyProducerContract(producer, runGh);
   const initial = verifyProducer(producer, runGh, true);
   const metadata = api(repository, "actions/artifacts/" + artifactId, runGh);
   const jobs = api(
@@ -979,20 +966,21 @@ function readQualificationAdmission(
       isDeepStrictEqual(initial.triggeringOperator, final.triggeringOperator),
     "Admission authority changed during acquisition",
   );
-  return receipt;
+  return { receipt, ...capabilities };
 }
 
-// Acquisition only: authenticate the P receipt and return its bounded historical
-// locators, never a qualification verdict. The final verifier below still checks
-// the historical bytes and rereads both operators after all evidence acquisition.
 export function qualificationAdmissionSupportingEvidence(params) {
-  return (readQualificationAdmission(params, false).coverage.exemptions ?? []).map(
+  return (readQualificationAdmission(params, false).receipt.coverage.exemptions ?? []).map(
     ({ supportingEvidence }) => supportingEvidence,
   );
 }
 
-export function verifyQualificationAdmission(params) {
+export function verifyQualificationAdmissionWithCapabilities(params) {
   return readQualificationAdmission(params, true);
+}
+
+export function verifyQualificationAdmission(params) {
+  return verifyQualificationAdmissionWithCapabilities(params).receipt;
 }
 
 function main() {

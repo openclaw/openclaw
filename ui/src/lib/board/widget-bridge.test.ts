@@ -41,8 +41,6 @@ const handle = (
   context?: Parameters<BoardWidgetBridgeOwner["handle"]>[1],
 ) => controller.handle({ ...envelope, id: crypto.randomUUID(), method, params }, context);
 const emit = (payload: unknown) => handle("state.emit", { payload });
-// Stands in for WebKit: showPicker() consumes the page's transient activation
-// and throws NotAllowedError without it. Setting isActive models a new gesture.
 const stubUserActivation = (isActive: boolean) => {
   const activation = { isActive };
   Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
@@ -83,7 +81,6 @@ it("keeps widget links without user activation away from the native link owner",
   const postMessage = vi.fn();
   vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
   stubUserActivation(false);
-  // Refusal is terminal even if the browser would allow a popup.
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   await expect(handle("host.open", { url: "https://example.com/path" })).rejects.toThrow(
     "widget link could not be opened",
@@ -99,9 +96,7 @@ it("spends the gesture on every native widget link open", async () => {
   const link = (path: string) => handle("host.open", { url: `https://example.com/${path}` });
   await expect(link("first")).resolves.toEqual({ ok: true });
   expect(activation.isActive).toBe(false);
-  // A repeat on the same gesture finds it spent, however soon it comes.
   await expect(link("reuse")).rejects.toThrow("widget link could not be opened");
-  // A second real click needs no wait: no time passes before it opens.
   activation.isActive = true;
   await expect(link("second-click")).resolves.toEqual({ ok: true });
   expect(postMessage.mock.calls).toEqual([
@@ -116,7 +111,6 @@ it("keeps widget links away from the native link owner when the gesture cannot b
   vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
   const activation = stubUserActivation(true);
   const open = vi.spyOn(window, "open").mockReturnValue({} as Window);
-  // An engine whose showPicker() leaves activation live, or throws, fails closed.
   activation.showPicker.mockImplementationOnce(() => {});
   activation.showPicker.mockImplementationOnce(() => {
     throw new TypeError("showPicker is not supported");
@@ -156,7 +150,6 @@ it("drops a widget link retired while its activation query is pending", async ()
       { url: "https://example.com/retired" },
       { isCurrent: () => current },
     );
-    // Retirement or a reconnect lands while the proxy has not answered yet.
     current = false;
     query.resolve(answer);
     await expect(link).rejects.toThrow("widget link request is no longer current");

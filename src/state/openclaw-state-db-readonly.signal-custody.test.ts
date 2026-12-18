@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
     coordinationKey: databasePath,
     databasePath,
     identity: mocks.sourceIdentity,
+    isCurrent: () => true,
     assertCurrent() {},
   }),
   forbidden: vi.fn(() => {
@@ -64,7 +65,6 @@ type Read = (
   authority: OpenClawStateReadAuthority,
 ) => Promise<OpenClawStateReadOutcome>;
 
-// Synthetic files and captured exit callbacks must not reuse another file's native cleanup owner.
 vi.mock("../shared/global-singleton.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
   return {
@@ -586,7 +586,6 @@ it("retains tracked abort-listener cleanup when a snapshot callback completes no
   });
   try {
     await expectEntered(listener.entered, operation);
-    // Let the fake close/removal promise chain settle while the listener tail stays held.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

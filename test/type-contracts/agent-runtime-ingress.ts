@@ -1,17 +1,26 @@
 import { expectTypeOf } from "vitest";
 import type { agentCommandFromIngress } from "../../src/plugin-sdk/agent-runtime.js";
 import type { PluginRuntime } from "../../src/plugin-sdk/core.js";
+import type { GetReplyOptions } from "../../src/plugin-sdk/reply-runtime.js";
 
 type PublicIngressOptions = Parameters<typeof agentCommandFromIngress>[0];
+type RuntimeAgent = PluginRuntime["agent"];
+expectTypeOf<PublicIngressOptions["toolsAllow"]>().toEqualTypeOf<string[] | undefined>();
+expectTypeOf<Parameters<RuntimeAgent["runCommandFromIngress"]>[0]["toolsAllow"]>().toEqualTypeOf<
+  string[] | undefined
+>();
+expectTypeOf<Parameters<RuntimeAgent["runEmbeddedAgent"]>[0]["toolsAllow"]>().toEqualTypeOf<
+  string[] | undefined
+>();
+expectTypeOf<GetReplyOptions>().not.toHaveProperty("exactToolGrant");
+
 type PublicExecutionStarted = NonNullable<PublicIngressOptions["onExecutionStarted"]>;
 type RuntimeIngressExecutionStarted = NonNullable<
-  Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0]["onExecutionStarted"]
+  Parameters<RuntimeAgent["runCommandFromIngress"]>[0]["onExecutionStarted"]
 >;
 type RuntimeEmbeddedExecutionStarted = NonNullable<
-  Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0]["onExecutionStarted"]
+  Parameters<RuntimeAgent["runEmbeddedAgent"]>[0]["onExecutionStarted"]
 >;
-// public agent ingress correlation contract
-// keeps runId optional and private execution recovery state unavailable
 const optionalRunIdCaller: PublicIngressOptions = {
   message: "hello",
   sessionKey: "agent:main:plugin-session",
@@ -24,7 +33,6 @@ const privateRecoveryCorrelationIsHidden: "executionIdentityAdmission" extends k
 void optionalRunIdCaller;
 void privateRecoveryCorrelationIsHidden;
 
-// accepts ignored synchronous and asynchronous execution-start returns
 const observed: string[] = [];
 const synchronous = () => observed.push("started");
 const asynchronous = async () => {

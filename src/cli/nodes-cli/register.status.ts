@@ -31,7 +31,6 @@ import type { NodesRpcOpts } from "./types.js";
 type PairedNodeListRow = PairedNode & Partial<NodeListNode>;
 type NodeApprovalState = NonNullable<NodeListNode["approvalState"]>;
 
-/** Format node permission maps as a stable `[permission=yes|no]` label. */
 function formatPermissions(raw: unknown) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
@@ -91,7 +90,6 @@ function formatNodeVersions(
       return null;
     }
     const platform = normalizeOptionalLowercaseString(node.platform);
-    // Legacy nodes reported one version field; headless hosts use it as core, mobile nodes as UI.
     if (
       platform === "darwin" ||
       platform === "linux" ||
@@ -188,7 +186,6 @@ function matchesNodeConnectionFilter(
   if (connectedOnly && !node.connected) {
     return false;
   }
-  // Older gateways lack the recorded lastConnectedAtMs field.
   const lastConnectedAtMs = node.lastConnectedAtMs ?? node.connectedAtMs;
   return (
     sinceMs === undefined ||
@@ -201,9 +198,6 @@ async function tryReadNodeList(opts: NodesRpcOpts): Promise<NodeListNode[] | nul
     return parseNodeList(await callNodeDiagnosticsGatewayCli("node.list", opts, {}));
   } catch (error) {
     getAsyncWorkSignal()?.throwIfAborted();
-    // Best-effort enrichment may degrade to pairing-only rows, but never
-    // silently: without this notice the table looks authoritative while
-    // omitting connected/commands state. Stderr keeps --json output clean.
     defaultRuntime.error(
       getNodesTheme().muted(
         `live node view unavailable (${formatErrorMessage(error)}); showing paired-only data`,
@@ -404,7 +398,6 @@ export function registerNodesStatusCommands(nodes: Command) {
           rows.push({ Field: "Status", Value: status });
           addDetail("Approval", approvalState ? formatApprovalStateLabel(approvalState) : null);
           addDetail("Pending request", pendingRequestId ?? null);
-          // An empty reported capability list remains a visible row.
           if (pendingCaps) {
             rows.push({
               Field: "Pending caps",
@@ -466,8 +459,6 @@ export function registerNodesStatusCommands(nodes: Command) {
           const tableWidth = getTerminalTableWidth();
           const now = Date.now();
           const hasFilters = connectedOnly || sinceMs !== undefined;
-          // Pending requests carry no connection state to filter on; hiding
-          // them under --connected printed "Pending: 0" while requests waited.
           const effectiveNodes = hasFilters
             ? parseNodeList(await callNodeDiagnosticsGatewayCli("node.list", opts, {}))
             : await tryReadNodeList(opts);
@@ -486,7 +477,6 @@ export function registerNodesStatusCommands(nodes: Command) {
                 ...pairedNode,
                 ...effective,
                 createdAtMs: pairedNode?.createdAtMs,
-                // node.list can record a connection newer than the separate pairing snapshot.
                 lastConnectedAtMs:
                   effective.lastConnectedAtMs ??
                   pairedNode?.lastConnectedAtMs ??
@@ -517,9 +507,6 @@ export function registerNodesStatusCommands(nodes: Command) {
           if (opts.json) {
             defaultRuntime.writeJson({
               pending,
-              // Current gateways emit no token, but the permissive parser keeps
-              // unknown fields; strip so an older gateway's legacy node token
-              // never reaches JSON output.
               paired: filteredPaired.map((row) => {
                 const { token: _token, ...rest } = row as { token?: unknown };
                 return rest;
@@ -535,6 +522,7 @@ export function registerNodesStatusCommands(nodes: Command) {
           if (pending.length > 0) {
             const rendered = renderPendingPairingRequestsTable({
               pending,
+              paired,
               now,
               tableWidth,
               theme: { heading, muted },
