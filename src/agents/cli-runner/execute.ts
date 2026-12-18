@@ -137,21 +137,6 @@ export async function executePreparedCliRun(
     throw new Error("Cannot resume the CLI requester in its original native session");
   }
   const resendSystemPromptForSoftResume = context.reusableCliSession.mode === "reuse-with-drift";
-  const systemPromptArg = resolveSystemPromptUsage({
-    backend,
-    isNewSession: isNew || resendSystemPromptForSoftResume,
-    systemPrompt:
-      // The cached prefix belongs to a local process. A paired session may share its ID.
-      (!nodePlacement &&
-        params.controlOperation === "compact" &&
-        resolvedSessionId &&
-        recallNativeSessionSystemPrompt(backendResolved.id, resolvedSessionId)) ||
-      context.systemPrompt,
-  });
-  const sendSystemPrompt =
-    !useResume || backend.systemPromptWhen === "always" || resendSystemPromptForSoftResume
-      ? systemPromptArg
-      : null;
   let systemPromptFile: Awaited<ReturnType<typeof writeCliSystemPromptFile>> | undefined;
 
   const attemptPrompt = cliSessionIdToUse
@@ -315,16 +300,7 @@ export async function executePreparedCliRun(
     acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding;
   const sentPrompt = composeCliPromptContext(prompt, promptContext);
   options?.onPromptPrepared?.(sentPrompt);
-  const diagnostics = createClaudeCliModelCallDiagnostics({
-    context,
-    prompt: sentPrompt,
-    systemPrompt: systemPromptArg ?? undefined,
-    transport: nodePlacement
-      ? "paired-node-cli"
-      : useManagedClaudeLiveSession
-        ? "stdio-live"
-        : "stdio",
-  });
+  let diagnostics: ReturnType<typeof createClaudeCliModelCallDiagnostics>;
   const assertAdmitted = () => {
     const assertActive = resolveAdmittedRunActiveAssertion(
       params.admittedRunContext,
@@ -364,16 +340,17 @@ export async function executePreparedCliRun(
     forkSuccessorPersistence = undefined;
     return pending;
   };
-  const executeAttempt = async (): Promise<CliOutput> => {
+  const executeAttempt = async (systemPromptArg: string | null): Promise<CliOutput> => {
+    const sendSystemPrompt =
+      !useResume || backend.systemPromptWhen === "always" || resendSystemPromptForSoftResume
+        ? systemPromptArg
+        : null;
     await context.preparedBackend.beforeExecution?.();
     if (localProcess && sendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
         backend,
         systemPrompt: sendSystemPrompt,
       });
-    }
-    if (!nodePlacement && sendSystemPrompt && resolvedSessionId && !params.controlOperation) {
-      rememberNativeSessionSystemPrompt(backendResolved.id, resolvedSessionId, sendSystemPrompt);
     }
     const cliTurnStartedAt = Date.now();
     const restoreSkillEnv =
@@ -678,6 +655,14 @@ export async function executePreparedCliRun(
         observeForkSuccessor,
         options,
       });
+      // A rejected attempt has no new prefix. A fork can only update its
+      // successor's prompt, even if the backend falls back to the parent ID.
+      if (!nodePlacement && sendSystemPrompt && !params.controlOperation) {
+        const sessionId = runOutput.sessionId ?? resolvedSessionId;
+        if (sessionId && (!forkResumeClaimed || sessionId !== resolvedSessionId)) {
+          rememberNativeSessionSystemPrompt(backendResolved.id, sessionId, sendSystemPrompt);
+        }
+      }
     } catch (error) {
       recordRunError(error);
     } finally {
@@ -729,6 +714,28 @@ export async function executePreparedCliRun(
           if (params.lifecycleGeneration) {
             assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
           }
+          // Compaction may be queued behind a turn that replaces the prefix.
+          const systemPromptArg = resolveSystemPromptUsage({
+            backend,
+            isNewSession: isNew || resendSystemPromptForSoftResume,
+            systemPrompt:
+              // The cached prefix belongs to a local process. A paired session may share its ID.
+              (!nodePlacement &&
+                params.controlOperation === "compact" &&
+                resolvedSessionId &&
+                recallNativeSessionSystemPrompt(backendResolved.id, resolvedSessionId)) ||
+              context.systemPrompt,
+          });
+          diagnostics = createClaudeCliModelCallDiagnostics({
+            context,
+            prompt: sentPrompt,
+            systemPrompt: systemPromptArg ?? undefined,
+            transport: nodePlacement
+              ? "paired-node-cli"
+              : useManagedClaudeLiveSession
+                ? "stdio-live"
+                : "stdio",
+          });
           diagnostics?.emitStarted();
           if (params.controlOperation === "compact") {
             await restartCliLiveSession(context);
@@ -754,7 +761,7 @@ export async function executePreparedCliRun(
           if (openingFork || sentImages) {
             openingCliForks.set(run, { opening: openingFork, sentImages });
           }
-          return await executeAttempt();
+          return await executeAttempt(systemPromptArg);
         };
         const consumer = context.pluginExecutionConsumer;
         return consumer ? consumer.run(runQueuedAttempt) : runQueuedAttempt();
