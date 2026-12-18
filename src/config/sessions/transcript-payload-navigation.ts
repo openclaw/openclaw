@@ -110,10 +110,14 @@ const navigationReader = createSqliteQueryCache((database: EngineConnection) =>
             ? /* kysely-allow-raw: reuse native binary JSON only after the existing strict text validation. */ sql<
                 string | Uint8Array
               >`CASE WHEN json_valid(${eb.ref("input.event_json")})
+                  AND json_valid(${eb.ref("input.report_json")})
                   THEN jsonb(${eb.ref("input.event_json")}) ELSE ${eb.ref("input.event_json")} END`.as(
                 "event_projection",
               )
             : eb.ref("input.event_json").as("event_projection"),
+        )
+        .$if(!isPostgresSqlConnection(database), (query) =>
+          query.limit(sql.lit(1)).offset(sql.lit(0)),
         );
       return db
         .with(
