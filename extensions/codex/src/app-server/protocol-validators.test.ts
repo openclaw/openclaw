@@ -151,6 +151,19 @@ describe("Codex thread response validators", () => {
     );
   });
 
+  it("validates the optional isolated dynamic tools flag on thread start", () => {
+    const response = makeMinimalResponse();
+    expect(assertCodexThreadStartResponse(response)).toMatchObject(response);
+    for (const isolatedDynamicTools of [false, true]) {
+      expect(assertCodexThreadStartResponse({ ...response, isolatedDynamicTools })).toMatchObject({
+        isolatedDynamicTools,
+      });
+    }
+    expect(() =>
+      assertCodexThreadStartResponse({ ...response, isolatedDynamicTools: "true" }),
+    ).toThrow("Invalid Codex app-server");
+  });
+
   it("accepts nullable resume item revisions but rejects non-string revisions", () => {
     const response = makeMinimalResponse();
     for (const itemsRevision of [null, "opaque-revision"]) {
