@@ -261,50 +261,84 @@ async function checkStartup({
 }
 
 suite.define(() => {
-  it("uses the saved palette foreground on public-reader actions", async () => {
-    const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
-    await suite.withPage(
-      { ...browserOptions, colorScheme: "dark", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const url = `${suite.server.baseUrl}chat/main/theme-proof-reader`;
-        await page.route(url, (route) =>
-          route.fulfill({
-            contentType: "text/html",
-            body: renderPublicSessionDocument({
-              title: "Field notes",
-              messages: [],
-              truncated: false,
-              latestUrl: "/chat/main/theme-proof-reader",
-              cardUrl: "/card.png",
-              assetBasePath: "",
-              themeScript,
-            }),
-          }),
-        );
-        for (const saved of [false, true]) {
-          if (saved) {
-            await page.addInitScript(() => {
-              localStorage.setItem(
-                "openclaw.control.settings.v1",
-                JSON.stringify({ theme: "beacon", themeMode: "dark" }),
-              );
-            });
+  it.each([
+    [undefined, false, [205, 53, 53], [255, 255, 255]],
+    ["claw", false, [255, 92, 92], [14, 16, 21]],
+    ["beacon", false, [255, 194, 51], [0, 0, 0]],
+    ["beacon", true, [255, 194, 51], [0, 0, 0]],
+    ["crt", true, [232, 232, 232], [17, 17, 17]],
+    ["custom", true, [179, 255, 51], [16, 16, 32]],
+  ] as const)(
+    "uses paired action colors for %s with entry failure=%s",
+    async (theme, entry, background, foreground) => {
+      const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
+      const palette = normalizeThemePalette("dark", createThemePaletteFixture());
+      const customTheme = {
+        sourceUrl: "https://example.test/theme",
+        themeId: "reader-palette",
+        label: "Reader palette",
+        importedAt: "2026-12-01T00:00:00.000Z",
+        light: palette,
+        dark: palette,
+      };
+      await suite.withPage(
+        { ...browserOptions, colorScheme: "dark", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const url = suite.server.baseUrl + "chat/main/theme-proof-reader";
+          const entryUrl = suite.server.baseUrl + "theme-proof-entry?path=reader";
+          if (theme) {
+            await page.addInitScript(
+              (prefs) =>
+                localStorage.setItem("openclaw.control.settings.v1", JSON.stringify(prefs)),
+              {
+                theme,
+                themeMode: "dark",
+                customTheme: theme === "custom" ? customTheme : undefined,
+              },
+            );
           }
-          await page.goto(url);
-          expect(
-            await page.locator(".reader-actions .primary").evaluate((button) => {
-              const style = getComputedStyle(button);
-              return { background: style.backgroundColor, foreground: style.color };
-            }),
-          ).toEqual(
-            saved
-              ? { background: "rgb(255, 194, 51)", foreground: "rgb(0, 0, 0)" }
-              : { background: "rgb(205, 53, 53)", foreground: "rgb(255, 255, 255)" },
+          await page.route(
+            (candidate) => candidate.href === entryUrl + "&probe=1",
+            (route) => route.fulfill({ status: 503, body: "Unavailable" }),
           );
-        }
-      },
-    );
-  });
+          await page.route(url, (route) =>
+            route.fulfill({
+              contentType: "text/html",
+              body: renderPublicSessionDocument({
+                title: "Field notes",
+                messages: [],
+                truncated: false,
+                latestUrl: "/chat/main/theme-proof-reader",
+                cardUrl: "/card.png",
+                assetBasePath: "",
+                themeScript,
+                unavailable: entry,
+                entryUrl: entry ? entryUrl : undefined,
+              }),
+            }),
+          );
+          await page.goto(url);
+          const button = page.locator(entry ? "[data-public-reload]" : ".reader-actions .primary");
+          await button.waitFor({ state: "visible" });
+          const colors = () =>
+            button.evaluate((element) => {
+              const style = getComputedStyle(element);
+              return { background: style.backgroundColor, foreground: style.color };
+            });
+          const expected = {
+            background: "rgb(" + background.join(", ") + ")",
+            foreground: "rgb(" + foreground.join(", ") + ")",
+          };
+          expect(await colors()).toEqual(expected);
+          await button.hover();
+          await expect.poll(async () => (await colors()).foreground).toBe(expected.foreground);
+          if (theme === "custom") {
+            await expect.poll(colors).toEqual(expected);
+          }
+        },
+      );
+    },
+  );
 
   it("keeps the restored canvas visible while warm chat content is held", async () => {
     let releaseAppScripts = () => {};
