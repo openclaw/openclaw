@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -32,11 +33,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  type ModelManifestNormalizationContext,
-  modelKey,
-  normalizeProviderId,
-} from "./model-ref-shared.js";
+import { type ModelManifestNormalizationContext, normalizeProviderId } from "./model-ref-shared.js";
 import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
   buildModelAliasIndex,
@@ -336,7 +333,10 @@ function resolveFallbackCandidatesUncached(
         cfg: params.cfg,
         provider: normalizedPrimary.provider,
         model: normalizedPrimary.model,
-      }) || aliasIndex.byKey.has(modelKey(normalizedPrimary.provider, normalizedPrimary.model));
+      }) ||
+      aliasIndex.byKey.has(
+        buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
+      );
     if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
       requestedCandidate =
         resolveModelAliasFromPair({
