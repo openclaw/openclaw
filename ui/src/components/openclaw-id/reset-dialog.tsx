@@ -185,6 +185,10 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
             if (modal.settled) {
               return;
             }
+            if (next.state === "idle" && state() === "published" && action === "status") {
+              modal.finish(true);
+              return;
+            }
             const sameReview =
               previousReview?.state === next.state &&
               previousReview.operationId === next.operationId;
