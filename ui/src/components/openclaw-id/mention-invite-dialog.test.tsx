@@ -69,6 +69,7 @@ async function inviteDana() {
   const link = {
     linked: true,
     clawId: "claw-1",
+    rootPub: "ed25519:root",
     ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
     roles: [
       { name: "admin", requiresSandbox: false, defined: true, sessions: "write", admin: true },
@@ -321,6 +322,7 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
   const link = {
     linked: true,
     clawId: "claw-1",
+    rootPub: "ed25519:root",
     ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
     roles: [
       { name: "operator", requiresSandbox: false, defined: true, sessions: "write", admin: false },
@@ -352,6 +354,7 @@ it("asks before inviting an email that already belongs to a member", async () =>
   const link = {
     linked: true,
     clawId: "claw-1",
+    rootPub: "ed25519:root",
     ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
     roles: [
       { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
@@ -393,6 +396,7 @@ it("offers only roles that can reach the mentioned session", async () => {
   const link = {
     linked: true,
     clawId: "claw-1",
+    rootPub: "ed25519:root",
     ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
     roles: [
       { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
@@ -410,4 +414,59 @@ it("offers only roles that can reach the mentioned session", async () => {
   await vi.waitFor(() =>
     expect(renderedPickers.at(-1)?.options.map((option) => option.value)).toEqual(["guest"]),
   );
+});
+
+it("uses the v2 membership head and resolves the Gateway's placeholder without an owner signing key", async () => {
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === "openclawId.status") {
+      return { link: { linked: true, clawId: "claw-2" } };
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected legacy call");
+    }
+    return params?.action === "list"
+      ? {
+          clawId: "claw-2",
+          role: "owner",
+          members: [],
+          revision: 8,
+          digest: "current",
+          roles: [
+            {
+              name: "guest",
+              defined: true,
+              sessions: "invited",
+              admin: false,
+              requiresSandbox: false,
+            },
+          ],
+        }
+      : { url: "https://claw.test/join#synthetic", inviteId: "new", profileId: "profile-a" };
+  });
+  const client = { request } as unknown as GatewayBrowserClient;
+  const resolvePerson = vi.fn(async () => ({
+    profileId: "profile-a",
+    displayName: "friend",
+    online: false,
+  }));
+  const done = showMentionInviteDialog({ client, email: "friend@example.test", resolvePerson });
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(request).toHaveBeenLastCalledWith("openclawId.membership", {
+    action: "inviteMember",
+    revision: 8,
+    digest: "current",
+    audience: { kind: "email", value: "friend@example.test" },
+    role: "guest",
+    expiresAtMs: expect.any(Number),
+    placeholder: true,
+  });
+  expect(resolvePerson).toHaveBeenCalledWith("friend@example.test", "profile-a");
+  button("Mention them")!.click();
+  await expect(done).resolves.toMatchObject({ profileId: "profile-a" });
 });

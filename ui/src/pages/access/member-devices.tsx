@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, latest, Show } from "solid-js";
+import { roleText } from "./access-text.ts";
 import {
   countDevices,
   deviceApprover,
@@ -25,6 +26,8 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
   const removalCount = createMemo(() =>
     memberDeviceRemovalCount(props.member.devices ?? [], props.device),
   );
+  const removable = () =>
+    !props.readOnly && !props.device.current && props.device.removable !== false;
   return (
     <li
       class={[
@@ -35,11 +38,19 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
       <div class="ocid-access__device-info">
         <div class="ocid-access__title">{props.device.label}</div>
         <p class="ocid-access__hint">
-          {deviceApprover(props.device, props.member.devices ?? [], props.ownerDevices)}
+          {props.device.current
+            ? roleText("currentDevice")
+            : props.device.enrolledAtMs
+              ? roleText("enrolled", { date: new Date(props.device.enrolledAtMs).toLocaleString() })
+              : deviceApprover(props.device, props.member.devices ?? [], props.ownerDevices)}
         </p>
-        <p class="ocid-access__hint">{memberPresence([props.device], props.nowMs)}</p>
+        <Show
+          when={!props.device.enrolledAtMs || props.device.lastSeenAt || props.device.connections}
+        >
+          <p class="ocid-access__hint">{memberPresence([props.device], props.nowMs)}</p>
+        </Show>
       </div>
-      <Show when={!props.readOnly && !latest(confirming)}>
+      <Show when={removable() && !latest(confirming)}>
         <button
           type="button"
           class="btn btn--sm"
@@ -49,7 +60,7 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
           Remove device
         </button>
       </Show>
-      <Show when={latest(confirming) && !props.readOnly}>
+      <Show when={latest(confirming) && removable()}>
         <div class="ocid-access__confirmation">
           <div role="note">
             <p>

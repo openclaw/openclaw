@@ -1,16 +1,18 @@
 import { createSignal, For, Show } from "solid-js";
 import { getLocale } from "../../lib/reactive/i18n.ts";
+import { roleText } from "./access-text.ts";
 import { NodeDialog } from "./node-dialog.tsx";
 import type { CreatedNodeInvite } from "./nodes.ts";
 import type { Link, NodeInvite, NodeRecord } from "./types.ts";
 
 function NodeRow(props: {
   node: NodeRecord;
+  reviewKey?: string;
   link: Link;
   disabled: boolean;
   onRemove: (node: NodeRecord) => void;
 }) {
-  const [confirming, setConfirming] = createSignal(false);
+  const [confirming, setConfirming] = createSignal("");
   const ownerDevice = () =>
     props.node.ownerDevice
       ? props.link.ownerDevices?.find((device) => device.deviceFp === props.node.ownerDevice)
@@ -27,17 +29,34 @@ function NodeRow(props: {
           {ownerDevice() ? `${ownerDevice()!.label} · Your device` : props.node.label}
         </div>
         <p class="ocid-access__hint ocid-access__node-details">
-          {props.node.description.display_name} · {props.node.description.platform} · Last seen{" "}
-          {new Date(props.node.lastSeen * 1000).toLocaleString(getLocale())}
-          {ownerDevice() ? "" : ` · Added by ${addedBy()}`}
+          <Show when={props.node.parentPeerKey}>{roleText("linkedNode")} · </Show>
+          <Show when={props.node.label !== props.node.description.display_name}>
+            {props.node.description.display_name} ·{" "}
+          </Show>
+          {props.node.description.platform}
+          <Show when={props.node.lastSeen}>
+            {(lastSeen) => (
+              <> · Last seen {new Date(lastSeen() * 1000).toLocaleString(getLocale())}</>
+            )}
+          </Show>
+          {ownerDevice() || !props.node.addedBy ? "" : ` · Added by ${addedBy()}`}
         </p>
-        <Show when={confirming()}>
+        <Show when={confirming() === (props.reviewKey ?? "remove")}>
           <Show
             when={ownerDevice()}
             fallback={
               <p role="note">
-                Removing this node disconnects it and deletes its node pairing. It needs a new
-                invitation to return.
+                <Show
+                  when={props.node.parentPeerKey}
+                  fallback={
+                    <>
+                      Removing this node disconnects it and deletes its node pairing. It needs a new
+                      invitation to return.
+                    </>
+                  }
+                >
+                  {roleText("linkedNodeRemoval")}
+                </Show>
               </p>
             }
           >
@@ -53,19 +72,19 @@ function NodeRow(props: {
       </div>
       <div class="ocid-access__actions">
         <Show
-          when={confirming()}
+          when={confirming() === (props.reviewKey ?? "remove")}
           fallback={
             <button
               type="button"
               class={ownerDevice() ? "btn btn--sm" : "btn btn--sm ocid-access__node-remove"}
               disabled={props.disabled}
-              onClick={() => setConfirming(true)}
+              onClick={() => setConfirming(props.reviewKey ?? "remove")}
             >
               {ownerDevice() ? "Stop using for tools" : "Remove node"}
             </button>
           }
         >
-          <button type="button" class="btn btn--sm" onClick={() => setConfirming(false)}>
+          <button type="button" class="btn btn--sm" onClick={() => setConfirming("")}>
             Cancel
           </button>
           <button
@@ -92,6 +111,8 @@ export function NodeSection(props: {
   error?: string;
   onCreate: (label: string) => Promise<CreatedNodeInvite | undefined>;
   onDecide: (invite: NodeInvite, approve: boolean) => Promise<boolean | undefined>;
+  reviewKey?: string;
+  onRevoke?: (invite: NodeInvite) => void;
   onRemove: (node: NodeRecord) => void;
 }) {
   const [selected, setSelected] = createSignal<string>();
@@ -128,6 +149,7 @@ export function NodeSection(props: {
             {(node) => (
               <NodeRow
                 node={node()}
+                reviewKey={props.reviewKey}
                 link={props.link}
                 disabled={props.disabled}
                 onRemove={props.onRemove}
@@ -163,11 +185,21 @@ export function NodeSection(props: {
               >
                 Review node
               </button>
+              <Show when={props.onRevoke && invite().status === "open"}>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.disabled}
+                  onClick={() => props.onRevoke?.(invite())}
+                >
+                  {roleText("revokeInvite")}
+                </button>
+              </Show>
             </li>
           )}
         </For>
       </ul>
-      <Show when={selected()}>
+      <Show when={selected() && (selected() === "new" || selectedInvite())}>
         <NodeDialog
           error={props.error}
           invite={selectedInvite()}

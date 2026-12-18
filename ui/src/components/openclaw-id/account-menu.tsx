@@ -9,6 +9,7 @@ import {
   signInWithOpenClawId,
   signOutOfOpenClawId,
 } from "../../lib/openclaw-id/account.ts";
+import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import { signOutOfRemoteOpenClawId } from "../../lib/openclaw-id/remote-sign-out.ts";
 import type {
   OpenClawIdPublication,
@@ -18,6 +19,7 @@ import type {
 import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { accessPageHref } from "../../pages/access/access-location.ts";
 import { renderSidebarMenuAction } from "../app-sidebar-dropdown.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { Icon, type IconName } from "../solid/icon.tsx";
@@ -421,7 +423,11 @@ export function openClawIdMenuEntries(
   ) {
     entries.push(...keyAttentionEntries(status, publication ?? status.publication));
   }
-  if (isTunnelMember(status)) {
+  if (usesMembership(status.link)) {
+    if (isTunnelMember(status)) {
+      entries.push(renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"));
+    }
+  } else if (isTunnelMember(status)) {
     entries.push(
       renderSidebarMenuAction(APPROVE_DEVICE, t("openclawId.approveNewDevice"), "plus"),
       renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"),
@@ -542,6 +548,8 @@ export function selectOpenClawIdMenuValue(
       );
       await showEnrollmentDialog({ client, gateway, revision });
     });
+  } else if (value === DEVICES && usesMembership(status.link) && isTunnelMember(status)) {
+    window.location.assign(accessPageHref(context.basePath));
   } else if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
     window.location.assign(
       `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,

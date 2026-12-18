@@ -1,0 +1,292 @@
+/* @vitest-environment jsdom */
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { button, hostFor, linked } from "./people-page.test-support.tsx";
+import { PeoplePage } from "./people-page.tsx";
+
+vi.mock("../../components/solid/select-picker.tsx", async () => ({
+  Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+const identity = {
+  clawId: "claw-1",
+  generation: "gen-1",
+  rootPin: "root-pin",
+  accountId: "acct-a",
+};
+const head = { revision: 3, digest: "reviewed" };
+function setup(member = false, review?: string) {
+  const harness = hostFor([]);
+  const { host, request } = harness;
+  const summary = {
+    ...linked(),
+    owner: !member,
+    link: { linked: true, clawId: identity.clawId },
+    connection: member
+      ? { kind: "member", accountId: identity.accountId, role: "viewer" }
+      : { kind: "owner" },
+  };
+  const expiresAtMs = Date.now() + 60_000;
+  const inventory = {
+    ...identity,
+    ...head,
+    role: member ? "member" : "owner",
+    roles: linked().link.roles,
+    existingProfiles: [{ id: "profile-1", displayName: "Friend" }],
+    currentPeerKey: "current",
+    members: [
+      {
+        accountId: identity.accountId,
+        role: "viewer",
+        grantId: "grant-a",
+        hasKit: false,
+        devices: [
+          { peerKey: "first", label: "First browser", enrolledAtMs: 10000 },
+          {
+            peerKey: "current",
+            label: "Current browser",
+            approvedByPeerKey: "first",
+            enrolledAtMs: 20000,
+          },
+          { peerKey: "other", label: "Other browser", enrolledAtMs: 30000 },
+        ],
+      },
+      {
+        accountId: "other-account",
+        role: "operator",
+        grantId: "grant-b",
+        devices: [],
+        hasKit: true,
+      },
+    ],
+    nodes: [],
+    invites: [
+      {
+        inviteId: "inv-a",
+        label: "invited@example.test",
+        role: "viewer",
+        kind: "member",
+        expiresAtMs,
+        pending: {
+          code: "ABCD-2345",
+          request: { target: { role: "member", accountId: "acct-b", label: "Firefox" } },
+        },
+      },
+      {
+        inviteId: "inv-b",
+        kind: "node",
+        label: "Builder",
+        expiresAtMs,
+        pending: {
+          code: "PQRS-2345",
+          request: {
+            peerKey: "node",
+            target: {
+              role: "node",
+              description: {
+                display_name: "Builder",
+                platform: "linux",
+                commands: ["system.run"],
+                caps: ["browser"],
+              },
+            },
+          },
+        },
+      },
+    ],
+  };
+  const mutate = vi.fn(async (_params: unknown): Promise<unknown> => ({ ok: true }));
+  request.mockImplementation(async (method: string, params?: { action?: string }) => {
+    if (method === "openclawId.status") {
+      return summary;
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected request");
+    }
+    return params?.action === "list" ? structuredClone(inventory) : mutate(params);
+  });
+  const { container } = mountSolid(() => <PeoplePage host={host} params={{ request: review }} />);
+  return { ...harness, inventory, mutate, container };
+}
+
+it("approves the displayed member, code and revision without re-reading or signing as a legacy owner", async () => {
+  const { request, container, mutate, inventory } = setup(false, "member:inv-a");
+  await waitForSolid(() => expect(container.textContent).toContain("ABCD-2345"));
+  expect(container.textContent).toContain("acct-b");
+  expect(container.textContent).not.toContain("Builder");
+  Object.assign(inventory, { revision: 4, digest: "replacement", invites: [] });
+  button(container, "Codes match — approve")!.click();
+  await waitForSolid(() => expect(container.textContent).toContain("no longer available"));
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "approve",
+    inviteId: "inv-a",
+    code: "ABCD-2345",
+  });
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("openclawId.authority");
+});
+
+it("reviews the node’s full code and commands and submits the reviewed node request", async () => {
+  const { container, mutate } = setup(false, "node:inv-b");
+  await waitForSolid(() => expect(button(container, "Review node")).toBeDefined());
+  button(container, "Review node")!.click();
+  await waitForSolid(() => expect(document.body.textContent).toContain("PQRS-2345"));
+  expect(document.body.textContent).toContain("system.run");
+  expect(document.body.textContent).not.toContain("ABCD-2345");
+  button(document.body, "Codes match — approve node")!.click();
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "approve",
+    inviteId: "inv-b",
+    code: "PQRS-2345",
+  });
+});
+
+it("issues a scoped link, preserving the selected existing profile", async () => {
+  const { container, mutate } = setup();
+  mutate.mockResolvedValue({ inviteId: "fresh", url: "https://example.test/join#synthetic" });
+  await waitForSolid(() => expect(button(container, "Create invite link")).toBeDefined());
+  const profile = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Existing person on this claw"]',
+  )!;
+  profile.value = "profile-1";
+  profile.dispatchEvent(new Event("change", { bubbles: true }));
+  const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  email.value = "FRIEND@example.test";
+  email.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("https://example.test/join#synthetic"),
+  );
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "inviteMember",
+    audience: { kind: "email", value: "friend@example.test" },
+    role: "operator",
+    profileId: "profile-1",
+    expiresAtMs: expect.any(Number),
+  });
+});
+
+it("limits a member to self and prevents removal of the current device or its ancestor", async () => {
+  const { host, container, mutate, connect } = setup(true);
+  Object.assign(host.connection, { canAdmin: false });
+  await waitForSolid(() => expect(container.textContent).toContain("Your role: Viewer"));
+  expect(container.textContent).not.toMatch(
+    /other-account|Builder|invited@example|Create invite|Change role/,
+  );
+  expect(
+    [...container.querySelectorAll("button")].filter((el) => el.textContent === "Remove device"),
+  ).toHaveLength(1);
+  button(container, "Remove device")!.click();
+  flush();
+  button(container, "Remove Other browser")!.click();
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "removeDevice",
+    peerKey: "other",
+  });
+  connect(false);
+  flush();
+  expect(container.textContent).not.toContain("Other browser");
+});
+
+it("accepts only the bound loader popup, sending only the public key once", async () => {
+  const { container, mutate } = setup(true);
+  const popup = document.createElement("iframe");
+  document.body.append(popup);
+  const source = popup.contentWindow!;
+  const open = vi.spyOn(window, "open").mockReturnValue(source);
+  await waitForSolid(() => expect(button(container, "Save recovery kit")).toBeDefined());
+  button(container, "Save recovery kit")!.click();
+  expect(open).toHaveBeenCalledWith("/_loader/v2.html?member-kit", "_blank");
+  const recoveryKey = "A".repeat(3456);
+  const data = {
+    ...identity,
+    grantId: "grant-a",
+    type: "ocl-v2-member-kit",
+    recoveryKey,
+    unrelated: "not sent",
+  };
+  window.dispatchEvent(
+    new MessageEvent("message", { data, origin: location.origin, source: window }),
+  );
+  window.dispatchEvent(
+    new MessageEvent("message", { data, origin: "https://other.example", source }),
+  );
+  expect(mutate).not.toHaveBeenCalled();
+  window.dispatchEvent(new MessageEvent("message", { data, origin: location.origin, source }));
+  await waitForSolid(() => expect(container.textContent).toContain("ready to use"));
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "setRecoveryKey",
+    recoveryKey,
+  });
+  popup.remove();
+});
+
+it("requires an explicit role change and refreshes after a stale refusal without resubmitting", async () => {
+  const { container, mutate, inventory } = setup();
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+  const picker = container.querySelector<HTMLSelectElement>(
+    '.ocid-access__row--member select[aria-label="Role"]',
+  )!;
+  picker.value = "operator";
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  expect(mutate).not.toHaveBeenCalled();
+  mutate.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "seq_conflict" }));
+  Object.assign(inventory, { revision: 4, digest: "new-head" });
+  button(container, "Change role")!.click();
+  await waitForSolid(() => expect(container.textContent).toContain("review the current access"));
+  expect(mutate).toHaveBeenCalledExactlyOnceWith({
+    ...head,
+    action: "setRole",
+    accountId: "acct-a",
+    role: "operator",
+  });
+});
+
+it("does not register a kit created for a previous membership grant", async () => {
+  const { container, mutate } = setup(true);
+  const popup = document.createElement("iframe");
+  document.body.append(popup);
+  const source = popup.contentWindow!;
+  vi.spyOn(window, "open").mockReturnValue(source);
+  await waitForSolid(() => expect(button(container, "Save recovery kit")).toBeDefined());
+  button(container, "Save recovery kit")!.click();
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      origin: location.origin,
+      source,
+      data: {
+        ...identity,
+        grantId: "old-grant",
+        type: "ocl-v2-member-kit",
+        recoveryKey: "A".repeat(3456),
+      },
+    }),
+  );
+  await waitForSolid(() => expect(container.textContent).toContain("could not be registered"));
+  expect(mutate).not.toHaveBeenCalled();
+  popup.remove();
+});
+
+it("expires an open member review at the Gateway deadline", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const { container, mutate } = setup(false, "member:inv-a");
+    await waitForSolid(() => expect(container.textContent).toContain("ABCD-2345"));
+    await vi.advanceTimersByTimeAsync(60_001);
+    await waitForSolid(() => expect(container.textContent).toContain("no longer available"));
+    expect(button(container, "Codes match — approve")).toBeUndefined();
+    expect(mutate).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

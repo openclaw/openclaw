@@ -85,28 +85,28 @@ export function deviceApprover(
   return `Approved by ${memberDevices.find((member) => member.deviceFp === approver.device_fp)?.label ?? approver.device_fp}`;
 }
 
-export function memberDeviceRemovalCount(
-  devices: readonly MemberDevice[],
-  target: MemberDevice,
-): number {
+export function memberDeviceRemovalKeys(devices: readonly MemberDevice[], target: MemberDevice) {
   const removed = new Set([target.peerKey]);
   const pending = [target];
   for (const parent of pending) {
-    if (!parent.deviceFp) {
-      continue;
-    }
     for (const device of devices) {
       if (
         !removed.has(device.peerKey) &&
-        device.approvedBy?.kind === "member_device" &&
-        device.approvedBy.device_fp === parent.deviceFp
+        (device.approvedByPeerKey === parent.peerKey ||
+          (parent.deviceFp &&
+            device.approvedBy?.kind === "member_device" &&
+            device.approvedBy.device_fp === parent.deviceFp))
       ) {
         removed.add(device.peerKey);
         pending.push(device);
       }
     }
   }
-  return removed.size;
+  return removed;
+}
+
+export function memberDeviceRemovalCount(devices: readonly MemberDevice[], target: MemberDevice) {
+  return memberDeviceRemovalKeys(devices, target).size;
 }
 
 export function roleName(role: string): string {

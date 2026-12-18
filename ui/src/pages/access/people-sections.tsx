@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, latest, Show } from "solid-js";
+import { createMemo, createSignal, For, latest, Show, type Element } from "solid-js";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import { MemberDevices } from "./member-devices.tsx";
@@ -189,7 +189,9 @@ export function PendingRequests(props: {
   );
 }
 
-function MemberRow(props: {
+export function MemberRow(props: {
+  controls?: Element;
+  self?: boolean;
   motion: PeopleMotion;
   member: Member;
   ownerDevices: OwnerDevice[];
@@ -210,7 +212,10 @@ function MemberRow(props: {
         ? props.member.email
         : undefined,
       countDevices(props.member.peerKeys.length),
-      memberPresence(devices(), props.nowMs),
+      devices().length &&
+      devices().every((device) => device.enrolledAtMs && !device.connections && !device.lastSeenAt)
+        ? undefined
+        : memberPresence(devices(), props.nowMs),
       memberRunning(devices(), props.sessionTitle),
     ]
       .filter(Boolean)
@@ -232,7 +237,7 @@ function MemberRow(props: {
         </div>
       </div>
       <div class="ocid-access__actions ocid-access__member-actions">
-        <Show when={!props.readOnly && !latest(confirming)}>
+        <Show when={!props.readOnly && !props.self && !latest(confirming)}>
           <button
             type="button"
             class="btn btn--sm ocid-access__remove"
@@ -247,13 +252,14 @@ function MemberRow(props: {
         </Show>
         <span class="chip">{roleName(props.member.role)}</span>
       </div>
+      {props.controls}
       <Show when={props.member.roleDefined === false}>
         <p class="ocid-access__role-notice" role="status">
           <strong>{roleText("blocked")}: </strong>
           {roleText("undefinedRole", { role: props.member.role })}
         </p>
       </Show>
-      <Show when={latest(confirming) && !props.readOnly}>
+      <Show when={latest(confirming) && !props.readOnly && !props.self}>
         <div class="ocid-access__confirmation">
           <div role="note">
             <p>Their devices disconnect now, and their running tasks stop.</p>
