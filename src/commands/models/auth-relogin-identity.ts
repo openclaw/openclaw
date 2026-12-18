@@ -61,19 +61,20 @@ export function resolveReloginProfileIdentity(params: {
       profileId: requestedProfileId,
     };
     const previous = params.existingProfiles?.[requestedProfileId];
-    if (previous?.displayName && matcher) {
+    if (previous && matcher) {
       try {
         if (matcher(profile.credential, previous)) {
-          return { profiles: [keepReloginDisplayName(profile, previous)] };
+          return { profiles: [keepReloginDisplayName(profile, previous)], reconnect: true };
         }
       } catch {}
     }
-    return { profiles: [profile] };
+    return { profiles: [profile], reconnect: false };
   }
 
   const canReplaceGeneratedProfile = params.method?.canReplaceGeneratedProfile;
   const generated = {
     profiles: params.profiles,
+    reconnect: false,
     ...(canReplaceGeneratedProfile && {
       validateCurrentCredential: (
         profileId: string,
@@ -115,6 +116,7 @@ export function resolveReloginProfileIdentity(params: {
 
   const reusedProfileId = expectDefined(matchingProfileIds[0], "matched auth profile id");
   return {
+    reconnect: true,
     profiles: [
       keepReloginDisplayName(
         { ...returnedProfile, profileId: reusedProfileId },

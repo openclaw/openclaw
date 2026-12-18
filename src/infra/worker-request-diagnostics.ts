@@ -10,6 +10,10 @@ import {
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -99,6 +103,7 @@ export function trackWorkerRequest(
   const label = normalizeWorkerRequestClass(requestClass);
   const reservation = kind === "sqlite_writer" ? reservations.getStore() : undefined;
   const enqueuedAt = performance.now();
+  const trace = getActiveDiagnosticTraceContext();
   const timing: DiagnosticWorkerRequestFields["timing"] =
     kind === "sqlite_writer" &&
     (detailedTiming ||
@@ -133,7 +138,7 @@ export function trackWorkerRequest(
     if (!hasInternalDiagnosticEventInterest("worker.request", true)) {
       return;
     }
-    emitTrustedDiagnosticEvent({
+    const event = {
       type: "worker.request",
       kind,
       requestClass: label,
@@ -142,7 +147,8 @@ export function trackWorkerRequest(
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(completedTiming ? { timing: completedTiming } : {}),
-    });
+    } satisfies DiagnosticWorkerRequestFields;
+    runWithDiagnosticTraceContext(trace, () => emitTrustedDiagnosticEvent(event));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);

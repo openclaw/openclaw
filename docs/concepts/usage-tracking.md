@@ -580,6 +580,10 @@ provider-neutral for CLI, app, and Control UI consumers.
   tool quotas. Reset countdowns accept epoch milliseconds or date strings;
   missing or invalid resets leave the quota visible without a countdown.
 
+## Control UI Usage page
+
+**Usage** shows session-derived tokens and estimated cost separately from provider billing (`usage.status` cards). Filter by provider, model, channel, tool, or `key:value` terms. Results that time out are marked partial; narrow the range and **Refresh**. Exports require complete usage data.
+
 ## Related
 
 - [Token use and costs](/reference/token-use)
