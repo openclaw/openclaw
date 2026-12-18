@@ -1524,15 +1524,15 @@
     },
     {
       "source": "/channels/msteams/troubleshooting",
-      "destination": "/channels/troubleshooting#microsoft-teams"
+      "destination": "/channels/troubleshooting-msteams-slack-telegram#microsoft-teams"
     },
     {
       "source": "/channels/slack/troubleshooting",
-      "destination": "/channels/troubleshooting#slack"
+      "destination": "/channels/troubleshooting-msteams-slack-telegram#slack"
     },
     {
       "source": "/channels/telegram/troubleshooting",
-      "destination": "/channels/troubleshooting#telegram"
+      "destination": "/channels/troubleshooting-msteams-slack-telegram#telegram"
     }
   ],
   "navigation": {
@@ -1856,7 +1856,8 @@
                   "channels/broadcast-groups",
                   "channels/channel-routing",
                   "channels/location",
-                  "channels/troubleshooting"
+                  "channels/troubleshooting",
+                  "channels/troubleshooting-msteams-slack-telegram"
                 ]
               }
             ]
