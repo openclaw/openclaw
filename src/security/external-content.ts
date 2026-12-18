@@ -183,12 +183,24 @@ const MARKER_HEAD_PATTERN = /<<<\s*(END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONT
 type MarkerScanResult = { kind: "complete"; end: number } | { kind: "truncated" } | { kind: "invalid" };
 
 type QuoteMissCache = {
-  doubleQuoteMissUntil: number;
-  singleQuoteMissUntil: number;
+  noDoubleQuoteFrom: number;
+  noSingleQuoteFrom: number;
 };
 
-function isHorizontalWhitespace(code: number): boolean {
-  return code === 0x20 || code === 0x09;
+function isWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
 }
 
 function isAttrNameStart(code: number): boolean {
@@ -209,16 +221,18 @@ function isAttrNameChar(code: number): boolean {
 }
 
 // Single-pass linear-time parser for marker attribute tails (`[ attrs ] >>>`).
-// Rejects unclosed prefixes locally at prose, newlines, or `<` so malformed
-// candidates neither trigger quadratic suffix rescanning nor erase intervening
-// text before a subsequent marker.
+// Preserves the full whitespace and negated-quote grammar (`\\*"[^"]*"`,
+// `\\*'[^']*'`) so every complete marker neutralized previously (including
+// multiline markers and backslash-containing IDs across nested JSON) stays
+// neutralized, while rejecting unfinished prose prefixes locally at non-attr
+// tokens or `<` without quadratic suffix rescanning.
 function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): MarkerScanResult {
   const len = text.length;
   let pos = start;
 
   while (pos < len) {
     const wsStart = pos;
-    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
       pos += 1;
     }
     if (pos >= len) {
@@ -243,7 +257,7 @@ function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): Mar
     if (pos >= len) {
       return { kind: "truncated" };
     }
-    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
       pos += 1;
     }
     if (pos >= len) {
@@ -253,7 +267,7 @@ function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): Mar
       return { kind: "invalid" };
     }
     pos += 1;
-    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
       pos += 1;
     }
     if (pos >= len) {
@@ -269,63 +283,22 @@ function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): Mar
     }
     const maybeQuote = text.charCodeAt(quoteStart);
     if (maybeQuote === 0x22 || maybeQuote === 0x27) {
-      const openEscapes = quoteStart - pos;
       const isDouble = maybeQuote === 0x22;
-      const missUntil = isDouble ? cache.doubleQuoteMissUntil : cache.singleQuoteMissUntil;
+      const noQuoteFrom = isDouble ? cache.noDoubleQuoteFrom : cache.noSingleQuoteFrom;
       pos = quoteStart + 1;
-      if (openEscapes === 0 && pos < missUntil) {
-        return { kind: "invalid" };
+      if (pos >= noQuoteFrom) {
+        return { kind: "truncated" };
       }
-      let closed = false;
-      let consecutiveEscapes = 0;
-      while (pos < len) {
-        const ch = text.charCodeAt(pos);
-        if (ch === 0x0a || ch === 0x0d) {
-          if (openEscapes === 0) {
-            if (isDouble) {
-              cache.doubleQuoteMissUntil = Math.max(cache.doubleQuoteMissUntil, pos);
-            } else {
-              cache.singleQuoteMissUntil = Math.max(cache.singleQuoteMissUntil, pos);
-            }
-          }
-          return { kind: "invalid" };
-        }
-        if (ch === 0x5c) {
-          consecutiveEscapes += 1;
-          pos += 1;
-          continue;
-        }
-        if (ch === maybeQuote) {
-          if (openEscapes === 0) {
-            if (consecutiveEscapes % 2 === 0) {
-              pos += 1;
-              closed = true;
-              break;
-            }
-          } else {
-            if (consecutiveEscapes === openEscapes) {
-              pos += 1;
-              closed = true;
-              break;
-            }
-            if (consecutiveEscapes < openEscapes) {
-              return { kind: "invalid" };
-            }
-          }
-        }
-        consecutiveEscapes = 0;
-        pos += 1;
-      }
-      if (!closed) {
-        if (openEscapes === 0) {
-          if (isDouble) {
-            cache.doubleQuoteMissUntil = len;
-          } else {
-            cache.singleQuoteMissUntil = len;
-          }
+      const closePos = text.indexOf(isDouble ? '"' : "'", pos);
+      if (closePos === -1) {
+        if (isDouble) {
+          cache.noDoubleQuoteFrom = Math.min(cache.noDoubleQuoteFrom, pos);
+        } else {
+          cache.noSingleQuoteFrom = Math.min(cache.noSingleQuoteFrom, pos);
         }
         return { kind: "truncated" };
       }
+      pos = closePos + 1;
       continue;
     }
 
@@ -333,9 +306,7 @@ function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): Mar
     while (pos < len) {
       const ch = text.charCodeAt(pos);
       if (
-        isHorizontalWhitespace(ch) ||
-        ch === 0x0a ||
-        ch === 0x0d ||
+        isWhitespace(ch) ||
         ch === 0x3c ||
         ch === 0x3e ||
         ch === 0x22 ||
@@ -363,7 +334,10 @@ function replaceMarkers(content: string): string {
     return content;
   }
   const replacements: Array<{ start: number; end: number; value: string }> = [];
-  const cache: QuoteMissCache = { doubleQuoteMissUntil: 0, singleQuoteMissUntil: 0 };
+  const cache: QuoteMissCache = {
+    noDoubleQuoteFrom: folded.length,
+    noSingleQuoteFrom: folded.length,
+  };
   let scanCursor = 0;
   for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
     if (match.index < scanCursor) {
@@ -421,7 +395,10 @@ export function truncateSanitizedExternalContent(
     let retained = candidate;
     const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
     if (folded !== undefined) {
-      const cache: QuoteMissCache = { doubleQuoteMissUntil: 0, singleQuoteMissUntil: 0 };
+      const cache: QuoteMissCache = {
+        noDoubleQuoteFrom: folded.length,
+        noSingleQuoteFrom: folded.length,
+      };
       let scanCursor = 0;
       for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
         if (match.index < scanCursor) {
