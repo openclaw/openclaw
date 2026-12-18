@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { sanitizeEnvVars } from "../agents/sandbox/sanitize-env-vars.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { ExecSecurity } from "../infra/exec-approvals.js";
 import { nodeSandboxExecIsolationError } from "../infra/node-runner-inventory.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { findPathKey } from "../infra/path-prepend.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.node-host.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import type { NodeExecutionContext } from "../worker/node-execution-context.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  type NodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import {
   decodeNodeWorkerSandboxExecInput,
   encodeNodeWorkerSandboxExecMessage,
@@ -27,13 +32,31 @@ type NodeSandboxExecPolicy = { security: ExecSecurity; isolation?: string };
 
 // A dedicated node's tool data and Git config reach placed commands as they
 // did worker tools; a managed GitHub identity keeps its own Git config.
-function nodeExecutionEnv(
+// The node's own PATH is the baseline; of the Gateway's requested PATH only
+// directories the node admitted in pathPrepend are kept ahead of it.
+function buildNodeExecutionEnv(
   context: NodeExecutionContext | undefined,
+  nodeEnv: Record<string, string>,
   requested: Record<string, string>,
 ): Record<string, string> {
   const managedGit =
     requested.GH_CONFIG_DIR !== undefined || requested.GIT_CONFIG_COUNT !== undefined;
+  const admitted = new Set(
+    (requested[findPathKey(requested)] ?? "")
+      .split(path.delimiter)
+      .filter((dir) => context?.pathPrepend?.includes(dir)),
+  );
+  const nodePath = nodeEnv[findPathKey(nodeEnv)];
+  const env: Record<string, string> = { ...nodeEnv, ...requested };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "PATH" || key === NODE_WORKER_EXECUTION_ENV) {
+      delete env[key];
+    }
+  }
+  const searchPath = [...admitted, ...(nodePath ? [nodePath] : [])].join(path.delimiter);
   return {
+    ...env,
+    ...(searchPath ? { [findPathKey(nodeEnv)]: searchPath } : {}),
     ...(context?.gitConfigFile && !managedGit ? { GIT_CONFIG_SYSTEM: context.gitConfigFile } : {}),
     ...(context?.toolData ? { OPENCLAW_WORKER_TOOL_DATA: JSON.stringify(context.toolData) } : {}),
   };
@@ -101,11 +124,11 @@ export async function runNodeWorkerSandboxExec(params: {
       io.signal.throwIfAborted();
       lease.processEnvironment?.assertCurrent();
     };
-    const requested = {
-      ...sanitizeEnvVars(process.env).allowed,
-      ...request.env,
-      ...nodeExecutionEnv(params.workspace.executionContext, request.env),
-    };
+    const requested = buildNodeExecutionEnv(
+      params.workspace.executionContext,
+      sanitizeEnvVars(process.env).allowed,
+      request.env,
+    );
     const env = lease.processEnvironment?.prepare(requested) ?? requested;
     const redact = lease.processEnvironment?.redactOutput;
     const emit = (type: "stdout" | "stderr", chunk: Buffer) => {

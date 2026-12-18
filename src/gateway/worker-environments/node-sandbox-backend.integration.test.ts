@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createExecTool } from "../../agents/bash-tools.exec-run.js";
@@ -58,7 +58,7 @@ type InvokeEvent = {
 };
 
 async function startPairedNodeSandbox(
-  options: { timeoutSec?: number; nodeEnv?: NodeJS.ProcessEnv } = {},
+  options: { timeoutSec?: number; nodeEnv?: NodeJS.ProcessEnv; pathPrepend?: string[] } = {},
 ) {
   const root = tempDirs.make("node-sandbox-root-");
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, ...options.nodeEnv };
@@ -241,6 +241,7 @@ async function startPairedNodeSandbox(
     allowBackground: true,
     scopeKey,
     timeoutSec: options.timeoutSec ?? 20,
+    ...(options.pathPrepend ? { pathPrepend: options.pathPrepend } : {}),
   });
   const processTool = createProcessTool({ scopeKey });
   return {
@@ -421,5 +422,39 @@ it.skipIf(process.platform === "win32")(
 
     expect(text(result)).toContain(`tool={"region":"test-1"} git=${gitConfigFile}`);
     await node.settled();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps the node's search path and only the directories it admitted",
+  async () => {
+    const toolDirs = tempDirs.make("node-sandbox-path-");
+    const writeMarker = async (name: string) => {
+      const dir = path.join(toolDirs, name);
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, "worker-marker"), `#!/bin/sh\necho ${name}\n`, {
+        mode: 0o755,
+      });
+      return dir;
+    };
+    const gatewayTools = await writeMarker("gateway-tools");
+    const nodeTools = await writeMarker("node-tools");
+    // A real ephemeral node reads its execution config from its own process env.
+    const carrier = JSON.stringify({ pathPrepend: [nodeTools] });
+    vi.stubEnv(NODE_WORKER_EXECUTION_ENV, carrier);
+    try {
+      const node = await startPairedNodeSandbox({
+        nodeEnv: { [NODE_WORKER_EXECUTION_ENV]: carrier },
+        pathPrepend: [gatewayTools, nodeTools],
+      });
+      const result = await node.exec.execute("exec-node-path", {
+        command: `printf 'marker=%s carrier=%s' "$(worker-marker)" "$${NODE_WORKER_EXECUTION_ENV}"`,
+      });
+      expect(text(result)).toContain("marker=node-tools carrier=");
+      expect(text(result)).not.toContain("pathPrepend");
+      await node.settled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
 );
