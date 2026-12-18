@@ -241,6 +241,9 @@ export async function createLmstudioEmbeddingProvider(
             headers: headerOverrides,
             ssrfPolicy,
             modelKey: client.model,
+            // After warmup the embedding cache belongs to the canonical model.
+            // A reused instance name must never redirect vectors to a different model.
+            preferredInstanceId: model !== client.model ? model : undefined,
             requestedContextLength,
             timeoutMs: 120_000,
             signal,
@@ -296,12 +299,14 @@ export async function createLmstudioEmbeddingProvider(
         ) {
           client.model = model;
         } else {
-          client.model =
-            resolveLmstudioListedModel({
-              modelKey: model,
-              models: discovered.models,
-              modelType: "embedding",
-            })?.key?.trim() ?? model;
+          const match = resolveLmstudioListedModel({
+            modelKey: model,
+            models: discovered.models,
+            modelType: "embedding",
+          });
+          if (!match?.instance) {
+            client.model = match?.model.key?.trim() ?? model;
+          }
         }
       });
     } catch (error) {

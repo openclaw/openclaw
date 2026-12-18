@@ -330,10 +330,16 @@ it.each([undefined, 256, 512])(
   },
 );
 
-it.each([true, false])(
-  "resolves embedding variants without borrowing a chat instance (preload: %s)",
-  async (preload) => {
+it.each([
+  { preload: true, instanceId: false },
+  { preload: false, instanceId: false },
+  { preload: true, instanceId: true },
+  { preload: false, instanceId: true },
+])(
+  "keeps embedding variants and instances separate from chat (preload=$preload, instance=$instanceId)",
+  async ({ preload, instanceId }) => {
     const alias = "shared@q4_k_m";
+    const requested = instanceId ? "embedding@desk" : alias;
     const sent: unknown[] = [];
     const handler: RequestListener = (request, response) => {
       if (request.url === "/api/v1/models") {
@@ -349,7 +355,7 @@ it.each([true, false])(
             {
               ...serverModel,
               selected_variant: alias,
-              loaded_instances: [instance("embedding-instance", 2048)],
+              loaded_instances: [instance("embedding@desk", 2048)],
             },
           ],
         });
@@ -374,15 +380,61 @@ it.each([true, false])(
           lmstudio: { baseUrl: `${origin}/v1`, models: [], params: { preload } },
         }),
         provider: "lmstudio",
-        model: alias,
+        model: requested,
       });
       if (!provider) {
         throw new Error("Missing LM Studio embedding provider");
       }
-      expect(provider.model).toBe(MODEL);
-      expect(runtime?.cacheKeyData).toMatchObject({ model: MODEL });
+      const identity = !preload && instanceId ? requested : MODEL;
+      expect(provider.model).toBe(identity);
+      expect(runtime?.cacheKeyData).toMatchObject({ model: identity });
       await expect(provider.embed("query")).resolves.toEqual([1, 0]);
-      expect(sent).toEqual([["/v1/embeddings", preload ? "embedding-instance" : MODEL]]);
+      expect(sent).toEqual([["/v1/embeddings", preload || instanceId ? "embedding@desk" : MODEL]]);
     });
   },
 );
+
+it("keeps the requested embedding instance on its original model across reassignment", async () => {
+  const target = "Desk";
+  let moved = false;
+  const sent: unknown[] = [];
+  const handler: RequestListener = (request, response) => {
+    if (request.url === "/api/v1/models") {
+      json(response, {
+        models: [
+          { ...serverModel, key: "other", loaded_instances: moved ? [instance(target, 2048)] : [] },
+          {
+            ...serverModel,
+            loaded_instances: [
+              instance("sibling", 2048),
+              ...(!moved ? [instance(target, 2048)] : []),
+            ],
+          },
+        ],
+      });
+      return;
+    }
+    let text = "";
+    request.setEncoding("utf8").on("data", (chunk: string) => {
+      text += chunk;
+    });
+    request.once("end", () => {
+      sent.push([request.url, requireRecord(JSON.parse(text), "native request").model]);
+      json(response, { data: [{ index: 0, embedding: [1, 0] }] });
+    });
+  };
+  await withServer(handler, async (origin) => {
+    const { provider, client } = await createProvider(
+      { baseUrl: `${origin}/v1`, models: [] },
+      { model: target },
+    );
+    expect([provider.model, client.model]).toEqual([MODEL, MODEL]);
+    await provider.embed("first");
+    moved = true;
+    await provider.embedBatch(["second"]);
+    expect(sent).toEqual([
+      ["/v1/embeddings", target],
+      ["/v1/embeddings", "sibling"],
+    ]);
+  });
+});

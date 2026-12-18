@@ -194,6 +194,7 @@ export async function fetchLmstudioModels(params: {
 
 export async function discoverLmstudioModels(params: {
   onListedModels?: (models: LmstudioModelWire[]) => void;
+  modelKey?: string;
   baseUrl: string;
   apiKey: string;
   headers?: Record<string, string>;
@@ -227,6 +228,27 @@ export async function discoverLmstudioModels(params: {
   }
 
   params.onListedModels?.(fetched.models);
+  if (params.modelKey !== undefined) {
+    const match = resolveLmstudioListedModel({
+      modelKey: params.modelKey,
+      models: fetched.models.filter((row) => row.type === "llm"),
+    });
+    if (!match) {
+      return [];
+    }
+    // Keep the requested wire ID and isolate its context. A sibling may
+    // be loaded with a much larger window than this instance can consume.
+    return mapLmstudioWireModels(
+      [
+        {
+          ...match.model,
+          key: params.modelKey,
+          loaded_instances: match.instance ? [match.instance] : match.model.loaded_instances,
+        },
+      ],
+      "runtime",
+    );
+  }
   return mapLmstudioWireModels(fetched.models, "runtime");
 }
 
@@ -236,6 +258,7 @@ type LmstudioModelLoadParams = {
   headers?: Record<string, string>;
   ssrfPolicy?: SsrFPolicy;
   modelKey: string;
+  preferredInstanceId?: string;
   requestedContextLength?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -279,11 +302,12 @@ export async function prepareLmstudioModelForInference(
   if (preflight.status !== undefined && preflight.status >= 400) {
     throw new Error(`LM Studio model discovery failed (${preflight.status})`);
   }
-  const matchingModel = resolveLmstudioListedModel({
+  const match = resolveLmstudioListedModel({
     modelKey,
     models: preflight.models,
     modelType,
   });
+  const matchingModel = match?.model;
   const canonicalModelKey = matchingModel?.key?.trim() ?? modelKey;
   const loadedContextWindow = matchingModel ? resolveLoadedContextWindow(matchingModel) : null;
   const advertisedContextLimit = asPositiveSafeInteger(matchingModel?.max_context_length) ?? null;
@@ -299,16 +323,26 @@ export async function prepareLmstudioModelForInference(
     const instances = Array.isArray(matchingModel?.loaded_instances)
       ? matchingModel.loaded_instances
       : [];
-    const instance = instances.find(
-      (entry) =>
-        typeof entry?.id === "string" &&
-        entry.id.trim().length > 0 &&
-        (asPositiveSafeInteger(entry.config?.context_length) ?? 0) >= contextLengthForLoad,
-    );
+    const preferred = params.preferredInstanceId ?? match?.instance?.id?.trim();
+    let instanceId: string | undefined;
+    for (const instance of instances) {
+      const id = typeof instance?.id === "string" ? instance.id.trim() : "";
+      if (
+        !id ||
+        (asPositiveSafeInteger(instance?.config?.context_length) ?? 0) < contextLengthForLoad
+      ) {
+        continue;
+      }
+      if (!preferred || id === preferred) {
+        instanceId = id;
+        break;
+      }
+      instanceId ??= id;
+    }
     return {
       modelKey: canonicalModelKey,
       contextLength: contextLengthForLoad,
-      instanceId: instance?.id?.trim(),
+      instanceId,
     };
   }
 
