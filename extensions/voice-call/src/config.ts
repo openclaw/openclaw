@@ -627,10 +627,11 @@ export function validateProviderConfig(config: VoiceCallConfig) {
     config.provider &&
     config.provider !== "twilio" &&
     config.provider !== "telnyx" &&
+    config.provider !== "plivo" &&
     config.provider !== "mock"
   ) {
     errors.push(
-      'plugins.entries.voice-call.config.provider must be "twilio", "telnyx", or "mock" when realtime.enabled is true',
+      'plugins.entries.voice-call.config.provider must be "twilio", "telnyx", "plivo", or "mock" when realtime.enabled is true',
     );
   }
 
