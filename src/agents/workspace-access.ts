@@ -534,7 +534,11 @@ export async function prepareAgentWorkspaceAttachments(params: {
   const recorder = params.turn.userTurnTranscriptRecorder;
   const message = (await recorder?.resolveMessage()) ?? recorder?.message;
   assertFactsCurrent();
-  const facts = (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
+  const facts = (
+    (message ? readPersistedMediaFacts(message) : undefined) ??
+    params.turn.media ??
+    []
+  ).filter((fact) => !fact.nativeAudio);
   const attachments = facts.filter((fact) => fact.path?.trim() || fact.url?.trim());
   if (!attachments.length) {
     return undefined;

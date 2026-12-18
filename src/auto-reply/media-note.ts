@@ -124,6 +124,9 @@ export function buildInboundMediaNoteProjection(
     Boolean(ctx.Transcript?.trim()) && facts.length === 1;
 
   const visibleEntries = entries.filter((entry) => {
+    if (entry.fact.nativeAudio) {
+      return true;
+    }
     const normalizedType = normalizeLowercaseStringOrEmpty(
       entry.fact.contentType ?? entry.fact.kind,
     );
