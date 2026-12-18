@@ -1,0 +1,248 @@
+"""One healthy control only, on a fresh standard GitHub-hosted Linux VM."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import time
+
+def need(ok, reason):
+    if not ok:
+        raise SystemExit(reason)
+
+def call(*args, **opts):
+    return subprocess.run(args, check=True, timeout=opts.pop("timeout", 30), **opts)
+
+def output(*args):
+    return call(*args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+
+def sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+def record(key, value):
+    with (out / key).open("x") as f:
+        json.dump(value, f, sort_keys=True)
+        f.write("\n")
+
+def phase(stage):
+    print("Healthy control:", stage, flush=True)
+    with (out/"steps").open("a") as f:
+        print(round(time.monotonic()-start, 3), stage, file=f)
+
+def root(*args, **opts):
+    return call("sudo", "-n", *args, **opts)
+
+env = os.environ
+need(env["GITHUB_REPOSITORY"]=="openclaw/openclaw" and env["GITHUB_EVENT_NAME"]=="workflow_dispatch"
+     and env["GITHUB_REF"]=="refs/heads/validation/chaos-claw-healthy-abe3dc4a"
+     and env["RUNNER_ENVIRONMENT"]=="github-hosted" and env["GITHUB_RUN_ATTEMPT"]=="1"
+     and env["RUNNER_OS"]=="Linux" and env["RUNNER_ARCH"]=="X64" and os.geteuid()!=0, "unsupported job")
+head = output("git","rev-parse","HEAD")
+need(head==env["GITHUB_SHA"] and not output("git","status","--porcelain"), "checkout drift")
+start = time.monotonic()
+out = Path(env["RUNNER_TEMP"])/"cc-healthy"
+qa = Path("scripts/qa/chaos-claw")
+node = Path(shutil.which("node")).resolve()
+need(node.is_relative_to("/opt/hostedtoolcache") and output(node,"-v")=="v24.24.0","toolchain")
+trial = "cbx_"+secrets.token_hex(6)
+user = "cc"+trial[4:]
+base = Path("/var/lib")/user
+state, ram, home, evidence = (base/d for d in ("state","backing","home","evidence"))
+repo = home/"src"
+browser = home/"browsers"
+image = ram/"private.img"
+loop = None
+unit = None
+made = False
+joined = True
+source = [Path(n) for n in (out/"expected").read_text().splitlines()]+[Path("pnpm-lock.yaml")]
+pins = {str(n):sha(n) for n in source}
+record("scope.json",dict(revision=head,run=env["GITHUB_RUN_ID"],attempt=trial,platform=env.get("ImageVersion"),kernel=os.uname().release))
+def unloaded(name):
+    cutoff=time.monotonic()+5
+    while time.monotonic()<cutoff:
+        result = subprocess.run(["systemctl","show",name+".service","-p","LoadState","--value"],
+                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5)
+        if result.stdout.strip()==b"not-found":
+            return True
+        time.sleep(0.1)
+    return False
+
+def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
+    global unit, joined
+    phase(name)
+    budget=min(budget,int(1440-(time.monotonic()-start)))
+    need(budget>=(221 if name=="chat" else 15),"runner time reserved for cleanup")
+    unit = user+"-"+name
+    joined = False
+    settings = ["NoNewPrivileges=yes","PrivateTmp=yes","ProtectHome=yes","ProtectSystem=strict",
+                "CapabilityBoundingSet=","KillMode=control-group","TimeoutStopSec=1s","Restart=no",
+                "RuntimeMaxSec="+str(budget)+"s","UMask=0077","ReadWritePaths="+str(home)]
+    if isolated:
+        settings.append("PrivateNetwork=yes")
+    if name=="chat":
+        settings.extend(("ReadWritePaths="+str(state),"ReadWritePaths="+str(evidence)))
+    values = dict(HOME=str(home),PATH=f"{node.parent}:/usr/local/bin:/usr/bin:/bin",CI="1",LANG="C.UTF-8",
+                  PLAYWRIGHT_BROWSERS_PATH=str(browser),COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
+                  OPENCLAW_BUILD_PRIVATE_QA="1",OPENCLAW_ENABLE_PRIVATE_QA_CLI="1",
+                  OPENCLAW_QA_REDACT_PUBLIC_METADATA="1",OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="8192",
+                  OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS="1",OPENCLAW_BUILD_ALL_NO_PNPM="1")
+    values.update(extra or {})
+    action = ["sudo","-n","systemd-run","--expand-environment=no","--quiet","--wait","--pipe","--collect","--service-type=exec",
+              "--unit="+unit,"--uid="+user,"--gid="+user,"--working-directory="+str(cwd or repo)]
+    for setting in settings:
+        action.extend(("-p",setting))
+    action += ["/usr/bin/env","-i",*(k+"="+v for k,v in values.items()),*args]
+    limited = name in ("smoke","load","chat")
+    result = subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,timeout=budget+10)
+    joined = unloaded(unit)
+    record(name+".json",dict(exit=result.returncode,unloaded=joined))
+    need(joined,"unconfirmed unit stop")
+    unit = None
+    return result
+
+def success(*args,**kw):
+    result=stage(*args,**kw)
+    need(result.returncode==0, "stage failed: "+args[0])
+
+def as_user(*args,**opts):
+    return call("sudo","-n","-u",user,"--","/usr/bin/env","-i","PATH=/usr/bin:/bin",*args,**opts)
+
+def owned_digest(p):
+    return as_user("sha256sum","--",p,stdout=subprocess.PIPE).stdout.decode().split()[0]
+
+def capture():
+    folder=evidence/("one-chat-"+trial)
+    # Files are 0600 beneath a 0700 directory. Use the stopped application's UID, not root.
+    for name in ("terminal.json","observation.json","read-incomplete.json","answer.png"):
+        result=as_user("/usr/bin/python3","-I","-S","-c",r"""
+import os,stat,sys,pathlib
+p=pathlib.Path(sys.argv[1])
+if not p.exists(): sys.exit(0)
+st=p.lstat()
+if (p.resolve()!=p or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or
+    st.st_dev!=p.parent.parent.stat().st_dev or not 0<st.st_size<=1048576):sys.exit(2)
+sys.stdout.buffer.write(p.read_bytes())
+""",folder/name,stdout=subprocess.PIPE)
+        data=result.stdout
+        if not data:
+            continue
+        if name.endswith(".json"):
+            need(json.loads(data)["attempt"]==trial,"wrong trial")
+        else:
+            need(data.startswith(b"\x89PNG\r\n\x1a\n"),"missing PNG header")
+        (out/name).write_bytes(data)
+
+def cancel(*_):
+    raise SystemExit("interrupted")
+signal.signal(signal.SIGTERM,cancel)
+signal.signal(signal.SIGINT,cancel)
+try:
+    phase("platform")
+    need(env.get("ImageOS")=="ubuntu24","unexpected hosted image")
+    need(Path("/run/systemd/system").is_dir() and os.uname().machine=="x86_64","unsupported OS")
+    need(shutil.disk_usage("/var/lib").free>10*1024**3 and
+         int(re.search(r"MemAvailable:\s+(\d+)",Path("/proc/meminfo").read_text())[1])>10500000,"headroom")
+    if not shutil.which("mkfs.btrfs"):
+        root("apt-get","-o","Acquire::Retries=1","update","-qq",timeout=90)
+        root("apt-get","install","-y","--no-install-recommends","--no-remove","btrfs-progs",timeout=60)
+    root("modprobe","btrfs")
+    need("--expand-environment" in output("systemd-run","--help"),"systemd-run controls")
+    root("useradd","--system","--user-group","--no-create-home","--home-dir",home,"--shell","/usr/sbin/nologin",user)
+    need(output("id","-Gn",user)==user, "unexpected group")
+    root("mkdir","-m","755",base)
+    made=True
+    root("mkdir","-m","700",ram,state)
+    root("mkdir","-m","755",home,evidence)
+    root("mount","-t","tmpfs","-o","size=2112M,noswap,mode=0700,nosuid,nodev,noexec","cc-ram",ram)
+    root("fallocate","-l","2147483648",image)
+    loop=output("sudo","-n","losetup","--find","--show",image)
+    need(re.fullmatch(r"/dev/loop\d+",loop) and output("sudo","-n","losetup","-ln","-O","BACK-FILE",loop)==str(image)
+         and output("sudo","-n","blockdev","--getsize64",loop)=="2147483648","wrong backing")
+    root("mkfs.btrfs","-K","-q",loop)
+    root("mount","-t","btrfs","-o","nodev,nosuid,noexec",loop,state)
+    need(output("findmnt","-nro","FSTYPE","-T",state)=="btrfs" and output("findmnt","-nro","SOURCE","-T",state)==loop
+         and state.stat().st_dev!=evidence.stat().st_dev,"placement")
+    fsid=output("sudo","-n","blkid","-p","-s","UUID","-o","value",loop)
+    need(re.fullmatch("[0-9a-f-]{36}",fsid) and output("findmnt","-nro","FSTYPE","-T",ram)=="tmpfs","missing fsid or backing")
+    record("storage.json",dict(loop=loop,fsid=fsid,
+           stateDev=str(state.stat().st_dev),evidenceDev=str(evidence.stat().st_dev),bytes=2147483648,
+           backing="tmpfs",free=shutil.disk_usage(state).free))
+    root("chown",user+":"+user,state,home,evidence)
+    root("chmod","700",state)
+    root("chmod","755",home,evidence)
+    # Transfer tracked bytes only; no runner HOME, Git metadata or checkout credentials.
+    root("-u",user,"mkdir","-m","755",repo)
+    with subprocess.Popen(["git","archive","--format=tar",head],stdout=subprocess.PIPE) as archive:
+        root("-u",user,"tar","-xf","-","-C",repo,stdin=archive.stdout,timeout=100)
+        need(archive.wait(timeout=10)==0,"source export")
+    def verify():
+        for name,digest in pins.items():
+            p=repo/name
+            need(owned_digest(p)==digest,"input drift")
+    verify()
+    # Bootstrap only the locked upstream browser before the workspace install.
+    smoke=home/"smoke"
+    root("-u",user,"mkdir",smoke)
+    root("-u",user,"cp",repo/qa/"healthy-browser.mjs",smoke/"smoke.mjs")
+    success("browser-install",120,["/bin/bash","-euc",r"""
+      mkdir -p node_modules/playwright-core
+      curl --retry 1 -fsSL --max-time 40 https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.1.tgz -o pw.tgz
+      test "$(openssl dgst -sha512 -binary pw.tgz | openssl base64 -A)" = 'BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ=='
+      tar -xzf pw.tgz --strip-components=1 -C node_modules/playwright-core
+      node node_modules/playwright-core/cli.js install --only-shell chromium
+    """],isolated=False,cwd=smoke)
+    chrome=browser/"chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell"
+    def browser_check(name,cwd,args):
+        result=stage(name,35,args,cwd=cwd)
+        label=(result.stdout or b"").strip()
+        if result.returncode or label!=b"ok":
+            if re.fullmatch(rb"[a-z-]{1,20}:[a-z-]{1,30}",label):
+                phase(label.decode())
+            raise SystemExit("browser unavailable")
+    browser_check("smoke",smoke,[node,"smoke.mjs","core"])
+    # The installed workspace uses the same pinned browser executable.
+    shell_digest=owned_digest(chrome)
+    record("browser.json",dict(revision="1248",sha256=shell_digest))
+    success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
+    browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
+    success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
+    verify()
+    need(shell_digest==owned_digest(chrome),"browser drift")
+    record("assets.json",{n:owned_digest(repo/n) for n in ["dist/index.js","dist/control-ui/index.html","dist/extensions/qa-lab/runtime-api.js","dist/extensions/qa-channel/runtime-api.js"]})
+    need(not list(evidence.iterdir()),"reused evidence")
+    trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],
+                        extra=dict(CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
+    capture()
+    need((out/"answer.png").is_file() and trial_result.returncode==0 and re.findall(rb"^CC_ONE_CHAT_OBSERVED ([0-9a-f]{64})$",trial_result.stdout,re.M)==
+         [sha(out/"terminal.json").encode()],"unconfirmed chat")
+finally:
+    phase("cleanup")
+    if unit:
+        subprocess.run(["sudo","-n","systemctl","stop",unit+".service"],timeout=12,check=False)
+        joined=unloaded(unit)
+    need(joined,"join-unconfirmed; VM disposal required")
+    if made:
+        if subprocess.run(["sudo","-n","mountpoint","-q",state]).returncode==0:
+            need(loop and output("findmnt","-nro","SOURCE","-T",state)==loop,"mount changed")
+            root("umount",state)
+        if loop:
+            need(output("sudo","-n","losetup","-ln","-O","BACK-FILE",loop)==str(image),"device changed")
+            root("losetup","-d",loop)
+            need(not output("sudo","-n","losetup","-j",image),"loop retained")
+        if subprocess.run(["sudo","-n","mountpoint","-q",ram]).returncode==0:
+            root("umount",ram)
+        need(all(subprocess.run(["sudo","-n","mountpoint","-q",p]).returncode==32 for p in (state,ram)),"mounted")
+        root("rm","-rf","--one-file-system","--",base)
+        need(not base.exists(),"workspace retained")
+        root("userdel",user)
+    record("cleanup.json",dict(joined=joined,removed=made,detached=bool(loop),attempt=trial))
+phase("verify")
+call("/usr/bin/python3","-I","-S",qa/"healthy-readback.py",out)

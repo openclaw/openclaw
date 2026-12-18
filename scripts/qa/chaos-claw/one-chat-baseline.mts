@@ -1,0 +1,967 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, realpath, stat, statfs } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium, type Browser, type WebSocket as PageSocket } from "playwright";
+import { authenticateControlUi } from "../../../extensions/qa-lab/src/control-ui-gateway.e2e.test-support.ts";
+import { createQaGatewayChild } from "../../../extensions/qa-lab/src/gateway-child.ts";
+import {
+  extractAllUserTexts,
+  extractUserTurnTexts,
+  extractLastUserText,
+  normalizeResponsesInput,
+  splitMockConversationContext,
+} from "../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-input.ts";
+import { startQaProviderServer } from "../../../extensions/qa-lab/src/providers/server-runtime.ts";
+import { resolveOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.ts";
+import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
+import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
+import { watchChatSocket } from "./mounted-chat.ts";
+import { captureStorage } from "./storage-fresh-reader.ts";
+
+// The external owner verifies checkout ancestry and tracked source hashes before this process starts.
+const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const obj = (x: unknown): x is Record<string, unknown> =>
+  typeof x === "object" && x !== null && !Array.isArray(x);
+const id = (x: unknown): x is string =>
+  typeof x === "string" && /^[A-Za-z0-9_:.|-]{1,256}$/.test(x);
+class BaselineGap extends Error {}
+// Only fixed labels leave the guest. Playwright messages can include URLs, credentials and page content.
+function browserErrorClass(error: unknown) {
+  if (!(error instanceof Error)) return "unknown";
+  const message = error.message.slice(0, 16384);
+  if (
+    /user namespace|CLONE_NEWUSER|namespace sandbox|zygote_host_impl_linux|No usable sandbox|sandboxing failed|cannot start.*sandbox|failed to move to new namespace/i.test(
+      message,
+    )
+  )
+    return "sandbox-error";
+  if (/ENOSPC|no space left/i.test(message)) return "disk-full";
+  if (/ENOMEM|out of memory|cannot allocate memory/i.test(message)) return "memory-error";
+  if (/ERR_MODULE_NOT_FOUND|cannot find (?:package|module)/i.test(message)) return "module-error";
+  if (
+    /error while loading shared libraries|missing dependencies|host system is missing/i.test(
+      message,
+    )
+  )
+    return "library-error";
+  if (/executable doesn't exist|ENOENT/i.test(message)) return "missing-file";
+  if (/EACCES|EPERM|permission denied/i.test(message)) return "permission-error";
+  if (error.name === "TimeoutError" || /timeout .*exceeded/i.test(message)) return "timeout";
+  if (
+    /browser has been closed|target closed|browser closed|context or browser has been closed/i.test(
+      message,
+    )
+  )
+    return "closed";
+  if (/net::ERR_/i.test(message)) return "navigation-error";
+  return "unclassified";
+}
+function need(x: unknown, code: string): asserts x {
+  if (!x) throw new BaselineGap(code);
+}
+async function directory(v: string | undefined) {
+  need(
+    v && path.isAbsolute(v) && v === (await realpath(v)) && (await stat(v)).isDirectory(),
+    "directory",
+  );
+  return v;
+}
+
+async function once() {
+  const begun = performance.now(),
+    deadline = begun + 160_000;
+  need(
+    process.platform === "linux" && process.getuid && process.getuid() !== 0,
+    "nonroot-linux-required",
+  );
+  const pin = process.env.CC_HEAD;
+  need(typeof pin === "string" && /^[a-f0-9]{40}$/.test(pin), "missing-external-source-pin");
+  const attempt = process.env.CC_ATTEMPT;
+  need(attempt && /^cbx_[0-9a-f]{12}$/.test(attempt), "attempt");
+  const state = await directory(process.env.CC_STATE),
+    evidence = await directory(process.env.CC_EVIDENCE);
+  const stateDev = (await stat(state, { bigint: true })).dev,
+    evidenceDev = (await stat(evidence, { bigint: true })).dev;
+  need(
+    BigInt.asUintN(32, (await statfs(state, { bigint: true })).type) === 0x9123683en &&
+      stateDev !== evidenceDev,
+    "separate-btrfs-and-evidence-required",
+  );
+  const root = await realpath(process.cwd()),
+    entry = path.join(root, "dist/index.js");
+  need(
+    (await stat(entry)).isFile() &&
+      (await stat(path.join(root, "dist/control-ui/index.html"))).isFile(),
+    "prepared-dist-required",
+  );
+  const dir = path.join(evidence, "one-chat-" + attempt);
+  await mkdir(dir, { mode: 0o700 }); // never reuse another invocation's receipts
+  async function saveBytes(name: string, bytes: Buffer) {
+    const f = await open(path.join(dir, name), "wx", 0o600);
+    try {
+      await f.writeFile(bytes);
+      await f.sync();
+    } finally {
+      await f.close();
+    }
+    const d = await open(dir, "r");
+    try {
+      await d.sync();
+    } finally {
+      await d.close();
+    }
+    return createHash("sha256").update(bytes).digest("hex");
+  }
+  const save = (name: string, value: unknown) =>
+    saveBytes(name, Buffer.from(JSON.stringify(value) + "\n"));
+  const abort = new AbortController();
+  let stoppedAt: number | undefined;
+  let cancelled = false;
+  const stop = () => {
+    stoppedAt ??= performance.now();
+    abort.abort();
+  };
+  const alarm = setTimeout(stop, Math.max(1, deadline - performance.now()));
+  const revoke = () => {
+    cancelled = true;
+    stop();
+  };
+  process.on("SIGTERM", revoke);
+  process.on("SIGINT", revoke);
+  const left = () => {
+    abort.signal.throwIfAborted();
+    const n = Math.floor(deadline - performance.now());
+    need(n > 0, "work-cut");
+    return n;
+  };
+  function work<T>(p: Promise<T>): Promise<T> {
+    // The owner retains pending acquisitions for cleanup even if this observation is cut.
+    return new Promise((resolve, reject) => {
+      const off = () => reject(new Error("work-cut"));
+      abort.signal.addEventListener("abort", off, { once: true });
+      p.then(resolve, reject).finally(() => abort.signal.removeEventListener("abort", off));
+      if (abort.signal.aborted) off();
+    });
+  }
+  const nonce = randomUUID();
+  const answer = "CC-CHAT-" + nonce,
+    prompt = "For this marker reply exactly: " + answer;
+  const key = "agent:qa:dashboard:" + nonce;
+  const model = "mock-openai/gpt-5.6-luna",
+    owner = createQaGatewayChild();
+  let mockP: ReturnType<typeof startQaProviderServer> | undefined,
+    browserP: Promise<Browser> | undefined;
+  let detach: (() => void) | undefined,
+    phase = "setup",
+    problem: string | undefined;
+  let reason: string | undefined,
+    proof: string | undefined,
+    gatewayStarted = false,
+    closed = false;
+  const cleanup: Record<string, string> = {};
+  let clickState = "not-attempted";
+  let counts = () => ({ sends: 0, ordinary: 0, selected: 0, replies: 0, terminals: 0, gaps: 0 });
+  let verdictCut: ReturnType<typeof counts> | undefined;
+  let captureComplete = () => false;
+  let browserStep = "not-started",
+    browserStarted = false;
+  let browserFailure: { step: string; category: string; acquired: boolean } | undefined;
+  try {
+    left();
+    mockP = startQaProviderServer("mock-openai", {
+      host: "127.0.0.1",
+      port: 0,
+      modelRefs: [model],
+    });
+    const mock = await work(mockP);
+    need(mock && new URL(mock.baseUrl).hostname === "127.0.0.1", "mock-origin");
+    phase = "gateway";
+    left();
+    const gateway = await work(
+      owner.start({
+        repoRoot: root,
+        command: {
+          executablePath: process.execPath,
+          argsPrefix: [entry],
+          cwd: root,
+          tempParentDir: state,
+        },
+        transportBaseUrl: "http://127.0.0.1",
+        providerMode: "mock-openai",
+        providerBaseUrl: mock.baseUrl + "/v1",
+        primaryModel: model,
+        alternateModel: model,
+        forcedRuntime: "openclaw",
+        runtimeSelection: "configured",
+        controlUiEnabled: true,
+        mutateConfig: (cfg) => ({
+          ...cfg,
+          cron: { ...cfg.cron, enabled: false },
+          tools: { ...cfg.tools, deny: ["*"], codeMode: false, toolSearch: false },
+          plugins: { ...cfg.plugins, slots: { ...cfg.plugins?.slots, memory: "none" } },
+          memory: { ...cfg.memory, search: { ...cfg.memory?.search, enabled: false } },
+          agents: {
+            ...cfg.agents,
+            entries: {
+              ...cfg.agents?.entries,
+              qa: { ...cfg.agents?.entries?.qa, tools: { deny: ["*"] } },
+            },
+          },
+        }),
+      }),
+    );
+    gatewayStarted = true;
+    const pid = gateway.pid,
+      temp = await realpath(gateway.tempRoot);
+    need(
+      pid && path.dirname(temp) === state && new URL(gateway.baseUrl).hostname === "127.0.0.1",
+      "gateway-scope",
+    );
+    phase = "empty-session";
+    const created = await work(
+      gateway.call(
+        "sessions.create",
+        { key, agentId: "qa", label: "One chat baseline" },
+        { timeoutMs: left() },
+      ),
+    );
+    need(
+      obj(created) &&
+        created.ok === true &&
+        created.key === key &&
+        id(created.sessionId) &&
+        created.runStarted === false,
+      "empty-session-not-created",
+    );
+    const session = created.sessionId;
+    const db = resolveOpenClawAgentSqlitePath({ agentId: "qa", env: gateway.runtimeEnv });
+    need(
+      db === path.join(temp, "state/agents/qa/agent/openclaw-agent.sqlite") &&
+        (await realpath(db)) === db,
+      "db-path",
+    );
+    const st = await stat(db, { bigint: true });
+    need(
+      st.isFile() &&
+        st.dev === stateDev &&
+        BigInt.asUintN(32, (await statfs(db, { bigint: true })).type) === 0x9123683en,
+      "db-placement",
+    );
+    const mainFile = String(st.dev) + ":" + String(st.ino);
+    const selected = { attempt, agent: "qa", key, physical: session, path: db, mainFile };
+    phase = "browser";
+    browserStep = "launch";
+    left();
+    browserP = chromium.launch({
+      headless: true,
+      chromiumSandbox: true,
+      timeout: Math.min(left(), 20_000),
+    });
+    const browser = await work(browserP);
+    browserStarted = true;
+    browserStep = "context";
+    const context = await work(browser.newContext({ locale: "en-US", serviceWorkers: "block" }));
+    const origin = new URL(gateway.baseUrl).origin;
+    browserStep = "request-routing";
+    await work(
+      context.route(/^https?:\/\//, (route) =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+      ),
+    );
+    browserStep = "new-page";
+    const page = await work(context.newPage());
+    const markers = {
+      C: { input: prompt, answer },
+      F: { input: "unused-F-input", answer: "unused-F-answer" },
+      R: { input: "unused-R-input", answer: "unused-R-answer" },
+    };
+    type Fact = Parameters<Parameters<typeof watchChatSocket>[5]>[2];
+    const wire: Array<{ epoch: number; fact: Fact }> = [];
+    // Independent unfiltered framesent census on every WebSocket of this page.
+    // Count the method BEFORE testing origin, RPC, destination, deliver, intent, content or session.
+    let total = 0,
+      ordinary = 0,
+      gaps = 0;
+    let observed:
+      | { rpc: string; run: string; key: string; session: string; inputDigest: string }
+      | undefined;
+    const unlisten: Array<() => void> = [];
+    const anySocket = (ws: PageSocket) => {
+      const frame = ({ payload }: { payload: string | Buffer }) => {
+        let q: unknown;
+        try {
+          q = JSON.parse(typeof payload === "string" ? payload : payload.toString("utf8"));
+        } catch {
+          gaps++;
+          return;
+        }
+        if (!obj(q) || q.method !== "chat.send") return;
+        total++;
+        const p = q.params;
+        if (
+          q.type !== "req" ||
+          !id(q.id) ||
+          new URL(ws.url()).href !== new URL(gateway.wsUrl).href ||
+          !obj(p) ||
+          p.sessionKey !== key ||
+          p.sessionId !== session ||
+          p.deliver !== false ||
+          Object.hasOwn(p, "intent") ||
+          !id(p.idempotencyKey) ||
+          p.message !== prompt ||
+          (p.attachments !== undefined &&
+            !(Array.isArray(p.attachments) && p.attachments.length === 0))
+        )
+          return;
+        ordinary++;
+        if (ordinary === 1)
+          observed = {
+            rpc: q.id,
+            run: p.idempotencyKey,
+            key: p.sessionKey as string,
+            session: p.sessionId as string,
+            inputDigest: hash(p.message as string),
+          };
+      };
+      ws.on("framesent", frame);
+      unlisten.push(() => {
+        ws.off("framesent", frame);
+      });
+    };
+    page.on("websocket", anySocket);
+    counts = () => ({
+      sends: total,
+      ordinary,
+      gaps,
+      selected: wire.filter((r) => r.fact.kind === "send").length,
+      replies: wire.filter((r) => r.fact.kind === "reply").length,
+      terminals: wire.filter(
+        (r) =>
+          r.fact.kind === "event" &&
+          !r.fact.event.yielded &&
+          ["final", "error", "aborted"].includes(r.fact.event.state),
+      ).length,
+    });
+    const final = Promise.withResolvers<void>();
+    let overflow = false;
+    captureComplete = () =>
+      !overflow &&
+      gaps === 0 &&
+      wire.filter((r) => r.fact.kind === "open").length === 1 &&
+      !wire.some(
+        (r) =>
+          r.fact.kind === "capture-gap" ||
+          r.fact.kind === "abort-request" ||
+          r.fact.kind === "abort-reply" ||
+          (r.fact.kind === "event" &&
+            (r.fact.event.state === "error" || r.fact.event.state === "aborted")),
+      );
+    browserStep = "observer";
+    detach = () => {
+      page.off("websocket", anySocket);
+      for (const off of unlisten) off();
+    };
+    const detachSelected = watchChatSocket(
+      page,
+      gateway.wsUrl,
+      key,
+      session,
+      markers,
+      (epoch, _at, fact) => {
+        if (fact.kind === "event" && fact.event.state === "delta") return;
+        if (wire.length < 64) wire.push({ epoch, fact });
+        else overflow = true;
+        if (
+          fact.kind === "event" &&
+          !fact.event.yielded &&
+          ["final", "error", "aborted"].includes(fact.event.state)
+        )
+          final.resolve();
+      },
+    );
+    const detachCensus = detach;
+    detach = () => {
+      detachSelected();
+      detachCensus();
+    };
+    browserStep = "ui-auth";
+    await work(authenticateControlUi(page, gateway));
+    browserStep = "navigate";
+    const response = await work(
+      page.goto(controlUiSessionUrl(origin, key), {
+        waitUntil: "domcontentloaded",
+        timeout: Math.min(left(), 30_000),
+      }),
+    );
+    need(response?.ok() && new URL(response.url()).origin === origin, "ui-document");
+    const uiEnd = Math.min(deadline, performance.now() + 35_000);
+    const uiLeft = () => {
+      const ms = Math.floor(Math.min(left(), uiEnd - performance.now()));
+      need(ms > 0, "ui-ready-cut");
+      return ms;
+    };
+    browserStep = "gateway-ready";
+    await work(waitForControlUiGatewayReady(page, uiLeft()));
+    browserStep = "session-ready";
+    const ready = await work(
+      page.waitForFunction(
+        (expected) => {
+          const ui = window.openclawControlUi?.snapshot();
+          return (
+            ui?.gatewayPhase === "connected" && ui.routeReady === true && ui.sessionKey === expected
+          );
+        },
+        key,
+        { timeout: uiLeft() },
+      ),
+    );
+    await work(ready.dispose());
+    browserStep = "composer-visible";
+    const pane = page.locator('section.chat[data-chat-session-key="' + key + '"]:visible');
+    const box = pane.locator(".agent-chat__composer-combobox textarea");
+    await work(box.waitFor({ state: "visible", timeout: uiLeft() }));
+    browserStep = "composer-empty";
+    need((await work(box.inputValue())) === "", "draft-not-empty");
+    const mockRead = async (suffix: string): Promise<unknown> => {
+      const res = await work(
+        fetch(new URL(suffix, mock.baseUrl), { signal: abort.signal, redirect: "error" }),
+      );
+      need(res.ok, "mock-ledger-http");
+      return work(res.json());
+    };
+    phase = "provider-pristine";
+    const cursor = await mockRead("/debug/request-cursor");
+    need(
+      obj(cursor) && Number.isSafeInteger(cursor.cursor) && cursor.cursor === 0,
+      "non-pristine-provider",
+    );
+    phase = "composer-fill";
+    await work(box.fill(prompt, { timeout: Math.min(left(), 10_000) }));
+    phase = "send-ready";
+    const send = pane.locator(
+      'button.chat-send-btn--send[aria-label="Send message"]:not(.chat-send-btn--dictation-commit):not([aria-busy="true"]):not(:disabled)',
+    );
+    await work(send.waitFor({ state: "visible", timeout: Math.min(left(), 10_000) }));
+    need((await work(box.inputValue())) === prompt, "draft-changed");
+    need(
+      total === 0 &&
+        gaps === 0 &&
+        !overflow &&
+        wire.length === 1 &&
+        wire[0].fact.kind === "open" &&
+        wire[0].epoch === 1,
+      "wire-not-pristine",
+    );
+    phase = "one-send";
+    const clickMs = Math.min(left(), 10_000);
+    clickState = "attempted";
+    await work(send.click({ timeout: clickMs }));
+    clickState = "returned";
+    phase = "terminal-frame";
+    await work(final.promise);
+    const one = (kind: Fact["kind"]) => wire.filter((r) => r.fact.kind === kind);
+    const sends = one("send"),
+      replies = one("reply");
+    const terminal = wire.filter(
+      (r) =>
+        r.fact.kind === "event" &&
+        !r.fact.event.yielded &&
+        ["final", "error", "aborted"].includes(r.fact.event.state),
+    );
+    const s = sends[0],
+      ack = replies[0],
+      t = terminal[0];
+    need(
+      sends.length === 1 &&
+        replies.length === 1 &&
+        terminal.length === 1 &&
+        s.fact.kind === "send" &&
+        ack.fact.kind === "reply" &&
+        t.fact.kind === "event" &&
+        s.epoch === 1 &&
+        s.epoch === ack.epoch &&
+        s.epoch === t.epoch &&
+        s.fact.req.turn === "C" &&
+        wire.indexOf(s) < wire.indexOf(ack) &&
+        wire.indexOf(ack) < wire.indexOf(t) &&
+        s.fact.req.sessionId === session &&
+        s.fact.req.input === hash(prompt) &&
+        ack.fact.req.rpc === s.fact.req.rpc &&
+        ack.fact.req.key === s.fact.req.key &&
+        ack.fact.reply.ok &&
+        ack.fact.reply.status === "started" &&
+        ack.fact.reply.run === s.fact.req.key &&
+        t.fact.event.run === s.fact.req.key &&
+        t.fact.event.state === "final" &&
+        t.fact.event.answer === hash(answer),
+      "wire-incomplete",
+    );
+    const run = s.fact.req.key,
+      rpc = s.fact.req.rpc,
+      event = t.fact.event;
+    // TS cannot see the Playwright callback assign the captured record.
+    const sendCut = observed as
+      | { rpc: string; run: string; key: string; session: string; inputDigest: string }
+      | undefined;
+    need(
+      sendCut &&
+        counts().sends === 1 &&
+        counts().ordinary === 1 &&
+        gaps === 0 &&
+        sendCut.rpc === rpc &&
+        sendCut.run === run &&
+        sendCut.key === key &&
+        sendCut.session === session &&
+        sendCut.inputDigest === s.fact.req.input &&
+        sendCut.inputDigest === hash(prompt) &&
+        event.sessionKey === key &&
+        event.run === run,
+      "unbound-ordinary-send",
+    );
+    phase = "rendered-answer";
+    const answers = pane.locator(
+      '.chat-group.assistant:not(.chat-group--peer,.chat-group--forwarded):not([data-chat-streaming="true"]) .chat-bubble .chat-text',
+    );
+    // Markdown frequently nests the matching text in <p>; observe the .chat-text container itself.
+    // A Markdown block can contain textContent line breaks. Require exact visible innerText below.
+    const matching = answers.filter({ hasText: new RegExp("^\\s*" + answer + "\\s*$") });
+    await work(matching.waitFor({ state: "visible", timeout: left() }));
+    need((await work(answers.filter({ visible: true }).count())) === 1, "initial-answer-count");
+    const rendered = await work(
+      matching.evaluate((el) => ({
+        text: (el as HTMLElement).innerText,
+        entry: el.closest<HTMLElement>(".chat-bubble")?.dataset.entryId ?? null,
+      })),
+    );
+    need(
+      rendered.text === answer &&
+        (!event.entry || !rendered.entry || rendered.entry === event.entry),
+      "render-mismatch",
+    );
+    phase = "fresh-database-read";
+    const readPlan = {
+      ...selected,
+      control: {
+        key: run,
+        rpc: { id: rpc, key: run, run, session, inputTextSha256: sendCut.inputDigest },
+        expectedAnswerTextSha256: hash(rendered.text),
+      },
+    };
+    const readUntil = Math.min(deadline, performance.now() + 10_000);
+    type Durable = Extract<ReturnType<typeof captureStorage>, { kind: "read" }>;
+    function noContradiction(v: Durable) {
+      const c = v.control,
+        u = c.inputs[0],
+        a = c.answers[0];
+      need(
+        v.session === session &&
+          v.sessionKey === key &&
+          v.mainFile === mainFile &&
+          v.attempt === attempt &&
+          c.key === run &&
+          c.run === run &&
+          c.rpcId === rpc &&
+          c.inputKey === run + ":user" &&
+          c.inputObservation === "single" &&
+          c.answerObservation === "single" &&
+          u &&
+          a &&
+          u.event !== a.event &&
+          u.seq < a.seq &&
+          u.matchesRpc === true &&
+          u.onBranch &&
+          u.textDigest === sendCut!.inputDigest &&
+          a.onBranch &&
+          a.matchesExpected === true &&
+          a.storedRun === run &&
+          a.textDigest === hash(answer) &&
+          !v.runFailures.some((row) => row.run === run),
+        "failed-or-mismatched-run",
+      );
+      // A brand new physical session permits only the two joined message events, on or off branch.
+      need(
+        v.census.length === 2 &&
+          [u, a].every(
+            (row, i) =>
+              v.census.filter(
+                (z) =>
+                  z.event === row.event &&
+                  z.seq === row.seq &&
+                  z.onBranch &&
+                  z.run === (row.storedRun ?? null) &&
+                  (i === 0 ? z.key === c.inputKey : z.key === null || z.key !== c.inputKey),
+              ).length === 1,
+          ),
+        "unexplained-message-census",
+      );
+      // In this schema a non-null consumed_event_id is the consumed receipt. The physical
+      // state column is not required to spell "consumed"; see projectPendingInputReceipts.
+      need(
+        v.custody.length <= 1 &&
+          c.pending.length === v.custody.length &&
+          v.custody.every(
+            (z, i) =>
+              z.run === run &&
+              z.requestKey === c.inputKey &&
+              z.inputDigest === u.textDigest &&
+              z.pointer === u.event &&
+              c.pending[i].pointer === u.event &&
+              c.pending[i].state === z.state,
+          ),
+        "unresolved-or-conflicting-custody",
+      );
+    }
+    let snap = captureStorage(readPlan, "control");
+    while (
+      (snap.kind !== "read" || snap.coverage !== "observed" || snap.terminal.status !== "done") &&
+      performance.now() < readUntil
+    ) {
+      need(
+        snap.kind !== "read" ||
+          (!snap.runFailures.some((z) => z.run === run) &&
+            !(
+              snap.terminal.lastRun === run &&
+              ["failed", "killed", "timeout", "interrupted"].includes(snap.terminal.status ?? "")
+            )),
+        "contradictory-run-observed",
+      );
+      await work(
+        sleep(Math.min(100, Math.max(1, readUntil - performance.now())), undefined, {
+          signal: abort.signal,
+        }),
+      );
+      left();
+      snap = captureStorage(readPlan, "control");
+    }
+    if (snap.kind !== "read" || snap.coverage !== "observed" || snap.terminal.status !== "done") {
+      await save("read-incomplete.json", { attempt, rpc, run, session, lastRead: snap });
+    }
+    need(
+      snap.kind === "read" &&
+        snap.coverage === "observed" &&
+        snap.terminal.controlMatched &&
+        snap.terminal.status === "done" &&
+        snap.control.answers.length === 1 &&
+        snap.control.answers[0].textDigest === hash(rendered.text) &&
+        snap.control.answers[0].onBranch &&
+        (!event.entry || event.entry === snap.control.answers[0].event) &&
+        (!rendered.entry || rendered.entry === snap.control.answers[0].event) &&
+        gateway.pid === pid,
+      "durable-join-incomplete",
+    );
+    noContradiction(snap);
+    need(performance.now() < readUntil, "durable-read-cut");
+    need(
+      (await work(answers.filter({ visible: true }).count())) === 1 &&
+        (await work(matching.count())) === 1 &&
+        (await work(matching.isVisible())),
+      "render-no-longer-matches",
+    );
+    const lastDom = await work(
+      matching.evaluate((el) => ({
+        text: (el as HTMLElement).innerText,
+        entry: el.closest<HTMLElement>(".chat-bubble")?.dataset.entryId ?? null,
+      })),
+    );
+    need(
+      lastDom.text === rendered.text &&
+        (!lastDom.entry || lastDom.entry === snap.control.answers[0].event),
+      "final-dom-db-mismatch",
+    );
+    phase = "answer-crop";
+    // The element itself, not its pane, composer, whole bubble, browser window or desktop.
+    const target = await work(matching.elementHandle({ timeout: left() }));
+    need(
+      target &&
+        (await work(
+          target.evaluate(
+            (el, expected) =>
+              el.isConnected &&
+              (el as HTMLElement).innerText === expected &&
+              !el.querySelector("img,video,canvas,iframe,input,textarea,button"),
+            answer,
+          ),
+        )),
+      "unsafe-answer-crop",
+    );
+    const png = await work(
+      target.screenshot({ type: "png", timeout: left(), animations: "disabled", scale: "css" }),
+    );
+    need(
+      png.length >= 33 &&
+        png.length <= 1048576 &&
+        png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) &&
+        png.toString("ascii", 12, 16) === "IHDR",
+      "missing-answer-png",
+    );
+    const crop = {
+      name: "answer.png",
+      kind: "assistant-chat-text",
+      bytes: png.length,
+      width: png.readUInt32BE(16),
+      height: png.readUInt32BE(20),
+      textDigest: hash(lastDom.text),
+      sha256: await work(saveBytes("answer.png", png)),
+    };
+    need(
+      crop.width > 0 &&
+        crop.height > 0 &&
+        (await work(
+          target.evaluate(
+            (el, expected) => el.isConnected && (el as HTMLElement).innerText === expected,
+            answer,
+          ),
+        )) &&
+        (await work(target.isVisible())) &&
+        context.pages().length === 1,
+      "answer-crop-detached",
+    );
+    await work(target.dispose());
+    phase = "provider-and-wire-close-cut";
+    const log = await mockRead("/debug/requests?after=0");
+    need(Array.isArray(log) && log.length === 1, "provider-count");
+    const req: unknown = log[0];
+    need(
+      obj(req) &&
+        req.cursor === 1 &&
+        req.outcome === "success" &&
+        req.requestKind === "agent-initial" &&
+        req.model === "gpt-5.6-luna" &&
+        req.sessionId === session &&
+        typeof req.prompt === "string" &&
+        obj(req.body) &&
+        (req.body.tools === undefined ||
+          (Array.isArray(req.body.tools) && !req.body.tools.length)) &&
+        !req.plannedToolName &&
+        !req.toolOutputCallId,
+      "provider-session-or-tool-surface",
+    );
+    const input = normalizeResponsesInput(req.body.input);
+    const authored = extractUserTurnTexts(input);
+    need(
+      authored.length === 1 &&
+        extractLastUserText(input) === req.prompt &&
+        authored[0] === req.prompt,
+      "ambiguous-provider-user-turn",
+    );
+    const markerOccurrences = extractAllUserTexts(input).reduce(
+      (n, text) => n + text.split(answer).length - 1,
+      0,
+    );
+    need(markerOccurrences === 1 && req.imageInputCount === 0, "ambiguous-provider-marker");
+    const projected = splitMockConversationContext(authored[0]).current;
+    const current =
+      projected === authored[0]
+        ? projected
+        : projected.replace(/^\[user(?: sender=\{[^\n]*\})?\]\n/u, "");
+    const observedPromptDigest = hash(current);
+    need(
+      current === prompt && observedPromptDigest === sendCut.inputDigest,
+      "provider-input-mismatch",
+    );
+    const cursorEnd = await mockRead("/debug/request-cursor");
+    need(obj(cursorEnd) && cursorEnd.cursor === req.cursor, "provider-ledger-drift");
+    const provider = {
+      scope: "debug-ledger-window-only",
+      before: cursor.cursor,
+      after: cursorEnd.cursor,
+      entries: log.length,
+      cursor: req.cursor,
+      kind: req.requestKind,
+      outcome: req.outcome,
+      model: req.model,
+      session: req.sessionId,
+      authoredTurns: authored.length,
+      markerOccurrences,
+      toolDeclarations: 0,
+      promptDigest: observedPromptDigest,
+      transportPromptDigest: hash(req.prompt),
+    };
+    need(
+      !overflow &&
+        one("send").length === 1 &&
+        one("reply").length === 1 &&
+        one("open").length === 1 &&
+        ["close", "abort-request", "abort-reply", "capture-gap"].every(
+          (k) => !wire.some((r) => r.fact.kind === k),
+        ) &&
+        wire.filter(
+          (r) =>
+            r.fact.kind === "event" &&
+            !r.fact.event.yielded &&
+            ["final", "error", "aborted"].includes(r.fact.event.state),
+        ).length === 1,
+      "wire-changed",
+    );
+    left();
+    need(
+      !wire.some(
+        (r) =>
+          r.fact.kind === "event" &&
+          r.fact.event.run === run &&
+          ["error", "aborted"].includes(r.fact.event.state),
+      ),
+      "contradictory-wire-event",
+    );
+    verdictCut = counts();
+    need(
+      verdictCut.sends === 1 &&
+        verdictCut.ordinary === 1 &&
+        verdictCut.selected === 1 &&
+        verdictCut.replies === 1 &&
+        verdictCut.terminals === 1 &&
+        verdictCut.gaps === 0,
+      "send-census-drift",
+    );
+    proof = await save("observation.json", {
+      schema: "one-chat-observation-v2",
+      pin,
+      attempt,
+      pid,
+      session,
+      key,
+      rpc,
+      run,
+      epoch: s.epoch,
+      ack: "started",
+      final: event.state,
+      send: sendCut,
+      inputDigest: sendCut.inputDigest,
+      wireCounts: verdictCut,
+      renderDigest: hash(lastDom.text),
+      domEntry: lastDom.entry,
+      wireEntry: event.entry,
+      domJoin: lastDom.entry ? "entry-id-and-content" : "session-and-unique-content",
+      historyReconciliation: "not-observed",
+      screenshot: crop,
+      provider,
+      stateDev: String(stateDev),
+      evidenceDev: String(evidenceDev),
+      mainFile,
+      btrfsMagic: "9123683e",
+      read: snap,
+    });
+    left();
+  } catch (error) {
+    problem = phase;
+    if (phase !== "browser" && !(error instanceof BaselineGap)) reason = browserErrorClass(error);
+    if (phase === "browser") {
+      browserFailure = {
+        step: browserStep,
+        category: abort.signal.aborted ? "work-cut" : browserErrorClass(error),
+        acquired: browserStarted,
+      };
+      console.error("CC_BROWSER_FAILURE", JSON.stringify(browserFailure));
+    }
+    reason =
+      error instanceof BaselineGap
+        ? error.message
+        : abort.signal.aborted
+          ? "work-cut"
+          : (reason ?? "fixture-operation-incomplete");
+  } finally {
+    clearTimeout(alarm);
+    const cleanupBegin = performance.now();
+    const end = Math.min(deadline, stoppedAt ?? cleanupBegin) + 45_000;
+    stop();
+    const settle = async (name: string, act: () => Promise<string>) => {
+      cleanup[name] = "pending";
+      try {
+        cleanup[name] = await act();
+      } catch {
+        cleanup[name] = "unconfirmed";
+      }
+    };
+    const joining = Promise.all([
+      settle("gateway", async () => {
+        const r = await owner.stop();
+        return r.process === "confirmed-stopped" && !r.errors.length
+          ? r.process
+          : !gatewayStarted && r.process === "never-spawned" && !r.errors.length
+            ? r.process
+            : "unconfirmed";
+      }),
+      settle("browser", async () => {
+        if (!browserP) return "not-requested";
+        const b = await browserP;
+        await b.close();
+        return !b.isConnected() ? "closed" : "unconfirmed";
+      }),
+      settle("mock", async () => {
+        if (!mockP) return "not-requested";
+        const server = await mockP;
+        if (!server) return "unconfirmed";
+        await server.stop();
+        return "closed";
+      }),
+    ]);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        joining,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("cleanup-cut")),
+            Math.max(1, end - performance.now()),
+          );
+        }),
+      ]);
+      closed =
+        !!proof &&
+        !problem &&
+        !cancelled &&
+        cleanup.gateway === "confirmed-stopped" &&
+        cleanup.browser === "closed" &&
+        cleanup.mock === "closed" &&
+        performance.now() < end;
+    } catch {
+      problem ??= "cleanup-cut";
+    } finally {
+      clearTimeout(timer);
+    }
+    try {
+      detach?.();
+    } catch {
+      closed = false;
+      problem ??= "wire-detach";
+    }
+    if (
+      !verdictCut ||
+      !captureComplete() ||
+      JSON.stringify(counts()) !== JSON.stringify(verdictCut)
+    ) {
+      closed = false;
+      problem ??= "wire-changed-during-close";
+    }
+    if (!closed) problem ??= cancelled ? "cancelled" : "cleanup-incomplete";
+    const terminal = await save("terminal.json", {
+      schema: "one-chat-terminal-v2",
+      attempt,
+      pin,
+      status: closed ? "observed" : "incomplete",
+      failedPhase: problem ?? null,
+      reason: reason ?? null,
+      observationSha256: proof ?? null,
+      ...(browserFailure ? { browserFailure } : {}),
+      clickState,
+      wireCounts: counts(),
+      cleanup: { ...cleanup },
+      workMs: Math.ceil(cleanupBegin - begun),
+      cleanupMs: Math.ceil(performance.now() - cleanupBegin),
+      elapsedMs: Math.ceil(performance.now() - begun),
+    });
+    process.off("SIGTERM", revoke);
+    process.off("SIGINT", revoke);
+    if (performance.now() >= end || cancelled || !closed)
+      throw new BaselineGap(problem ?? "cleanup-incomplete");
+    console.log("CC_ONE_CHAT_OBSERVED " + terminal);
+  }
+}
+once().catch((e: unknown) => {
+  console.error(
+    "CC_ONE_CHAT_INCOMPLETE",
+    e instanceof BaselineGap ? e.message : "setup-or-evidence",
+  );
+  process.exitCode = 2;
+});

@@ -131,6 +131,14 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
+            if (process.env.CHECK_PROFILE === "chaos-claw-healthy" &&
+                (context.eventName !== "workflow_dispatch" ||
+                 context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
+                 callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
+                 process.env.GITHUB_RUN_ATTEMPT !== "1" || context.actor === "github-actions[bot]")) {
+              core.setFailed("Healthy control requires one direct dispatch from the pinned validation branch.");
+              return;
+            }
             if (process.env.CHECK_PROFILE === "chaos-claw-checks" &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-lineage-e2511ca3" ||
@@ -574,10 +582,71 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  healthy_chat:
+    name: One healthy mounted chat
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-healthy' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Bind one manual healthy control
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
+          [[ "$PARENT" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
+          mkdir -m 0700 "$RUNNER_TEMP/cc-healthy"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-healthy/job"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact input scope
+        env:
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-healthy"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/one-chat-baseline.mts > "$out/expected"
+          cmp "$out/changed" "$out/expected"
+          while read -r p; do [[ -f "$p" && ! -L "$p" ]]; done < "$out/expected"
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/one-chat-baseline.mts pnpm-lock.yaml > "$out/inputs.sha256"
+          echo '295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1  pnpm-lock.yaml' | sha256sum --check
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Verify guest, build and submit at most once
+        timeout-minutes: 26
+        run: |
+          set -euo pipefail
+          sha256sum --check "$RUNNER_TEMP/cc-healthy/inputs.sha256"
+          /usr/bin/python3 -I -S scripts/qa/chaos-claw/healthy-guest.py
+      - name: Save bounded synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-healthy-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-healthy/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
