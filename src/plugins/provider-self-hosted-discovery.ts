@@ -84,7 +84,7 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-function readOpenAICompatibleContextWindow(
+export function readOpenAICompatibleContextWindow(
   model: Record<string, unknown>,
   parse = readPositiveInteger,
 ): number | undefined {

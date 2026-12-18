@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
@@ -16,6 +16,8 @@ vi.mock("../infra/net/fetch-guard.js", () => ({
 vi.mock("../agents/auth-profiles/upsert-with-lock.js", () => ({
   upsertAuthProfileWithLockOrThrow,
 }));
+
+beforeEach(() => vi.clearAllMocks());
 
 const fixtureProvider = {
   providerId: "fixture",
@@ -120,7 +122,9 @@ it("uses model defaults for a new deployment but preserves a saved opt-out", asy
       cfg,
       prompter: prompts("", "key", modelId),
     });
+  fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error("Server offline"));
   const first = await setup({});
+  expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
   expect(first.configPatch?.models?.providers?.fixture?.models?.[0]).toMatchObject(defaults);
   const saved = buildCatalogModel(modelId, { reasoning: false, input: ["text"] });
   const again = await setup({

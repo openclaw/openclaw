@@ -17,12 +17,17 @@ import {
 } from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveListedModelDefaults } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
 import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
-import { resolveSelfHostedModelReasoning } from "./provider-self-hosted-discovery.js";
+import {
+  discoverOpenAICompatibleLocalModels,
+  readOpenAICompatibleContextWindow,
+  resolveSelfHostedModelReasoning,
+} from "./provider-self-hosted-discovery.js";
 import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
@@ -57,27 +62,56 @@ type OpenAICompatibleSelfHostedProviderOptions = {
   maxTokens?: number;
 };
 
-function buildOpenAICompatibleSelfHostedProviderConfig(
+async function buildOpenAICompatibleSelfHostedProviderConfig(
   params: OpenAICompatibleSelfHostedProviderOptions & {
     cfg: OpenClawConfig;
     providerId: string;
     baseUrl: string;
     providerApiKey: string;
+    discoveryApiKey?: string;
+    signal?: AbortSignal;
     modelId: string;
   },
-): { config: OpenClawConfig; modelRef: string; profileId: string } {
+): Promise<{ config: OpenClawConfig; modelRef: string; profileId: string }> {
   const provider = resolveMergedModelProviderConfig(params.cfg, params.providerId);
   const model = findConfiguredProviderModel(provider, params.providerId, params.modelId);
   const savedProvider =
     normalizeBaseUrl(provider?.baseUrl) === params.baseUrl ? provider : undefined;
   const savedModel =
     normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl ? model : undefined;
+  let defaults = resolveOpenAICompatibleModelDefaults(params.modelId);
+  let servedWindow: number | undefined;
+  if (defaults && !savedModel) {
+    const listing = await discoverOpenAICompatibleLocalModels({
+      label: params.providerId,
+      baseUrl: params.baseUrl,
+      rawResult: true,
+      discoverRuntimeContext: false,
+      apiKey: params.discoveryApiKey,
+      signal: params.signal,
+      configuredProvider: savedProvider
+        ? { config: params.cfg, id: params.providerId, catalogDeclaration: savedProvider }
+        : undefined,
+    });
+    params.signal?.throwIfAborted();
+    const row =
+      listing.kind === "success"
+        ? listing.catalogRows.find((entry) => entry.id === params.modelId)
+        : undefined;
+    if (row) {
+      defaults =
+        row.chat === false ? undefined : resolveListedModelDefaults(params.modelId, row.model);
+      servedWindow = row.servingTokens ?? readOpenAICompatibleContextWindow(row.model);
+    }
+  }
   const contextWindow =
-    params.contextWindow ?? savedModel?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-  const defaults =
-    (params.reasoning ?? savedModel?.reasoning) === false
-      ? undefined
-      : resolveOpenAICompatibleModelDefaults(params.modelId);
+    params.contextWindow ??
+    savedModel?.contextWindow ??
+    servedWindow ??
+    SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+  if ((params.reasoning ?? savedModel?.reasoning) === false) {
+    defaults = undefined;
+  }
   const configuredModel: ModelDefinitionConfig = {
     ...defaults,
     ...savedModel,
@@ -132,6 +166,7 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
 
 type OpenAICompatibleSelfHostedProviderSetupParams = OpenAICompatibleSelfHostedProviderOptions & {
   cfg: OpenClawConfig;
+  signal?: AbortSignal;
   prompter: WizardPrompter;
   providerId: string;
   providerLabel: string;
@@ -170,9 +205,10 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
     provider: params.providerId,
     key: apiKey,
   };
-  const configured = buildOpenAICompatibleSelfHostedProviderConfig({
+  const configured = await buildOpenAICompatibleSelfHostedProviderConfig({
     ...params,
     baseUrl,
+    discoveryApiKey: apiKey,
     providerApiKey: params.defaultApiKeyEnvVar,
     modelId,
   });
@@ -240,9 +276,11 @@ export async function configureOpenAICompatibleSelfHostedProviderNonInteractive(
 
   const usesSyntheticAuthMarker = isProviderOwnedSyntheticAuthMarker(params.providerId, resolved);
   const storesCredential = !usesSyntheticAuthMarker && resolved.source !== "profile";
-  const configured = buildOpenAICompatibleSelfHostedProviderConfig({
+  const configured = await buildOpenAICompatibleSelfHostedProviderConfig({
     ...params,
     cfg: params.ctx.config,
+    discoveryApiKey:
+      resolved.source === "flag" && !usesSyntheticAuthMarker ? resolved.key : undefined,
     baseUrl,
     providerApiKey: params.defaultApiKeyEnvVar,
     modelId,

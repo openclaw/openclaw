@@ -90,6 +90,7 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     const { prompter } = createQueuedWizardPrompter({
       textValues: [baseUrl, "fixture-key", nano.id],
     });
+    listModels([{ id: nano.id, max_model_len: 32768 }]);
     const setup = await (
       await register(id)
     ).auth[0]?.run({
@@ -106,6 +107,7 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     }
     expect(saved).toMatchObject({
       id: nano.id,
+      contextWindow: 32768,
       reasoning: true,
       input: ["text", "image"],
       compat: {

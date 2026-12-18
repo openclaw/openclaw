@@ -363,6 +363,27 @@ describe("discoverOpenAICompatibleLocalModels", () => {
 
 describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
   it.each([vllm, sglang])(
+    "honors restrictions on first $providerLabel setup without wildcard discovery",
+    async (provider) => {
+      const modelId = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+      const ctx = createContext({ providerId: provider.providerId, modelId });
+      const release = queueCatalog([
+        { id: modelId, input_modalities: ["text"], reasoning: false, max_model_len: 24576 },
+      ]);
+      const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+      const row = cfg?.models?.providers?.[provider.providerId]?.models[0];
+      expect(row).toMatchObject({
+        id: modelId,
+        input: ["text"],
+        reasoning: false,
+        contextWindow: 24576,
+      });
+      expect(row?.compat?.thinkingLevels).toBeUndefined();
+      expectReleased(release);
+    },
+  );
+
+  it.each([vllm, sglang])(
     "keeps $providerLabel setup and discovery reasoning capabilities aligned",
     async (provider) => {
       const expected = [

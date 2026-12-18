@@ -46,6 +46,16 @@ it("recognizes listed NemoChonk previews without overriding route restrictions",
   expect(models[1]?.compat?.thinkingRequired).toBeUndefined();
 });
 
+it("respects nested capability denials on a sparse Hugging Face route", async () => {
+  const id = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  stubModels([
+    { id, capabilities: { image_input: { supported: false }, thinking: { supported: false } } },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model).toMatchObject({ id, input: ["text"], reasoning: false });
+  expect(model?.compat?.thinkingLevels).toBeUndefined();
+});
+
 it("limits preview effort selection to the Hugging Face route", async () => {
   const id = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
   stubModels([

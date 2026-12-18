@@ -187,20 +187,19 @@ export async function discoverHuggingfaceModels(
         const maxCompletionTokens = routeLimit(providers, "max_completion_tokens");
         const defaults =
           evidence.inference?.chat === false ? undefined : resolveOpenAICompatibleModelDefaults(id);
-        const reasoning =
-          entry.reasoning === undefined
-            ? (defaults?.reasoning ?? false)
-            : entry.reasoning !== null && entry.reasoning !== false;
+        const reasoning = defaults
+          ? evidence.reasoning && entry.reasoning !== null
+          : entry.reasoning !== undefined && entry.reasoning !== null;
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
           reasoning,
           ...(reasoning && defaults ? listedThinking(entry, defaults) : {}),
-          input: Array.isArray(modalities)
-            ? modalities.includes("image")
+          input: defaults
+            ? evidence.input
+            : Array.isArray(modalities) && modalities.includes("image")
               ? ["text", "image"]
-              : ["text"]
-            : (defaults?.input ?? ["text"]),
+              : ["text"],
           cost: HUGGINGFACE_DEFAULT_COST,
           contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
           maxTokens: resolveDefaultModelMaxTokens(
