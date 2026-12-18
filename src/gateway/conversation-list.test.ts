@@ -392,7 +392,8 @@ describe("runGatewayConversationList", () => {
           },
         }),
       },
-      async ({ target }) => outboundRoute("reef", target.replace("chat/", "topic/"), "direct", "chat"),
+      async ({ target }) =>
+        outboundRoute("reef", target.replace("chat/", "topic/"), "direct", "chat"),
       "project",
     );
     const run = (apply: boolean) =>
@@ -414,7 +415,11 @@ describe("runGatewayConversationList", () => {
     expect(await run(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
     expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
       channel: "reef",
-      threadAddresses: { accountId: "default", threadIds: ["77"], targets: ["chat/77", "topic/77"] },
+      threadAddresses: {
+        accountId: "default",
+        threadIds: ["77"],
+        targets: ["chat/77", "topic/77"],
+      },
     });
     expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
   });

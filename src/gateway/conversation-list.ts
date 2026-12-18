@@ -420,13 +420,7 @@ export async function runGatewayConversationList(params: {
       }
       const plan =
         threads && wanted && listing
-          ? await planThreadImport(
-              scope,
-              listing,
-              wanted,
-              discoveryChannel,
-              threads.accountId,
-            )
+          ? await planThreadImport(scope, listing, wanted, discoveryChannel, threads.accountId)
           : undefined;
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({

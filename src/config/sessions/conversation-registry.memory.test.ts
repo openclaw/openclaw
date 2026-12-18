@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import * as deliveryStore from "./conversation-delivery-store.js";
-import { conversationEntry, conversationRef, importedForumThread } from "./conversation-delivery-store.test-support.js";
+import {
+  conversationEntry,
+  conversationRef,
+  importedForumThread,
+} from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import * as registry from "./conversation-registry.js";
 import { resolveConversationRouteFingerprint } from "./conversation-route-fingerprint.js";

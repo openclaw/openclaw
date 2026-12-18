@@ -280,7 +280,9 @@ describe("conversation registry", () => {
 
   it("retains an imported title on the first outbound forum session across a database restart", async () => {
     const { identity, route, sessionKey: key } = importedForumThread();
-    await registerConversationAddresses(registryScope(), [identity], 100, undefined, { preserveExisting: true });
+    await registerConversationAddresses(registryScope(), [identity], 100, undefined, {
+      preserveExisting: true,
+    });
     const session = sessionScope(key);
     const entry = await updateSessionLastRouteInScope(session, route);
     expect(entry?.displayName).toBeTruthy();
