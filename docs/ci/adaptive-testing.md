@@ -178,8 +178,8 @@ requirement. Incomplete file results remain unknown.
 Restore probes at most two candidate archives per run and downloads at most two
 archives overall. Rejected metadata does not consume a download attempt, and an
 incomplete artifact listing skips that run. Restore has a shared ten-second
-deadline and does not retry requests. Missing
-history or unavailable APIs produce an empty bundle and preserve full execution.
+deadline and does not retry requests. Verified records survive later API failures;
+if no records qualify, restore returns an empty bundle. Full execution is preserved.
 
 Within an eligible run, restore prefers larger archives, breaking ties by
 publication time and artifact ID. Compressed size estimates coverage; it does not
