@@ -200,9 +200,18 @@ function resolveFalVideoControls(model: string): FalVideoControls | undefined {
   return Object.hasOwn(FAL_VIDEO_CONTROLS, id) ? FAL_VIDEO_CONTROLS[id] : undefined;
 }
 
-function resolveFalVideoModelCapabilities(model: string): VideoGenerationProviderCapabilities {
+function resolveFalVideoModelCapabilities(
+  model: string,
+  base: VideoGenerationProviderCapabilities,
+): VideoGenerationProviderCapabilities {
   const controls = buildFalVideoModeCapabilities(model);
   const reference = isFalSeedance2ReferenceModel(model);
+  const referenceLimits = reference
+    ? {
+        maxInputImages: SEEDANCE_REFERENCE_MAX_IMAGES,
+        maxInputAudios: SEEDANCE_REFERENCE_MAX_AUDIOS,
+      }
+    : {};
   const textOnly = textToVideoModels.has(normalizeLowercaseStringOrEmpty(model));
   const supportedImageRoles = reference
     ? ["reference_image"]
@@ -210,14 +219,20 @@ function resolveFalVideoModelCapabilities(model: string): VideoGenerationProvide
       ? []
       : undefined;
   return {
-    generate: controls,
+    ...base,
+    generate: { ...base.generate, ...controls },
     imageToVideo: {
+      ...base.imageToVideo,
       ...controls,
+      ...referenceLimits,
       enabled: !textOnly && normalizeLowercaseStringOrEmpty(model) !== HEYGEN_VIDEO_AGENT_MODEL,
       ...(supportedImageRoles ? { supportedImageRoles } : {}),
     },
     videoToVideo: {
+      ...base.videoToVideo,
       ...controls,
+      ...referenceLimits,
+      ...(reference ? { maxInputVideos: SEEDANCE_REFERENCE_MAX_VIDEOS } : {}),
       enabled: reference,
       ...(reference ? { supportedImageRoles } : {}),
     },
@@ -397,18 +412,38 @@ function buildFalVideoModeCapabilities(
 }
 
 export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
+  const capabilities: VideoGenerationProviderCapabilities = {
+    generate: buildFalVideoModeCapabilities(),
+    imageToVideo: {
+      enabled: true,
+      ...buildFalVideoModeCapabilities(),
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+      maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
+      maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
+    },
+    videoToVideo: {
+      enabled: true,
+      ...buildFalVideoModeCapabilities(),
+      maxInputImages: 0,
+      maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
+      maxInputVideos: 0,
+      maxInputVideosByModel: SEEDANCE_REFERENCE_MAX_VIDEOS_BY_MODEL,
+      maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
+    },
+  };
   return {
     id: "fal",
     label: "fal",
     defaultModel: DEFAULT_FAL_VIDEO_MODEL,
     models: [...FAL_VIDEO_MODELS],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
-    resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
+    resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model, capabilities),
     catalogByModel: Object.fromEntries(
       FAL_VIDEO_MODELS.map((model) => [
         model,
         {
-          capabilities: resolveFalVideoModelCapabilities(model),
+          capabilities: resolveFalVideoModelCapabilities(model, capabilities),
           ...(textToVideoModels.has(model)
             ? { modes: ["generate"] as const }
             : imageToVideoModels.has(model)
@@ -418,26 +453,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         },
       ]),
     ),
-    capabilities: {
-      generate: buildFalVideoModeCapabilities(),
-      imageToVideo: {
-        enabled: true,
-        ...buildFalVideoModeCapabilities(),
-        maxInputImages: 1,
-        supportedImageRoles: ["first_frame"],
-        maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
-        maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
-      },
-      videoToVideo: {
-        enabled: true,
-        ...buildFalVideoModeCapabilities(),
-        maxInputImages: 0,
-        maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
-        maxInputVideos: 0,
-        maxInputVideosByModel: SEEDANCE_REFERENCE_MAX_VIDEOS_BY_MODEL,
-        maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
-      },
-    },
+    capabilities,
     async generateVideo(req) {
       const model = normalizeOptionalString(req.model) || DEFAULT_FAL_VIDEO_MODEL;
       validateFalVideoReferenceInputs(req, model);

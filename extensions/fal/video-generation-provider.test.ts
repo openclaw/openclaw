@@ -91,6 +91,30 @@ describe("fal video generation provider", () => {
     },
   );
 
+  it("retains effective input limits and roles in model catalog entries", () => {
+    const provider = buildFalVideoGenerationProvider();
+    const catalogCapabilities = (model: string) =>
+      provider.catalogByModel?.[model]?.capabilities ?? provider.capabilities;
+    expect(catalogCapabilities("fal-ai/wan/v2.2-a14b/image-to-video").imageToVideo).toMatchObject({
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    });
+    const reference = catalogCapabilities(referenceModel);
+    for (const mode of ["imageToVideo", "videoToVideo"] as const) {
+      expect(reference[mode]).toMatchObject({
+        maxInputImages: 9,
+        maxInputAudios: 3,
+        maxInputImagesByModel: { [referenceModel]: 9 },
+        maxInputAudiosByModel: { [referenceModel]: 3 },
+        supportedImageRoles: ["reference_image"],
+      });
+    }
+    expect(reference.videoToVideo).toMatchObject({
+      maxInputVideos: 3,
+      maxInputVideosByModel: { [referenceModel]: 3 },
+    });
+  });
+
   it("keeps MiniMax Live untagged images distinct from explicit frame roles", async () => {
     await expect(
       generateRuntimeVideo(
