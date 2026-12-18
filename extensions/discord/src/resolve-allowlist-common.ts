@@ -34,7 +34,9 @@ export function parseDiscordAllowlistInput(
     return { id: mention[1] };
   }
   const prefixed = trimmed.match(
-    kind === "channel" ? /^(?:channel:|discord:)?(\d+)$/i : /^(?:user:|discord:)?(\d+)$/i,
+    kind === "channel"
+      ? /^(?:discord:channel:|channel:|discord:)?(\d+)$/i
+      : /^(?:discord:user:|user:|discord:)?(\d+)$/i,
   );
   if (prefixed) {
     return { id: prefixed[1] };

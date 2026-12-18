@@ -22,6 +22,18 @@ describe("resolveDiscordUserAllowlist", () => {
     expect(requests).toEqual([]);
   });
 
+  it("resolves a provider-qualified Discord user ID without listing guilds", async () => {
+    const input = "discord:user:123456789012345678";
+    const results = await resolveDiscordUserAllowlist({
+      token: "test",
+      entries: [input],
+      fetcher: withFetchPreconnect(async () => {
+        throw new Error("unexpected Discord lookup");
+      }),
+    });
+    expect(results).toEqual([{ input, resolved: true, id: "123456789012345678" }]);
+  });
+
   it("fetches guilds only once for multiple username entries", async () => {
     let guildsCallCount = 0;
     const fetcher = withFetchPreconnect(async (input: RequestInfo | URL) => {

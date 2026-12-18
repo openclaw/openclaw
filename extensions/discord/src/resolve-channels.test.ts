@@ -42,6 +42,19 @@ function resolve(
 }
 
 describe("resolveDiscordChannelAllowlist", () => {
+  it("resolves a provider-qualified Discord channel ID", async () => {
+    const input = "discord:channel:123456789012345678";
+    const res = await resolve([input], {
+      lookup: (id) => jsonResponse(channel(id)),
+    });
+    expect(res[0]).toMatchObject({
+      input,
+      resolved: true,
+      guildId: "111",
+      channelId: "123456789012345678",
+    });
+  });
+
   it("prefers a matching guild channel over a public thread", async () => {
     const res = await resolve(["My Guild/general"], {
       guilds: [{ id: "g1", name: "My Guild" }],
