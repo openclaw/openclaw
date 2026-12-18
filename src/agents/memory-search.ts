@@ -110,13 +110,18 @@ function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawC
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
+export function isMemorySearchEnabled(cfg: OpenClawConfig, agentId: string): boolean {
+  return (
+    resolveAgentConfig(cfg, agentId)?.memory?.search?.enabled ?? cfg.memory?.search?.enabled ?? true
+  );
+}
+
 export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: string) {
-  const defaults = cfg.memory?.search;
-  const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const enabled = overrides?.enabled ?? defaults?.enabled ?? true;
-  if (!enabled) {
+  if (!isMemorySearchEnabled(cfg, agentId)) {
     return null;
   }
+  const defaults = cfg.memory?.search;
+  const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   assertSecretOwnerAvailable("capability", runtimeMemorySecretOwnerId(agentId));
   const rememberAcrossConversations = resolveRememberAcrossConversations(cfg, agentId);
   const configuredSessionMemory =
@@ -131,7 +136,7 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   const sessionSourceExcluded =
     configuredSources?.includes("sessions") === true && !searchSources.includes("sessions");
   return {
-    enabled,
+    enabled: true,
     rememberAcrossConversations,
     sources,
     searchSources,
