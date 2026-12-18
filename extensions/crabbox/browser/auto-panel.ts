@@ -28,6 +28,15 @@ function sameGeneration(a: Generation, b: Generation) {
     (!a.lifecycleRevision || !b.lifecycleRevision || a.lifecycleRevision === b.lifecycleRevision)
   );
 }
+function matchesKnown(
+  scope: Generation,
+  known: { sessionId?: unknown; lifecycleRevision?: unknown },
+) {
+  return (
+    (!scope.sessionId || scope.sessionId === known.sessionId) &&
+    (!scope.lifecycleRevision || scope.lifecycleRevision === known.lifecycleRevision)
+  );
+}
 export function activityForSession(
   value: ToolActivity | undefined,
   current: { sessionKey: string; agentId?: string; sessionId?: string; lifecycleRevision?: string },
@@ -119,7 +128,8 @@ export function watchCrabboxCalls(
       return;
     }
     const supplied = { sessionId: event.sessionId, lifecycleRevision: event.lifecycleRevision };
-    if (!sameGeneration({ sessionId, lifecycleRevision }, supplied)) {
+    const roster = { sessionId, lifecycleRevision };
+    if (!sameGeneration(roster, supplied)) {
       return;
     }
     const run = JSON.stringify([agentId, sessionKey, runId]);
@@ -190,12 +200,29 @@ export function watchCrabboxCalls(
       state: "running",
     };
     const explicit = names.has(name);
-    const pending = [...candidates].find(
-      ([candidate, check]) =>
-        candidate.run === run &&
-        sameGeneration(candidate, generation) &&
-        check.presentations.size > 0,
-    )?.[1];
+    let pending: PlacementLookup | undefined;
+    let keepFocus = false;
+    for (const [candidate, check] of candidates) {
+      if (candidate.run !== run || !sameGeneration(candidate, generation)) {
+        continue;
+      }
+      for (const claim of check.presentations) {
+        if (matchesKnown(claim, roster)) {
+          keepFocus = true;
+        } else if (sameGeneration(claim, roster)) {
+          pending = check;
+        }
+      }
+    }
+    if (keepFocus) {
+      remember(run, roster);
+      for (const candidate of candidates.keys()) {
+        if (candidate.run === run && sameGeneration(candidate, roster)) {
+          candidates.delete(candidate);
+        }
+      }
+      return;
+    }
     if ((active(placement) || explicit) && !verifyIdentity && !pending) {
       show(item);
       return;
@@ -223,9 +250,7 @@ export function watchCrabboxCalls(
         }
         const view = current();
         const resolved = value.session;
-        const matches = (scope: Generation) =>
-          (!scope.sessionId || scope.sessionId === resolved.sessionId) &&
-          (!scope.lifecycleRevision || scope.lifecycleRevision === resolved.lifecycleRevision);
+        const matches = (scope: Generation) => matchesKnown(scope, resolved);
         if (
           view.sessionKey !== sessionKey ||
           view.agentId !== agentId ||

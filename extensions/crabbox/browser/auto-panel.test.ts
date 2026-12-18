@@ -354,6 +354,51 @@ describe("automatic Crabbox panel", () => {
       expect(open).toHaveBeenCalledTimes(opens);
     },
   );
+  it.each([
+    { owner: "retired", response: "stale", opens: 1 },
+    { owner: "retired", response: "failed", opens: 1 },
+    { owner: "current", response: "stale", opens: 0 },
+    { owner: "current", response: "failed", opens: 0 },
+  ])(
+    "uses the restored roster before a $response lookup for the $owner session",
+    async ({ owner, response, opens }) => {
+      const { current, open, tool } = setup();
+      const lookup = Promise.withResolvers<unknown>();
+      const notify = vi.fn();
+      const receive = watchCrabboxCalls(
+        () => current,
+        open,
+        notify,
+        () => lookup.promise,
+      );
+      receive(tool("exec", "worker"));
+      receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: owner });
+      Object.assign(current, {
+        sessionId: "current",
+        lifecycleRevision: "new",
+        placement: { providerId: "crabbox", state: "active" },
+      });
+      receive(tool("crabbox_run", "worker"));
+      expect(open).toHaveBeenCalledTimes(opens);
+      if (response === "failed") {
+        lookup.reject(new Error("Unavailable"));
+      } else {
+        lookup.resolve({
+          session: { sessionId: "retired", lifecycleRevision: "old", placement: current.placement },
+        });
+      }
+      await lookup.promise.catch(() => undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      receive(tool("read", "worker"));
+      expect(open).toHaveBeenCalledTimes(opens);
+      if (opens) {
+        expect(notify).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "crabbox_run", sessionId: "current" }),
+        );
+      }
+    },
+  );
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };
