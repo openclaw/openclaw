@@ -564,6 +564,17 @@ describe("exec approval forwarder", () => {
       expectedText: "Command: `curl -H 'Authorization: Bearer eyJhbG…NDU2' https://example.test`",
     },
     {
+      request: {
+        command:
+          "curl 'https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy';echo done",
+      },
+      expectedText: "Command: `curl 'https:…vwxy';echo done`",
+    },
+    {
+      request: { command: `send 123456:${"A".repeat(28)}WXYZ&&echo done` },
+      expectedText: "Command: `send 123456…WXYZ&&echo done`",
+    },
+    {
       request: { command: "PGPASSWORD=x;id" },
       expectedText: "Command: `PGPASSWORD=***;id`",
     },

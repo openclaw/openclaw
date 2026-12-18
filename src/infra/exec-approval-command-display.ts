@@ -56,9 +56,9 @@ export function maskExecApprovalCommand(text: string, nodeArgv?: string[]): stri
   if (text.length > EXEC_APPROVAL_MAX_INPUT) {
     return text;
   }
-  // Keep dotted provider tokens (including JWTs) whole, but never consume shell operators.
+  // Keep webhook URLs, bot tokens and JWTs whole without consuming shell operators.
   const display = nodeArgv ? maskNodeShellDisplay(text, nodeArgv) : text;
-  return maskEnvironmentPrefix(display).replace(/[A-Za-z0-9_.-]{10,}/gu, (word) =>
+  return maskEnvironmentPrefix(display).replace(/[A-Za-z0-9_.:/+-]{10,}/gu, (word) =>
     couldMatchVendorRedactPatterns(word) ? redactSensitiveText(word, { mode: "tools" }) : word,
   );
 }

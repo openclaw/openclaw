@@ -174,3 +174,18 @@ it("masks a complete dotted bearer token in commands and previews while retainin
   expect(display.commandText).toContain("' https://example.test; echo done");
   expect(display.commandPreview).toBe("env " + display.commandText);
 });
+
+it.each([
+  [
+    "https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy",
+    "https:…vwxy",
+  ],
+  [`123456:${"A".repeat(28)}WXYZ`, "123456…WXYZ"],
+])("keeps structured credentials whole without swallowing shell operators: %#", (token, mask) => {
+  const command = `send '${token}';echo done`;
+  const commandPreview = `send ${token}&&echo done`;
+  expect(resolveExecApprovalCommandDisplay({ command, commandPreview })).toEqual({
+    commandText: `send '${mask}';echo done`,
+    commandPreview: `send ${mask}&&echo done`,
+  });
+});
