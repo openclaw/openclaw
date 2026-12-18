@@ -17,7 +17,7 @@ import { PublicationFiles } from "./publication-files.js";
 import { digest } from "./scan-primitives.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit } from "./structured-write.test-support.js";
-import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
+import { adopt, createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 
 const temp = useTestTempDirs();
 
@@ -29,6 +29,7 @@ async function interruptedEdit() {
   const root = path.join(store, "vault");
   renameSync(config.root, root);
   const settings = { ...config, root, statePath: path.join(store, "state.sqlite") };
+  adopt(path.join(stateDir, "knowledge"), "agent:main", settings);
   const state = new SqliteIdentityStore(settings.statePath);
   const access = plainAccess();
   const writer = new KnowledgeStorage(settings, state);
@@ -135,25 +136,32 @@ it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"]
   },
 );
 
-it.each(["checkpoint", "extra", "batch"])(
+it.each(["checkpoint", "extra", "batch", "registry"])(
   "refuses a reviewed plan after a %s change",
   async (kind) => {
     const { owner, review, state } = await interruptedEdit();
     const { hash } = recoverDevice(review, owner);
-    state.withDatabase((db) => {
-      if (kind === "checkpoint") {
-        db.exec("UPDATE identities SET manifest = json_set(manifest, '$.generation', 0)");
-      } else if (kind === "extra") {
-        db.exec("UPDATE mutations SET state = 'conflict' WHERE state = 'published'");
-      } else {
-        db.prepare("INSERT INTO claim_publications_v1 VALUES (?, ?, ?, 0, NULL)").run(
-          review.scope,
-          review.request,
-          review.request,
-        );
-      }
-    });
-    expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(/recovery refused/);
+    if (kind === "registry") {
+      const registry = path.join(owner.stateDir, "knowledge", "registry.sqlite");
+      renameSync(registry, registry + ".saved");
+    } else {
+      state.withDatabase((db) => {
+        if (kind === "checkpoint") {
+          db.exec("UPDATE identities SET manifest = json_set(manifest, '$.generation', 0)");
+        } else if (kind === "extra") {
+          db.exec("UPDATE mutations SET state = 'conflict' WHERE state = 'published'");
+        } else {
+          db.prepare("INSERT INTO claim_publications_v1 VALUES (?, ?, ?, 0, NULL)").run(
+            review.scope,
+            review.request,
+            review.request,
+          );
+        }
+      });
+    }
+    expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(
+      /recovery refused|registry is missing/,
+    );
     const unchanged = state.withDatabase((db) =>
       db.prepare("SELECT plan FROM mutations WHERE request = ?").get(review.request),
     );

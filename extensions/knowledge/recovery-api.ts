@@ -19,6 +19,7 @@ import { isKnowledgeSchemaCurrent } from "./src/storage-schema.js";
 import type { StorageTables } from "./src/storage-tables.js";
 import type { Plan } from "./src/storage-types.js";
 import { checkpointKey, Manifest } from "./src/store-manifest.js";
+import { StoreRegistry } from "./src/store-registry.js";
 
 type Review = {
   vault: string;
@@ -161,6 +162,22 @@ export function recoverDevice(
   const directory = path.join(owner.stateDir, "knowledge", "stores", review.vault);
   const filename = path.join(directory, "state.sqlite");
   const root = path.join(directory, "vault");
+  const registry = new StoreRegistry(path.join(owner.stateDir, "knowledge"), { readOnly: true });
+  try {
+    const { stores, bindings, pending } = registry.snapshot();
+    const registered = stores[review.vault];
+    requireMatch(
+      !pending &&
+        registered?.state === "ready" &&
+        registered.present &&
+        registered.root === root &&
+        registered.statePath === filename &&
+        Object.values(bindings).includes(review.vault),
+      "expected the registered, bound Knowledge store",
+    );
+  } finally {
+    registry.close();
+  }
   const original = lstatSync(filename);
   requireMatch(
     realpathSync(root) === root && original.isFile() && original.nlink === 1,
