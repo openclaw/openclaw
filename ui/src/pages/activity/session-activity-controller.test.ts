@@ -969,12 +969,18 @@ it("keeps an accepted older run through a same-scope reconnect until Running set
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   await controller.load(client, filters, "query", false, false);
   running = createDeferred<SessionsListResult>();
+  const checkRunning = vi.spyOn(sessionActivity, "withActiveSessions");
+  request.mockResolvedValueOnce(sessionActivityListing([other], { ts: 2, hasMore: false }));
   const reconnect = controller.load(client, filters, "reconnect");
-  await vi.waitFor(() => expect(controller.loading).toBe(true));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(controller.result?.ts).toBe(2));
+  expect(controller.loading).toBe(true);
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
-  running.resolve(sessionActivityListing([]));
+  expect(controller.result?.totalCount).toBe(1);
+  expect(checkRunning).not.toHaveBeenCalled();
+  running.resolve(sessionActivityListing([], { ts: 3 }));
   await reconnect;
+  expect(checkRunning).toHaveBeenCalledTimes(1);
+  expect(checkRunning.mock.calls[0]?.[1].ts).toBe(3);
   expect(controller.result?.sessions).toEqual([other]);
   expect(controller.runningExtras.size).toBe(0);
 

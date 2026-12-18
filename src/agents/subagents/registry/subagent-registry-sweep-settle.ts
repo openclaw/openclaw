@@ -176,7 +176,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   return true;
 }
 
-export const ANSWERED_MESSAGE_WAIT_RESULT =
+const ANSWERED_MESSAGE_WAIT_RESULT =
   "The requester answered this wait with a separate follow-up, which carries its result.";
 
 async function settleAnsweredMessageWait(params: {

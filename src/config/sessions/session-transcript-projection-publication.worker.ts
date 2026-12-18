@@ -21,7 +21,10 @@ import {
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
-import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
+import type {
+  TranscriptIndexBacklogRequest,
+  TranscriptIndexProgress,
+} from "./session-transcript-index-maintenance.js";
 import {
   isSessionTranscriptIndexReady,
   publishSessionTranscriptIndexReady,
@@ -65,7 +68,10 @@ export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebu
     input: undefined;
     output: TranscriptIndexProgress & { hasPending: boolean };
   };
-  listPendingSessions: { input: undefined; output: ProjectionStatus };
+  listPendingSessions: {
+    input: TranscriptIndexBacklogRequest | undefined;
+    output: ProjectionStatus;
+  };
   sweep: { input: undefined; output: ProjectionStatus };
 };
 
@@ -110,7 +116,11 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
             db,
             () => {
               entered = true;
-              return maintainSessionTranscriptIndexStatus(db, command.type === "preflight");
+              return maintainSessionTranscriptIndexStatus(
+                db,
+                command.type === "preflight",
+                command.input,
+              );
             },
             {
               operationLabel:

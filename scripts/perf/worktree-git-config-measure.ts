@@ -5,7 +5,7 @@ import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const fixture = path.resolve(process.argv[2]!);
 const iterations = Number(process.argv[3] ?? 200);
@@ -97,8 +97,7 @@ const elapsedMs = performance.now() - started;
 const used = process.threadCpuUsage(cpu);
 let sampledBytes: number | undefined;
 if (inspector) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 const measuredCounts = { ...counts };

@@ -16,7 +16,6 @@ import { dispatchInboundMessageWithBufferedDispatcher } from "../auto-reply/disp
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   getRuntimeConfig,
   setRuntimeConfigSnapshot,
@@ -204,7 +203,6 @@ export async function expectProofIdle() {
 function resetGatewayState() {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
 }

@@ -20,7 +20,6 @@ import * as modelAuth from "../agents/model-auth.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import * as onboardInference from "../commands/onboard-inference.js";
 import * as codexRuntimePlugin from "../commands/runtime-plugin-install.js";
-import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/server-methods/client-types.js";
 import { modelsAuthLoginHandlers } from "../gateway/server-methods/models-auth-login.js";
@@ -252,7 +251,6 @@ export async function fixture(
   }
   const before = `${JSON.stringify(config, null, 2)}\n`;
   await fs.writeFile(configPath, before);
-  clearConfigCache();
   const agentDir = resolveAgentDir(config, "main");
   const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
   const choice: ProviderAuthChoiceMetadata = {
