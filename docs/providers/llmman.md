@@ -162,7 +162,7 @@ provider-local `id` (no `llmman/` prefix).
 If discovery fails, OpenClaw keeps the last successful list. A successful empty
 response clears it.
 
-When you save a key before any model is pulled, the key is kept and the check reports that the server has no model yet. Pull one from **Settings > Models** → **Pull a model**, or run `llmman pull <model>`, then use **Test access**. A rejected listing keeps the key and asks you to check the key and any request authentication configured for llmman.
+When you save a key before any model is pulled, the key is kept and the check reports that the server has no model yet. Pull one from the **Pull a model** section in **Settings > Models**, or run `llmman pull <model>`, then use **Test access**. A rejected listing keeps the key and asks you to check the key and any request authentication configured for llmman.
 
 | Behavior     | Detail                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -330,7 +330,7 @@ async function selectSavedCredentialModel(
     provider: string;
     label: string;
   },
-): Promise<{ modelRef: string; listed: boolean } | StageFailure> {
+): Promise<{ modelRef: string } | StageFailure> {
   const provider = normalizeProviderId(params.provider);
   const candidates = buildProbeCandidateMap(
     configuredSetupModelRefs(ctx.cfg, ctx.routeAgentId, provider),
@@ -338,11 +338,9 @@ async function selectSavedCredentialModel(
   const toRef = (model: { provider: string; model: string }) => `${model.provider}/${model.model}`;
   const configured = selectProbeModel({ provider, candidates, catalog: [] });
   if (configured) {
-    return { modelRef: toRef(configured), listed: false };
+    return { modelRef: toRef(configured) };
   }
-  return await withPreparedSetupCredentialAccess<
-    { modelRef: string; listed: boolean } | StageFailure
-  >(
+  return await withPreparedSetupCredentialAccess<{ modelRef: string } | StageFailure>(
     ctx,
     ctx.cfg,
     params.profileId,
@@ -392,7 +390,7 @@ async function selectSavedCredentialModel(
         profile: params.credential,
       });
       if (selected) {
-        return { modelRef: toRef(selected), listed: true };
+        return { modelRef: toRef(selected) };
       }
       const own = outcomes.filter(
         (outcome) =>
@@ -465,7 +463,7 @@ export async function stageSavedAuthCandidate(
       };
     }
     let modelRef = saved?.modelRef ?? loaded?.method.starterModel;
-    let listed = false;
+    let autoSelected = false;
     if (!modelRef && loaded && !ctx.params.modelRef?.trim()) {
       const selected = await selectSavedCredentialModel(ctx, {
         profileId,
@@ -478,7 +476,7 @@ export async function stageSavedAuthCandidate(
         return selected;
       }
       modelRef = selected.modelRef;
-      listed = selected.listed;
+      autoSelected = true;
     }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
@@ -514,7 +512,7 @@ export async function stageSavedAuthCandidate(
       agentRuntimeId: saved?.agentRuntimeId,
       pendingPluginInstalls: config.plugins?.installs,
     });
-    return listed && !("error" in staged) ? { ...staged, listedModel: true } : staged;
+    return autoSelected && !("error" in staged) ? { ...staged, autoSelectedModel: true } : staged;
   };
   return choice
     ? withSetupProviderAuthMethod({ ...ctx, choice, activation: ctx.params }, materialize)

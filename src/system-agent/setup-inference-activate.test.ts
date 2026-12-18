@@ -1120,7 +1120,6 @@ async function savedKeySetup(
     }
     delete setup.config.agents?.defaults?.models;
     await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
-    clearConfigCache();
   }
   await persistProviderAuthProfilesAfterLogin({
     config: setup.config,
@@ -1184,6 +1183,21 @@ describe("saved key with no stored or fixed starter model", () => {
     expect(server.bearers).toEqual([]);
   });
 
+  it("reports a rejected check neutrally for a configured model and keeps the key", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: bearer rejected"));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: expect.stringContaining("Your key is saved"),
+    });
+    expect(result.ok ? "" : result.error).not.toContain("Replace the key");
+    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+  });
+
   it("skips non-chat rows", async () => {
     const setup = await savedKeySetup();
     const server = await startServer({
@@ -1212,6 +1226,29 @@ describe("saved key with no stored or fixed starter model", () => {
     expect(setup.run).not.toHaveBeenCalled();
     expect(setup.readProfile()?.[1]).toMatchObject(credential);
   });
+
+  it.each([
+    ["a listed model", false],
+    ["a configured model", true],
+  ])(
+    "reports a rejected verification of %s neutrally and keeps the key",
+    async (_name, configured) => {
+      const setup = await savedKeySetup({ configured });
+      const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+      catalogFrom(setup, server.url);
+      setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: request auth rejected"));
+
+      const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: "unavailable",
+        error: expect.stringContaining("request authentication"),
+      });
+      expect(result.ok ? "" : result.error).not.toMatch(/did not accept this key|Replace the key/u);
+      expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    },
+  );
 
   it("reports an unreachable server as unavailable, not as a rejected key", async () => {
     const setup = await savedKeySetup();
