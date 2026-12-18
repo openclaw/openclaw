@@ -18,11 +18,11 @@ import {
   createFileOps,
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
+import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
 import {
   LEGACY_MISSING_TOOL_RESULT_TEXT,
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
@@ -899,9 +899,7 @@ describe("checkpoint compaction", () => {
         { role: "tool", tool_call_id: "call_1", content: "COMPLETED_OUTPUT" },
       ]);
       const serialized = JSON.stringify(payload);
-      expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(
-        serialized.indexOf("FOLLOW_UP"),
-      );
+      expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(serialized.indexOf("FOLLOW_UP"));
       expect(output.toolCallId).toBe(toolCallId);
     },
   );

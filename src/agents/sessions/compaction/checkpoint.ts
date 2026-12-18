@@ -554,7 +554,10 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
 }
 
 type HistoryEntry = { id: string; message: AgentMessage };
-type NativeToolReplay = (name: string, assistant: AssistantMessage) => boolean;
+type NativeToolReplay = (
+  name: string,
+  assistant: Extract<AgentMessage, { role: "assistant" }>,
+) => boolean;
 
 function isPlaceholderResult(message: AgentMessage): boolean {
   if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
@@ -604,9 +607,7 @@ function dropSupersededPlaceholders(
   const selected = new Set(
     frames.flatMap(({ frame }) => frame.occurrences.flatMap((item) => item.result?.index ?? [])),
   );
-  const settled = new Set(
-    frames.flatMap(({ results }) => results.map(({ id }) => id)),
-  );
+  const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
   const kept = history.filter(({ message }, index) => {
     if (selected.has(index) || !isPlaceholderResult(message)) {
       return true;
