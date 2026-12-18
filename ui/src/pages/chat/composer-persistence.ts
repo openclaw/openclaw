@@ -1,21 +1,10 @@
-import type { ChatAttachment, ComposerAttachmentManifest } from "../../lib/chat/chat-types.ts";
-import { composerAttachmentIds } from "../../lib/chat/composer-attachment-manifest.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import {
-  chatAttachmentDraftId,
-  generateAttachmentId,
-  getChatAttachmentDataUrl,
-  rememberChatAttachmentDraftPayload,
-  checkpointChatAttachments,
-  releaseDisplacedChatAttachmentPayloads,
-  releaseChatAttachmentPayloads,
-} from "./attachment-payload-store.ts";
+import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
-import type { ChatAttachmentRecoveryPolicy } from "./chat-send-contract.ts";
 import type {
   ComposerDictationRecoveryTarget,
   DictationDraftResult,
@@ -45,33 +34,13 @@ import {
 } from "./composer-persistence-state.ts";
 import {
   DurableChatComposerPersistence,
-  type DurableChatComposerSnapshot,
   durableComposerScopeIdentity,
   loadDurableComposerStore,
-  type RestoredComposerInput,
   writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
-const NO_UNHYDRATED_ATTACHMENTS: ComposerAttachmentManifest = { visible: [] };
-
-type UnresolvedComposerAttachments = {
-  scope: string;
-  manifest?: ComposerAttachmentManifest;
-  version?: string;
-  restored?: boolean;
-  attachments?: ReadonlyMap<string, ChatAttachment>;
-  retire?: (attachment: ChatAttachment) => boolean;
-};
-type ComposerAttachmentMembership =
-  | UnresolvedComposerAttachments
-  | { scope: string; manifest: null };
-
-export type ComposerAttachmentCustody = {
-  membership: ComposerAttachmentMembership;
-  draftRevision: number;
-};
 
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
@@ -98,7 +67,6 @@ function writeTabSnapshot(
     replyTarget: snapshot.replyTarget,
     draftRevision: snapshot.draftRevision,
     attachmentVersion,
-    attachmentManifest: snapshot.durable?.attachmentManifest,
     expectedDraftRevision,
   });
 }
@@ -138,8 +106,7 @@ export class ChatComposerPersistence {
   #lastPersisted: ChatComposerDraftSnapshot | null = null;
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
-  #editableInput = { signature: "", generation: 0 };
-  #attachmentMembership?: ComposerAttachmentMembership;
+  #durableRestoreProtected = false;
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -149,21 +116,17 @@ export class ChatComposerPersistence {
       if (!state) {
         return;
       }
-      const scope = operation === "restore" && this.#resolveDurableScope(state);
-      if (scope) {
-        this.#retainUnresolved(scope);
-      }
       reportChatComposerDraftStorageError(state, operation);
     },
     () => this.persistChangedState(),
   );
 
   readonly #getState: () => DurableChatComposerPersistenceState | undefined;
-  readonly #onRestored: (ownerChanged?: boolean) => void;
+  readonly #onRestored: () => void;
 
   constructor(
     getState: () => DurableChatComposerPersistenceState | undefined,
-    onRestored: (ownerChanged?: boolean) => void = () => {},
+    onRestored: () => void = () => {},
   ) {
     this.#getState = getState;
     this.#onRestored = onRestored;
@@ -182,161 +145,8 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
-  get restoring() {
+  get restoring(): Promise<void> {
     return this.#durablePersistence.restoring;
-  }
-
-  waitForSubmissionAttachments(
-    policy?: ChatAttachmentRecoveryPolicy,
-    consumes?: (attachment: ChatAttachment) => boolean,
-  ): Promise<boolean> | undefined {
-    const state = this.#getState();
-    const scope = state && this.#resolveDurableScope(state);
-    const pending = scope && this.#unresolvedFor(scope);
-    if (!state || !scope || !pending) {
-      return undefined;
-    }
-    if (consumes) {
-      const missing = this.unresolvedAttachments(state.chatAttachments ?? []);
-      if (missing && !missing.some(consumes)) {
-        return undefined;
-      }
-    }
-    if (
-      (policy === "known" && this.#canUseLiveAttachments(pending)) ||
-      ((policy === "live" || policy === "copy") &&
-        this.#durablePersistence.metadataUnavailable(scope) &&
-        this.#canUseLiveAttachments(pending))
-    ) {
-      return undefined;
-    }
-    if (pending.manifest) {
-      const live = new Set(
-        state.chatAttachments?.filter(getChatAttachmentDataUrl).map(chatAttachmentDraftId),
-      );
-      const goal = state.chatGoalDraftMode;
-      const originalsAvailable =
-        policy !== "copy" ||
-        goal?.action !== "edit" ||
-        (pending.manifest.original ?? pending.manifest.visible).every((id) =>
-          goal.previousDraft.chatAttachments?.some(
-            (attachment) =>
-              chatAttachmentDraftId(attachment) === id && getChatAttachmentDataUrl(attachment),
-          ),
-        );
-      if (originalsAvailable && pending.manifest.visible.every((id) => live.has(id))) {
-        return undefined;
-      }
-    }
-    const client = state.client;
-    const revision = this.#latestDraftRevision;
-    this.#synchronizeDurablePersistence();
-    const restoring = this.restoring;
-    return restoring.then((outcome) => {
-      const active = this.durableScope;
-      const unresolved = this.#unresolvedFor(active);
-      return (
-        this.#ready &&
-        this.#getState() === state &&
-        state.client === client &&
-        active !== null &&
-        durableComposerScopeIdentity(active) === durableComposerScopeIdentity(scope) &&
-        this.restoring === restoring &&
-        this.#latestDraftRevision === revision &&
-        (!unresolved ||
-          (outcome === "unavailable" &&
-            (policy === "live" || policy === "copy") &&
-            this.#canUseLiveAttachments(unresolved)))
-      );
-    });
-  }
-
-  #canUseLiveAttachments(pending: UnresolvedComposerAttachments): boolean {
-    return (
-      pending.manifest === undefined &&
-      pending.version === undefined &&
-      !pending.restored &&
-      !this.#getState()?.chatGoalDraftMode
-    );
-  }
-
-  unresolvedAttachments(ready: readonly ChatAttachment[]): readonly ChatAttachment[] | undefined {
-    const scope = this.durableScope;
-    const pending = this.#unresolvedFor(scope);
-    if (!scope || !pending) {
-      return [];
-    }
-    if (!pending.manifest) {
-      return this.#durablePersistence.metadataUnavailable(scope) &&
-        this.#canUseLiveAttachments(pending)
-        ? []
-        : undefined;
-    }
-    const live = new Set(ready.filter(getChatAttachmentDataUrl).map(chatAttachmentDraftId));
-    const missing: ChatAttachment[] = [];
-    for (const id of composerAttachmentIds(pending.manifest)) {
-      if (!live.has(id)) {
-        const attachment = pending.attachments?.get(id);
-        if (!attachment) {
-          return undefined;
-        }
-        missing.push(attachment);
-      }
-    }
-    return missing;
-  }
-
-  waitForAttachmentMetadata(): Promise<boolean> | undefined {
-    const state = this.#getState();
-    const scope = this.durableScope;
-    if (!state || !scope || !this.#ready) {
-      return undefined;
-    }
-    const identity = durableComposerScopeIdentity(scope);
-    this.#synchronizeDurablePersistence();
-    return this.#durablePersistence.waitForMetadata(scope)?.then((settled) => {
-      const active = this.durableScope;
-      const pending = this.#unresolvedFor(active);
-      return (
-        (settled === true ||
-          (settled === "unavailable" &&
-            pending !== undefined &&
-            this.#canUseLiveAttachments(pending))) &&
-        this.#ready &&
-        this.#getState() === state &&
-        active !== null &&
-        durableComposerScopeIdentity(active) === identity
-      );
-    });
-  }
-
-  removeUnresolvedAttachments(removed: readonly ChatAttachment[]) {
-    const pending = this.#unresolvedFor(this.durableScope);
-    if (!pending?.manifest || removed.length === 0) {
-      return;
-    }
-    const ids = new Set(removed.map(chatAttachmentDraftId));
-    pending.manifest = {
-      ...pending.manifest,
-      visible: pending.manifest.visible.filter((id) => !ids.has(id)),
-    };
-  }
-
-  retireUnresolvedAttachments(retire: (attachment: ChatAttachment) => boolean) {
-    const scope = this.durableScope;
-    if (scope && this.#hasUnresolved(scope)) {
-      this.#retainUnresolved(scope).retire = retire;
-    }
-  }
-
-  setUnresolvedGoalAttachmentVisibility(editing: boolean) {
-    const pending = this.#unresolvedFor(this.durableScope);
-    const manifest = pending?.manifest;
-    if (pending && manifest) {
-      pending.manifest = editing
-        ? { ...manifest, original: manifest.visible }
-        : { visible: [...new Set([...(manifest.original ?? []), ...manifest.visible])] };
-    }
   }
 
   get draftRevision(): number {
@@ -423,11 +233,6 @@ export class ChatComposerPersistence {
       durable.text,
       state.chatMentions,
     );
-    snapshot.contentSignature = this.#currentContentSignature(
-      state,
-      snapshot.chatMessage,
-      snapshot.mentions,
-    );
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
       ...durable,
       expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
@@ -463,31 +268,16 @@ export class ChatComposerPersistence {
     return "saved";
   }
 
-  captureAttachmentCustody(): ComposerAttachmentCustody | undefined {
-    const scope = this.durableScope;
-    const membership = this.#attachmentMembership;
-    return scope && membership?.scope === durableComposerScopeIdentity(scope)
-      ? { membership: { ...membership }, draftRevision: this.#latestDraftRevision }
-      : undefined;
-  }
-
-  start(custody?: ComposerAttachmentCustody) {
+  start() {
     const state = this.#getState();
     if (!state) {
       return;
     }
     this.#ready = true;
     this.#pending = null;
-    const scope = this.#resolveDurableScope(state);
-    const transferred =
-      scope && custody?.membership.scope === durableComposerScopeIdentity(scope)
-        ? custody
-        : undefined;
-    const stored = this.#adoptStoredBaseline(state, false, transferred?.membership);
+    const stored = this.#adoptStoredBaseline(state);
     const draft = chatDraftForPersistence(state);
-    if (transferred) {
-      this.#latestDraftRevision = Math.max(this.#latestDraftRevision, transferred.draftRevision);
-    } else if (
+    this.#durableRestoreProtected =
       (state.chatAttachments?.length ?? 0) > 0 ||
       (stored?.draft ?? "") !== draft.chatMessage ||
       !matchesStoredMetadata(
@@ -495,10 +285,7 @@ export class ChatComposerPersistence {
         draft.chatMentions,
         state.chatGoalDraftMode,
         state.chatReplyTarget,
-      )
-    ) {
-      this.#latestDraftRevision = nextDraftRevision(this.#latestDraftRevision);
-    }
+      );
     this.#synchronizeDurablePersistence();
   }
 
@@ -519,60 +306,27 @@ export class ChatComposerPersistence {
     this.#pending = null;
     this.#clearTimer();
     this.#adoptStoredBaseline(state);
+    this.#durableRestoreProtected = false;
     this.#onRestored();
     return restored;
   }
 
-  #adoptStoredBaseline(
-    state: DurableChatComposerPersistenceState,
-    useLatestAttempt = false,
-    transferred?: ComposerAttachmentMembership,
-  ) {
+  #adoptStoredBaseline(state: DurableChatComposerPersistenceState, useLatestAttempt = false) {
     const { revisions, snapshot: stored } = loadChatComposerState(state, state.sessionKey);
     this.#committedDraftRevision = revisions.committed;
     this.#latestDraftRevision = revisions.latestAttempt;
     const revision = useLatestAttempt ? revisions.latestAttempt : revisions.committed;
-    const scope = this.#resolveDurableScope(state);
-    this.#attachmentMembership =
-      transferred ??
-      (scope
-        ? {
-            scope: durableComposerScopeIdentity(scope),
-            manifest: stored?.attachmentManifest,
-            version: stored?.attachmentVersion,
-            restored: Boolean(
-              stored &&
-              (stored.draft ||
-                stored.mentions?.length ||
-                stored.goalMode ||
-                stored.replyTarget ||
-                stored.attachmentManifest !== undefined ||
-                stored.attachmentVersion !== undefined ||
-                revisions.committed > 0),
-            ),
-          }
-        : undefined);
-    this.#lastPersisted = this.#snapshot(state, revision, revision);
+    this.#lastPersisted = this.#snapshot(state, revision, revision, stored?.attachmentVersion);
     this.#durablePersistence.resetRestoreScope();
     return stored;
   }
 
-  schedule(change?: "replace") {
+  schedule() {
     const state = this.#getState();
     if (!this.#ready || !state) {
       return;
     }
-    this.#observeEditableInput(state);
-    const scope =
-      (change === "replace" ||
-        (this.#attachmentMembership && this.#attachmentMembership.manifest !== null)) &&
-      this.#resolveDurableScope(state);
-    const supersedesAttachments = change === "replace" && scope && this.#hasUnresolved(scope);
-    if (supersedesAttachments) {
-      this.#retainUnresolved(scope).manifest = NO_UNHYDRATED_ATTACHMENTS;
-      this.#durablePersistence.resetRestoreScope();
-    }
-    const unchanged = !supersedesAttachments && this.#isUnchanged(state);
+    const unchanged = this.#isUnchanged(state);
     if (unchanged && !this.#pending) {
       this.#clearTimer();
       return;
@@ -583,9 +337,6 @@ export class ChatComposerPersistence {
       this.#latestDraftRevision = draftRevision;
       this.#pending = this.#snapshot(state, draftRevision);
       markChatComposerEdit(state, draftRevision);
-    }
-    if (scope && this.#unresolvedFor(scope)) {
-      this.#synchronizeDurablePersistence();
     }
     this.#clearTimer();
     this.#timer = globalThis.setTimeout(
@@ -724,7 +475,7 @@ export class ChatComposerPersistence {
       ) {
         this.#retireDurableScope(snapshot.durable.scope, snapshot.draftRevision);
       } else {
-        void this.#persistDurable(snapshot.durable);
+        void this.#durablePersistence.persist(snapshot.durable);
       }
     }
     if (status === "persisted" && this.#pending === snapshot) {
@@ -742,34 +493,6 @@ export class ChatComposerPersistence {
       };
     }
     return { status };
-  }
-
-  #persistDurable(snapshot: DurableChatComposerSnapshot) {
-    const unresolved = this.#unresolvedFor(snapshot.scope);
-    if (!unresolved) {
-      return this.#durablePersistence.persist(snapshot);
-    }
-    if (snapshot.attachmentManifest) {
-      const fence = this.#durablePersistence.pendingRestoreFence(snapshot.scope);
-      if (fence && snapshot.revision > fence.expectedRevision) {
-        return this.#durablePersistence.persist({ ...snapshot, ...fence });
-      }
-    }
-    if (
-      unresolved.attachments &&
-      snapshot.attachmentManifest &&
-      !this.#durablePersistence.isRestoring(snapshot.scope)
-    ) {
-      return this.#durablePersistence.persist(snapshot);
-    }
-    const manifest = unresolved.manifest;
-    if (
-      (!manifest && unresolved.version === undefined) ||
-      (manifest && !composerAttachmentIds(manifest).length && snapshot.attachmentManifest)
-    ) {
-      return this.#durablePersistence.persistBeforeMetadata(snapshot);
-    }
-    return undefined;
   }
 
   #clearTimer() {
@@ -796,7 +519,13 @@ export class ChatComposerPersistence {
   ): boolean {
     const draft = chatDraftForPersistence(state);
     return (
-      snapshot.contentSignature ===
+      chatAttachmentDraftSignature(
+        snapshot.chatMessage,
+        snapshot.attachments,
+        snapshot.goalMode,
+        snapshot.mentions,
+        snapshot.replyTarget,
+      ) ===
       this.#currentContentSignature(
         state,
         normalizeChatComposerDraft(draft.chatMessage),
@@ -819,96 +548,20 @@ export class ChatComposerPersistence {
     );
   }
 
-  #observeEditableInput(state: ChatComposerPersistenceState): number {
-    const input = chatDraftForPersistence(state);
-    const signature = JSON.stringify([
-      input.chatMessage,
-      draftMetadata(input.chatMentions, state.chatGoalDraftMode, state.chatReplyTarget),
-    ]);
-    if (signature !== this.#editableInput.signature) {
-      this.#editableInput = { signature, generation: this.#editableInput.generation + 1 };
-    }
-    return this.#editableInput.generation;
-  }
-
-  #restoreEditableInput(
-    state: ChatComposerPersistenceState,
-    input: RestoredComposerInput,
-    force: boolean,
-  ) {
-    const current = chatDraftForPersistence(state);
-    const text = normalizeChatComposerDraft(input.text);
-    if (
-      current === state ||
-      force ||
-      normalizeChatComposerDraft(current.chatMessage) !== text ||
-      draftMetadata(current.chatMentions) !== draftMetadata(input.mentions)
-    ) {
-      resetChatInputHistoryNavigation(state);
-      state.chatMessage = text;
-      state.chatMentions = input.mentions;
-    }
-    const goal = state.chatGoalDraftMode;
-    if (
-      force ||
-      goal?.action !== "edit" ||
-      input.goalMode?.action !== "edit" ||
-      goal.goalId !== input.goalMode.goalId ||
-      goal.sessionId !== input.goalMode.sessionId ||
-      draftMetadata(undefined, goal) !== draftMetadata(undefined, input.goalMode)
-    ) {
-      state.chatGoalDraftMode = input.goalMode ?? null;
-    }
-    state.chatReplyTarget = input.replyTarget ?? null;
-  }
-
   #snapshot(
     state: DurableChatComposerPersistenceState,
     draftRevision: number = this.#latestDraftRevision,
     expectedDraftRevision: number = this.#committedDraftRevision,
     restoredAttachmentVersion?: string,
   ): ChatComposerDraftSnapshot {
-    const scope = this.#resolveDurableScope(state);
     return captureChatComposerDraftSnapshot(
       state,
-      scope,
+      this.#resolveDurableScope(state),
       draftRevision,
       expectedDraftRevision,
       this.#lastPersisted,
       restoredAttachmentVersion,
-      this.#unresolvedFor(scope),
     );
-  }
-
-  #unresolvedFor(scope: DurableComposerDraftScope | null) {
-    const pending = this.#attachmentMembership;
-    return scope &&
-      pending?.manifest !== null &&
-      pending?.scope === durableComposerScopeIdentity(scope)
-      ? pending
-      : undefined;
-  }
-
-  #attachmentsAreLive(scope: DurableComposerDraftScope): boolean {
-    return (
-      this.#attachmentMembership?.manifest === null &&
-      this.#attachmentMembership.scope === durableComposerScopeIdentity(scope)
-    );
-  }
-
-  #settleAttachments(scope: DurableComposerDraftScope) {
-    this.#attachmentMembership = { scope: durableComposerScopeIdentity(scope), manifest: null };
-  }
-
-  #hasUnresolved(scope: DurableComposerDraftScope): boolean {
-    return this.#unresolvedFor(scope) !== undefined || this.#durablePersistence.isRestoring(scope);
-  }
-
-  #retainUnresolved(scope: DurableComposerDraftScope): UnresolvedComposerAttachments {
-    return (this.#attachmentMembership = this.#unresolvedFor(scope) ?? {
-      scope: durableComposerScopeIdentity(scope),
-      manifest: this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined,
-    });
   }
 
   #resolveDurableScope(state: DurableChatComposerPersistenceState) {
@@ -923,11 +576,9 @@ export class ChatComposerPersistence {
     const scopeKey = durableComposerScopeIdentity(scope);
     if (this.#durableRetiredScopeKey !== scopeKey) {
       this.#durableRetiredScopeKey = scopeKey;
-      if (this.#attachmentMembership?.scope === scopeKey) {
-        this.#attachmentMembership = undefined;
-      }
       this.#durableOwner = null;
       this.#forceDurableOwnerRestore = false;
+      this.#durableRestoreProtected = false;
       void this.#durablePersistence.retire(scope, revision);
     }
   }
@@ -976,107 +627,35 @@ export class ChatComposerPersistence {
       restoreChatComposerState(state);
       this.#lastPersisted = null;
       this.#adoptStoredBaseline(state, true);
+      this.#durableRestoreProtected = false;
       this.#forceDurableOwnerRestore = true;
-      this.#onRestored(true);
+      this.#onRestored();
     }
-    let initialMembership: UnresolvedComposerAttachments | undefined;
-    const tabRevision = this.#committedDraftRevision;
+    if (this.#durableRestoreProtected) {
+      this.#durableRestoreProtected = false;
+      const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
+      this.#latestDraftRevision = snapshot.draftRevision;
+      this.#persistSnapshot(state, snapshot);
+      return;
+    }
     this.#durablePersistence.restore(
       scope,
       () => {
-        if (!this.#attachmentsAreLive(scope)) {
-          this.#retainUnresolved(scope);
-        }
         const baseline = this.#snapshot(state);
-        const unresolved = this.#unresolvedFor(scope);
-        initialMembership = unresolved && { ...unresolved };
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
-          tabRevision: baseline.expectedDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
-          attachmentManifest:
-            unresolved?.manifest ??
-            (this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined),
-          unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
-          inputGeneration: this.#observeEditableInput(state),
-          onAttachmentsFound: ({ version, manifest, editing, input, attachments }) => {
-            const queued = this.#pending;
-            const previous = queued ?? (this.#isUnchanged(state) ? this.#lastPersisted : null);
-            if (input) {
-              this.#restoreEditableInput(state, input, this.#forceDurableOwnerRestore);
-            }
-            const pending = this.#retainUnresolved(scope);
-            pending.version ??= version;
-            pending.attachments = attachments;
-            if (pending.manifest === undefined && manifest) {
-              pending.manifest = manifest;
-              const nowEditing = state.chatGoalDraftMode?.action === "edit";
-              if (editing !== nowEditing) {
-                this.setUnresolvedGoalAttachmentVisibility(nowEditing);
-              }
-            }
-            let receipt: { writeId: string; settling: Promise<boolean> } | undefined;
-            if (
-              previous?.durable &&
-              !previous.incognito &&
-              isChatComposerOwnerCurrent(state, previous.owner) &&
-              durableComposerScopeIdentity(previous.durable.scope) === pending.scope
-            ) {
-              const snapshot = this.#snapshot(
-                state,
-                previous.draftRevision,
-                previous.expectedDraftRevision,
-              );
-              if (snapshot.durable) {
-                snapshot.durable.writeId = previous.durable.writeId;
-              }
-              if (queued) {
-                this.#pending = snapshot;
-              } else {
-                this.#lastPersisted = snapshot;
-                if (snapshot.durable && snapshot.draftRevision > snapshot.expectedDraftRevision) {
-                  const settling = this.#persistDurable(snapshot.durable);
-                  if (settling) {
-                    receipt = { writeId: snapshot.durable.writeId, settling };
-                  }
-                }
-              }
-            }
-            if (input) {
-              this.#onRestored();
-            }
-            return receipt;
-          },
-          onCurrentWins: (storedRevision, storedWriteId) => {
-            const pending = this.#unresolvedFor(scope);
+          onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
-            this.#settleAttachments(scope);
-            if (storedRevision > this.#latestDraftRevision) {
-              this.#latestDraftRevision = nextDraftRevision(storedRevision);
-              const snapshot = this.#snapshot(state, this.#latestDraftRevision, storedRevision);
-              if (snapshot.durable) {
-                snapshot.durable.expectedWriteId = storedWriteId;
-              }
-              this.#clearTimer();
-              this.#persistSnapshot(state, snapshot);
-              return;
-            }
             const last = this.#lastPersisted;
-            if (
-              last?.durable?.writeId === storedWriteId &&
-              last?.draftRevision === storedRevision
-            ) {
-              return;
-            }
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
               last.draftRevision > last.expectedDraftRevision &&
               isChatComposerOwnerCurrent(state, last.owner) &&
               this.#isUnchanged(state);
-            const durable = pending ? this.#snapshot(state).durable : baseline.durable;
             if (
-              durable &&
+              baseline.durable &&
               (retryLocalEdit ||
                 state.chatMessage ||
                 state.chatGoalDraftMode ||
@@ -1084,9 +663,8 @@ export class ChatComposerPersistence {
                 (state.chatAttachments?.length ?? 0) > 0)
             ) {
               void this.#durablePersistence.persist({
-                ...durable,
+                ...baseline.durable,
                 expectedRevision: storedRevision,
-                expectedWriteId: storedWriteId,
               });
             }
           },
@@ -1095,180 +673,49 @@ export class ChatComposerPersistence {
       () => ({
         scope: this.#resolveDurableScope(state),
         signature: this.#currentContentSignature(state),
-        inputGeneration: this.#observeEditableInput(state),
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
-        unresolvedAttachments: this.#unresolvedFor(scope) !== undefined,
       }),
       (draft) => {
         const forceOwnerRestore = this.#forceDurableOwnerRestore;
         this.#forceDurableOwnerRestore = false;
-        const visible = state.chatAttachments ?? [];
-        const currentGoal = state.chatGoalDraftMode;
-        const originals =
-          currentGoal?.action === "edit" ? (currentGoal.previousDraft.chatAttachments ?? []) : [];
+        const displaced = state.chatAttachments ?? [];
+        const newerCaption = !forceOwnerRestore && draft.revision < this.#latestDraftRevision;
+        if (!newerCaption) {
+          const current = chatDraftForPersistence(state);
+          const text = normalizeChatComposerDraft(draft.text);
+          if (
+            current === state ||
+            forceOwnerRestore ||
+            normalizeChatComposerDraft(current.chatMessage) !== text ||
+            draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
+          ) {
+            resetChatInputHistoryNavigation(state);
+            state.chatMessage = text;
+            state.chatMentions = draft.mentions;
+          }
+          state.chatGoalDraftMode = draft.goalMode ?? null;
+          state.chatReplyTarget = draft.replyTarget ?? null;
+        }
+        state.chatAttachments = draft.attachments;
+        releaseChatAttachmentPayloads(displaced);
         const latest = Math.max(this.#latestDraftRevision, draft.revision);
-        const localWins = !forceOwnerRestore && (draft.revision < latest || draft.preserveInput);
-        const local = localWins ? this.#snapshot(state).durable : undefined;
-        const storedVisible = draft.attachmentManifest?.visible ?? [];
-        const storedOriginal = draft.attachmentManifest?.original ?? [];
-        const mergeMembership = (
-          stored: readonly string[],
-          initial: readonly string[],
-          current: readonly string[],
-        ) => [
-          ...stored.filter((id) => !initial.includes(id) || current.includes(id)),
-          ...current.filter((id) => !initial.includes(id) && !stored.includes(id)),
-        ];
-        const initialManifest = initialMembership?.manifest;
-        const localMembershipWins =
-          this.#unresolvedFor(scope)?.manifest === NO_UNHYDRATED_ATTACHMENTS ||
-          draft.revision < tabRevision ||
-          (initialMembership?.version !== undefined &&
-            initialMembership.version === draft.attachmentVersion);
-        const desired = localWins
-          ? localMembershipWins
-            ? local?.attachmentManifest
-            : {
-                visible: mergeMembership(
-                  [
-                    ...new Set([
-                      ...(currentGoal?.action === "edit" ? [] : storedOriginal),
-                      ...storedVisible,
-                    ]),
-                  ],
-                  initialManifest?.visible ?? [],
-                  local?.attachmentManifest?.visible ?? visible.map(chatAttachmentDraftId),
-                ),
-                ...(currentGoal?.action === "edit"
-                  ? {
-                      original: mergeMembership(
-                        draft.goalMode?.action === "edit" ? storedOriginal : storedVisible,
-                        initialManifest?.original ?? initialManifest?.visible ?? [],
-                        local?.attachmentManifest?.original ?? originals.map(chatAttachmentDraftId),
-                      ),
-                    }
-                  : {}),
-              }
-          : draft.attachmentManifest;
-        if (draft.input && (forceOwnerRestore || !draft.preserveInput)) {
-          this.#restoreEditableInput(state, draft.input, forceOwnerRestore);
-        }
-        const retire = this.#unresolvedFor(scope)?.retire;
-        const saved = retire
-          ? draft.attachments.filter((attachment) => !retire(attachment))
-          : draft.attachments;
-        const retired = saved.length !== draft.attachments.length;
-        const hydrated = new Map<string, ChatAttachment>();
-        for (const attachment of [...saved, ...visible]) {
-          const id = chatAttachmentDraftId(attachment);
-          if (getChatAttachmentDataUrl(attachment) || !hydrated.has(id)) {
-            hydrated.set(id, attachment);
-          }
-        }
-        const retiredIds = new Set(
-          draft.attachments.filter((attachment) => retire?.(attachment)).map(chatAttachmentDraftId),
-        );
-        for (const original of originals) {
-          if (!hydrated.has(chatAttachmentDraftId(original))) {
-            hydrated.set(chatAttachmentDraftId(original), original);
-          }
-        }
-        const select = (ids: readonly string[]) =>
-          ids.flatMap((id) => {
-            if (retiredIds.has(id)) {
-              return [];
-            }
-            let attachment = hydrated.get(id);
-            if (!attachment) {
-              attachment = rememberChatAttachmentDraftPayload(
-                { id: generateAttachmentId(), mimeType: "application/octet-stream" },
-                id,
-              );
-              hydrated.set(id, attachment);
-            }
-            return attachment;
-          });
-        state.chatAttachments = select(desired?.visible ?? []);
-        const goal = state.chatGoalDraftMode;
-        if (goal?.action === "edit") {
-          goal.previousDraft.chatAttachments = checkpointChatAttachments(
-            select(desired?.original ?? desired?.visible ?? []),
-          );
-        }
-        releaseDisplacedChatAttachmentPayloads(
-          [...visible, ...draft.attachments],
-          [
-            state.chatAttachments,
-            goal?.action === "edit" ? (goal.previousDraft.chatAttachments ?? []) : [],
-          ],
-        );
-        const missing =
-          desired &&
-          composerAttachmentIds(desired).some((id) => {
-            const attachment = hydrated.get(id);
-            return attachment && !retiredIds.has(id) && !getChatAttachmentDataUrl(attachment);
-          });
-        if (missing && desired) {
-          const pending = this.#retainUnresolved(scope);
-          pending.manifest = {
-            visible: desired.visible.filter((id) => !retiredIds.has(id)),
-            ...(desired.original
-              ? { original: desired.original.filter((id) => !retiredIds.has(id)) }
-              : {}),
-          };
-          pending.attachments ??= new Map();
-        } else {
-          this.#settleAttachments(scope);
-        }
-        this.#pending = null;
-        this.#clearTimer();
-        const attachmentVersion =
-          JSON.stringify(desired) === JSON.stringify(draft.attachmentManifest)
-            ? draft.attachmentVersion
-            : undefined;
-        const fence = this.#durablePersistence.pendingRestoreFence(scope) ?? {
-          expectedRevision: draft.revision,
-          expectedWriteId: draft.writeId,
-        };
-        const committed = this.#lastPersisted?.durable;
-        const committedWriteId =
-          !forceOwnerRestore &&
-          !retired &&
-          localWins &&
-          committed?.revision === latest &&
-          committed.writeId === draft.committedWriteId
-            ? draft.committedWriteId
-            : undefined;
-        const adoptedRevision =
-          forceOwnerRestore ||
-          retired ||
-          (localWins && !committedWriteId && latest <= fence.expectedRevision)
-            ? nextDraftRevision(latest)
-            : latest;
+        const adoptedRevision = forceOwnerRestore ? nextDraftRevision(latest) : latest;
         this.#committedDraftRevision = adoptedRevision;
         this.#latestDraftRevision = adoptedRevision;
         this.#lastPersisted = this.#snapshot(
           state,
           adoptedRevision,
           adoptedRevision,
-          attachmentVersion,
+          draft.attachmentVersion,
         );
-        if (this.#lastPersisted.durable) {
-          if (committedWriteId) {
-            this.#lastPersisted.durable.writeId = committedWriteId;
-          } else if (!forceOwnerRestore && !localWins && draft.writeId) {
-            this.#lastPersisted.durable.writeId = draft.writeId;
-          }
+        if (!forceOwnerRestore && !newerCaption && this.#lastPersisted.durable && draft.writeId) {
+          this.#lastPersisted.durable.writeId = draft.writeId;
         }
-        writeTabSnapshot(state, this.#lastPersisted, attachmentVersion);
-        if (
-          !committedWriteId &&
-          (forceOwnerRestore || localWins || retired) &&
-          this.#lastPersisted.durable
-        ) {
+        writeTabSnapshot(state, this.#lastPersisted, draft.attachmentVersion);
+        if ((forceOwnerRestore || newerCaption) && this.#lastPersisted.durable) {
           void this.#durablePersistence.persist({
             ...this.#lastPersisted.durable,
-            ...fence,
+            expectedRevision: draft.revision,
           });
         }
         this.#onRestored();

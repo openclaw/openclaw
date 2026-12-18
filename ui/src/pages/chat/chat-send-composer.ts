@@ -1,4 +1,3 @@
-import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -6,14 +5,13 @@ import type {
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
-import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
+  getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { shouldQueueLocalSlashCommand } from "./chat-commands.ts";
 import {
   captureChatComposerMemoryFallbackOwnership,
   clearChatComposerMemoryFallback,
@@ -44,33 +42,7 @@ export function chatSubmitKey(
 
 export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
 
-export function executesLocalCommand(parsed: ReturnType<typeof parseSlashCommand>) {
-  return (
-    parsed?.command.executeLocal &&
-    !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args))
-  );
-}
-
-export function chatCommandRetention(
-  parsed: ReturnType<typeof parseSlashCommand>,
-): ChatComposerRetention {
-  if (!parsed) {
-    return "none";
-  }
-  const key = parsed.command.key;
-  if (
-    key === "btw" ||
-    (executesLocalCommand(parsed) &&
-      (key === "fork" || key === "export-session" || shouldQueueLocalSlashCommand(key)))
-  ) {
-    return "all";
-  }
-  return !executesLocalCommand(parsed) || key === "steer" || key === "redirect"
-    ? "annotations"
-    : "references";
-}
-
-export function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
   return retention === "all"
     ? !isPastedTextAttachment(attachment)
     : retention === "annotations"
@@ -125,7 +97,12 @@ export function clearSubmittedComposerState(
   };
 }
 
-export { snapshotChatAttachments } from "./attachment-payload-store.ts";
+export function snapshotChatAttachments(attachments: readonly ChatAttachment[]): ChatAttachment[] {
+  return attachments.map((attachment) => {
+    const dataUrl = getChatAttachmentDataUrl(attachment);
+    return { ...attachment, ...(dataUrl ? { dataUrl } : {}) };
+  });
+}
 
 export type ChatCommandComposerRecovery = ReturnType<typeof captureChatCommandComposerRecovery>;
 

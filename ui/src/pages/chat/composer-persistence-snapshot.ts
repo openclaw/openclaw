@@ -1,11 +1,9 @@
-import type { ComposerAttachmentManifest } from "../../lib/chat/chat-types.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   resolveUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
@@ -27,7 +25,6 @@ export function captureChatComposerDraftSnapshot(
   expectedDraftRevision: number,
   previous?: ChatComposerDraftSnapshot | null,
   restoredAttachmentVersion?: string,
-  unresolved?: { manifest?: ComposerAttachmentManifest; version?: string },
 ): ChatComposerDraftSnapshot {
   const replaced =
     previous?.owner.recoveryScope &&
@@ -45,31 +42,6 @@ export function captureChatComposerDraftSnapshot(
     replyTarget: state.chatReplyTarget ?? undefined,
   };
   const attachments = state.chatAttachments ?? [];
-  const original =
-    durableScope && state.chatGoalDraftMode?.action === "edit"
-      ? state.chatGoalDraftMode.previousDraft.chatAttachments
-      : undefined;
-  const visible = attachments.map(chatAttachmentDraftId);
-  const originalIds = original?.map(chatAttachmentDraftId);
-  const manifest =
-    unresolved && !unresolved.manifest
-      ? undefined
-      : {
-          visible: [...new Set([...(unresolved?.manifest?.visible ?? []), ...visible])],
-          ...(input.goalMode?.action === "edit"
-            ? {
-                original: [
-                  ...new Set([...(unresolved?.manifest?.original ?? []), ...(originalIds ?? [])]),
-                ],
-              }
-            : {}),
-        };
-  const retained = new Map(
-    [...attachments, ...(original ?? [])].map((item) => [chatAttachmentDraftId(item), item]),
-  );
-  const stored = durableScope
-    ? captureDurableChatAttachments([...retained.values()].filter(getChatAttachmentBlob), true)
-    : null;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -78,19 +50,16 @@ export function captureChatComposerDraftSnapshot(
         revision: draftRevision,
         attachmentVersion:
           restoredAttachmentVersion ??
-          (unresolved
-            ? unresolved.version
-            : previous?.durable &&
-                durableComposerScopeIdentity(previous.durable.scope) ===
-                  durableComposerScopeIdentity(durableScope) &&
-                chatAttachmentDraftSignature("", previous.attachments) ===
-                  chatAttachmentDraftSignature("", attachments)
-              ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
-              : writeId),
+          (previous?.durable &&
+          durableComposerScopeIdentity(previous.durable.scope) ===
+            durableComposerScopeIdentity(durableScope) &&
+          chatAttachmentDraftSignature("", previous.attachments) ===
+            chatAttachmentDraftSignature("", attachments)
+            ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
+            : writeId),
         text,
         ...input,
-        storedAttachments: stored,
-        ...(manifest ? { attachmentManifest: manifest } : {}),
+        storedAttachments: captureDurableChatAttachments(attachments),
         writeId,
       }
     : undefined;
@@ -101,13 +70,6 @@ export function captureChatComposerDraftSnapshot(
     awaitingDefaults: !hasUiSessionDefaults(state),
     sessionKey: state.sessionKey,
     chatMessage: text,
-    contentSignature: chatAttachmentDraftSignature(
-      text,
-      attachments,
-      input.goalMode,
-      input.mentions,
-      input.replyTarget,
-    ),
     ...input,
     expectedDraftRevision,
     draftRevision,

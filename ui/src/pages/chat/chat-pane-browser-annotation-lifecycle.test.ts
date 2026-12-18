@@ -306,21 +306,11 @@ it("publishes annotation capture, removal, and Undo through the composer owner",
   const attachment = state.chatAttachments[0]!;
   expect(published.at(-1)).toEqual([attachment]);
 
-  const owner = getPaneTestRuntime(pane).chatState;
-  owner.setGoalDraftMode({
-    action: "edit",
-    goalId: "goal",
-    previousDraft: { chatMessage: "Draft" },
-  });
   (pane as AnnotationPane).removeBrowserAnnotation(attachment);
   expect(published.at(-1)).toEqual([]);
-  for (let index = 0; index < 3; index += 1) {
-    receive(pane);
-  }
-  const additions = [...state.chatAttachments];
   (await undo()).click();
 
-  expect(published.at(-1)).toEqual([attachment, ...additions]);
+  expect(published.at(-1)).toEqual([attachment]);
   expect(state.chatAttachments[0]).toBe(attachment);
   pane.discardStagedAttachments?.();
 });
@@ -336,23 +326,6 @@ it("invalidates annotation Undo when the logical Gateway client is replaced", as
 
   reconnect(pane, {} as GatewayBrowserClient);
   button.click();
-
-  expect(state.chatAttachments).toEqual([ordinary]);
-  expectPayloads([ordinary], [annotation]);
-});
-
-it("keeps the normal goal draft file without reviving a retired browser annotation", () => {
-  const { pane, state, annotation, ordinary } = annotatedPane();
-  const { chatState } = getPaneTestRuntime(pane);
-  chatState.setGoalDraftMode({
-    action: "edit",
-    goalId: "goal",
-    previousDraft: { chatMessage: "Draft" },
-  });
-
-  reconnect(pane, {} as GatewayBrowserClient);
-  expect(state.chatAttachments).toEqual([ordinary]);
-  chatState.setGoalDraftMode(null);
 
   expect(state.chatAttachments).toEqual([ordinary]);
   expectPayloads([ordinary], [annotation]);

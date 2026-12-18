@@ -2,21 +2,14 @@ import type { ApplicationConfigCapability } from "../../../app/config.ts";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import type { ChatAttachment, ChatGoalDraftMode } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
   generateAttachmentId,
-  getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
-import { canAdmitBrowserAnnotation } from "../browser-annotation-admission.ts";
-import {
-  goalEditAttachmentReads,
-  type AttachmentReadSelection,
-  type GoalReadSlot,
-} from "../chat-goal-attachment-checkpoint.ts";
 import {
   admitAttachmentFiles,
   attachmentReservationBytes,
@@ -33,35 +26,23 @@ type ChatAttachmentReadDestination = {
   getAttachments: () => ChatAttachment[];
   onAttachmentsChange: (attachments: ChatAttachment[]) => void;
   onPendingReadsChange?: (delta: 1 | -1) => void;
-  waitForAttachmentMetadata?: () => Promise<boolean> | undefined;
-  attachmentLimits?: ChatAttachmentLimits;
-  uploadConfig?: ApplicationConfigCapability;
-  readSignal?: AbortSignal;
-};
-
-type AttachmentRecoveryBudget = {
-  goalMode: () => ChatGoalDraftMode | null | undefined;
-  missingAttachments: (ready: readonly ChatAttachment[]) => readonly ChatAttachment[] | undefined;
 };
 
 export type ChatAttachmentRead = {
   attachment: ChatAttachment;
-  state: "waiting" | "reading" | "ready" | "error";
+  state: "reading" | "ready" | "error";
   errorMessage?: string;
   progress?: number;
   preparation?: "offer" | "compressing";
   compress?: () => void;
-  selection?: AttachmentReadSelection;
+  reservedBytes?: number;
   cancel?: () => void;
+  destination?: ChatAttachmentReadDestination;
 };
 
-function canResumeSelection(
-  selection: AttachmentReadSelection | undefined,
-): selection is AttachmentReadSelection {
-  return Boolean(
-    selection?.file || (selection?.acquisitionSignal && !selection.acquisitionSignal.aborted),
-  );
-}
+type PendingChatAttachmentRead = ChatAttachmentRead & {
+  destination: ChatAttachmentReadDestination;
+};
 
 export class ChatAttachmentReadLifecycle {
   pendingReads = 0;
@@ -69,32 +50,16 @@ export class ChatAttachmentReadLifecycle {
   failureCount = 0;
   private controller = new AbortController();
   private entries: ChatAttachmentRead[] = [];
-  private ownerDestination?: ChatAttachmentReadDestination;
 
-  constructor(
-    private onChange: () => void,
-    private recoveryBudget?: AttachmentRecoveryBudget,
-  ) {}
+  constructor(private onChange: () => void) {}
 
-  retarget(
-    destination: ChatAttachmentReadDestination,
-    notify: () => void,
-    recoveryBudget?: AttachmentRecoveryBudget,
-  ): void {
+  retarget(destination: ChatAttachmentReadDestination, notify: () => void): void {
     this.onChange = notify;
-    this.ownerDestination = destination;
-    this.recoveryBudget = recoveryBudget;
-    if (this.entries.some(({ state }) => state === "waiting")) {
-      queueMicrotask(() => {
-        if (this.ownerDestination === destination) {
-          this.resumeWaiting(destination);
-        }
-      });
+    for (const entry of this.entries) {
+      if (entry.destination) {
+        entry.destination = destination;
+      }
     }
-  }
-
-  get destination(): ChatAttachmentReadDestination | undefined {
-    return this.ownerDestination;
   }
 
   private notify(): void {
@@ -116,97 +81,19 @@ export class ChatAttachmentReadLifecycle {
     return undefined;
   }
 
-  private retainedAttachments(attachments: readonly ChatAttachment[]): Map<string, ChatAttachment> {
-    const goal = this.recoveryBudget?.goalMode();
-    const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
-    if (goal?.action === "edit") {
-      for (const original of goal.previousDraft.chatAttachments ?? []) {
-        if (!ready.has(original.id)) {
-          ready.set(original.id, original);
-        }
-      }
-    }
-    return ready;
-  }
-
-  annotationAttachments(
-    attachments: readonly ChatAttachment[],
-    admittingId?: string,
-  ): readonly ChatAttachment[] {
-    const retained = this.retainedAttachments(attachments);
-    for (const attachment of this.recoveryBudget?.missingAttachments([...retained.values()]) ??
-      []) {
-      retained.set(attachment.id, attachment);
-    }
-    for (const { attachment } of this.reservations(attachments, admittingId)) {
-      retained.set(attachment.id, attachment);
-    }
-    if (admittingId !== undefined) {
-      retained.delete(admittingId);
-    }
-    return [...retained.values()];
-  }
-
-  stagedBytes(
-    attachments: readonly ChatAttachment[],
-    limits: ChatAttachmentLimits | undefined,
-    replacingId?: string,
-  ): number {
-    const ready = this.retainedAttachments(attachments);
-    const missing = this.recoveryBudget
-      ? this.recoveryBudget.missingAttachments([...ready.values()])
-      : [];
-    const missingBytes = missing === undefined ? Infinity : chatAttachmentBatchBytes(missing);
-    if (replacingId !== undefined) {
-      ready.delete(replacingId);
-    }
-    const admitted = new Set(ready.keys());
-    if (replacingId !== undefined) {
-      admitted.add(replacingId);
-    }
-    let bytes = missingBytes + chatAttachmentBatchBytes([...ready.values()]);
-    for (const { attachment, selection } of this.reservations(attachments, replacingId)) {
-      if (!admitted.has(attachment.id)) {
-        bytes +=
-          selection?.reservedBytes ??
-          (selection?.file
-            ? this.reservation(selection.file, limits, bytes)
-            : selection
-              ? Infinity
-              : attachmentReservationBytes(attachment.sizeBytes ?? 0, attachment.mimeType, limits));
-        admitted.add(attachment.id);
-      }
-    }
-    return bytes;
-  }
-
-  private reservations(attachments: readonly ChatAttachment[], admittingId?: string) {
-    const current = new Map(this.project(attachments).map((entry) => [entry.attachment.id, entry]));
-    const goal = this.recoveryBudget?.goalMode();
-    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
-    const entries: ChatAttachmentRead[] = [];
-    for (const { id, selection } of slots ?? []) {
-      const entry = current.get(id);
-      current.delete(id);
-      if (entry) {
-        entries.push(entry);
-      } else if (canResumeSelection(selection)) {
-        entries.push({
-          attachment: this.newAttachment(selection, id),
-          state: "waiting",
-          selection,
-        });
-      }
-    }
-    entries.push(...current.values());
-    const position = entries.findIndex(({ attachment }) => attachment.id === admittingId);
-    return entries.filter(
-      ({ state, selection, attachment }, index) =>
-        attachment.id !== admittingId &&
-        (state === "reading" ||
-          (selection?.reservedBytes !== undefined &&
-            (state === "waiting" || slots?.some(({ id }) => id === attachment.id))) ||
-          (state === "waiting" && (position < 0 || index < position))),
+  pendingBytes(limits: ChatAttachmentLimits | undefined): number {
+    return this.entries.reduce(
+      (total, entry) =>
+        total +
+        (entry.state === "reading"
+          ? (entry.reservedBytes ??
+            attachmentReservationBytes(
+              entry.attachment.sizeBytes ?? 0,
+              entry.attachment.mimeType,
+              limits,
+            ))
+          : 0),
+      0,
     );
   }
 
@@ -218,255 +105,39 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
-  waitForAdmission(
-    selections: readonly AttachmentReadSelection[],
-    destination: ChatAttachmentReadDestination,
-  ): boolean {
-    const owner = this.ownerDestination?.waitForAttachmentMetadata
-      ? this.ownerDestination
-      : destination;
-    const waiting = owner.waitForAttachmentMetadata?.();
-    if (!waiting) {
-      return false;
-    }
-    this.ownerDestination = owner;
-    this.project(owner.getAttachments());
-    for (const selection of selections) {
-      this.entries.push({
-        attachment: this.newAttachment(selection),
-        state: "waiting",
-        selection,
-      });
-    }
-    this.pendingReads += selections.length;
-    this.notify();
-    this.resumeWaiting(owner, waiting);
-    return true;
-  }
-
-  private newAttachment(
-    { file, browserAnnotation }: AttachmentReadSelection,
-    id = generateAttachmentId(),
-  ): ChatAttachment {
-    return {
-      id,
-      origin: "file",
-      mimeType: file?.type || "application/octet-stream",
-      fileName: file?.name || undefined,
-      sizeBytes: file?.size,
-      ...(browserAnnotation ? { browserAnnotation } : {}),
-    };
-  }
-
-  private reservation(
-    file: File,
-    limits: ChatAttachmentLimits | undefined,
-    stagedBytes: number,
-  ): number {
-    return attachmentReservationBytes(
-      file.size,
-      file.type,
-      limits,
-      file.type.startsWith("video/") ? (limits?.maxBatchBytes ?? Infinity) - stagedBytes : Infinity,
-    );
-  }
-
-  resumeWaiting(destination = this.ownerDestination, waiting?: Promise<boolean> | null) {
-    if (!destination || !this.entries.some(({ state }) => state === "waiting")) {
-      return;
-    }
-    const metadata = waiting === undefined ? destination.waitForAttachmentMetadata?.() : waiting;
-    const signal = this.readSignal;
-    const resume = (current: boolean) => {
-      if (signal.aborted || this.ownerDestination !== destination) {
-        return;
-      }
-      for (const entry of this.entries) {
-        const selection = entry.selection;
-        if (entry.state !== "waiting" || !selection) {
-          continue;
-        }
-        const { file, browserAnnotation } = selection;
-        if (!file) {
-          continue;
-        }
-        const limits = destination.attachmentLimits;
-        const ready = destination.getAttachments();
-        const bytes = this.stagedBytes(ready, limits, entry.attachment.id);
-        if (!current || !Number.isFinite(bytes)) {
-          continue;
-        }
-        const refusal = !uploadsEnabled(destination.uploadConfig)
-          ? "chat.attachments.uploadsDisabled"
-          : browserAnnotation &&
-              !canAdmitBrowserAnnotation(
-                this.annotationAttachments(ready, entry.attachment.id),
-                browserAnnotation.modelContext,
-              )
-            ? "chat.composer.browserAnnotationLimit"
-            : !admitAttachmentFiles([file], limits, bytes, {
-                  resizeImages: !browserAnnotation,
-                  compressVideos: !browserAnnotation,
-                  notify: false,
-                }).length
-              ? file.size === 0
-                ? "chat.attachments.emptyFile"
-                : "chat.attachments.tooLargeToast"
-              : undefined;
-        if (refusal) {
-          this.pendingReads -= 1;
-          entry.state = "error";
-          entry.errorMessage = refusal;
-          const goal = this.recoveryBudget?.goalMode();
-          const slot =
-            goal && goalEditAttachmentReads.get(goal)?.find(({ id }) => id === entry.attachment.id);
-          if (slot) {
-            slot.selection = undefined;
-          }
-          this.failureCount += 1;
-          this.notify();
-          continue;
-        }
-        selection.reservedBytes = Math.min(
-          selection.reservedBytes ?? Infinity,
-          this.reservation(file, limits, bytes),
-        );
-        entry.state = "reading";
-        this.pendingReads -= 1;
-        readChatAttachmentFile(file, entry, this, destination);
-      }
-    };
-    if (metadata) {
-      void metadata.then(resume);
-    } else {
-      resume(true);
-    }
-  }
-
-  private bindAcquisition(entry: ChatAttachmentRead): void {
-    const signal = entry.selection?.acquisitionSignal;
-    if (!signal || entry.selection?.file) {
-      return;
-    }
-    entry.cancel = listen(signal, "abort", () => this.remove(entry), {
-      once: true,
-      signal: this.readSignal,
-    });
-  }
-
-  beginAcquisition(
-    destination: ChatAttachmentReadDestination,
-    acquisitionSignal: AbortSignal,
-  ): ChatAttachmentRead {
-    this.ownerDestination ??= destination;
-    this.project(destination.getAttachments());
-    const selection: AttachmentReadSelection = { acquisitionSignal };
-    const entry: ChatAttachmentRead = {
-      attachment: this.newAttachment(selection),
-      state: "reading",
-      selection,
-    };
-    this.entries.push(entry);
-    this.bindAcquisition(entry);
-    this.notify();
-    return entry;
-  }
-
-  completeAcquisition(entry: ChatAttachmentRead, file: File): void {
-    if (!entry.selection) {
-      return;
-    }
-    entry.selection.file = file;
-    for (const current of this.entries) {
-      if (current.selection === entry.selection) {
-        current.cancel?.();
-        current.cancel = undefined;
-        current.attachment = this.newAttachment(entry.selection, current.attachment.id);
-        if (current.state === "reading") {
-          current.state = "waiting";
-          this.pendingReads += 1;
-        }
-      }
-    }
-    this.resumeWaiting();
-  }
-
   begin(
     files: readonly File[],
     attachments: ChatAttachment[],
     destination: ChatAttachmentReadDestination,
     limits?: ChatAttachmentLimits,
     stagedBytes = 0,
-  ): ChatAttachmentRead[] {
-    this.ownerDestination ??= destination;
+  ): PendingChatAttachmentRead[] {
     this.project(attachments);
     let total = stagedBytes;
-    const entries = files.map((file): ChatAttachmentRead => {
-      const reservedBytes = this.reservation(file, limits, total);
+    const entries = files.map((file): PendingChatAttachmentRead => {
+      const reservedBytes = attachmentReservationBytes(
+        file.size,
+        file.type,
+        limits,
+        file.type.startsWith("video/") ? (limits?.maxBatchBytes ?? Infinity) - total : Infinity,
+      );
       total += reservedBytes;
       return {
-        selection: { file, reservedBytes },
-        attachment: this.newAttachment({ file }),
+        reservedBytes,
+        attachment: {
+          id: generateAttachmentId(),
+          origin: "file",
+          mimeType: file.type || "application/octet-stream",
+          fileName: file.name || undefined,
+          sizeBytes: file.size,
+        },
         state: "reading",
+        destination,
       };
     });
     this.entries.push(...entries);
     this.notify();
     return entries;
-  }
-
-  checkpoint(attachments: readonly ChatAttachment[]): GoalReadSlot[] {
-    return this.project(attachments).map((entry) => ({
-      id: entry.attachment.id,
-      selection: entry.selection,
-    }));
-  }
-
-  restoreCheckpoint(
-    slots: readonly GoalReadSlot[],
-    attachments: ChatAttachment[],
-    originals: ReadonlySet<string>,
-    props: ChatAttachmentReadDestination,
-  ): ChatAttachment[] {
-    const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
-    const current = new Map(this.project(attachments).map((entry) => [entry.attachment.id, entry]));
-    let restored = 0;
-    const select = (id: string) => {
-      const entry = current.get(id);
-      current.delete(id);
-      return entry ?? [];
-    };
-    const prior = slots.flatMap(({ id, selection }): ChatAttachmentRead | ChatAttachmentRead[] => {
-      if (current.has(id)) {
-        return select(id);
-      }
-      if (!canResumeSelection(selection) || !uploadsEnabled(props.uploadConfig)) {
-        return [];
-      }
-      restored += 1;
-      const entry: ChatAttachmentRead = {
-        attachment: this.newAttachment(selection, id),
-        state: "waiting",
-        selection,
-      };
-      this.bindAcquisition(entry);
-      return entry;
-    });
-    this.entries = [
-      ...attachments.filter(({ id }) => originals.has(id)).flatMap(({ id }) => select(id)),
-      ...prior,
-      ...current.values(),
-    ];
-    const ordered = this.entries.flatMap(({ attachment }) => ready.get(attachment.id) ?? []);
-    if (restored) {
-      this.pendingReads += restored;
-      this.ownerDestination = props;
-      const waiting = !Number.isFinite(this.stagedBytes(attachments, props.attachmentLimits))
-        ? props.waitForAttachmentMetadata?.()
-        : undefined;
-      this.resumeWaiting(props, waiting ?? null);
-    }
-    return ordered;
   }
 
   project(attachments: readonly ChatAttachment[]): readonly ChatAttachmentRead[] {
@@ -477,55 +148,12 @@ export class ChatAttachmentReadLifecycle {
         entry.attachment = attachment;
         current.delete(attachment.id);
       }
-      return entry.selection !== undefined || attachment !== undefined;
+      return entry.state !== "ready" || attachment !== undefined;
     });
     for (const attachment of current.values()) {
-      const missing =
-        !getChatAttachmentDataUrl(attachment) &&
-        !attachment.selectionAnnotation &&
-        !attachment.workContext;
-      this.entries.push({
-        attachment,
-        state: missing ? "error" : "ready",
-        ...(missing ? { errorMessage: "chat.attachments.savedFileUnavailable" } : {}),
-      });
+      this.entries.push({ attachment, state: "ready" });
     }
     return this.entries;
-  }
-
-  reconcileRestoredOrder(attachments: readonly ChatAttachment[]): void {
-    const previous = this.entries;
-    const ids = new Set(attachments.map(({ id }) => id));
-    const ready = new Map(
-      this.project(attachments)
-        .filter((entry) => ids.has(entry.attachment.id))
-        .map((entry) => [entry.attachment.id, entry]),
-    );
-    const ordered = attachments.flatMap(({ id }) => ready.get(id) ?? []);
-    const oldReady = new Set(previous.filter((entry) => ids.has(entry.attachment.id)));
-    const positions = new Map(ordered.map((entry, index) => [entry, index]));
-    const firstSurvivor = ordered.findIndex((entry) => oldReady.has(entry));
-    const slots = new Map<number, ChatAttachmentRead[]>();
-    let slot = firstSurvivor < 0 ? ordered.length : firstSurvivor;
-    for (const entry of previous) {
-      if (entry.selection && !positions.has(entry)) {
-        const reserved = slots.get(slot);
-        if (reserved) {
-          reserved.push(entry);
-        } else {
-          slots.set(slot, [entry]);
-        }
-      } else {
-        const position = positions.get(entry);
-        if (position !== undefined) {
-          slot = Math.max(slot, position + 1);
-        }
-      }
-    }
-    this.entries = [
-      ...ordered.flatMap((entry, index) => [...(slots.get(index) ?? []), entry]),
-      ...(slots.get(ordered.length) ?? []),
-    ];
   }
 
   complete(entry: ChatAttachmentRead): void {
@@ -536,7 +164,6 @@ export class ChatAttachmentReadLifecycle {
     entry.preparation = undefined;
     entry.compress = undefined;
     entry.cancel = undefined;
-    entry.selection = undefined;
     this.notify();
   }
 
@@ -562,21 +189,21 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
-  retry(entry: ChatAttachmentRead, file: File, limits?: ChatAttachmentLimits): boolean {
-    const destination = this.ownerDestination;
-    if (
-      !destination ||
-      !entry.selection ||
-      !this.entries.includes(entry) ||
-      entry.state !== "error"
-    ) {
+  retry(entry: PendingChatAttachmentRead, file: File, limits?: ChatAttachmentLimits): boolean {
+    if (!this.entries.includes(entry) || entry.state !== "error") {
       return false;
     }
-    const stagedBytes = this.stagedBytes(destination.getAttachments(), limits, entry.attachment.id);
+    const stagedBytes =
+      chatAttachmentBatchBytes(entry.destination.getAttachments()) + this.pendingBytes(limits);
     if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
       return false;
     }
-    entry.selection.reservedBytes = this.reservation(file, limits, stagedBytes);
+    entry.reservedBytes = attachmentReservationBytes(
+      file.size,
+      file.type,
+      limits,
+      (limits?.maxBatchBytes ?? Infinity) - stagedBytes,
+    );
     entry.state = "reading";
     entry.errorMessage = undefined;
     entry.compress = undefined;
@@ -594,21 +221,10 @@ export class ChatAttachmentReadLifecycle {
   }
 
   remove(entry: ChatAttachmentRead): void {
-    if (entry.state === "waiting" && this.entries.includes(entry)) {
-      this.pendingReads -= 1;
-    }
     this.entries = this.entries.filter((candidate) => candidate !== entry);
     entry.cancel?.();
     entry.cancel = undefined;
     this.notify();
-  }
-
-  retireBrowserAnnotations(): void {
-    for (const entry of this.entries) {
-      if (entry.state !== "ready" && entry.attachment.browserAnnotation) {
-        this.remove(entry);
-      }
-    }
   }
 
   abortReads(): void {
@@ -617,14 +233,13 @@ export class ChatAttachmentReadLifecycle {
     this.entries = [];
     this.pendingReads = 0;
     controller.abort();
-    this.ownerDestination = undefined;
     this.notify();
   }
 }
 
 export function readChatAttachmentFile(
   file: File,
-  entry: ChatAttachmentRead,
+  entry: PendingChatAttachmentRead,
   reads: ChatAttachmentReadLifecycle,
   props: {
     readSignal?: AbortSignal;
@@ -632,8 +247,7 @@ export function readChatAttachmentFile(
     uploadConfig?: ApplicationConfigCapability;
   },
 ): void {
-  const lifecycleSignal = reads.readSignal;
-  const signal = props.readSignal ?? lifecycleSignal;
+  const signal = props.readSignal ?? reads.readSignal;
   if (signal.aborted) {
     reads.remove(entry);
     return;
@@ -663,7 +277,6 @@ export function readChatAttachmentFile(
     timer = undefined;
     entry.cancel = undefined;
     entry.compress = undefined;
-    const destination = reads.destination;
     if (outcome === "ready" && !uploadsEnabled(props.uploadConfig)) {
       if (reads.fail(entry)) {
         showToast({
@@ -672,20 +285,15 @@ export function readChatAttachmentFile(
           severity: "error",
         });
       }
-    } else if (
-      outcome === "ready" &&
-      destination &&
-      typeof reader.result === "string" &&
-      !signal.aborted
-    ) {
+    } else if (outcome === "ready" && typeof reader.result === "string" && !signal.aborted) {
       const completedAttachment = registerChatAttachmentPayload({
         attachment: { ...entry.attachment, fileName: preparedFile.name },
         dataUrl: reader.result,
         file: preparedFile,
       });
-      const ready = [...destination.getAttachments(), completedAttachment];
+      const ready = [...entry.destination.getAttachments(), completedAttachment];
       const readyIds = new Set(ready.map(({ id }) => id));
-      destination.onAttachmentsChange(
+      entry.destination.onAttachmentsChange(
         reads
           .project(ready)
           .filter(({ attachment }) => readyIds.has(attachment.id))
@@ -699,7 +307,7 @@ export function readChatAttachmentFile(
     } else if (reads.fail(entry)) {
       showToast({ message: t(failureMessage), placement: "top-center", severity: "error" });
     }
-    reads.destination?.onPendingReadsChange?.(-1);
+    entry.destination.onPendingReadsChange?.(-1);
   };
   const abort = () => cancel("aborted");
   const onTimeout = () => cancel("error");
@@ -727,14 +335,14 @@ export function readChatAttachmentFile(
     },
     listenerOptions,
   );
-  reads.destination?.onPendingReadsChange?.(1);
+  entry.destination.onPendingReadsChange?.(1);
   setProcessing(true);
   const readPreparedFile = (prepared: File) => {
     if (settled) {
       return;
     }
     if (
-      prepared.size > (entry.selection?.reservedBytes ?? Infinity) ||
+      prepared.size > (entry.reservedBytes ?? Infinity) ||
       admitAttachmentFiles([prepared], props.attachmentLimits, 0, { notify: false }).length === 0
     ) {
       finish(
@@ -760,7 +368,7 @@ export function readChatAttachmentFile(
       finish("error");
     }
   };
-  const videoLimit = entry.selection?.reservedBytes ?? props.attachmentLimits?.maxBytes;
+  const videoLimit = entry.reservedBytes ?? props.attachmentLimits?.maxBytes;
   const imageLimit = props.attachmentLimits?.maxImageBytes;
   if (videoLimit !== undefined && file.type.startsWith("video/") && file.size > videoLimit) {
     setProcessing(false);

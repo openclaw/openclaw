@@ -238,7 +238,7 @@ it.each([false, true])(
 );
 
 it("reports a failed draft read without consuming the warning for a later failed save", async () => {
-  draftRead().mockResolvedValueOnce({ status: "storage-failed" }).mockResolvedValue(missing);
+  draftRead().mockResolvedValue({ status: "storage-failed" });
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
   const persistence = persistenceFor(state);
@@ -246,7 +246,6 @@ it("reports a failed draft read without consuming the warning for a later failed
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
   expect(write).not.toHaveBeenCalled();
   state.chatMessage = "Keep my edit";
-  persistence.schedule();
   persistence.persistNow();
   await settleStorage();
   expect(state.chatError).toContain("Couldn’t save the previous draft.");
@@ -312,10 +311,8 @@ it("retries an intentional clear against the durable revision found after a conf
   const { pending, read, persistence } = pendingRestore(state);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const saved = foundDraft("Previous draft", { revision: 1 });
-  vi.mocked(write).mockImplementationOnce(async () => {
-    read.mockResolvedValue(foundDraft("Newer saved draft", { revision: 2, writeId: "newer" }));
-    return { status: "conflict" };
-  });
+  read.mockResolvedValue(saved);
+  vi.mocked(write).mockResolvedValueOnce({ status: "conflict" });
 
   state.chatMessage = "New draft";
   persistence.schedule();
@@ -326,49 +323,33 @@ it("retries an intentional clear against the durable revision found after a conf
   persistence.persistNow();
   await settleStorage();
 
-  expectWrite(
-    ownerScope,
-    { text: "" },
-    expect.objectContaining({ expectedRevision: 1, expectedWriteId: "stored" }),
-  );
+  expectWrite(ownerScope, { text: "" }, expect.objectContaining({ expectedRevision: 0 }));
   expectWrite(
     ownerScope,
     { text: "", revision: persistence.draftRevision },
-    expect.objectContaining({ expectedRevision: 2, expectedWriteId: "newer" }),
+    expect.objectContaining({ expectedRevision: 1 }),
   );
-  expect(state.chatMessage).toBe("");
 });
 
-it.each([undefined, { visible: [] }])(
-  "keeps local reply cancellation against a late higher revision (manifest %j)",
-  async (attachmentManifest) => {
-    vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const storedRevision = nextDraftRevision() + 100;
-    const previousReply = { messageId: "previous", text: "Previous selection" };
-    const state = createState({ chatReplyTarget: previousReply });
-    expect(persist(state, state.sessionKey, { draftRevision: 1, attachmentManifest })).toBe(true);
-    const { pending, persistence } = pendingRestore(state);
-    state.chatReplyTarget = null;
-    persistence.schedule();
-    await settleStorage();
-    pending.resolve(
-      foundDraft("Older saved draft", {
-        revision: storedRevision,
-        replyTarget: previousReply,
-        attachmentManifest,
-      }),
-    );
-    await settleStorage();
-    expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
-    expect(persistence.waitForSubmissionAttachments()).toBeUndefined();
-    state.chatMessage = "Next prompt without a reply";
-    persistence.schedule();
-    persistence.persistNow();
-    await settleStorage();
-    expectWrite(ownerScope, { text: "Next prompt without a reply", attachments: [] });
-    expect(state.chatReplyTarget).toBeNull();
-  },
-);
+it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const storedRevision = nextDraftRevision() + 100;
+  const previousReply = { messageId: "previous", text: "Previous selection" };
+  const state = createState({ chatReplyTarget: previousReply });
+  expect(persist(state, state.sessionKey, { draftRevision: 1 })).toBe(true);
+  const { pending, persistence } = pendingRestore(state);
+  state.chatReplyTarget = null;
+  persistence.schedule();
+  await settleStorage();
+  pending.resolve(
+    foundDraft("Older saved draft", {
+      revision: storedRevision,
+      replyTarget: previousReply,
+    }),
+  );
+  await settleStorage();
+  expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+});
 
 it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
   const state = createState();

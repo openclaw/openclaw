@@ -47,13 +47,6 @@ export abstract class ChatPaneBrowserAnnotationRender extends ChatPaneHeader {
     const current = this.state?.chatAttachments ?? [];
     const sourceIndex = current.findIndex((candidate) => candidate.id === attachment.id);
     if (sourceIndex < 0) {
-      const pending = this.chatState.attachmentReads
-        .project(current)
-        .find((entry) => entry.attachment.id === attachment.id);
-      if (pending) {
-        this.chatState.attachmentReads.remove(pending);
-        releaseChatAttachmentPayload(attachment.id);
-      }
       return;
     }
 
@@ -94,12 +87,7 @@ export abstract class ChatPaneBrowserAnnotationRender extends ChatPaneHeader {
           settled = true;
           return;
         }
-        if (
-          !canAdmitBrowserAnnotation(
-            this.chatState.attachmentReads.annotationAttachments(latest, attachment.id),
-            modelContext,
-          )
-        ) {
+        if (!canAdmitBrowserAnnotation(latest, modelContext)) {
           finalizeRemoval();
           showToast({ severity: "error", message: labels.undoUnavailable });
           return;

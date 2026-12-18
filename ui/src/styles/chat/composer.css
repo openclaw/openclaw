@@ -1500,7 +1500,7 @@
   background: var(--card-highlight);
 }
 
-.chat-attachment-thumb--error {
+.chat-attachment-thumb--preparation.chat-attachment-thumb--error {
   align-self: flex-start;
   min-height: 56px;
   height: auto;
@@ -1787,11 +1787,6 @@
 
 .chat-browser-annotation-card__body {
   width: auto;
-  padding: 0;
-}
-
-.chat-attachment-thumb--browser-annotation > .chat-attachment-error {
-  grid-column: 1 / -1;
   padding: 0;
 }
 

@@ -63,8 +63,8 @@ export function stagedAttachmentBytes(
   attachments: readonly ChatAttachment[] = currentAttachments(props),
 ): number {
   return (
-    props.attachmentReads?.stagedBytes(attachments, props.attachmentLimits) ??
-    chatAttachmentBatchBytes(attachments)
+    chatAttachmentBatchBytes(attachments) +
+    (props.attachmentReads?.pendingBytes(props.attachmentLimits) ?? 0)
   );
 }
 
@@ -116,33 +116,26 @@ export function appendChatAttachmentFiles(
   }
   const reads = props.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
   const stagedBytes = stagedAttachmentBytes(props);
-  const supported = candidates.filter((file) => !unsupported.includes(file));
-  const destination = {
-    ...props,
-    getAttachments: () => currentAttachments(props),
-    onAttachmentsChange: props.onAttachmentsChange,
-  };
-  if (
-    supported.length &&
-    !Number.isFinite(stagedBytes) &&
-    reads.waitForAdmission(
-      supported.map((file) => ({ file })),
-      destination,
-    )
-  ) {
-    return supported.length;
-  }
-  const files = admitAttachmentFiles(supported, props.attachmentLimits, stagedBytes, {
-    resizeImages: true,
-    compressVideos: true,
-  });
+  const files = admitAttachmentFiles(
+    candidates.filter((file) => !unsupported.includes(file)),
+    props.attachmentLimits,
+    stagedBytes,
+    {
+      resizeImages: true,
+      compressVideos: true,
+    },
+  );
   if (files.length === 0) {
     return 0;
   }
   const entries = reads.begin(
     files,
     currentAttachments(props),
-    destination,
+    {
+      getAttachments: () => currentAttachments(props),
+      onAttachmentsChange: props.onAttachmentsChange,
+      onPendingReadsChange: props.onPendingReadsChange,
+    },
     props.attachmentLimits,
     stagedBytes,
   );
@@ -251,14 +244,13 @@ export function handleChatAttachmentPaste(
     (!props.attachmentLimits || pasted.file.size <= props.attachmentLimits.maxImageBytes)
   ) {
     const stagedBytes = stagedAttachmentBytes(props);
-    if (!Number.isFinite(stagedBytes)) {
-      appendChatAttachmentFiles([pasted.file], props);
-    } else if (admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes).length) {
-      props.onAttachmentsChange([
-        ...currentAttachments(props),
-        chatAttachmentFromFile(pasted.file, pasted.dataUrl),
-      ]);
+    if (admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes).length === 0) {
+      return;
     }
+    props.onAttachmentsChange([
+      ...currentAttachments(props),
+      chatAttachmentFromFile(pasted.file, pasted.dataUrl),
+    ]);
     return;
   }
   appendChatAttachmentFiles(imageFiles, props);

@@ -19,7 +19,6 @@ import {
   getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
 } from "../chat/attachment-payload-store.ts";
-import { appendChatAttachmentFiles } from "../chat/components/chat-attachments.ts";
 import { retainCreatedComposer, takeCreatedComposer } from "./creation-composer-registry.ts";
 import { CreationComposer as CreationComposerView } from "./creation-composer-render.tsx";
 import { CreationComposer } from "./creation-composer.ts";
@@ -239,32 +238,19 @@ describe("creation-owned follow-up input", () => {
     expect(composer.take()).toBeUndefined();
   });
 
-  it("hands unfinished file reads to the accepted owner without aborting them", async () => {
+  it("hands unfinished file reads to the accepted owner without aborting them", () => {
     const { composer } = fixture(true);
     const reads = composer.attachmentDraft.reads;
-    const held = createDeferred<() => void>();
-    const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
-      ?.value as FileReader["readAsDataURL"];
-    const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (
-      this: FileReader,
-      blob: Blob,
-    ) {
-      held.resolve(() => read.call(this, blob));
-    });
-    onTestFinished(() => reader.mockRestore());
-    const source = vi.fn((files: typeof composer.attachmentDraft.attachments) => {
-      composer.attachmentDraft.replace(files);
-    });
-    expect(
-      appendChatAttachmentFiles([new File(["late"], "late.txt", { type: "text/plain" })], {
-        attachmentReads: reads,
-        getAttachments: () => composer.attachmentDraft.attachments,
-        onAttachmentsChange: source,
-        onPendingReadsChange: (delta) => reads.updatePending(reads.readSignal, delta),
-      }),
-    ).toBe(1);
-    const complete = await held.promise;
-    expect(reads.pendingReads).toBe(1);
+    const destination = {
+      getAttachments: () => composer.attachmentDraft.attachments,
+      onAttachmentsChange: (files: typeof composer.attachmentDraft.attachments) => {
+        if (composer.canDisplay()) {
+          composer.attachmentDraft.replace(files);
+        }
+      },
+    };
+    const [entry] = reads.begin([new File(["late"], "late.txt")], [], destination);
+    reads.updatePending(reads.readSignal, 1);
     composer.setMessage("draft with a pending file");
     composer.accept(accepted);
     const transfer = composer.take()!;
@@ -281,12 +267,11 @@ describe("creation-owned follow-up input", () => {
       vi.fn(),
     );
     composer.dispose();
-    onTestFinished(() => releaseChatAttachmentPayloads(attachments));
-    complete();
-    await expect
-      .poll(() => attachments.map(getChatAttachmentDataUrl))
-      .toEqual(["data:text/plain;base64," + btoa("late")]);
-    expect(source).not.toHaveBeenCalled();
+    const file = registerTextPayload("completed-after-handoff");
+    onTestFinished(() => releaseChatAttachmentPayloads([file]));
+    entry!.destination!.onAttachmentsChange([file]);
+    entry!.destination!.onPendingReadsChange?.(-1);
+    expect(attachments).toEqual([file]);
     expect(transfer.reads).toMatchObject({ readSignal: { aborted: false }, pendingReads: 0 });
     expect(transfer.incognito).toBe(true);
   });

@@ -1,4 +1,3 @@
-import { composerRetainedAttachments } from "./attachment-payload-lifecycle.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -39,10 +38,8 @@ export async function recoverPrivateDraft(
   releaseDisplacedChatAttachmentPayloads(
     attachments.filter((attachment) => !retained?.has(attachment.id)),
     [
-      composerRetainedAttachments(state.chatAttachments, state.chatGoalDraftMode),
-      ...Object.values(state.chatComposerFallbackByScope).map((item) =>
-        composerRetainedAttachments(item.attachments, item.goalMode),
-      ),
+      state.chatAttachments,
+      ...Object.values(state.chatComposerFallbackByScope).map((item) => item.attachments),
     ],
   );
   publishStateEffects();

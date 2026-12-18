@@ -149,7 +149,7 @@ type ChatAbortHost = ChatAbortRunState &
   ChatInputHistoryState & {
     pendingAbort?: PendingChatAbort | null;
     chatReplyTarget?: ChatReplyTarget | null;
-    composerDraftChanged?: (change?: "replace") => void;
+    composerDraftChanged?: () => void;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };

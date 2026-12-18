@@ -6,7 +6,6 @@ import type {
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
-import { readComposerAttachmentManifest } from "./composer-attachment-manifest.ts";
 import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
@@ -19,7 +18,6 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> 
     ownerKey: string;
     updatedAt: number;
     writeId: string;
-    goalAttachments?: DurableComposerDraftAttachment[];
     pendingDictationIds?: readonly string[];
   };
 
@@ -32,7 +30,6 @@ function isStoredAttachment(value: unknown): value is DurableComposerDraftAttach
   return (
     attachment.blob instanceof Blob &&
     typeof attachment.mimeType === "string" &&
-    (attachment.draftId === undefined || typeof attachment.draftId === "string") &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")
@@ -132,14 +129,6 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     };
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
-  record.attachmentManifest = readComposerAttachmentManifest(record.attachmentManifest);
-  if (
-    !record.attachmentManifest?.original?.length ||
-    !Array.isArray(record.goalAttachments) ||
-    !record.goalAttachments.every(isStoredAttachment)
-  ) {
-    record.goalAttachments = undefined;
-  }
   record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;

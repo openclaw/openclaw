@@ -676,7 +676,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.chatGoalDraftMode = handoff.goalMode ?? null;
     state.chatReplyTarget = handoff.replyTarget ?? null;
     state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
-    state.composerDraftChanged?.("replace");
+    state.composerDraftChanged?.();
     if (handoff.editorAttachmentsIncomplete) {
       this.showIncompleteEditorRestore();
     }

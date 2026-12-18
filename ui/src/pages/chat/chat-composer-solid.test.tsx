@@ -32,7 +32,6 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
-import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -207,101 +206,6 @@ it("retires submitted command suggestions before a delayed catalog refresh", asy
   await waitForSolid(() => expect(view.query('[role="listbox"]')).toBeNull());
 });
 
-it("submits typed Stop with a retained failed attachment", async () => {
-  const onSend = vi.fn();
-  const { owner, state, view, input, enter } = mountOwnedComposer({
-    onSend,
-    sendShortcut: "enter",
-  });
-  const props = owner.attachmentInputProps(state);
-  view.update(props);
-  const file = new File(["Retained recording"], "recording.webm", { type: "video/webm" });
-  const entry = owner.attachmentReads.begin(
-    [file],
-    state.chatAttachments,
-    props,
-    props.attachmentLimits,
-  )[0]!;
-  onTestFinished(() => owner.attachmentReads.abortReads());
-  owner.attachmentReads.failCompression(entry, "chat.attachments.readFailed", () => {});
-  input("/stop");
-  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
-  view
-    .textarea()
-    .dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-    );
-  enter();
-  await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
-  expect(
-    owner.attachmentReads.project(state.chatAttachments).find((item) => item.state === "error")
-      ?.selection?.file,
-  ).toBe(file);
-});
-
-it.each([
-  { command: "/stop", annotation: false, consumes: false },
-  { command: "/status", annotation: false, consumes: true },
-  { command: "/approve approval-1 allow-once", annotation: false, consumes: true },
-  { command: "/status", annotation: true, consumes: false },
-  { command: "/fork New branch", annotation: false, consumes: false },
-  { command: "/btw What changed?", annotation: false, consumes: false },
-])(
-  "admits only consumed material for $command with annotation=$annotation while metadata is waiting",
-  async ({ command, annotation, consumes: consumesFiles }) => {
-    const onSend = vi.fn();
-    const { owner, state, view, input, enter } = mountOwnedComposer({
-      onSend,
-      sendShortcut: "enter",
-    });
-    const metadata = createDeferred<boolean>();
-    const file = new File(["Retained file"], "notes.txt", { type: "text/plain" });
-    const props = {
-      ...owner.attachmentInputProps(state),
-      waitForAttachmentMetadata: () => metadata.promise,
-    };
-    view.update(props);
-    onTestFinished(() => owner.attachmentReads.abortReads());
-    expect(
-      owner.attachmentReads.waitForAdmission(
-        [
-          {
-            file,
-            ...(annotation
-              ? {
-                  browserAnnotation: {
-                    modelContext: "Retained browser context",
-                    title: "Page",
-                    displayUrl: "example.test",
-                    inspectedElement: false,
-                    markedRegionCount: 1,
-                  },
-                }
-              : {}),
-          },
-        ],
-        props,
-      ),
-    ).toBe(true);
-    input("Send these notes");
-    flush();
-    expect(findPrimaryButton(view.container).disabled).toBe(true);
-    input(command);
-    await waitForSolid(() =>
-      expect(findPrimaryButton(view.container).disabled).toBe(consumesFiles),
-    );
-    view
-      .textarea()
-      .dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    enter();
-    await waitForSolid(() => expect(onSend).toHaveBeenCalledTimes(consumesFiles ? 0 : 1));
-    expect(owner.attachmentReads.project(state.chatAttachments)[0]?.selection?.file).toBe(file);
-    expect(await state.waitForSubmissionAttachments?.()).toBe(false);
-  },
-);
-
 it("publishes a restored persisted draft and queue after adopting their revision", () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const { owner, state, view } = mountOwnedComposer();
@@ -338,7 +242,7 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
+it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attachments"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
     vi.stubGlobal("sessionStorage", createStorageMock());
@@ -353,6 +257,18 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     const draft = "Ask @Alex tomorrow";
     const mentions = [{ profileId: "alex", start: 4, end: 9 }];
     state.handleChatDraftChange(draft, mentions);
+    const pasted = "x".repeat(1001);
+    if (scenario === "attachments") {
+      const attachments = owner.attachmentInputProps(state);
+      view.update(attachments);
+      appendChatAttachmentFiles(
+        [new File(["Original attachment"], "original.txt", { type: "text/plain" })],
+        attachments,
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+      view.textarea().dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+    }
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
     if (scenario === "recall" || scenario === "reload during recall") {
@@ -365,11 +281,25 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);
-    const pasted = "x".repeat(1001);
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
-    field.dispatchEvent(createPasteEvent(pasted));
-    await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    if (scenario === "attachments") {
+      findComposerButton(view.container, "Show in text field").click();
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
+      findComposerButton(view.container, "Remove original.txt").click();
+      appendChatAttachmentFiles(
+        [
+          new File(["Keep this addition"], "keep.txt", { type: "text/plain" }),
+          new File(["Discard this addition"], "discard.txt", { type: "text/plain" }),
+        ],
+        owner.attachmentInputProps(state),
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+      findComposerButton(view.container, "Remove discard.txt").click();
+    } else {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    }
     if (scenario === "reopen") {
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
@@ -391,187 +321,16 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     }
     expect(field.value).toBe(draft);
     expect(state.chatMentions).toEqual(mentions);
-  },
-);
-
-it.each([
-  { exit: "Cancel goal entry", pending: false, withPaste: true, keepReading: false },
-  { exit: "Save goal", pending: false, withPaste: true, keepReading: false },
-  { exit: "Cancel goal entry", pending: false, withPaste: false, keepReading: false },
-  { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: false },
-  { exit: "Cancel goal entry", pending: true, withPaste: false, keepReading: false },
-  { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: true },
-])(
-  "restores original attachment bytes without dropping new files after $exit (pending: $pending, paste: $withPaste, keep reading: $keepReading)",
-  async ({ exit, pending, withPaste, keepReading }) => {
-    let holdRead = pending;
-    const held = new Map<string, () => void>();
-    if (pending) {
-      const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
-        ?.value as FileReader["readAsDataURL"];
-      const spy = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
-        this: FileReader,
-        file: Blob,
-      ) {
-        if (holdRead && file instanceof File) {
-          held.set(file.name, () => read.call(this, file));
-          return;
-        }
-        read.call(this, file);
-      });
-      onTestFinished(() => spy.mockRestore());
-    }
-    const goal = createSessionGoalFixture("goal", "Verify the deployment");
-    const { owner, state, view, input } = mountOwnedComposer({
-      draft: "Review these notes",
-      currentSessionId: "session",
-      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
-      onGoalAction: vi.fn(),
-      onGoalSubmit: vi.fn(async () => true),
-    });
-    if (!withPaste) {
-      state.hello = {
-        ...state.hello!,
-        policy: { maxPayload: 256 * 1024 + 44, attachments: { maxBytes: 33, maxImageBytes: 33 } },
-      };
-    }
-    const attachments = owner.attachmentInputProps(state);
-    view.update(attachments);
-    const expandPaste = async () => {
-      await waitForSolid(() => expect(view.query(".chat-attachment-text-action")).not.toBeNull());
-      view.query<HTMLButtonElement>(".chat-attachment-text-action")!.click();
-    };
-    appendChatAttachmentFiles(
-      [new File(["Original file bytes"], "original.txt", { type: "text/plain" })],
-      attachments,
-    );
-    await waitForSolid(() =>
-      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(1),
-    );
-    const pasted = "Deployment notes to preserve. ".repeat(40);
-    if (withPaste) {
-      view.textarea().dispatchEvent(createPasteEvent(pasted));
-      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(pending ? 1 : 2));
-    }
-    const original = [
-      ...(pending ? ["data:text/plain;base64," + btoa("Original file bytes")] : []),
-      ...state.chatAttachments.map(getChatAttachmentDataUrl),
-    ];
-    await waitForSolid(() =>
-      expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
-    );
-    findComposerButton(view.container, "Edit goal").click();
-    await waitForSolid(() => expect(view.goal()).not.toBeNull());
-    if (!keepReading) {
-      findComposerButton(view.container, "Remove original.txt").click();
-    }
-    if (withPaste) {
-      await expandPaste();
-      expect(view.textarea().value).toContain(pasted);
-    }
-    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
-    if (!withPaste) {
-      expect(
-        appendChatAttachmentFiles(
-          [new File(["Too much for both files"], "too-big.txt", { type: "text/plain" })],
-          attachments,
+    if (scenario === "attachments") {
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        ["Original attachment", pasted, "Keep this addition"].map(
+          (text) => "data:text/plain;base64," + btoa(text),
         ),
-      ).toBe(0);
-    }
-    expect(
-      appendChatAttachmentFiles(
-        [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
-        attachments,
-      ),
-    ).toBe(1);
-    await waitForSolid(() =>
-      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(
-        keepReading ? 2 : 1,
-      ),
-    );
-    const added = "data:text/plain;base64," + btoa("New file bytes");
-    findComposerButton(view.container, exit).click();
-    await waitForSolid(() => expect(view.goal()).toBeNull());
-    if (pending) {
-      try {
-        expect(
-          owner.attachmentReads
-            .project(state.chatAttachments)
-            .map(({ attachment }) => attachment.fileName)
-            .filter((name) => name === "original.txt" || name === "added.txt"),
-        ).toEqual(["original.txt", "added.txt"]);
-      } finally {
-        holdRead = false;
-        held.get("added.txt")?.();
-        held.get("original.txt")?.();
-      }
-    }
-    expect(view.textarea().value).toBe("Review these notes");
-    await waitForSolid(() =>
-      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([...original, added]),
-    );
-    expect(
-      foldPastedTextAttachments(state.chatMessage, state.chatAttachments).attachments.map(
-        getChatAttachmentDataUrl,
-      ),
-    ).toEqual(["data:text/plain;base64," + btoa("Original file bytes"), added]);
-    if (withPaste) {
-      input("Continue the review");
-      await expandPaste();
-      expect(state.chatMessage).toContain(pasted);
+      );
+      expect(findComposerButton(view.container, "Show in text field")).toBeTruthy();
     }
   },
 );
-
-it("restores a read completed during goal editing after Save", async () => {
-  const goal = createSessionGoalFixture("goal", "Verify the deployment");
-  const onGoalSubmit = vi.fn(async () => true);
-  const { owner, state, view } = mountOwnedComposer({
-    draft: "Review these notes",
-    currentSessionId: "session",
-    selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
-    onGoalAction: vi.fn(),
-    onGoalSubmit,
-  });
-  const attachments = owner.attachmentInputProps(state);
-  view.update(attachments);
-  await waitForSolid(() =>
-    expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
-  );
-  appendChatAttachmentFiles(
-    [new File(["Original pending file bytes"], "pending-original.txt", { type: "text/plain" })],
-    attachments,
-  );
-  expect(state.chatAttachments).toHaveLength(0);
-  findComposerButton(view.container, "Edit goal").click();
-  await waitForSolid(() => expect(view.goal()).not.toBeNull());
-  await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
-  const original = getChatAttachmentDataUrl(state.chatAttachments[0]!);
-  expect(original).toContain("data:text/plain;base64,");
-  findComposerButton(view.container, "Remove pending-original.txt").click();
-  await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
-  const failedFile = new File(["Retained recording"], "recording.webm", { type: "video/webm" });
-  const failed = owner.attachmentReads.begin(
-    [failedFile],
-    state.chatAttachments,
-    attachments,
-    attachments.attachmentLimits,
-  )[0]!;
-  onTestFinished(() => owner.attachmentReads.abortReads());
-  owner.attachmentReads.failCompression(failed, "chat.attachments.readFailed", () => {});
-  await waitForSolid(() =>
-    expect(findComposerButton(view.container, "Save goal").disabled).toBe(false),
-  );
-  findComposerButton(view.container, "Save goal").click();
-  await waitForSolid(() => expect(view.goal()).toBeNull());
-  expect(onGoalSubmit).toHaveBeenCalledOnce();
-  expect(view.textarea().value).toBe("Review these notes");
-  expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
-  expect(
-    owner.attachmentReads.project(state.chatAttachments).find((item) => item.state === "error")
-      ?.selection?.file,
-  ).toBe(failedFile);
-});
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({

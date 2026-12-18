@@ -50,7 +50,6 @@ function AttachmentImage(props: {
 function BrowserAnnotationPreview(props: {
   attachment: ChatAttachment;
   annotation: BrowserAnnotationAttachment;
-  errorMessage?: string;
   controls: ChatAttachmentControlsProps;
 }) {
   let previewButton: HTMLButtonElement | undefined;
@@ -68,10 +67,7 @@ function BrowserAnnotationPreview(props: {
     t("chat.attachments.attachedFile");
   return (
     <div
-      class={[
-        "chat-attachment-thumb chat-attachment-thumb--browser-annotation",
-        { "chat-attachment-thumb--error": Boolean(props.errorMessage) },
-      ]}
+      class="chat-attachment-thumb chat-attachment-thumb--browser-annotation"
       data-attachment-id={props.attachment.id}
       role="group"
       aria-label={`${t("chat.composer.browserAnnotation")}: ${identity()}`}
@@ -105,13 +101,6 @@ function BrowserAnnotationPreview(props: {
           </span>
         </span>
       </div>
-      <Show when={props.errorMessage}>
-        {(message) => (
-          <div class="chat-attachment-error" role="status">
-            {t(message())}
-          </div>
-        )}
-      </Show>
       <AttachmentRemove
         buttonRef={(element) => {
           removeButton = element;
@@ -142,7 +131,7 @@ function AttachmentTile(props: {
   retryLabel: string;
 }) {
   const att = () => props.entry.attachment;
-  const reading = () => props.entry.state === "reading" || props.entry.state === "waiting";
+  const reading = () => props.entry.state === "reading";
   const failed = () => props.entry.state === "error";
   const preparing = () =>
     Boolean(
@@ -221,7 +210,7 @@ function AttachmentTile(props: {
               ) : (
                 <CompactAttachmentFile attachment={att()} />
               )}
-              <Show when={failed()}>
+              <Show when={preparing() && failed()}>
                 <div class="chat-attachment-error" role="status">
                   {failureLabel()}
                 </div>
@@ -268,7 +257,6 @@ function AttachmentTile(props: {
         <BrowserAnnotationPreview
           attachment={att()}
           annotation={annotation()}
-          errorMessage={props.entry.errorMessage}
           controls={props.controls}
         />
       )}

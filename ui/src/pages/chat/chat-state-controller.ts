@@ -5,12 +5,6 @@ import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { composerRetainedAttachments } from "./attachment-payload-lifecycle.ts";
-import {
-  restoreChatAttachmentCheckpoint,
-  checkpointChatAttachments,
-} from "./attachment-payload-store.ts";
-import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -20,6 +14,7 @@ import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
+import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
@@ -47,9 +42,9 @@ import {
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
 
-const goalEditRecalls = new WeakMap<
+const goalEditDrafts = new WeakMap<
   ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -89,29 +84,16 @@ export function createChatState<TState extends ChatPageHost>(
     }
     publishStateEffects();
   };
-  const attachmentRecoveryBudget = {
-    goalMode: () => stateValue?.chatGoalDraftMode,
-    missingAttachments: (ready: Parameters<ChatComposerPersistence["unresolvedAttachments"]>[0]) =>
-      composerPersistence.unresolvedAttachments(ready),
-  };
-  let attachmentReadsValue = new ChatAttachmentReadLifecycle(
-    attachmentChanged,
-    attachmentRecoveryBudget,
-  );
+  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged);
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
   const composerPersistence = new ChatComposerPersistence(
     () => stateValue,
-    (ownerChanged) => {
+    () => {
       if (disposed || !stateValue) {
         return;
       }
-      if (ownerChanged) {
-        attachmentReadsValue.abortReads();
-      }
-      attachmentReadsValue.reconcileRestoredOrder(stateValue.chatAttachments);
-      attachmentReadsValue.resumeWaiting();
       publishComposerDraft();
       onStateChange?.();
     },
@@ -138,55 +120,31 @@ export function createChatState<TState extends ChatPageHost>(
       }
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
-        if (current?.action === "edit") {
-          return;
-        }
-        composerPersistence.setUnresolvedGoalAttachmentVisibility(true);
         const recall = activeChatInputRecall(state);
-        const reads = attachmentReadsValue.checkpoint(state.chatAttachments);
-        const edit = {
-          ...mode,
-          previousDraft: {
-            ...(recall?.draft ?? mode.previousDraft),
-            chatAttachments: checkpointChatAttachments(state.chatAttachments),
-          },
-        };
-        goalEditAttachmentReads.set(edit, reads);
-        if (recall) {
-          goalEditRecalls.set(edit, {
-            ...mode.previousDraft,
-            chatInputRecall: { ...recall, pending: undefined },
-          });
-        }
+        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
+        goalEditDrafts.set(edit, {
+          ...mode.previousDraft,
+          chatAttachments: snapshotChatAttachments(state.chatAttachments),
+          ...(recall ? { chatInputRecall: { ...recall, pending: undefined } } : {}),
+        });
         state.chatGoalDraftMode = edit;
         state.chatMentions = emptyMentions;
         state.chatInputRecall = undefined;
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
-          composerPersistence.setUnresolvedGoalAttachmentVisibility(false);
-          const recall = goalEditRecalls.get(current);
-          const draft = recall ?? current.previousDraft;
+          const snapshot = goalEditDrafts.get(current);
+          const draft = snapshot ?? current.previousDraft;
           state.chatMessage = draft.chatMessage;
           state.chatMentions = draft.chatMentions;
-          state.chatInputRecall = recall?.chatInputRecall;
-          if (current.previousDraft.chatAttachments) {
-            state.chatAttachments = restoreChatAttachmentCheckpoint(
-              state.chatAttachments,
-              current.previousDraft.chatAttachments,
-            );
-          }
-          const reads = goalEditAttachmentReads.get(current);
-          if (reads) {
-            const props = api.attachmentInputProps(state);
-            state.chatAttachments = attachmentReadsValue.restoreCheckpoint(
-              reads,
-              state.chatAttachments,
-              new Set(current.previousDraft.chatAttachments?.map(({ id }) => id)),
-              props,
-            );
-          } else {
-            attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
+          state.chatInputRecall = snapshot?.chatInputRecall;
+          if (snapshot) {
+            const originalIds = new Set(snapshot.chatAttachments.map(({ id }) => id));
+            state.chatAttachments = [
+              ...snapshot.chatAttachments,
+              ...state.chatAttachments.filter(({ id }) => !originalIds.has(id)),
+            ];
+            goalEditDrafts.delete(current);
           }
         }
       }
@@ -238,17 +196,14 @@ export function createChatState<TState extends ChatPageHost>(
 
     takeAttachmentReads(): ChatAttachmentReadLifecycle {
       const reads = attachmentReadsValue;
-      attachmentReadsValue = new ChatAttachmentReadLifecycle(
-        attachmentChanged,
-        attachmentRecoveryBudget,
-      );
+      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged);
       return reads;
     },
 
     adoptAttachmentReads(reads: ChatAttachmentReadLifecycle, state: TState): void {
       attachmentReadsValue.abortReads();
       attachmentReadsValue = reads;
-      reads.retarget(api.attachmentInputProps(state), attachmentChanged, attachmentRecoveryBudget);
+      reads.retarget(api.attachmentInputProps(state), attachmentChanged);
     },
 
     attachmentInputProps(state: TState) {
@@ -262,18 +217,13 @@ export function createChatState<TState extends ChatPageHost>(
         attachmentDestination = captureAttachmentDestination(state, reads, readSignal);
       }
       return {
-        get uploadConfig() {
-          return state.uploadConfig;
-        },
+        uploadConfig: state.uploadConfig,
         attachmentReads: reads,
         attachments: state.chatAttachments,
-        get attachmentLimits() {
-          return resolveChatAttachmentLimits(state.hello?.policy);
-        },
+        attachmentLimits: resolveChatAttachmentLimits(state.hello?.policy),
         ...attachmentDestination.callbacks,
         pendingAttachmentReads: reads.pendingReads,
         readSignal,
-        waitForAttachmentMetadata: () => composerPersistence.waitForAttachmentMetadata(),
       };
     },
 
@@ -300,21 +250,9 @@ export function createChatState<TState extends ChatPageHost>(
         stopChatRealtimeTalk(stateValue);
       }
       stateValue = state;
-      state.waitForSubmissionAttachments = (policy, consumes) =>
-        attachmentReadsValue
-          .project(state.chatAttachments)
-          .some(
-            ({ state: readState, attachment }) =>
-              readState !== "ready" && (!consumes || consumes(attachment)),
-          )
-          ? Promise.resolve(false)
-          : composerPersistence.waitForSubmissionAttachments(policy, consumes);
-      state.composerDraftChanged = (change) => {
+      state.composerDraftChanged = () => {
         if (stateValue !== state || disposed) {
           return;
-        }
-        if (change === "replace") {
-          composerPersistence.schedule(change);
         }
         publishStateEffects();
       };
@@ -456,27 +394,7 @@ export function createChatState<TState extends ChatPageHost>(
           reads.updatePending(readSignal, delta);
         },
         onAttachmentsChange: (next: ChatPageHost["chatAttachments"]) => {
-          const mode = state.chatGoalDraftMode;
-          const order = mode && goalEditAttachmentReads.get(mode)?.map(({ id }) => id);
-          if (mode?.action === "edit" && order) {
-            const original = mode.previousDraft.chatAttachments ?? [];
-            const ids = new Set(original.map(({ id }) => id));
-            const completed = next.filter(({ id }) => order.includes(id) && !ids.has(id));
-            if (completed.length) {
-              mode.previousDraft.chatAttachments = [
-                ...original,
-                ...checkpointChatAttachments(completed),
-              ].toSorted((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-            }
-          }
-          if (stateValue === state) {
-            const retained = new Set(next.map(({ id }) => id));
-            composerPersistence.removeUnresolvedAttachments(
-              state.chatAttachments.filter(({ id }) => !retained.has(id)),
-            );
-          }
           state.chatAttachments = next;
-          reads.resumeWaiting();
           attachmentChanged();
         },
       },
@@ -545,21 +463,7 @@ export function createChatState<TState extends ChatPageHost>(
     const hasGoal = Boolean(fallback ? fallback[1].goalMode : chatGoalDraftMode);
     const chatMessage = fallback?.[1].message ?? draft.chatMessage;
     const mentionsMetadata = draftMetadata(draft.chatMentions);
-    const visible = [...(fallback?.[1].attachments ?? state.chatAttachments)];
-    const attachments = composerRetainedAttachments(
-      visible,
-      fallback?.[1].goalMode ?? chatGoalDraftMode,
-    );
-    const attachmentsCurrent = () => {
-      const current = composerRetainedAttachments(
-        fallback?.[1].attachments ?? state.chatAttachments,
-        fallback?.[1].goalMode ?? state.chatGoalDraftMode,
-      );
-      return (
-        current.length === attachments.length &&
-        current.every((attachment, index) => attachment === attachments[index])
-      );
-    };
+    const attachments = [...(fallback?.[1].attachments ?? state.chatAttachments)];
     const reads = attachmentReadsValue;
     const pendingReads = fallback ? 0 : reads.pendingReads;
     const retryReload = state.captureComposerRecoveryReload?.();
@@ -582,9 +486,8 @@ export function createChatState<TState extends ChatPageHost>(
             state.chatReplyTarget === chatReplyTarget &&
             attachmentReadsValue === reads &&
             reads.pendingReads === pendingReads &&
-            state.chatAttachments.length === visible.length &&
-            visible.every((attachment, index) => state.chatAttachments[index] === attachment)) &&
-        attachmentsCurrent()
+            state.chatAttachments.length === attachments.length &&
+            attachments.every((attachment, index) => state.chatAttachments[index] === attachment))
       );
     };
     const review = { controller, isCurrent };
@@ -603,12 +506,7 @@ export function createChatState<TState extends ChatPageHost>(
           isCurrent,
           signal,
         },
-        () => {
-          if (!fallback) {
-            composerPersistence.schedule("replace");
-          }
-          publishStateEffects();
-        },
+        publishStateEffects,
         retryReload,
       );
     } catch {

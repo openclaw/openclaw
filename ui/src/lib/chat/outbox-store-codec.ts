@@ -9,14 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
-import type {
-  ChatAttachment,
-  ChatReplyTarget,
-  ChatQueueItem,
-  ComposerAttachmentManifest,
-  HumanMention,
-} from "./chat-types.ts";
-import { readComposerAttachmentManifest } from "./composer-attachment-manifest.ts";
+import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
 import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
@@ -58,7 +51,6 @@ export type StoredComposerSession = StoredGoalDraft & {
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
   draftAttachmentVersion?: string;
-  draftAttachmentManifest?: ComposerAttachmentManifest;
   queue?: ChatQueueItem[];
   updatedAt: number;
 };
@@ -384,7 +376,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     previousInput,
     replyTarget,
     draftRevision,
-    draftAttachmentManifest: readComposerAttachmentManifest(entry.draftAttachmentManifest),
     draftAttachmentVersion:
       typeof entry.draftAttachmentVersion === "string"
         ? entry.draftAttachmentVersion || undefined

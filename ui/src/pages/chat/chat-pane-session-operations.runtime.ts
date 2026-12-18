@@ -4,7 +4,7 @@ import { t } from "../../i18n/index.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { copyGoalComposerAttachments } from "./chat-goal-attachment-checkpoint.ts";
+import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -118,18 +118,6 @@ export async function createCapturedChatSession({
   const { clearChatHistory } = preservesBoard
     ? await import("./chat-history-clear.runtime.ts")
     : {};
-  const recovery = !preservesBoard && state.waitForSubmissionAttachments?.("copy");
-  if (recovery && !(await recovery)) {
-    if (
-      !signal.aborted &&
-      isCurrent() &&
-      areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey) &&
-      !state.chatError
-    ) {
-      setChatError(state, t("chat.outboxRecoveryAttachmentMissing"));
-    }
-    return false;
-  }
   if (
     signal.aborted ||
     !isCurrent() ||
@@ -174,11 +162,12 @@ export async function createCapturedChatSession({
     return false;
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
-    ...copyGoalComposerAttachments(state.chatAttachments, state.chatGoalDraftMode),
+    attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
     draft: state.chatMessage,
     ...(state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
+    ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
   });
   return true;

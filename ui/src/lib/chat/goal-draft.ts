@@ -11,8 +11,7 @@ export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalD
   if (goalMode?.action !== "edit") {
     return { goalMode: goalMode ?? undefined };
   }
-  const { chatMessage, chatMentions } = goalMode.previousDraft;
-  const previousInput = { chatMentions };
+  const { chatMessage, ...previousInput } = goalMode.previousDraft;
   return { goalMode: { ...goalMode, previousDraft: chatMessage }, previousInput };
 }
 

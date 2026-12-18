@@ -27,5 +27,4 @@ export type ChatAttachmentControlsProps = {
   onOpenSidebar?: (content: SidebarContent) => void;
   onOpenImage?: (item: ImageLightboxItem) => void;
   readSignal?: AbortSignal;
-  waitForAttachmentMetadata?: () => Promise<boolean> | undefined;
 };

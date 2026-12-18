@@ -4,13 +4,8 @@ import type {
   ChatReplyTarget,
   DurableChatDraftPresence,
   DurableComposerDraft,
-  DurableComposerDraftAttachment,
   DurableComposerDraftScope,
 } from "./chat-types.ts";
-import {
-  composerAttachmentIds,
-  durableComposerAttachmentId,
-} from "./composer-attachment-manifest.ts";
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import { parseStoredDraft, type StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
 import {
@@ -38,10 +33,7 @@ const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-type ReadDurableComposerDraft = DurableComposerDraft & {
-  writeId: string;
-  goalAttachments?: DurableComposerDraftAttachment[];
-};
+type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 
 type DurableComposerDraftReadResult =
   | { status: "found"; draft: ReadDurableComposerDraft; pendingDictationIds?: readonly string[] }
@@ -115,7 +107,6 @@ function isActiveDraft(record: StoredDurableComposerDraft): boolean {
     record.modelSelection ||
     record.permissionMode ||
     record.attachments.length > 0 ||
-    (record.attachmentManifest && composerAttachmentIds(record.attachmentManifest).length > 0) ||
     record.questionDrafts?.length ||
     record.selectionAnnotations?.length,
   );
@@ -134,8 +125,6 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     modelSelection: undefined,
     permissionMode: undefined,
     attachments: [],
-    attachmentManifest: undefined,
-    goalAttachments: undefined,
     questionDrafts: undefined,
     updatedAt: now,
     writeId: `fence:${revision}`,
@@ -491,8 +480,6 @@ export async function readDurableComposerDraft(
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
-        ...(current.goalAttachments?.length ? { goalAttachments: current.goalAttachments } : {}),
-        ...(current.attachmentManifest ? { attachmentManifest: current.attachmentManifest } : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -555,12 +542,27 @@ export async function writeDurableComposerDraft(
     expectedRevision: number;
     expectedWriteId?: string;
     expectedWriteIds?: readonly string[];
-    preserveAttachments?: true;
-    replaceAttachmentIds?: readonly string[];
     writeId: string;
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
+  const payloadBytes = draft.attachments.reduce((total, attachment) => {
+    return total + attachment.blob.size;
+  }, 0);
+  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
+    const fallbackResult = await writeDurableComposerDraft(
+      scope,
+      { ...draft, attachments: [] },
+      options,
+    );
+    return fallbackResult.status === "persisted"
+      ? {
+          status: "payload-too-large",
+          revision: fallbackResult.revision,
+          writeId: fallbackResult.writeId,
+        }
+      : fallbackResult;
+  }
   return withDraftStore(async (store) => {
     const key = recordKey(scope);
     const current = parseStoredDraft(await requestResult(store.get(key)));
@@ -593,57 +595,6 @@ export async function writeDurableComposerDraft(
     const remaining = consumption
       ? pending.filter((id) => id !== consumption.recordingId)
       : pending;
-    const previous = new Map(
-      current &&
-        [...current.attachments, ...(current.goalAttachments ?? [])].map((attachment, index) => {
-          const draftId = durableComposerAttachmentId(attachment, index, current.writeId);
-          return [draftId, { ...attachment, draftId }] as const;
-        }),
-    );
-    const incoming = new Map(
-      draft.attachments.map((attachment) => [attachment.draftId, attachment]),
-    );
-    const previousVisible =
-      current?.attachmentManifest?.visible ??
-      current?.attachments.map((attachment, index) =>
-        durableComposerAttachmentId(attachment, index, current.writeId),
-      ) ??
-      [];
-    const previousOriginal = current?.attachmentManifest?.original ?? previousVisible;
-    const replaced = new Set(options.replaceAttachmentIds);
-    const retainedReference = (id: string) => !replaced.has(id) || incoming.has(id);
-    const manifest = options.preserveAttachments
-      ? {
-          visible: [
-            ...new Set([
-              ...(draft.goalMode?.action === "edit"
-                ? previousVisible.filter(retainedReference)
-                : [...previousOriginal, ...previousVisible].filter(retainedReference)),
-              ...[...incoming.keys()].filter((id): id is string => id !== undefined),
-            ]),
-          ],
-          ...(draft.goalMode?.action === "edit"
-            ? { original: previousOriginal.filter(retainedReference) }
-            : {}),
-        }
-      : draft.attachmentManifest;
-    const desired = manifest ? composerAttachmentIds(manifest) : [];
-    const matching = (lookup: (id: string) => DurableComposerDraftAttachment | undefined) =>
-      desired.flatMap((id) => lookup(id) ?? []);
-    const attachments = manifest
-      ? matching((id) => incoming.get(id) ?? previous.get(id))
-      : draft.attachments;
-    const oversized =
-      attachments.reduce((total, { blob }) => total + blob.size, 0) >
-      MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
-    const retained = oversized ? matching((id) => previous.get(id)) : attachments;
-    const visibleIds = manifest && new Set(manifest.visible);
-    const visible: DurableComposerDraftAttachment[] = [];
-    const goalAttachments: DurableComposerDraftAttachment[] = [];
-    for (const attachment of retained) {
-      const isVisible = !visibleIds || (attachment.draftId && visibleIds.has(attachment.draftId));
-      (isVisible ? visible : goalAttachments).push(attachment);
-    }
     const record: StoredDurableComposerDraft = {
       key,
       ownerKey: ownerKey(scope),
@@ -660,9 +611,7 @@ export async function writeDurableComposerDraft(
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-      attachments: visible,
-      ...(goalAttachments.length ? { goalAttachments } : {}),
-      ...(manifest ? { attachmentManifest: manifest } : {}),
+      attachments: draft.attachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length
@@ -675,12 +624,8 @@ export async function writeDurableComposerDraft(
     await pruneOwnerRecords(store, record.ownerKey, now);
     await transactionComplete(store.transaction);
     notifyDurableComposerDraftChanges();
-    return {
-      status: oversized ? "payload-too-large" : "persisted",
-      revision: draft.revision,
-      writeId: options.writeId,
-    };
-  }, options.preserveAttachments);
+    return { status: "persisted", revision: draft.revision, writeId: options.writeId };
+  });
 }
 
 export async function retireDurableComposerDraft(

@@ -10,6 +10,6 @@ export function setSelectedChatSessionArchived(state: ChatPageHost, archived: bo
     state.chatGoalDraftMode = null;
     state.chatReplyTarget = null;
     state.chatAttachments = [];
-    state.composerDraftChanged?.("replace");
+    state.composerDraftChanged?.();
   }
 }

@@ -26,7 +26,6 @@ const readOnly = {
 it.each([
   { action: "toolbar", message: "next prompt" },
   { action: "typed", message: "/stop" },
-  { action: "failed recovery", message: "/stop" },
   { action: "read-only", message: "/stop" },
   { action: "offline", message: "/stop" },
 ] as const)("handles a stop during a run via $action ($message)", async ({ action, message }) => {
@@ -37,9 +36,6 @@ it.each([
     chatMessage: message,
     ...(action === "read-only" ? readOnly : {}),
   });
-  if (action === "failed recovery") {
-    host.waitForSubmissionAttachments = async () => false;
-  }
   await (action === "toolbar"
     ? handleAbortChat(host, { preserveDraft: true, scope: "session" })
     : handleSendChat(host));
@@ -61,26 +57,6 @@ it.each([
   }
   expect(host.chatMessage).toBe(action === "toolbar" || action === "read-only" ? message : "");
   expect(host.chatRunId).toBe("run-main");
-});
-
-it("consumes a staged paste when a leading Stop uses composed input", async () => {
-  const host = makeChatHost({
-    requestHandlers: { "sessions.abort": { status: "aborted" } },
-    chatRunId: "run-main",
-    chatMessage: "/stop",
-    chatAttachments: [
-      {
-        id: "paste",
-        origin: "paste",
-        mimeType: "text/plain",
-        dataUrl: "data:text/plain;base64,a2VlcA==",
-      },
-    ],
-  });
-  await handleSendChat(host);
-  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
-  expect(host.chatAttachments).toEqual([]);
-  expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe("/stop\n\nkeep");
 });
 
 it("stops from the inline slash menu without discarding the surrounding draft", async () => {

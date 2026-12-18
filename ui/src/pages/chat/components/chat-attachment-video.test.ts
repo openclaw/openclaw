@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ChatGoalDraftMode } from "../../../lib/chat/chat-types.ts";
 import * as toast from "../../../lib/toast.ts";
-import { goalEditAttachmentReads } from "../chat-goal-attachment-checkpoint.ts";
 import { createAttachmentDraft } from "./chat-attachment-preparation.test-support.ts";
 import type { VideoCompressionRequest, VideoCompressionResponse } from "./chat-attachment-video.ts";
 import { appendChatAttachmentFiles } from "./chat-attachments.ts";
@@ -71,7 +69,7 @@ it("keeps consent optional, reserves remaining batch bytes, and leaves small fil
   appendChatAttachmentFiles([file(30, "notes.txt", "")], props);
   expect(appendChatAttachmentFiles([video()], props)).toBe(1);
   const entry = reads.project(attachments())[1]!;
-  expect(entry).toMatchObject({ preparation: "offer", selection: { reservedBytes: 70 } });
+  expect(entry).toMatchObject({ preparation: "offer", reservedBytes: 70 });
   expect(reads.pendingReads).toBe(1);
   expect(EncoderWorker.jobs).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(60_000);
@@ -201,43 +199,4 @@ it("reports a full batch without restarting the failed encoder", async () => {
   expect(entry.state).toBe("error");
   expect(reads.pendingReads).toBe(0);
   expect(EncoderWorker.jobs).toHaveLength(1);
-});
-
-it("reuses the held batch reservation when retrying an original Goal video", async () => {
-  draft.dispose();
-  draft = createAttachmentDraft({ maxBytes: 80, maxImageBytes: 80, maxBatchBytes: 80 });
-  const { reads, entry, worker, attachments, props } = await encoding();
-  const goal: ChatGoalDraftMode = {
-    action: "edit",
-    goalId: "goal",
-    previousDraft: { chatMessage: "Review the recording" },
-  };
-  goalEditAttachmentReads.set(goal, reads.checkpoint(attachments()));
-  reads.retarget(
-    {
-      getAttachments: attachments,
-      onAttachmentsChange: props.onAttachmentsChange!,
-      onPendingReadsChange: props.onPendingReadsChange,
-    },
-    vi.fn(),
-    { goalMode: () => goal, missingAttachments: () => [] },
-  );
-  worker.reply({ type: "error", reason: "failed" });
-  await vi.waitFor(() => expect(entry.state).toBe("error"));
-  expect(reads.pendingReads).toBe(0);
-  expect(appendChatAttachmentFiles([file(1, "extra.txt", "text/plain")], props)).toBe(0);
-  entry.compress?.();
-  await vi.waitFor(() => expect(EncoderWorker.jobs).toHaveLength(2));
-  const retried = EncoderWorker.jobs[1]!;
-  expect(retried.request?.maxBytes).toBe(80);
-  ready(retried, 80);
-  await vi.waitFor(() => expect(reads.pendingReads).toBe(0));
-  expect(attachments()).toEqual([
-    expect.objectContaining({
-      id: entry.attachment.id,
-      fileName: "screen.webm",
-      sizeBytes: 80,
-    }),
-  ]);
-  expect(appendChatAttachmentFiles([file(1, "extra.txt", "text/plain")], props)).toBe(0);
 });

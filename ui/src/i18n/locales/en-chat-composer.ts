@@ -63,7 +63,6 @@ const catalog = {
       browserAnnotationRegion: "{count} marked region",
       browserAnnotationRegions: "{count} marked regions",
       browserAnnotationRemoved: "Browser annotation removed.",
-      browserAnnotationLimit: "This annotation exceeds the message limit. Remove it to continue.",
       browserAnnotationUndoUnavailable:
         "Couldn’t restore the annotation. It would put this message over the browser annotation limit.",
       preparingAttachments: "Preparing attachments…",
@@ -343,9 +342,6 @@ const catalog = {
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Couldn’t attach this file. Try adding it again.",
-      savedFileUnavailable:
-        "This saved attachment is unavailable. Remove it and reattach the original before sending.",
-      uploadsDisabled: "File uploads are disabled. Remove this attachment to continue.",
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge:
         "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",

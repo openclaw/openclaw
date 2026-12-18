@@ -80,7 +80,6 @@ export function loadCapturedChatComposerState(
       !session ||
       (!draft &&
         session.draftAttachmentVersion === undefined &&
-        session.draftAttachmentManifest === undefined &&
         !session.goalMode &&
         !session.replyTarget &&
         !session.queue?.length)
@@ -92,7 +91,6 @@ export function loadCapturedChatComposerState(
       snapshot: {
         draft,
         attachmentVersion: session.draftAttachmentVersion,
-        attachmentManifest: session.draftAttachmentManifest,
         mentions: session.draftMentions,
         goalMode: restoreGoalDraft(session),
         replyTarget: session.replyTarget,
@@ -154,11 +152,7 @@ export function draftMetadata(
   goalMode?: ChatComposerPersistOptions["goalMode"],
   replyTarget?: ChatComposerPersistOptions["replyTarget"],
 ) {
-  return JSON.stringify([
-    mentions ?? [],
-    goalMode?.action === "edit" ? storeGoalDraft(goalMode) : goalMode,
-    replyTarget,
-  ]);
+  return JSON.stringify([mentions ?? [], goalMode, replyTarget]);
 }
 
 export function persistCapturedChatComposerStateResult(
@@ -199,11 +193,9 @@ export function persistCapturedChatComposerStateResult(
       Object.hasOwn(options, "mentions") ? options.mentions : state.chatMentions,
     );
     const attachmentVersion = incognito ? undefined : options.attachmentVersion;
-    const attachmentManifest = incognito ? undefined : options.attachmentManifest;
     const metadata = draftMetadata(mentions, goalMode, replyTarget);
     const matchesDraftMetadata = (saved: typeof session) =>
       saved?.draftAttachmentVersion === attachmentVersion &&
-      JSON.stringify(saved?.draftAttachmentManifest) === JSON.stringify(attachmentManifest) &&
       draftMetadata(
         saved?.draftMentions,
         restoreGoalDraft(saved ?? undefined),
@@ -240,7 +232,6 @@ export function persistCapturedChatComposerStateResult(
       ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
       draftRevision,
       draftAttachmentVersion: attachmentVersion,
-      draftAttachmentManifest: attachmentManifest,
       ...(session?.queue?.length ? { queue: session.queue } : {}),
       updatedAt: Date.now(),
     };

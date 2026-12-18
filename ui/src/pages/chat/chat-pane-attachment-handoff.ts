@@ -10,7 +10,6 @@ import {
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import type { ChatComposerRecoveryOwner } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -22,7 +21,6 @@ import {
   isChatComposerOwnerCurrent,
   type captureChatComposerOwner,
 } from "./composer-persistence-state.ts";
-import type { ChatComposerPersistence } from "./composer-persistence.ts";
 import { connectCreatedComposerQueue } from "./creation-composer-recovery.ts";
 import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { publishQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -34,9 +32,11 @@ export type ChatAttachmentGatewayOwner = ApplicationContext["gateway"]["snapshot
 type ComposerPresentation = {
   state: () => ChatPageHost | undefined;
   owner: () => ChatAttachmentGatewayOwner;
-  persistence: ChatComposerPersistence;
+  presentationOwner: () => ReturnType<typeof captureChatComposerOwner> | undefined;
   region: () => ChatInputRegion;
   presented: () => boolean;
+  pause: () => void;
+  resume: (restore?: boolean) => void;
   takeAttachmentReads: () => ChatAttachmentReadLifecycle;
   adoptAttachmentReads: (reads: ChatAttachmentReadLifecycle) => void;
 };
@@ -99,8 +99,7 @@ export class ChatPaneComposerHandoff {
     const source = this.otherRegion(scope).find((candidate) => candidate.ownsComposer);
     source?.transferTo(this);
     if (!this.ownsComposer) {
-      this.host.persistence.restore();
-      this.host.persistence.start();
+      this.host.resume(true);
       this.ownsComposer = true;
     }
     this.scope = scope;
@@ -128,7 +127,6 @@ export class ChatPaneComposerHandoff {
       state.chatMentions = transfer.mentions;
       state.chatAttachments = transfer.attachments;
       this.host.adoptAttachmentReads(transfer.reads);
-      this.host.persistence.schedule("replace");
     }
     return connectCreatedComposerQueue(this.context, state, transfer);
   }
@@ -180,7 +178,7 @@ export class ChatPaneComposerHandoff {
 
   private currentScope(): ComposerOwnerScope | null {
     const state = this.host.state();
-    const captured = this.host.persistence.presentationOwner;
+    const captured = this.host.presentationOwner();
     if (
       state &&
       captured?.recoveryScope &&
@@ -238,8 +236,8 @@ export class ChatPaneComposerHandoff {
     if (!sourceState || !targetState || !this.matchesScope(target.currentScope())) {
       return;
     }
-    this.host.persistence.stop();
-    target.host.persistence.stop();
+    this.host.pause();
+    target.host.pause();
     const attachments = sourceState.chatAttachments;
     const fallbacks = sourceState.chatComposerFallbackByScope;
     releaseDisplacedChatAttachmentPayloads(
@@ -277,7 +275,7 @@ export class ChatPaneComposerHandoff {
     target.ownsComposer = true;
     target.custody = this.custody;
     target.scope = target.currentScope();
-    target.host.persistence.start(this.host.persistence.captureAttachmentCustody());
+    target.host.resume();
     publishQueuedMessageEdit(sourceState);
     publishQueuedMessageEdit(targetState);
     sourceState.composerDraftChanged?.();
@@ -298,10 +296,10 @@ export function restorePaneStagedAttachments(
   paneId: string,
   state: ChatPageHost,
   owner: ChatAttachmentGatewayOwner,
-) {
+): void {
   const restored = context.chatAttachmentHandoff.consume(handoffKey(paneId, state, owner));
   if (!restored) {
-    return undefined;
+    return;
   }
   const current =
     restored.draftRevision === undefined ||
@@ -337,7 +335,6 @@ export function restorePaneStagedAttachments(
       ...Object.values(state.chatComposerFallbackByScope).map((fallback) => fallback.attachments),
     ],
   );
-  return current ? restored : undefined;
 }
 
 export function preparePaneStagedAttachments(
@@ -347,8 +344,6 @@ export function preparePaneStagedAttachments(
   owner: ChatAttachmentGatewayOwner,
   draftRevision: number,
   presentationOwner?: ReturnType<typeof captureChatComposerOwner>,
-  persistence?: ChatComposerPersistence,
-  reads?: ChatAttachmentReadLifecycle,
 ): void {
   if (
     presentationOwner &&
@@ -370,8 +365,6 @@ export function preparePaneStagedAttachments(
     goalMode: state.chatGoalDraftMode,
     replyTarget: state.chatReplyTarget,
     draftRevision,
-    attachmentCustody: persistence?.captureAttachmentCustody(),
-    attachmentReads: reads?.checkpoint(state.chatAttachments),
     incognito: isIncognitoComposerScope(
       state,
       resolveUiConversationIdentity(state, state.sessionKey),
@@ -397,41 +390,20 @@ export function replacePaneStagedAttachmentGatewayOwner(
   state: ChatPageHost | undefined,
   previousOwner: ChatAttachmentGatewayOwner,
   nextOwner: ChatAttachmentGatewayOwner,
-  persistence: ChatComposerPersistence,
-  reads?: ChatAttachmentReadLifecycle,
 ): ChatAttachmentGatewayOwner {
   if (!nextOwner || previousOwner === nextOwner) {
     return previousOwner;
   }
   if (state) {
-    const isBrowserAnnotation = (attachment: ChatAttachment) =>
-      Boolean(attachment.browserAnnotation);
-    reads?.retireBrowserAnnotations();
-    persistence.retireUnresolvedAttachments(isBrowserAnnotation);
     const dropAnnotations = (attachments: readonly ChatAttachment[]) => {
-      releaseChatAttachmentPayloads(attachments.filter(isBrowserAnnotation));
-      return attachments.filter((attachment) => !isBrowserAnnotation(attachment));
-    };
-    const dropGoalAnnotations = (mode: ChatPageHost["chatGoalDraftMode"]) => {
-      if (mode?.action !== "edit") {
-        return;
-      }
-      if (mode.previousDraft.chatAttachments) {
-        mode.previousDraft.chatAttachments = dropAnnotations(mode.previousDraft.chatAttachments);
-      }
-      const slots = goalEditAttachmentReads.get(mode);
-      if (slots?.some(({ selection }) => selection?.browserAnnotation)) {
-        goalEditAttachmentReads.set(
-          mode,
-          slots.filter(({ selection }) => !selection?.browserAnnotation),
-        );
-      }
+      releaseChatAttachmentPayloads(
+        attachments.filter((attachment) => attachment.browserAnnotation),
+      );
+      return attachments.filter((attachment) => !attachment.browserAnnotation);
     };
     state.chatAttachments = dropAnnotations(state.chatAttachments);
-    dropGoalAnnotations(state.chatGoalDraftMode);
     for (const fallback of Object.values(state.chatComposerFallbackByScope)) {
       fallback.attachments = dropAnnotations(fallback.attachments);
-      dropGoalAnnotations(fallback.goalMode);
     }
     state.composerDraftChanged?.();
   }

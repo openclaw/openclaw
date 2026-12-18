@@ -7,8 +7,10 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { canAdmitBrowserAnnotation } from "./browser-annotation-admission.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { dataImageClipboardFile } from "./components/chat-attachment-image.ts";
-import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
+import {
+  chatAttachmentBatchBytes,
+  resolveChatAttachmentLimits,
+} from "./components/chat-attachment-admission.ts";
 import { chatAttachmentFromDataUrl } from "./components/chat-attachments.ts";
 
 export function focusBrowserAnnotationComposerAfterUpdate(host: {
@@ -26,17 +28,10 @@ export function receiveBrowserAnnotation(
   state: ChatPageHost | null | undefined,
   active: boolean,
   event: Event,
-  destination: Parameters<ChatAttachmentReadLifecycle["waitForAdmission"]>[1] & {
-    attachmentReads: ChatAttachmentReadLifecycle;
-  },
+  pendingReadBytes: number,
+  replaceAttachments: (attachments: ChatPageHost["chatAttachments"]) => void,
 ): boolean {
-  if (
-    !state ||
-    !active ||
-    destination.readSignal?.aborted ||
-    event.defaultPrevented ||
-    !(event instanceof CustomEvent)
-  ) {
+  if (!state || !active || event.defaultPrevented || !(event instanceof CustomEvent)) {
     return false;
   }
   if (!uploadsEnabled(state.uploadConfig)) {
@@ -52,45 +47,32 @@ export function receiveBrowserAnnotation(
   ) {
     return false;
   }
-  const reads = destination.attachmentReads;
-  const attachments = state.chatAttachments;
-  if (!canAdmitBrowserAnnotation(reads.annotationAttachments(attachments), detail.modelContext)) {
+  if (!canAdmitBrowserAnnotation(state.chatAttachments, detail.modelContext)) {
     (event as BrowserAnnotationEvent).rejection = "limit";
     return false;
   }
-  const browserAnnotation = {
-    modelContext: detail.modelContext,
-    title: detail.card.title,
-    displayUrl: detail.card.displayUrl,
-    markedRegionCount: detail.card.markedRegionCount,
-    inspectedElement: detail.card.inspectedElement,
-  };
-  const fileName = detail.fileName || "annotation";
-  const stagedBytes = reads.stagedBytes(attachments, destination.attachmentLimits);
-  if (!Number.isFinite(stagedBytes)) {
-    const parsed = dataImageClipboardFile(
-      detail.dataUrl,
-      fileName.replace(/\.[a-z0-9]+$/i, "") || "image",
-    );
-    if (
-      !parsed ||
-      !reads.waitForAdmission([{ file: parsed.file, browserAnnotation }], destination)
-    ) {
-      return false;
-    }
-    event.preventDefault();
-  } else {
-    const attachment = chatAttachmentFromDataUrl(
-      detail.dataUrl,
-      fileName,
-      destination.attachmentLimits,
-      stagedBytes,
-    );
-    if (!attachment) {
-      return false;
-    }
-    event.preventDefault();
-    destination.onAttachmentsChange([...attachments, { ...attachment, browserAnnotation }]);
+  const attachment = chatAttachmentFromDataUrl(
+    detail.dataUrl,
+    detail.fileName || "annotation",
+    resolveChatAttachmentLimits(state.hello?.policy),
+    chatAttachmentBatchBytes(state.chatAttachments) + pendingReadBytes,
+  );
+  if (!attachment) {
+    return false;
   }
+  event.preventDefault();
+  replaceAttachments([
+    ...state.chatAttachments,
+    {
+      ...attachment,
+      browserAnnotation: {
+        modelContext: detail.modelContext,
+        title: detail.card.title,
+        displayUrl: detail.card.displayUrl,
+        markedRegionCount: detail.card.markedRegionCount,
+        inspectedElement: detail.card.inspectedElement,
+      },
+    },
+  ]);
   return true;
 }

@@ -66,6 +66,7 @@ import {
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
+import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
 import { stageChatSelectionComment } from "./components/chat-selection-attachment.ts";
@@ -170,8 +171,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.state,
       this.stagedAttachmentGatewayOwner,
       nextOwner,
-      this.chatState.composerPersistence,
-      this.chatState.attachmentReads,
     );
   }
 
@@ -222,7 +221,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         state,
         this.active && this.presented,
         event,
-        this.chatState.attachmentInputProps(state),
+        this.chatState.attachmentReads.pendingBytes(
+          resolveChatAttachmentLimits(state.hello?.policy),
+        ),
+        this.chatState.attachmentInputProps(state).onAttachmentsChange,
       )
     ) {
       return;
@@ -435,21 +437,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
     chatState.composerPersistence.restore({ preserveCurrent: true });
     const sessionHandoff = this.takeSessionHandoff(pageState.sessionKey);
-    const custody = restorePaneStagedAttachments(
-      this.context,
-      this.paneId,
-      pageState,
-      mountGatewayOwner,
-    );
-    chatState.composerPersistence.start(custody?.attachmentCustody);
-    if (custody?.attachmentReads) {
-      pageState.chatAttachments = chatState.attachmentReads.restoreCheckpoint(
-        custody.attachmentReads,
-        pageState.chatAttachments,
-        new Set(),
-        chatState.attachmentInputProps(pageState),
-      );
-    }
+    restorePaneStagedAttachments(this.context, this.paneId, pageState, mountGatewayOwner);
+    chatState.composerPersistence.start();
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }
@@ -590,11 +579,18 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const composerPresentation = new ChatPaneComposerHandoff(this.context, {
       state: () => this.state,
       owner: () => this.stagedAttachmentGatewayOwner,
-      persistence: this.chatState.composerPersistence,
+      presentationOwner: () => this.chatState.composerPersistence.presentationOwner,
       region: () => this.inputRegion,
       presented: () => this.selected && this.presented,
+      pause: () => this.chatState.composerPersistence.stop(),
       takeAttachmentReads: () => this.chatState.takeAttachmentReads(),
       adoptAttachmentReads: (reads) => this.chatState.adoptAttachmentReads(reads, pageState),
+      resume: (restore) => {
+        if (restore) {
+          this.chatState.composerPersistence.restore();
+        }
+        this.chatState.composerPersistence.start();
+      },
     });
     this.composerPresentation = composerPresentation;
     pageState.captureComposerRecoveryOwner = () => composerPresentation.captureOwner();
@@ -746,8 +742,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           this.stagedAttachmentGatewayOwner,
           this.chatState.composerPersistence.draftRevision,
           this.chatState.composerPersistence.presentationOwner,
-          this.chatState.composerPersistence,
-          this.chatState.attachmentReads,
         );
       }
     }

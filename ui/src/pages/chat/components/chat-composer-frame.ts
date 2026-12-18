@@ -21,15 +21,12 @@ import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
 import { hasTerminalRunStatus, type readComposerRunProgress } from "../chat-run-working.ts";
-import { chatCommandRetention, retainsAttachment } from "../chat-send-composer.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import { normalizeChatComposerDraft } from "../composer-draft.ts";
 import type {
   ComposerMicrophoneOwner,
   MicrophonePickerProps,
 } from "../composer-microphone-picker.ts";
-import { foldPastedTextAttachments } from "../pasted-text-card.ts";
-import { isChatStopCommand } from "../run-lifecycle.ts";
 import { createComposerDictationOptions } from "./chat-composer-dictation-options.ts";
 import {
   adjustTextareaHeight,
@@ -240,26 +237,6 @@ export function createChatComposerContext(
     questionPanelProps.model.collapsed;
 
   const recalling = () => state.pendingRecallRevision === state.editRevision;
-  const pendingMaterialConsumed = (draft: string) => {
-    if ((props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0) {
-      return false;
-    }
-    const attachments = props.getAttachments?.() ?? props.attachments ?? [];
-    const text = foldPastedTextAttachments(draft, attachments).text;
-    if (!goalComposer.active && isChatStopCommand(text)) {
-      return false;
-    }
-    const entries = props.attachmentReads?.project(attachments);
-    const retention = goalComposer.active ? "none" : chatCommandRetention(parseSlashCommand(text));
-    return (
-      !entries?.some((entry) => entry.state === "waiting" || entry.state === "reading") ||
-      entries.some(
-        (entry) =>
-          (entry.state === "waiting" || entry.state === "reading") &&
-          !retainsAttachment(retention, entry.attachment),
-      )
-    );
-  };
   const canSubmitDraft = (draft: string) =>
     props.canSend &&
     (!props.modelRequiredReason ||
@@ -271,7 +248,7 @@ export function createChatComposerContext(
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
-    !pendingMaterialConsumed(draft) &&
+    (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||
       !draft.trimStart().startsWith("/") ||
       normalizeLowercaseStringOrEmpty(draft) === "/stop");

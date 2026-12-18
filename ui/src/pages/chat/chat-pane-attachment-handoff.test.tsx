@@ -10,7 +10,6 @@ import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -30,7 +29,7 @@ import {
   restorePaneStagedAttachments,
 } from "./chat-pane-attachment-handoff.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
-import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -42,7 +41,6 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentControlsProps } from "./components/chat-attachment-controls.types.ts";
 import { createChatAttachmentInputHandle } from "./components/chat-attachment-inputs.ts";
 import { ChatAttachmentInputs } from "./components/chat-attachment-inputs.tsx";
-import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { AttachmentPreview } from "./components/chat-attachments.tsx";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
@@ -145,11 +143,18 @@ describe("cross-region Home composer ownership", () => {
     const handoff = new ChatPaneComposerHandoff(context, {
       state: () => current,
       owner: () => view.owner,
-      persistence,
+      presentationOwner: () => persistence.presentationOwner,
       region: () => region,
       presented: () => view.presented,
+      pause: () => persistence.stop(),
       takeAttachmentReads: () => controller.takeAttachmentReads(),
       adoptAttachmentReads: (reads) => controller.adoptAttachmentReads(reads, current),
+      resume: (restore) => {
+        if (restore) {
+          persistence.restore();
+        }
+        persistence.start();
+      },
     });
     current.captureComposerRecoveryOwner = () => handoff.captureOwner();
     disposals.push(() => {
@@ -546,55 +551,6 @@ describe("cross-region Home composer ownership", () => {
       expect(returned.current.chatMessage).toBe("Keep this draft and file");
     },
   );
-
-  it("restarts a removed goal draft file in the pane that takes over the composer", async () => {
-    const client = createTestGatewayClient(async () => ({}));
-    const source = createTestChatPane({ client });
-    const target = createTestChatPane({ client });
-    const context = source.pane.context;
-    const createPresentation = (pane: typeof source, region: "page" | "dock") => {
-      const controller = getPaneTestRuntime(pane.pane).chatState;
-      const handoff = new ChatPaneComposerHandoff(context, {
-        state: () => pane.state,
-        owner: () => client,
-        persistence: controller.composerPersistence,
-        region: () => region,
-        presented: () => true,
-        takeAttachmentReads: () => controller.takeAttachmentReads(),
-        adoptAttachmentReads: (reads) => controller.adoptAttachmentReads(reads, pane.state),
-      });
-      disposals.push(() => handoff.dispose());
-      return { controller, handoff };
-    };
-    const { controller } = createPresentation(source, "page");
-    const dock = createPresentation(target, "dock");
-    const readers: FileReader[] = [];
-    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
-      readers.push(this);
-    });
-    const input = controller.attachmentInputProps(source.state);
-    appendChatAttachmentFiles(
-      [new File(["original bytes"], "original.txt", { type: "text/plain" })],
-      input,
-    );
-    expect(controller.attachmentReads.pendingReads).toBe(1);
-    controller.setGoalDraftMode({
-      action: "edit",
-      goalId: "goal",
-      previousDraft: { chatMessage: "Draft" },
-    });
-    controller.attachmentReads.remove(controller.attachmentReads.project([])[0]!);
-    dock.handoff.claim();
-    expect(target.state.chatGoalDraftMode?.action).toBe("edit");
-    dock.controller.setGoalDraftMode(null);
-    expect(dock.controller.attachmentReads.pendingReads).toBe(1);
-    await expect.poll(() => readers.length).toBe(2);
-    const dataUrl = `data:text/plain;base64,${btoa("original bytes")}`;
-    Object.defineProperty(readers[1]!, "result", { value: dataUrl });
-    readers[1]!.dispatchEvent(new ProgressEvent("load"));
-    expect(target.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([dataUrl]);
-    expect(source.state.chatAttachments).toEqual([]);
-  });
 
   it.each(["text", "attachment"] as const)(
     "recovers a failed command through the current owner (%s)",
