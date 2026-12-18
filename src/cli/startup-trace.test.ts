@@ -57,23 +57,42 @@ it.each(["gateway", "status"])("foreground progress: %s", async (command) => {
   }
 });
 
-it.each(["resolve", "reject"] as const)(
-  "reports slow state upgrade until it settles: %s",
-  async (outcome) => {
+it.each(
+  [
+    {
+      phase: "cli.bootstrap.state-upgrade",
+      intervalMs: 30_000,
+      notice: "state upgrade still running:",
+    },
+    {
+      phase: "cli.bootstrap.admission.state-snapshot",
+      intervalMs: 5_000,
+      notice: "Checking configuration and saved accounts:",
+    },
+  ].flatMap(({ phase, intervalMs, notice }) =>
+    (["resolve", "reject"] as const).map((outcome) => ({ phase, intervalMs, notice, outcome })),
+  ),
+)(
+  "reports slow $phase until it settles: $outcome",
+  async ({ phase, intervalMs, notice, outcome }) => {
     vi.useFakeTimers();
     vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "gateway", "run"]);
     const entered = createDeferredCore();
     const done = createDeferredCore<string>();
-    const result = measureGatewayBootstrapStep("cli.bootstrap.state-upgrade", () => {
+    const read = () => {
       entered.resolve();
       return done.promise;
-    });
+    };
+    const result = measureGatewayBootstrapStep(phase, () =>
+      phase === "cli.bootstrap.admission.state-snapshot"
+        ? measureGatewayBootstrapStep("cli.bootstrap.admission.plugin-config", read)
+        : read(),
+    );
     const observed = result.catch((error: unknown) => error);
     await entered.promise;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(messages().filter((line) => line.includes("state upgrade still running:"))).toHaveLength(
-      1,
-    );
+    await vi.advanceTimersByTimeAsync(intervalMs);
+    expect(messages().filter((line) => line.includes("elapsed"))).toHaveLength(1);
+    expect(messages().at(-1)).toContain(notice);
     if (outcome === "resolve") {
       done.resolve("ready");
       await expect(observed).resolves.toBe("ready");

@@ -133,12 +133,18 @@ export async function measureGatewayBootstrapStep<T>(
   const { formatConsoleDiagnosticLine } = await import("../logging/json-console-line.js");
   const starting = `[gateway] startup ${progressEnabled ? "phase" : "trace"}: ${name} starting total=${startedAt.toFixed(1)}ms`;
   process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message: starting })}\n`);
+  const configAdmission = name === "cli.bootstrap.admission.state-snapshot";
   const progress =
-    name === "cli.bootstrap.state-upgrade"
-      ? setInterval(() => {
-          const message = `[gateway] state upgrade still running: ${name}, ${(performance.now() - startedAt).toFixed(1)}ms elapsed`;
-          process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message })}\n`);
-        }, 30_000).unref()
+    name === "cli.bootstrap.state-upgrade" || configAdmission
+      ? setInterval(
+          () => {
+            const message = configAdmission
+              ? `[gateway] Checking configuration and saved accounts: ${Math.floor((performance.now() - startedAt) / 1000)}s elapsed`
+              : `[gateway] state upgrade still running: ${name}, ${(performance.now() - startedAt).toFixed(1)}ms elapsed`;
+            process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message })}\n`);
+          },
+          configAdmission ? 5_000 : 30_000,
+        ).unref()
       : undefined;
   let result: T;
   try {

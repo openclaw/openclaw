@@ -20,6 +20,11 @@ automatically. On a normal update, plugin maintenance runs after the new Gateway
 is ready. Node-only package installs without a local Gateway keep updating
 through their package manager. See [Updating](/install/updating).
 
+During long update steps, the CLI prints elapsed-time progress about every five
+seconds. Foreground Gateway startup also reports when configuration and saved-account
+checks are still running.
+`openclaw update --json` does not print these text progress updates.
+
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.
 See the [database protection policy](/install/updating).
@@ -646,7 +651,7 @@ private recovered copy and acquires current ownership before allowing SQLite to
 repair the source. Ordinary update and status reads do not perform that repair.
 Repairing preparation-only metadata never enables activation.
 
-The [immutable update design](/reference/team-immutable-update-design#three-proposed-prs)
+The [immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#three-proposed-prs)
 records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
@@ -891,7 +896,7 @@ run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
 Doctor does not recheck migrations the switch completed or scan an already-current
 database. On other prepared updates, run Doctor separately if you need full
 checks during Doctor migrations, then update without the flag. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
