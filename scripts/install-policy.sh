@@ -75,11 +75,16 @@ warn_node_security_patch() {
     [[ "${NODE_SECURITY_WARNING_PRINTED:-0}" != 1 ]] || return 0
     [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
     major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
-    if { ((major == 24)) && ((minor < 24)); } ||
-        { ((major == 26)) && { ((minor < 15)) || ((minor == 15 && patch < 1)); }; }; then
-        printf '%s\n' "SECURITY WARNING: Node.js ${version} is below the recommended security patch level and misses Node.js security fixes, including the critical JSON.parse memory corruption (CVE-2026-143945) on Node 26 before 26.15.1. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. Continuing with this compatible runtime." >&2
-        NODE_SECURITY_WARNING_PRINTED=1
+    local risk="is affected by critical JSON.parse memory corruption (CVE-2026-143945)" upgrade="Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+    if ((major == 24 && minor < 24)); then
+        risk="misses the December 9, 2026 Node.js security fixes"
+    elif [[ "$version" =~ ^27\.0\.0-alpha\.0\.[0-3]\.[0-9]+(\+|$) ]]; then
+        upgrade="Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+    elif ((major != 26 || minor > 15 || (minor == 15 && patch >= 1))); then
+        return 0
     fi
+    printf '%s\n' "SECURITY WARNING: Node.js ${version} is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime." >&2
+    NODE_SECURITY_WARNING_PRINTED=1
     return 0
 }
 

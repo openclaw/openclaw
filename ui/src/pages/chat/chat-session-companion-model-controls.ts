@@ -1,5 +1,4 @@
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { normalizeChatFastModeInput } from "../../lib/chat/model-select-state.ts";
 import type {
   ChatSessionCompanionModelSelection,
   ChatSessionCompanionThread,
@@ -27,16 +26,6 @@ export function createSideChatModelControlProps(params: {
     catalog = sourceCatalog.map(({ runtimeChoices: _runtimeChoices, ...entry }) => entry);
     sideChatCatalogs.set(sourceCatalog, catalog);
   }
-  const modelRef = selection.model || companion.defaultModel || "";
-  const separator = modelRef.indexOf("/");
-  const effective =
-    separator > 0
-      ? { provider: modelRef.slice(0, separator), model: modelRef.slice(separator + 1) }
-      : { model: modelRef || undefined };
-  const entry = catalog.find(
-    (candidate) => candidate.provider === effective.provider && candidate.id === effective.model,
-  );
-  const target = { model: effective.model, modelProvider: effective.provider };
   return {
     activeRunId: null,
     agentDefaultModel: companion.defaultModel,
@@ -52,15 +41,7 @@ export function createSideChatModelControlProps(params: {
     selectedSession: undefined,
     sessionsResult: null,
     stream: null,
-    thinkingSession: { ...target, thinkingLevel: selection.thinkingLevel },
-    fastModeTarget: {
-      ...target,
-      fastMode: selection.fastMode,
-      effectiveFastMode: selection.fastMode ?? entry?.effectiveFastMode,
-    },
     onModelSelect: (value) => params.onSelect({ model: value || undefined }),
-    onThinkingSelect: (value) => params.onSelect({ thinkingLevel: value || undefined }),
-    onFastModeSelect: (value) => params.onSelect({ fastMode: normalizeChatFastModeInput(value) }),
     onModelPickerOpen: () => refreshChatModelCatalogOnDemand(state),
   };
 }

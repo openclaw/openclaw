@@ -255,6 +255,7 @@ export function projectSidebarAgentSessionRows({
       ? scopedRootRows.toSorted(compareSessions)
       : scopedRootRows;
   const projected = projectSessionTree({
+    pendingLineage: grouped ? undefined : host.sessionData.sidebarContinuation?.pendingLineage,
     previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
     grouping: host.effectiveSessionsGrouping(),

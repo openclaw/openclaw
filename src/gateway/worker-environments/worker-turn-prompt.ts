@@ -149,7 +149,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
-    readTurnInstructionReferenceSupport: () => transcriptPolicy.supportsTurnInstructionReferences,
+    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
